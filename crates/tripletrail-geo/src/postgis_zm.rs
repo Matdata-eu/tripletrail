@@ -9,11 +9,11 @@ use crate::functions::{
 use crate::literal::{Crs, Geom, Zm, geom_literal};
 use crate::postgis::{crs_of_srid, envelope, int, out, polygon, string};
 use crate::postgis_processing::{
-    lines_of, make_valid, map_lines, move_keeping_zm, offset_curve, out_zm, polygons_of,
-    remove_repeated,
+    lines_of, make_valid, map_lines, move_keeping_zm, out_zm, polygons_of, remove_repeated,
 };
 use crate::solid::{Patch, kept_axes, projection};
 use crate::vertical;
+use geo::HasDimensions;
 use geo::line_measures::{Distance, Euclidean, Length};
 use geo::{
     BooleanOps, BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection, Line,
@@ -261,6 +261,10 @@ fn homogenize(g: &Geometry<f64>) -> Geometry<f64> {
 
 fn summary(g: &Geometry<f64>, flags: &str, indent: usize, out: &mut String) {
     let pad = " ".repeat(indent);
+    let count = |n: usize, what: &str| {
+        let (s, colon) = (if n == 1 { "" } else { "s" }, if n == 0 { "" } else { ":" });
+        format!(" with {n} {what}{s}{colon}")
+    };
     let kind = match g {
         Geometry::Point(_) => "Point",
         Geometry::Line(_) | Geometry::LineString(_) => "LineString",
@@ -276,23 +280,22 @@ fn summary(g: &Geometry<f64>, flags: &str, indent: usize, out: &mut String) {
         Geometry::Line(_) => out.push_str(" with 2 points"),
         Geometry::LineString(l) => out.push_str(&format!(" with {} points", l.0.len())),
         Geometry::Polygon(p) => {
-            out.push_str(&format!(" with {} rings", 1 + p.interiors().len()));
-            for (i, r) in std::iter::once(p.exterior())
-                .chain(p.interiors())
-                .enumerate()
-            {
-                out.push_str(&format!("\n{pad}   ring {i} has {} points", r.0.len()));
+            let rings = std::iter::once(p.exterior()).chain(p.interiors());
+            let rings: Vec<_> = rings.filter(|r| !r.0.is_empty()).collect();
+            out.push_str(&count(rings.len(), "ring"));
+            for (i, r) in rings.iter().enumerate() {
+                out.push_str(&format!("\n   ring {i} has {} points", r.0.len()));
             }
         }
         Geometry::Rect(_) | Geometry::Triangle(_) => {
-            out.push_str(" with 1 rings");
+            out.push_str(" with 1 ring:");
         }
         Geometry::MultiPoint(_)
         | Geometry::MultiLineString(_)
         | Geometry::MultiPolygon(_)
         | Geometry::GeometryCollection(_) => {
             let parts = crate::postgis::parts(g);
-            out.push_str(&format!(" with {} elements", parts.len()));
+            out.push_str(&count(parts.len(), "element"));
             for p in &parts {
                 out.push('\n');
                 summary(p, flags, indent + 2, out);
@@ -509,6 +512,30 @@ fn locate_between(g: &Geom, ordinate: usize, lo: f64, hi: f64, offset: f64) -> O
             points.push(p);
         }
     }
+    // What is left of a ring between the two values; the cut runs straight along them.
+    let between = |r: &LineString<f64>| -> Vec<V> {
+        let mut kept: Vec<V> = Vec::new();
+        for w in vertices(g, r).windows(2) {
+            let (q, p) = (&w[0], &w[1]);
+            let (a, b) = (ord(q), ord(p));
+            if (lo..=hi).contains(&a) {
+                kept.push(*q);
+            }
+            let bounds = if a < b { [lo, hi] } else { [hi, lo] };
+            for bound in bounds {
+                if (bound - a) * (bound - b) < 0.0 {
+                    let t = (bound - a) / (b - a);
+                    let c = Coord {
+                        x: lerp(q.0.x, p.0.x, t),
+                        y: lerp(q.0.y, p.0.y, t),
+                    };
+                    kept.push((c, lerp(q.1, p.1, t), lerp(q.2, p.2, t)));
+                }
+            }
+        }
+        kept.extend(kept.first().copied());
+        kept
+    };
     let mut parts: Vec<Geometry<f64>> = Vec::new();
     let mut values: Vec<(f64, f64)> = Vec::new();
     for mut piece in pieces {
@@ -519,9 +546,8 @@ fn locate_between(g: &Geom, ordinate: usize, lo: f64, hi: f64, offset: f64) -> O
         } else if !piece.is_empty() {
             let line = LineString::new(piece.iter().map(|p| p.0).collect());
             if offset != 0.0 {
-                if let Some(o) = offset_curve(&line, offset) {
-                    parts.push(Geometry::LineString(o));
-                }
+                let moved = crate::offset::round(&line, offset)?;
+                parts.extend(moved.into_iter().map(Geometry::LineString));
                 continue;
             }
             values.extend(piece.iter().map(|p| (p.1, p.2)));
@@ -532,7 +558,28 @@ fn locate_between(g: &Geom, ordinate: usize, lo: f64, hi: f64, offset: f64) -> O
         values.push((p.1, p.2));
         parts.push(Geometry::Point(Point(p.0)));
     }
+    for p in polygons_of(&g.geometry) {
+        let mut rings = std::iter::once(p.exterior())
+            .chain(p.interiors())
+            .map(between);
+        let Some(shell) = rings.next().filter(|r| r.len() >= 4) else {
+            continue;
+        };
+        let rings: Vec<Vec<V>> = std::iter::once(shell)
+            .chain(rings.filter(|r| r.len() >= 4))
+            .collect();
+        values.extend(rings.iter().flatten().map(|v| (v.1, v.2)));
+        let mut rings = (rings.iter()).map(|r| LineString::new(r.iter().map(|v| v.0).collect()));
+        let shell = rings.next()?;
+        parts.push(Geometry::Polygon(Polygon::new(shell, rings.collect())));
+    }
     let geometry = match &g.geometry {
+        Geometry::Polygon(_) | Geometry::MultiPolygon(_) => Geometry::MultiPolygon(MultiPolygon(
+            parts
+                .into_iter()
+                .filter_map(|p| Polygon::try_from(p).ok())
+                .collect(),
+        )),
         Geometry::Point(_) | Geometry::MultiPoint(_) => Geometry::MultiPoint(MultiPoint(
             parts
                 .into_iter()
@@ -1887,6 +1934,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let g = geom(args.first()?)?;
             let threshold = args.get(1).map_or(Some(0.0), num)?;
+            if matches!(g.geometry, Geometry::Point(_) | Geometry::MultiPoint(_)) {
+                return Some(geom_literal(&g));
+            }
             let gz = has_z(&g);
             let src = Arc::clone(&g);
             let mut areas: std::collections::HashMap<(u64, u64), f64> = Default::default();
@@ -1980,6 +2030,10 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
     );
 
     // --- 3-D ------------------------------------------------------------------------------
+    let one_is_empty = |a: &Term, b: &Term| -> Option<bool> {
+        let (a, b) = pair(a, b)?;
+        Some(a.geometry.is_empty() || b.geometry.is_empty())
+    };
     let distance3 = |a: &Term, b: &Term| -> Option<f64> {
         let (a, b) = pair(a, b)?;
         let (p, q) = closest3(&shape3(&a), &shape3(&b))?;
@@ -1998,6 +2052,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_3DIntersects",
         func(move |args| {
             let [a, b] = args else { return None };
+            if one_is_empty(a, b)? {
+                return boolean(false);
+            }
             boolean(distance3(a, b)? <= 1e-12)
         }),
     );
@@ -2021,8 +2078,12 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_3DDFullyWithin",
         func(move |args| {
             let [a, b, d] = args else { return None };
+            let d = num(d)?;
+            if one_is_empty(a, b)? {
+                return boolean(false);
+            }
             let (p, q, _) = max3(a, b)?;
-            boolean(norm(sub(p, q)) <= num(d)?)
+            boolean(norm(sub(p, q)) <= d)
         }),
     );
     add(
@@ -2181,7 +2242,12 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             func(move |args| {
                 let [a, b] = args else { return None };
                 let (a, b) = pair(a, b)?;
-                boolean(test(bbox(&a)?, bbox(&b)?))
+                // An empty geometry has no box: only another one has the same.
+                boolean(match (bbox(&a), bbox(&b)) {
+                    (Some(a), Some(b)) => test(a, b),
+                    (None, None) => name == "bboxEquals",
+                    _ => false,
+                })
             }),
         );
     }
@@ -2191,7 +2257,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = pair(a, b)?;
-            let (ra, rb) = (bbox(&a)?, bbox(&b)?);
+            let (Some(ra), Some(rb)) = (bbox(&a), bbox(&b)) else {
+                return boolean(false);
+            };
             let flat = ra.min().x <= rb.max().x
                 && rb.min().x <= ra.max().x
                 && ra.min().y <= rb.max().y
@@ -2209,7 +2277,11 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = pair(a, b)?;
-            double(box_distance(bbox(&a)?, bbox(&b)?))
+            // Without a box the largest distance, as in PostGIS.
+            double(match (bbox(&a), bbox(&b)) {
+                (Some(a), Some(b)) => box_distance(a, b),
+                _ => f64::from(f32::MAX),
+            })
         }),
     );
     add(

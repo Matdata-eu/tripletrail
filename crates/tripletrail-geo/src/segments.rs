@@ -4,6 +4,7 @@
 //! in floating point: nothing is rounded to a grid.
 
 use crate::fast::{Position, Prepared};
+use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::{BoundingRect, Coord, Distance, Euclidean, Intersects, Line, LineString, Point, Rect};
 use rstar::primitives::{GeomWithData, Rectangle};
@@ -204,6 +205,29 @@ impl Segments {
             Some(tree) => tree
                 .locate_in_envelope_intersecting(AABB::from_point(p.into()))
                 .for_each(|found| look(found.data)),
+        }
+    }
+
+    /// How often the segments, when they are a ring, go around `p`: to the left less to the right.
+    pub(crate) fn turns_around(&self, p: Coord<f64>) -> i64 {
+        // What crosses the ray from `p` to the right, upwards less downwards.
+        let crossing = |l: &Line<f64>| {
+            let up = l.start.y <= p.y && p.y < l.end.y;
+            let down = l.end.y <= p.y && p.y < l.start.y;
+            match RobustKernel::orient2d(l.start, l.end, p) {
+                Orientation::CounterClockwise if up => 1,
+                Orientation::Clockwise if down => -1,
+                _ => 0,
+            }
+        };
+        match &self.tree {
+            None => self.all.iter().map(crossing).sum(),
+            Some(tree) => {
+                let ray = AABB::from_corners(p.into(), [f64::MAX, p.y]);
+                tree.locate_in_envelope_intersecting(ray)
+                    .map(|found| crossing(&self.all[found.data]))
+                    .sum()
+            }
         }
     }
 
@@ -480,6 +504,58 @@ pub(crate) fn cut_at_crossings(lines: &[LineString<f64>]) -> Vec<LineString<f64>
         out.end_line();
     }
     out.finish()
+}
+
+/// The parts of `ring`'s first `count` segments, cut wherever `ring` crosses or touches itself,
+/// that `wanted` accepts: it gets all segments of `ring` and the part. Segments for which `never`
+/// holds have no such part. `None` when the query was cancelled.
+pub(crate) fn chosen_parts(
+    ring: &LineString<f64>,
+    count: usize,
+    never: impl Fn(Line<f64>) -> bool,
+    wanted: impl Fn(&Segments, Line<f64>) -> bool,
+) -> Option<Vec<LineString<f64>>> {
+    let all = Segments::new([ring]);
+    let mut out = Joined::default();
+    for (number, s) in ring
+        .lines()
+        .enumerate()
+        .take(count)
+        .filter(|(_, s)| has_length(s))
+    {
+        (!crate::cancel::stopped()).then_some(())?;
+        if never(s) {
+            continue;
+        }
+        let mut cuts = vec![Cut::new(s, s.start), Cut::new(s, s.end)];
+        all.meeting(s, |i, t, shared| {
+            // Both segments of a crossing get the same point.
+            let shared = if i < number {
+                line_intersection(t, s)
+            } else {
+                Some(shared)
+            };
+            match shared {
+                _ if i == number => {}
+                Some(LineIntersection::SinglePoint { intersection, .. }) => {
+                    cuts.push(Cut::new(s, intersection));
+                }
+                Some(LineIntersection::Collinear { intersection }) => {
+                    let along = stretch(s, intersection);
+                    cuts.extend([along.0, along.1]);
+                }
+                None => {}
+            }
+        });
+        cuts.sort_by(|a, b| a.t.total_cmp(&b.t));
+        cuts.dedup_by(|b, a| a.t == b.t);
+        for w in cuts.windows(2) {
+            if wanted(&all, Line::new(w[0].at, w[1].at)) {
+                out.push((w[0], w[1]));
+            }
+        }
+    }
+    Some(out.finish())
 }
 
 /// The points where `lines` cross or touch `others`, without the parts they share.

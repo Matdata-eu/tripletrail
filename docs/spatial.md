@@ -138,7 +138,7 @@ More PostGIS functions:
   `ST_PointInsideCircle`, `ST_Angle`, `ST_LongestLine`, `ST_Length2D`, `ST_Perimeter2D`.
 - More editors: `ST_ForceCollection`, `ST_ForceRHR`, `ST_SwapOrdinates` (x and y, or
   the two that a second argument names, such as `"xz"`),
-  `ST_RemoveRepeatedPoints` (a line keeps its first and last point), `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
+  `ST_RemoveRepeatedPoints` (a line keeps its first and last point, a multipoint the first of the points that are near each other), `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
   collection), `ST_Snap` (vertices, then segments, which get a
   vertex, to the vertices of the other geometry, as GEOS),
   `ST_Affine` (the 2-D part of the 3-D form), `ST_TransScale`, `ST_ShiftLongitude`.
@@ -146,8 +146,9 @@ More PostGIS functions:
   y, and its polygons come in that order, so the same input gives the same answer, #911), `ST_SimplifyPreserveTopology` (Douglas-Peucker,
   keeping a part as it is where simplifying would make it invalid), `ST_OrientedEnvelope`,
   `ST_DelaunayTriangles`, `ST_VoronoiPolygons` (one cell for each distinct point, of two points
-  or more), `ST_VoronoiLines`, `ST_OffsetCurve` (mitred
-  joins; loops on the inner side of bends tighter than the offset are not removed),
+  or more), `ST_VoronoiLines`, `ST_OffsetCurve` (round
+  corners, and several lines where the line comes back near itself; with `'join=mitre'` as third
+  argument the corners are square, and loops in sharp bends stay),
   `ST_LineInterpolatePoints`, `ST_GeneratePoints` (repeatable with a seed),
   `ST_GeometricMedian`.
 - Overlay: `ST_Split` (lines by points, lines or polygons; polygons by lines), `ST_Node`,
@@ -340,7 +341,8 @@ The tests compare the `st:` functions with the answers of PostGIS 3.4
 differ on purpose, or not yet:
 
 - **Empty geometries** have no box, centre, distance or part, so the value is unbound where PostGIS
-  gives an empty geometry, 0 or false. `ST_Dimension` is -1 for them. `POINT EMPTY` is read as a
+  gives an empty geometry or 0. The box operators, `ST_3DIntersects` and `ST_3DDFullyWithin` are
+  false. `ST_Dimension` is -1 for them. `POINT EMPTY` is read as a
   `MULTIPOINT` without points.
 - **Not every type:** `ST_NumPoints` counts the points of any geometry, as `ST_NPoints`. `ST_ZMin`
   and `ST_ZMax` are unbound without Z, where PostGIS says 0. `ST_MinimumClearance` is unbound for one
@@ -349,7 +351,7 @@ differ on purpose, or not yet:
 - **On the ellipsoid:** `ST_DistanceSphere` measures on the ellipsoid, not on a sphere, and edges are
   straight on the map, not great circles as those of PostGIS's `geography`.
 - **Simplifying:** `ST_Simplify` keeps a polygon that falls together as a triangle or as it was;
-  PostGIS gives NULL. `ST_OffsetCurve` has square corners.
+  PostGIS gives NULL.
 - **Cutting:** `ST_ClipByBox2D` keeps what lies on the edge of the box. Where two
   corners are equally near to the middle, `ST_Subdivide` can cut through another one.
 - **Hulls and circles:** `ST_ConcaveHull` of polygons is the hull of their points. Cells of

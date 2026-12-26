@@ -10,6 +10,7 @@ use crate::heights::moved;
 use crate::literal::{Crs, crs_from_iri, wkt_literal};
 use crate::solid::P3;
 use crate::vertical::Part;
+use geo::HasDimensions;
 use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geodesic};
 use geo::{
     BooleanOps, BoundingRect, Closest, ClosestPoint, Contains, Coord, CoordsIter, Geometry,
@@ -138,6 +139,27 @@ pub(crate) fn postgis_type(g: &Geometry<f64>) -> &'static str {
         Geometry::MultiLineString(_) => "MULTILINESTRING",
         Geometry::MultiPolygon(_) => "MULTIPOLYGON",
         Geometry::GeometryCollection(_) => "GEOMETRYCOLLECTION",
+    }
+}
+
+/// Whether every line of `g` ends where it starts, also in height: `z` gives the Z of each of its
+/// coordinates in turn (NaN for none). Points and polygons are closed, an empty geometry is not.
+fn is_closed(g: &Geometry<f64>, z: &mut impl Iterator<Item = f64>) -> bool {
+    let mut line = |l: &LineString<f64>| {
+        let heights: Vec<f64> = z.by_ref().take(l.0.len()).collect();
+        let same = |a: f64, b: f64| a == b || a.is_nan() && b.is_nan();
+        !l.0.is_empty()
+            && l.is_closed()
+            && matches!((heights.first(), heights.last()), (Some(a), Some(b)) if same(*a, *b))
+    };
+    match g {
+        Geometry::LineString(l) => line(l),
+        Geometry::MultiLineString(m) => !m.0.is_empty() && m.0.iter().all(line),
+        Geometry::GeometryCollection(c) => !c.0.is_empty() && c.0.iter().all(|g| is_closed(g, z)),
+        other => {
+            z.by_ref().take(other.coords_count()).for_each(drop);
+            !other.is_empty()
+        }
     }
 }
 
@@ -514,12 +536,15 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a] = args else { return None };
             let g = geom(a)?;
-            string(match g.surface.as_deref().map(|s| s.kind) {
+            let name = match g.surface.as_deref().map(|s| s.kind) {
                 Some(crate::literal::SurfaceKind::PolyhedralSurface) => "POLYHEDRALSURFACE",
                 Some(crate::literal::SurfaceKind::Tin) => "TIN",
                 Some(crate::literal::SurfaceKind::Triangle) => "TRIANGLE",
                 _ => postgis_type(&g.geometry),
-            })
+            };
+            // M without Z is part of the name.
+            let only_m = g.zm.as_deref().is_some_and(|zm| zm.has_m && !zm.has_z);
+            string(format!("{name}{}", if only_m { "M" } else { "" }))
         }),
     );
     add(
@@ -584,11 +609,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             if let Some(s) = &g.surface {
                 return boolean(crate::postgis_3d::surface_closed(s));
             }
-            boolean(match &g.geometry {
-                Geometry::LineString(l) => l.is_closed(),
-                Geometry::MultiLineString(m) => m.0.iter().all(LineString::is_closed),
-                _ => true,
-            })
+            let z = crate::vertical::heights(&g).into_iter().map(|(z, _)| z);
+            boolean(is_closed(&g.geometry, &mut z.into_iter()))
         }),
     );
     add(
@@ -697,7 +719,11 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                     coords.push(c);
                 }
             }
-            (coords.len() >= 2).then_some(())?;
+            if coords.len() == 1 {
+                // Two equal points make a line without length, one point makes none.
+                (!a.geometry.is_empty() && !b.geometry.is_empty()).then_some(())?;
+                coords.push(coords[0]);
+            }
             out(Geometry::LineString(LineString::new(coords)), &a.crs)
         }),
     );
@@ -863,10 +889,13 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a] = args else { return None };
             let g = geom(a)?;
-            let lines: Vec<LineString<f64>> = parts(&g.geometry)
-                .into_iter()
-                .filter_map(|p| LineString::try_from(p).ok())
-                .collect();
+            // The rings of polygons are lines too.
+            let mut lines = crate::postgis_processing::lines_of(&g.geometry);
+            for p in crate::postgis_processing::polygons_of(&g.geometry) {
+                let (shell, holes) = p.into_inner();
+                lines.push(shell);
+                lines.extend(holes);
+            }
             let mut merged = line_merge(lines);
             let result = if merged.len() == 1 {
                 Geometry::LineString(merged.pop()?)

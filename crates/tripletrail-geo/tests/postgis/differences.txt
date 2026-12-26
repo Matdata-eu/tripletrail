@@ -23,14 +23,6 @@ ST_ZMin(*)
 ST_BuildArea(*)
 ST_Polygonize(*)
 
-[the empty line has no box, so there is no value; PostGIS says false, or the largest distance (#2392)]
-ST_3DDFullyWithin(*, lne, 6)
-ST_3DDFullyWithin(lne, *)
-ST_3DIntersects(*, lne)
-ST_3DIntersects(lne, *)
-bbox*(*, lne)
-bbox*(lne, *)
-
 [PostGIS leaves out members of a collection, or lines that lie in it]
 ST_Boundary(gc)
 ST_Boundary(gcz)
@@ -63,19 +55,6 @@ geof:symDifference(gc, mlring)
 
 [as many pieces: two corners are as near to the middle, and the cut goes through the other]
 ST_Subdivide(hole, 5)
-
-[square corners, and the loops stay (#2392)]
-ST_OffsetCurve(ln3, 0.5)
-ST_OffsetCurve(lnclosed, 0.5)
-ST_OffsetCurve(lncross, 0.5)
-ST_OffsetCurve(lnback, 0.5)
-ST_OffsetCurve(ln3, -0.5)
-ST_OffsetCurve(lnclosed, -0.5)
-ST_OffsetCurve(lncross, -0.5)
-ST_OffsetCurve(lnback, -0.5)
-ST_OffsetCurve(lnz, -0.5)
-ST_OffsetCurve(lnm, -0.5)
-ST_OffsetCurve(mlring, -0.5)
 
 [the 3-D functions give Z, 0 where there is none, and where several places are as near they may give another one]
 ST_3DClosestPoint(ln3, hole)
@@ -213,8 +192,7 @@ ST_Simplify(pyz, 3)
 ST_Simplify(my, 3)
 ST_Simplify(myadj, 3)
 
-[the ring starts at another point, or a polygon keeps its corners (a closed line: #2392)]
-ST_SimplifyPreserveTopology(lnclosed, 3)
+[the ring starts at another point, or a polygon keeps its corners]
 ST_SimplifyPreserveTopology(ccw, 3)
 ST_SimplifyPreserveTopology(ell, 3)
 ST_SimplifyPreserveTopology(pyz, 3)
@@ -222,12 +200,11 @@ ST_SimplifyPreserveTopology(my, 3)
 ST_SimplifyPreserveTopology(myadj, 3)
 ST_SimplifyPreserveTopology(gc, 3)
 
-[the polygon crosses itself, which has no right answer (#2392)]
+[the polygon crosses itself, which has no right answer]
 ST_Orientation(bow)
 ST_Buffer(bow, -0.5)
 ST_Buffer(bow, 1)
 ST_IsPolygonCCW(bow)
-ST_LineMerge(bow)
 ST_ReducePrecision(bow, 3)
 ST_SimplifyPolygonHull(bow, 0.5)
 ST_UnaryUnion(bow)
@@ -263,7 +240,6 @@ geof:dimension(gce)
 [POINT EMPTY is read as a multi-point without points]
 GeometryType(pte)
 ST_GeometryType(pte)
-ST_IsClosed(pte)
 ST_IsCollection(pte)
 
 [an empty line or polygon is one member; for PostGIS none]
@@ -276,32 +252,9 @@ geof:geometryN(pye, 1)
 geof:numGeometries(lne)
 geof:numGeometries(pye)
 
-[to do (#2392)]
-ST_Summary(ell)
-GeometryType(ptm)
-GeometryType(lnm)
-ST_IsClosed(lne)
-ST_IsClosed(pye)
-ST_IsClosed(gc)
-ST_IsClosed(gcz)
-ST_IsClosed(gce)
-ST_IsPolygonCCW(pye)
-ST_IsPolygonCW(pye)
-ST_LineMerge(ccw)
-ST_LineMerge(ell)
-ST_LineMerge(hole)
-ST_LineMerge(holetouch)
-ST_LineMerge(pyz)
-ST_LineMerge(my)
-ST_LineMerge(myadj)
-ST_LineMerge(gc)
-ST_LocateBetweenElevations(pyz, 2, 12)
-ST_NRings(pye)
-ST_SetEffectiveArea(mprow, 1)
-ST_MakeLine(pt5, pt5)
+[a line of one point is no line, so there is no value]
 ST_MakeLine(pt5, lne)
 ST_MakeLine(lne, pt5)
-ST_MakeLine(lne, lne)
 
 [two polygons with a common edge are one; PostGIS leaves the edge as a line]
 ST_MakeValid(myadj)

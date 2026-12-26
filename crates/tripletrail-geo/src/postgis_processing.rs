@@ -143,6 +143,36 @@ fn thinned<T: Copy>(points: &[T], least: usize, close: impl Fn(T, T) -> bool) ->
     out
 }
 
+/// PostGIS `ST_RemoveRepeatedPoints` for a multipoint: without the points within `tol` of an
+/// earlier one that stays.
+fn spread<T: Copy>(points: &[T], at: impl Fn(T) -> Coord<f64>, tol: f64) -> Vec<T> {
+    // The points that stay, by the square of `tol` wide that they are in: a few in each.
+    let mut kept: std::collections::HashMap<[u64; 2], Vec<Coord<f64>>> = Default::default();
+    let square = |c: Coord<f64>, dx: f64, dy: f64| {
+        let place = |v: f64, d: f64| {
+            let v = if tol > 0.0 { (v / tol).floor() + d } else { v };
+            (v + 0.0).to_bits()
+        };
+        [place(c.x, dx), place(c.y, dy)]
+    };
+    let around: &[f64] = if tol > 0.0 { &[-1.0, 0.0, 1.0] } else { &[0.0] };
+    let mut out = Vec::with_capacity(points.len());
+    for &p in points {
+        let c = at(p);
+        let near = around.iter().any(|&dx| {
+            around.iter().any(|&dy| {
+                let there = kept.get(&square(c, dx, dy)).into_iter().flatten();
+                there.into_iter().any(|&k| Euclidean.distance(k, c) <= tol)
+            })
+        });
+        if !near {
+            kept.entry(square(c, 0.0, 0.0)).or_default().push(c);
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// `g` with every coordinate moved by `f`, the points of a collection too, and consecutive
 /// repeated points removed. Each moved coordinate keeps the Z and M of the coordinate it came
 /// from (the first one, where several land on one position), as PostGIS keeps them when it
@@ -374,7 +404,8 @@ fn crossings(a: &[Line<f64>], b: &[Line<f64>]) -> Vec<Coord<f64>> {
 
 // --- Offset curve --------------------------------------------------------------------------
 
-/// The line at `d` to its left (right when negative), with mitred joins. Bends whose mitre
+/// The line at `d` to its left (right when negative), with mitred joins, for a track or a lane
+/// next to a line (`ST_OffsetCurve` is in offset.rs). Bends whose mitre
 /// would reach more than five times `d` are bevelled. Loops on the inner side of bends sharper
 /// than the offset are not removed.
 pub(crate) fn offset_curve(l: &LineString<f64>, d: f64) -> Option<LineString<f64>> {
@@ -1154,7 +1185,7 @@ impl Rng {
 fn is_oriented(g: &Geometry<f64>, cw_shell: bool) -> bool {
     polygons_of(g).iter().all(|p| {
         let ok = |r: &LineString<f64>, cw: bool| {
-            if cw { r.is_cw() } else { r.is_ccw() }
+            r.0.is_empty() || if cw { r.is_cw() } else { r.is_ccw() }
         };
         ok(p.exterior(), cw_shell) && p.interiors().iter().all(|r| ok(r, !cw_shell))
     })
@@ -1241,6 +1272,36 @@ fn in_order(polys: Vec<Polygon<f64>>) -> Vec<Polygon<f64>> {
     polys
 }
 
+/// Douglas-Peucker for a line. One that ends where it starts keeps at least four points, as in
+/// GEOS: while there are fewer, a stretch is split at its farthest point also when that is near.
+fn simplify_line(l: &LineString<f64>, tol: f64) -> LineString<f64> {
+    if !l.is_closed() || l.0.len() <= 4 {
+        return if l.is_closed() {
+            l.clone()
+        } else {
+            l.simplify(tol)
+        };
+    }
+    let mut out = vec![l.0[0]];
+    // Stretches still to do, the first one last, each with how often it was split.
+    let mut stretches = vec![(0, l.0.len() - 1, 1_usize)];
+    while let Some((from, to, depth)) = stretches.pop() {
+        let base = Line::new(l.0[from], l.0[to]);
+        let far = (from + 1..to)
+            .map(|i| (Euclidean.distance(&base, &Point(l.0[i])), i))
+            .fold((-1.0, from), |a, b| if b.0 > a.0 { b } else { a });
+        // The points kept so far, and those to come if no stretch is split further.
+        let enough = out.len() >= 4 || depth + 1 >= 4;
+        if to - from < 2 || far.0 <= tol && enough {
+            out.push(l.0[to]);
+        } else {
+            stretches.push((far.1, to, depth + 1));
+            stretches.push((from, far.1, depth + 1));
+        }
+    }
+    LineString::new(out)
+}
+
 /// Douglas-Peucker per ring and line, keeping a part as it is where simplifying would make it
 /// invalid or collapse it.
 fn simplify_preserve(g: &Geometry<f64>, tol: f64) -> Geometry<f64> {
@@ -1253,8 +1314,10 @@ fn simplify_preserve(g: &Geometry<f64>, tol: f64) -> Geometry<f64> {
         }
     };
     match g {
-        Geometry::LineString(l) => Geometry::LineString(l.simplify(tol)),
-        Geometry::MultiLineString(m) => Geometry::MultiLineString(m.simplify(tol)),
+        Geometry::LineString(l) => Geometry::LineString(simplify_line(l, tol)),
+        Geometry::MultiLineString(m) => Geometry::MultiLineString(MultiLineString(
+            m.0.iter().map(|l| simplify_line(l, tol)).collect(),
+        )),
         Geometry::Polygon(p) => Geometry::Polygon(poly(p)),
         Geometry::MultiPolygon(m) => {
             let s = MultiPolygon(m.0.iter().map(poly).collect());
@@ -1783,7 +1846,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a] = args else { return None };
             let p = polygons_of(&geom(a)?.geometry);
-            integer(p.iter().map(|p| 1 + p.interiors().len() as i64).sum())
+            let filled = p.iter().filter(|p| !p.is_empty());
+            integer(filled.map(|p| 1 + p.interiors().len() as i64).sum())
         }),
     );
     add(
@@ -1924,21 +1988,25 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let g = geom(a)?;
             let least = |ring| if ring { 4 } else { 2 };
             let vertical = crate::vertical::rewritten(&g, |points, part| {
-                let least = if part == Part::Points {
-                    1
-                } else {
-                    least(part == Part::Ring)
-                };
-                thinned(points, least, |a, b| {
+                if part == Part::Points && tol == 0.0 {
+                    // Points above each other are not the same point.
+                    let mut seen = std::collections::HashSet::new();
+                    let same = |p: &&[f64; 3]| seen.insert(p.map(|v| (v + 0.0).to_bits()));
+                    return points.iter().filter(same).copied().collect();
+                }
+                if part == Part::Points {
+                    return spread(points, |p| Coord { x: p[0], y: p[1] }, tol);
+                }
+                thinned(points, least(part == Part::Ring), |a, b| {
                     a == b || (tol > 0.0 && (a[0] - b[0]).hypot(a[1] - b[1]) <= tol)
                 })
             });
             if vertical.is_some() {
                 return vertical;
             }
-            if let Geometry::MultiPoint(_) = &g.geometry {
-                let points = map_lines(&g.geometry, &|c, _| remove_repeated(c, tol, false));
-                return out(points, &g.crs);
+            if let Geometry::MultiPoint(m) = &g.geometry {
+                let points = MultiPoint(spread(&m.0, |p| p.0, tol));
+                return out(Geometry::MultiPoint(points), &g.crs);
             }
             let close = |a, b| a == b || Euclidean.distance(a, b) <= tol;
             let thinner = map_lines(&g.geometry, &|c, ring| thinned(c, least(ring), close));
@@ -2199,18 +2267,28 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         ST,
         "ST_OffsetCurve",
         func(|args| {
-            let (a, d) = match args {
-                [a, d] | [a, d, _] => (a, num(d)?),
+            let (a, d, style) = match args {
+                [a, d] => (a, num(d)?, None),
+                [a, d, style] => (a, num(d)?, Some(style)),
                 _ => return None,
             };
+            d.is_finite().then_some(())?;
+            let mitred = matches!(style, Some(Term::Literal(s))
+                if s.value().split_whitespace().any(|w| w == "join=mitre" || w == "join=miter"));
             let g = geom(a)?;
             if d == 0.0 {
                 return out(g.geometry.clone(), &g.crs);
             }
             let lines = lines_of(&g.geometry);
             (!lines.is_empty() && polygons_of(&g.geometry).is_empty()).then_some(())?;
-            let mut offs: Vec<LineString<f64>> =
-                lines.iter().filter_map(|l| offset_curve(l, d)).collect();
+            let mut offs: Vec<LineString<f64>> = Vec::new();
+            for l in &lines {
+                if mitred {
+                    offs.extend(offset_curve(l, d));
+                } else {
+                    offs.extend(crate::offset::round(l, d)?);
+                }
+            }
             if offs.len() == 1 {
                 out(Geometry::LineString(offs.remove(0)), &g.crs)
             } else {
