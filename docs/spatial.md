@@ -332,6 +332,34 @@ only some types have. Then it is unbound for the others:
   than one point, `ST_GeometryN` where there is such a member, and the typed constructors
   (`ST_PointFromText`, `ST_MPolyFromText` and the like) of their type.
 
+### Differences from PostGIS
+
+The tests compare the `st:` functions with the answers of PostGIS 3.4
+([how](../crates/tripletrail-geo/tests/postgis/README.md)). Most answers are the same. These
+differ on purpose, or not yet:
+
+- **Empty geometries** have no box, centre, distance or part, so the value is unbound where PostGIS
+  gives an empty geometry, 0 or false. `ST_Dimension` is -1 for them. `POINT EMPTY` is read as a
+  `MULTIPOINT` without points.
+- **Not every type:** `ST_NumPoints` counts the points of any geometry, as `ST_NPoints`. `ST_ZMin`
+  and `ST_ZMax` are unbound without Z, where PostGIS says 0. `ST_MinimumClearance` is unbound for one
+  point, where PostGIS says Infinity.
+- **Curves** become lines (`ST_ForceCurve`).
+- **On the ellipsoid:** `ST_DistanceSphere` measures on the ellipsoid, not on a sphere, and edges are
+  straight on the map, not great circles as those of PostGIS's `geography`.
+- **Simplifying:** `ST_Simplify` keeps a polygon that falls together as a triangle or as it was;
+  PostGIS gives NULL. `ST_OffsetCurve` has square corners.
+- **Cutting:** `ST_ClipByBox2D` keeps what lies on the edge of the box. `ST_Split` takes lines only.
+  `ST_Subdivide` cuts through the middle, which can give more pieces.
+- **Hulls and circles:** `ST_ConcaveHull` of polygons is the hull of their points. Cells of
+  `ST_VoronoiPolygons` reach less far around the points. Where several places are as good, such as
+  the closest point of two geometries that overlap, the answer may be another one of them.
+- **Collections:** predicates of a `GEOMETRYCOLLECTION` can be wrong
+  ([#2391](https://github.com/Matdata-eu/tripletrail/issues/2391)): test its members one by one.
+- **Polygons that cross themselves** have no right answer. Repair them with `ST_MakeValid` first.
+
+The [whole list](../crates/tripletrail-geo/tests/postgis/differences.txt) names each call.
+
 ## Jena (`spatialf:`)
 
 `spatialf:` (`http://jena.apache.org/function/spatial#`, Apache Jena's names, so Jena queries run
