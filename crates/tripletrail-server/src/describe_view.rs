@@ -2671,7 +2671,7 @@ fn ui_scripts(links: &PageLinks) -> String {
     if links.tools {
         crate::ui::tools_assets()
     } else {
-        "/$/ui/".to_owned()
+        crate::ui::admin_assets()
     }
 }
 
