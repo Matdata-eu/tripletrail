@@ -218,6 +218,11 @@ impl Prepared {
             .any(|[a, b]| large.segment_meets_edge(Line::new(*a, *b)))
     }
 
+    /// The corners of the box around the edges.
+    pub(crate) fn corners(&self) -> (Coord<f64>, Coord<f64>) {
+        (self.min, self.max)
+    }
+
     /// One vertex of each ring: if no edges cross, each ring lies wholly on one side.
     fn ring_vertices(&self) -> impl Iterator<Item = Coord<f64>> + '_ {
         // Every edge's start is a vertex; checking all of them is cheap and covers every ring.
@@ -262,8 +267,26 @@ pub(crate) fn position_on_line(l: &LineString<f64>, p: Coord<f64>) -> Position {
     clippy::expect_used,
     reason = "called only with constant DE-9IM patterns"
 )]
-fn matrix(s: &str) -> IntersectionMatrix {
+pub(crate) fn matrix(s: &str) -> IntersectionMatrix {
     IntersectionMatrix::from_str(s).expect("valid DE-9IM matrix")
+}
+
+/// The matrix as text, row by row: the interior, boundary and exterior of the first geometry.
+pub(crate) fn text(m: &IntersectionMatrix) -> String {
+    let places = [CoordPos::Inside, CoordPos::OnBoundary, CoordPos::Outside];
+    let cells = places.iter().flat_map(|i| places.map(|j| m.get(*i, j)));
+    cells
+        .map(|dimension| match dimension {
+            Dimensions::Empty => 'F',
+            Dimensions::ZeroDimensional => '0',
+            Dimensions::OneDimensional => '1',
+            Dimensions::TwoDimensional => '2',
+        })
+        .collect()
+}
+
+fn is_collection(g: &Geometry<f64>) -> bool {
+    matches!(g, Geometry::GeometryCollection(_))
 }
 
 /// DE-9IM matrices of a point (first) against a polygon, a line and a point.
@@ -302,20 +325,12 @@ fn pick(m: &[IntersectionMatrix; 3], p: Position) -> IntersectionMatrix {
 }
 
 fn transpose(m: IntersectionMatrix) -> IntersectionMatrix {
-    use geo::coordinate_position::CoordPos::{Inside, OnBoundary, Outside};
-    let positions = [Inside, OnBoundary, Outside];
-    let mut s = String::with_capacity(9);
-    for a in positions {
-        for b in positions {
-            s.push(match m.get(b, a) {
-                geo::dimensions::Dimensions::Empty => 'F',
-                geo::dimensions::Dimensions::ZeroDimensional => '0',
-                geo::dimensions::Dimensions::OneDimensional => '1',
-                geo::dimensions::Dimensions::TwoDimensional => '2',
-            });
-        }
-    }
-    matrix(&s)
+    let cells: Vec<char> = text(&m).chars().collect();
+    let turned: String = [0, 3, 6, 1, 4, 7, 2, 5, 8]
+        .map(|i| cells[i])
+        .iter()
+        .collect();
+    matrix(&turned)
 }
 
 /// The DE-9IM matrix of a point against `other`, if a fast path covers `other`.
@@ -340,6 +355,9 @@ fn point_matrix(p: Point<f64>, other: &Geom) -> Option<IntersectionMatrix> {
 /// lines have it.
 pub(crate) fn matrix_of(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMatrix {
     use IntersectionMatrix as Matrix;
+    if is_collection(a) || is_collection(b) {
+        return crate::collections::relate(a, b);
+    }
     let m = a.relate(b);
     if !m.is_disjoint() {
         return m;
@@ -361,18 +379,7 @@ pub(crate) fn matrix_of(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMat
     };
     let without_boundary = |m: Matrix| {
         // Only the boundary against the outside can be there when the two lie apart.
-        let cell = |i, j| match m.get(i, j) {
-            Dimensions::Empty => 'F',
-            Dimensions::ZeroDimensional => '0',
-            Dimensions::OneDimensional => '1',
-            Dimensions::TwoDimensional => '2',
-        };
-        let places = [CoordPos::Inside, CoordPos::OnBoundary, CoordPos::Outside];
-        let mut cells: Vec<char> = places
-            .iter()
-            .flat_map(|i| places.iter().map(move |j| (*i, *j)))
-            .map(|(i, j)| cell(i, j))
-            .collect();
+        let mut cells: Vec<char> = text(&m).chars().collect();
         cells[5] = 'F';
         cells.into_iter().collect::<String>().parse().unwrap_or(m)
     };
@@ -398,6 +405,9 @@ pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     }
     if let Some(m) = apart_rings(a, b) {
         return m;
+    }
+    if is_collection(&a.geometry) || is_collection(&b.geometry) {
+        return crate::collections::relate(&a.geometry, &b.geometry);
     }
     use geo::CoordsIter;
     let (na, nb) = (a.geometry.coords_count(), b.geometry.coords_count());

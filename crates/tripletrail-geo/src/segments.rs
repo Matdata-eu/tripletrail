@@ -12,14 +12,14 @@ use std::collections::HashSet;
 
 /// A place on a segment: the fraction of the segment before it, and its coordinate.
 #[derive(Clone, Copy, Debug)]
-struct Cut {
-    t: f64,
-    at: Coord<f64>,
+pub(crate) struct Cut {
+    pub(crate) t: f64,
+    pub(crate) at: Coord<f64>,
 }
 
 impl Cut {
     /// `at`, a point of `s`.
-    fn new(s: Line<f64>, at: Coord<f64>) -> Self {
+    pub(crate) fn new(s: Line<f64>, at: Coord<f64>) -> Self {
         let t = if at == s.start {
             0.0
         } else if at == s.end {
@@ -34,7 +34,7 @@ impl Cut {
 }
 
 /// A stretch of a segment.
-type Stretch = (Cut, Cut);
+pub(crate) type Stretch = (Cut, Cut);
 
 /// Stretches in order, with those that touch or overlap made one.
 fn merged(mut stretches: Vec<Stretch>) -> Vec<Stretch> {
@@ -133,8 +133,21 @@ impl Segments {
     }
 
     /// Calls `f` with each segment that shares a point with `s`, its number and what they share.
-    fn meeting(&self, s: Line<f64>, mut f: impl FnMut(usize, Line<f64>, LineIntersection<f64>)) {
+    fn meeting(&self, s: Line<f64>, f: impl FnMut(usize, Line<f64>, LineIntersection<f64>)) {
+        self.meeting_some(s, |_| true, f);
+    }
+
+    /// As [`Self::meeting`], for the segments whose number `wanted` accepts.
+    pub(crate) fn meeting_some(
+        &self,
+        s: Line<f64>,
+        wanted: impl Fn(usize) -> bool,
+        mut f: impl FnMut(usize, Line<f64>, LineIntersection<f64>),
+    ) {
         let mut look = |i: usize| {
+            if !wanted(i) {
+                return;
+            }
             let t = self.all[i];
             if let Some(shared) = line_intersection(s, t) {
                 f(i, t, shared);
@@ -179,6 +192,21 @@ impl Segments {
         }
     }
 
+    /// Calls `f` with the number of each segment that `p` is on.
+    pub(crate) fn holding(&self, p: Coord<f64>, mut f: impl FnMut(usize)) {
+        let mut look = |i: usize| {
+            if self.all[i].intersects(&p) {
+                f(i);
+            }
+        };
+        match &self.tree {
+            None => (0..self.all.len()).for_each(look),
+            Some(tree) => tree
+                .locate_in_envelope_intersecting(AABB::from_point(p.into()))
+                .for_each(|found| look(found.data)),
+        }
+    }
+
     /// The stretches of `s` that lie on segments which `counts` accepts, by number and segment.
     fn along(&self, s: Line<f64>, counts: impl Fn(usize, Line<f64>) -> bool) -> Vec<Stretch> {
         let mut out = Vec::new();
@@ -194,7 +222,7 @@ impl Segments {
 }
 
 /// The part of `s` that `shared` is, in the direction of `s`.
-fn stretch(s: Line<f64>, shared: Line<f64>) -> Stretch {
+pub(crate) fn stretch(s: Line<f64>, shared: Line<f64>) -> Stretch {
     let (a, b) = (Cut::new(s, shared.start), Cut::new(s, shared.end));
     if a.t <= b.t { (a, b) } else { (b, a) }
 }

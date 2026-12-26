@@ -8,6 +8,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod accessor;
+mod collections;
 mod crs;
 mod csg;
 mod date_line;

@@ -1237,21 +1237,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             };
             one_space(&a, &b).then_some(())?;
             let m = crate::fast::matrix_of(&a.geometry, &b.geometry);
-            // The DE-9IM string, row by row (Interior, Boundary, Exterior of a).
-            let mut s = String::with_capacity(9);
-            use geo::coordinate_position::CoordPos::{Inside, OnBoundary, Outside};
-            use geo::dimensions::Dimensions;
-            for ra in [Inside, OnBoundary, Outside] {
-                for rb in [Inside, OnBoundary, Outside] {
-                    s.push(match m.get(ra, rb) {
-                        Dimensions::Empty => 'F',
-                        Dimensions::ZeroDimensional => '0',
-                        Dimensions::OneDimensional => '1',
-                        Dimensions::TwoDimensional => '2',
-                    });
-                }
-            }
-            string(s)
+            string(crate::fast::text(&m))
         }),
     );
 }
