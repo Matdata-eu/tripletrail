@@ -73,5 +73,11 @@ workspace uses).
     `GroupGraphPatternSub`, `in_scope_variables`, `build_select`): each `BIND` and `LATERAL`, and
     each variable of a `SELECT`, was checked by going through all those before it again.
 
+15. **The size of a query is limited** (`src/limits.rs`; `src/parser.rs`, `ParserState::chain`,
+    `SparqlSyntaxErrorKind::TooLarge`, `is_too_large`): how deep a text nests is checked before it
+    is parsed, the members of a chain (`a + b + c`, `UNION`, the elements of a group) before a tree
+    is made of them, and the nodes of the algebra at the end. The parser and all that reads its
+    result are recursive, and only some of its callers checked this themselves.
+
 To move to a newer spargebra: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test select_star --test sparql_syntax`.
