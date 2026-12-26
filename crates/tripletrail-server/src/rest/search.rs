@@ -5,7 +5,7 @@
 //! - `GET /{ds}/search/classes`: the classes to search, with the properties to search them
 //!   by: what the builder offers, and the SPARQL path it writes for each.
 
-use super::{ApiSet, Field, labels_at, reference, sets_for};
+use super::{ApiSet, Field, by_time, labels_at, reference, sets_for};
 use crate::admin::Entry;
 use crate::area::{Area, AreaSpec};
 use crate::{HttpError, Params, Reply, State, View};
@@ -1195,7 +1195,7 @@ fn condition<'a>(
             "number" | "year" => None,
             "text" if f.is_some_and(|f| f.datatype.is_none()) => None,
             "text" => Some("holds text: use contains, starts or is"),
-            "date" => Some("holds dates: use before, after or on"),
+            "date" => Some("holds dates: use before, after, from, until or on"),
             "boolean" => Some("holds yes or no: use true or false"),
             _ => Some("holds no numbers"),
         };
@@ -1226,9 +1226,7 @@ fn condition<'a>(
             format!("REGEX(STR({v}), {})", literal(&w.value))
         }
         "true" | "false" => format!("{v} = {}", w.op),
-        "before" => format!("STR({v}) < {}", literal(value)),
-        "after" => format!("STR({v}) > {}", literal(value)),
-        "on" => format!("STRSTARTS(STR({v}), {})", literal(value)),
+        op if by_time::OPERATORS.contains(&op) => by_time::filter(op, v, value),
         "is" if matches!(kind, "reference" | "iri") => {
             let iri = NamedNode::new(value)
                 .map_err(|_| bad(format!("{} is not an IRI: pick one from the list", value)))?;
@@ -1552,10 +1550,14 @@ fn sparql<'a>(
                     "Sort by {key}: it may have several values (no sh:maxCount 1)"
                 )));
             }
-            // Numbers as numbers, other values by their text; rows without one last.
+            // Numbers as numbers, dates by when they start (#2214), other values by their text;
+            // rows without one last.
             let v = format!("{}_", c.var);
-            let order = format!("COALESCE(xsd:double({v}), LCASE(STR({v})))");
-            let order = order.replace("xsd:double", "<http://www.w3.org/2001/XMLSchema#double>");
+            let value = match kind(sets, c.field).0 {
+                "date" => by_time::start(&v),
+                _ => format!("<http://www.w3.org/2001/XMLSchema#double>({v})"),
+            };
+            let order = format!("COALESCE({value}, LCASE(STR({v})))");
             if *desc {
                 format!("(!BOUND({v})) DESC({order}) ")
             } else {
@@ -1586,7 +1588,7 @@ fn sparql<'a>(
     ))
 }
 
-fn literal(s: &str) -> String {
+pub(super) fn literal(s: &str) -> String {
     tripletrail::oxigraph::model::Literal::new_simple_literal(s).to_string()
 }
 
