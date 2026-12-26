@@ -381,8 +381,10 @@ tripletrail serve --keep-alive-timeout=-1
   network that a routing function reads has to fit in the limit you set. A query
   whose joins, sorts and groups together would hold more fails with 503 instead of taking the
   server's memory, and so does a spatial join of two large sides that would not fit even read
-  in parts. Long texts that a query computes count too, and one computed value may take a
-  quarter of the limit (at least 16 MiB and at most 256 MiB): a longer one fails with 400:
+  in parts. One call of a geometry function or aggregate may hold what is left of the limit, at most 1 GiB,
+  and fails the query with 503 when it needs more. Long texts that a query computes count too,
+  and one computed value may take a quarter of the limit (at least 16 MiB and at most 256 MiB):
+  a longer one fails with 400:
 
 <!-- test: run -->
 ```sh
@@ -640,6 +642,10 @@ A server that strangers can reach belongs behind a proxy that limits how many co
 address may hold (`limit_conn` in nginx) and how long the body of a request may take
 (`read_body` among Caddy's `timeouts`): many clients that each send slowly could else keep the
 server busy.
+
+Let the proxy speak HTTP/1.1 to the server (`proxy_http_version 1.1` in nginx). A client of
+HTTP/1.0, which such a proxy can be, gets an answer of 64 MiB at most, and only once it is whole;
+a larger one is refused with a 503.
 
 To the server, every request that a reverse proxy or a Kubernetes ingress passes on comes from
 one address: the proxy's. The server counts failed sign-ins and the limits of anonymous callers

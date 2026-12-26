@@ -262,7 +262,7 @@ need rows: use the property function `apf:strSplit` (D.3).
 | Functions | Status | Notes |
 |---|---|---|
 | `fn:concat`, `substring`, `string-length`, `upper-case`, `lower-case`, `contains`, `starts-with`, `ends-with`, `substring-before`, `substring-after`, `matches`, `replace`, `encode-for-uri`, `string`, `abs`, `ceiling`, `floor`, `round` (1 argument), `not`, `boolean`, `current-dateTime`, `year-`/`month-`/`day-from-date(Time)` (and Jena's `years-from-*`), `hours-`/`minutes-`/`seconds-from-dateTime`/`-time`, `timezone-from-*` | ✅ | Rewritten to the SPARQL built-in. |
-| `fn:normalize-space`, `translate`, `codepoints-to-string`, `compare`, `escape-html-uri`, `iri-to-uri`, `string-join` (strings, then the separator, as in Jena) | ✅ | Code-point collation only. |
+| `fn:normalize-space`, `resolve-uri` (relative, base: a string), `translate`, `codepoints-to-string`, `compare`, `escape-html-uri`, `iri-to-uri`, `string-join` (strings, then the separator, as in Jena) | ✅ | Code-point collation only. |
 | `fn:round` with a precision, `round-half-to-even`, `format-number`, `format-integer`, `min`, `max`, `numeric-mod`, `numeric-integer-divide`, `error` | ✅ | `format-number`: default decimal format, `;` negative sub-picture, `%` and `‰`, no exponent. `format-integer`: digit pictures with grouping, `a`/`A`, `i`/`I`; no words. |
 | `fn:years-`/`months-`/`days-`/`hours-`/`minutes-`/`seconds-from-duration`, `adjust-dateTime-`/`date-`/`time-to-timezone`, `dateTime`, `implicit-timezone` | ✅ | The implicit timezone is UTC. |
 | `fn:format-dateTime`, `format-date`, `format-time` (picture strings) | ✅ | English names, ISO calendar; components `Y M D d F H h P m s f Z z` with digit, name (`N`, `n`, `Nn`) and width (`,*-3`) modifiers. Written with #233 (D.2). |

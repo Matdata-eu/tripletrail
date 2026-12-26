@@ -75,7 +75,7 @@ pub use statistics::{DatasetStatistics, GraphStatistics, PropertyStatistics};
 pub use validate::InferOptions;
 
 pub use path::{PATH_SERVICE, PathError, PathService};
-pub use st_service::{ST_SERVICE, StError, StService};
+pub use st_service::{ST_SERVICE, ST_SERVICE_FUNCTIONS, StError, StService};
 pub use window::{WINDOW_SERVICE, WindowError, WindowService};
 
 use oxigraph::io::RdfParser;
@@ -140,6 +140,8 @@ pub fn set_lookup_joins(on: bool) {
     spareval::set_lookup_joins(on);
 }
 pub use oxigraph;
+#[doc(hidden)]
+pub use row_rules::set_background_row_rules_limit;
 pub use row_rules::{
     ANONYMOUS, NEEDS_ENTERPRISE, REQUESTING_AGENT, ResourceExplained, RowCompiler, RowRule,
     RowRules, RowShapes, check_row_shapes, depends_on_agent, install_row_compiler,
@@ -1890,6 +1892,12 @@ impl Engine {
         &self.networks
     }
 
+    /// Counts what a result keeps besides the query's own rows, against the limit of this
+    /// engine's queries.
+    pub fn held_rows(&self) -> pgr::held::HeldRows {
+        pgr::held::HeldRows::new(self.cancellation.as_ref())
+    }
+
     /// Timings of the most recent routing call.
     pub fn last_routing_stats(&self) -> tripletrail_pgr::QueryStats {
         self.pgr.last_stats()
@@ -1949,6 +1957,7 @@ impl Engine {
             fx: self.fx.clone(),
             #[cfg(feature = "remote-service")]
             remote: self.remote.clone(),
+            cancellation: self.cancellation.clone(),
         };
         let mut evaluator = functions.clone();
         for f in self.udf.iter() {
@@ -2122,6 +2131,7 @@ impl Engine {
         let all = (1_usize << BOTH.len()) - 1;
         let error = match parse(Self::parser_with_base(all, base)?, text) {
             Ok(parsed) => return Ok(parsed),
+            Err(e) if e.is_too_large() => return Err(e.into()),
             Err(e) => e,
         };
         // An IRI may spell a name with escapes.
@@ -2150,10 +2160,7 @@ impl Engine {
         let defined = hints::without_defines(query).map_err(Error::Request)?;
         let query = defined.as_ref().map_or(query, |(rest, _)| rest.as_str());
         let query_text = query;
-        complexity::check_nesting(query)?;
-        let query = Self::parse_as(query, base, |parser, text| parser.parse_query(text))?;
-        complexity::check_query(&query)?;
-        let mut query = query;
+        let mut query = Self::parse_as(query, base, |parser, text| parser.parse_query(text))?;
         if query_text.contains(hints::BLAZEGRAPH) {
             hints::strip_query(&mut query);
         }
@@ -2184,10 +2191,7 @@ impl Engine {
         let defined = hints::without_defines(update).map_err(Error::Request)?;
         let update = defined.as_ref().map_or(update, |(rest, _)| rest.as_str());
         let update_text = update;
-        complexity::check_nesting(update)?;
-        let update = Self::parse_as(update, base, |parser, text| parser.parse_update(text))?;
-        complexity::check_update(&update)?;
-        let mut update = update;
+        let mut update = Self::parse_as(update, base, |parser, text| parser.parse_update(text))?;
         if update_text.contains(hints::BLAZEGRAPH) {
             hints::strip_update(&mut update);
         }
@@ -4231,6 +4235,20 @@ impl Engine {
         Ok(())
     }
 
+    /// Runs work outside the query engine, such as reading a body, within this engine's limits:
+    /// [`tripletrail_geo::cancel::stopped`] says so in `f` once the engine's cancellation token
+    /// fires, or once `f` holds more than the query memory. What a stopped `f` made is dropped.
+    pub fn within_limits<T>(&self, f: impl FnOnce() -> T) -> Result<T, Error> {
+        use oxigraph::sparql::QueryEvaluationError;
+        use tripletrail_pgr::held::{Ended, within_limits};
+        within_limits(self.cancellation.as_ref(), f).map_err(|ended| {
+            Error::Query(match ended {
+                Ended::Cancelled => QueryEvaluationError::Cancelled,
+                Ended::Memory(limit) => QueryEvaluationError::MemoryLimit(limit),
+            })
+        })
+    }
+
     /// Whether the cancellation token of this engine (a deadline, a client gone) has fired.
     pub fn is_cancelled(&self) -> bool {
         self.cancellation
@@ -4489,6 +4507,7 @@ impl Engine {
             _reading = self.reading();
             write(t, filter)
         };
+        let _limit = self.limit_entailment();
         let result = tripletrail_store::table_scope(|| store.write_guarded(Some(guard), write));
         match result {
             Ok(changes) => {
@@ -4567,6 +4586,7 @@ impl Engine {
             let pattern = equality::rewrite(pattern, &resource);
             Ok(bind::rewrite(pattern, Some(needed), run)?.0)
         };
+        let _limit = self.limit_entailment();
         let result = self.store.update_with(
             plan::plan_update(update),
             // The services read the graphs of the operation that calls them (#2033).
@@ -4634,6 +4654,7 @@ impl Engine {
                 "Following a write-ahead log needs the tripletrail store".to_owned(),
             ));
         };
+        let _limit = self.limit_entailment();
         let mut _reading = None;
         let ((), applied) = store
             .transaction_from_leader(|t| {
@@ -4658,6 +4679,7 @@ impl Engine {
                 "Changing quads one by one needs the tripletrail store".to_owned(),
             ));
         };
+        let _limit = self.limit_entailment();
         let mut _reading = None;
         let ((), applied) = store
             .transaction_with_changes(|t| {
@@ -4703,13 +4725,16 @@ impl Engine {
         }
         // The engine's cancellation (a pipeline step's timeout, say) stops it (#647): the
         // graph then stays as it was.
+        let _limit = self.limit_entailment();
         let mut _reading = None;
         let (count, changes) = store
             .transaction_with_changes(|t| {
                 _reading = self.reading();
-                Ok::<_, tripletrail_store::StoreError>(
-                    t.entail_until(into, regime, &|| self.is_cancelled()),
-                )
+                Ok::<_, tripletrail_store::StoreError>(t.entail_until(
+                    into,
+                    regime,
+                    &tripletrail_store::entail::Bounds::new(&|| self.is_cancelled()),
+                ))
             })
             .map_err(DatasetError::from)?;
         self.refresh_changes(&changes);
@@ -5808,11 +5833,20 @@ impl Engine {
         reader: impl Read,
         blank_nodes: BlankNodes,
     ) -> Result<(), Error> {
+        let _limit = self.limit_entailment();
         let result = self
             .store
             .load_with_blank_nodes(parser, reader, blank_nodes);
         self.invalidate();
         Ok(result?)
+    }
+
+    /// While it lives, the entailment that a write of this thread leads to stops with this
+    /// engine's token.
+    pub(crate) fn limit_entailment(&self) -> tripletrail_store::entail::Limited {
+        tripletrail_store::entail::stop_writes_with(self.cancellation.clone().map(|token| {
+            Arc::new(move || token.is_cancelled()) as tripletrail_store::entail::WriteCancelled
+        }))
     }
 
     /// Writes `quads` in one transaction, after emptying what `replace` names: a Graph Store
@@ -5836,6 +5870,7 @@ impl Engine {
                 return Ok(());
             }
         };
+        let _limit = self.limit_entailment();
         let mut _reading = None;
         let ((), changes) = store
             .transaction_with_changes(|t| {
@@ -5899,6 +5934,7 @@ impl Engine {
             };
             return Ok((changed, None));
         };
+        let _limit = self.limit_entailment();
         let (changed, changes) = store
             .transaction_with_changes(|t| {
                 Ok::<_, tripletrail_store::StoreError>(if added {
@@ -5953,6 +5989,7 @@ impl Engine {
         not_counted();
         let mut predicates = HashSet::new();
         let mut geometries = Vec::new();
+        let _limit = self.limit_entailment();
         let result = self.store.load_quads(quads.into_iter().inspect(|q| {
             if touches_index(q.predicate.as_ref(), &q.object) {
                 geometries.push((q.predicate.clone(), q.object.clone()));
@@ -6146,6 +6183,11 @@ impl SpatialContext for Engine {
 
     fn cancelled(&self) -> bool {
         self.is_cancelled()
+    }
+
+    fn cancel_check(&self) -> Option<tripletrail_geo::cancel::Check> {
+        let token = self.cancellation.clone()?;
+        Some(Arc::new(move || token.is_cancelled()))
     }
 
     fn query_memory(&self) -> Option<usize> {
@@ -6604,6 +6646,10 @@ impl SpatialContext for Scoped<'_> {
         self.engine.is_cancelled()
     }
 
+    fn cancel_check(&self) -> Option<tripletrail_geo::cancel::Check> {
+        self.engine.cancel_check()
+    }
+
     fn query_memory(&self) -> Option<usize> {
         self.engine.query_memory()
     }
@@ -6725,6 +6771,8 @@ struct Services {
     fx: Option<FxService>,
     #[cfg(feature = "remote-service")]
     remote: Option<remote::RemoteService>,
+    /// The calls end with the query.
+    cancellation: Option<CancellationToken>,
 }
 
 /// A SERVICE call that failed.
@@ -6736,6 +6784,23 @@ impl oxigraph::sparql::DefaultServiceHandler for Services {
     type Error = ServiceError;
 
     fn handle(
+        &self,
+        service_name: &NamedNode,
+        pattern: &spargebra::algebra::GraphPattern,
+        base_iri: Option<&oxiri::Iri<String>>,
+    ) -> Result<oxigraph::sparql::QuerySolutionIter<'static>, ServiceError> {
+        use tripletrail_geo::cancel;
+
+        let control = self.cancellation.clone().map(|token| {
+            let stopped: cancel::Check = Arc::new(move || token.is_cancelled());
+            cancel::Control::new(stopped)
+        });
+        cancel::scope(control, || self.call(service_name, pattern, base_iri))
+    }
+}
+
+impl Services {
+    fn call(
         &self,
         service_name: &NamedNode,
         pattern: &spargebra::algebra::GraphPattern,
@@ -7041,6 +7106,19 @@ mod background_index_tests {
         engine.spatial_index_ready()
     }
 
+    /// Whether a thread that builds the index again comes, or ends, within a minute: on a busy
+    /// machine it may take a while (#2161).
+    fn retrying_is(engine: &Engine, expected: bool) -> bool {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while engine.spatial.retrying.load(Ordering::SeqCst) != expected {
+            if std::time::Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
     /// #1082: after the last write of a load, a warm engine's background build that fails is
     /// tried again, so the index comes back without a spatial query asking for it.
     #[test]
@@ -7092,7 +7170,7 @@ mod background_index_tests {
             engine.invalidate();
             std::thread::sleep(Duration::from_millis(30));
         }
-        assert!(engine.spatial.retrying.load(Ordering::SeqCst));
+        assert!(retrying_is(&engine, true), "a failed build is tried again");
         let spatial = Arc::downgrade(&engine.spatial);
         drop(engine);
         let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -7117,10 +7195,10 @@ mod background_index_tests {
             .failing_builds
             .store(usize::MAX, Ordering::SeqCst);
         engine.invalidate();
-        std::thread::sleep(Duration::from_millis(50));
+        assert!(retrying_is(&engine, true), "a failed build is tried again");
         engine.spatial.evictions.fetch_add(1, Ordering::SeqCst);
         engine.spatial.failing_builds.store(0, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(500));
+        assert!(retrying_is(&engine, false), "the retries end");
         assert!(!engine.spatial_index_ready());
     }
 }

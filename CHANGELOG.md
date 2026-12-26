@@ -987,6 +987,150 @@ version by name. No change to the store format is planned between this candidate
   that number for each row. With 3,000 trips of 20 stops the update did not finish in 50 s (#2231).
 - A server without `--location` or `--workspace-dir` removes its temporary workspace folder when it
   stops, also when it still worked on something in the background (#2365).
+- A query with an `OFFSET` that hits its timeout or its memory limit answers `503`, as without
+  `OFFSET`, and an update with one fails. It gave no rows, or too few, and that answer was kept in the
+  result cache. An error inside `EXISTS`, `NOT EXISTS` or `MINUS` (such as a limit, or a `SERVICE`
+  that fails) now ends the query too.
+- A GraphQL request whose brackets nest more than 200 levels deep answers `400` with a message
+  that names the limit. A GML or KML literal whose elements nest more than 128 deep is not a
+  geometry.
+- Parsing an RDF body keeps to the request's limits: it stops at the timeout and when the client
+  leaves, and the shapes sent to the SHACL service count against the query memory. Each format has a
+  deepest nesting, which the [reference](docs/server.md#endpoints) gives; a
+  body past it is answered 400.
+- Every YAML file that TripleTrail reads (configuration, pipelines, tests, YARRRML mappings) has the
+  limit that Facade-X had: its aliases may make at most 100,000 nodes, and a file past that is
+  refused with a message that names the line. The length of texts counts too.
+- The functions of `SERVICE <http://w3id.org/tripletrail/st>` stop at the query's timeout and when its
+  client leaves, and what they make counts against the query memory (`--query-memory`, `queryMemory`,
+  else 1 GiB). Past the limit the query answers 503. See
+  [set-returning and window functions](docs/spatial.md#set-returning-and-window-functions).
+- `ST_ClusterKMeans` is much faster with many clusters, and so is its `st:max_radius` where it needs
+  many more than `st:k`. It may give another number of clusters than before there.
+- The memory for parsing a query, an update or an RDF document sent to the server is limited by its
+  size: names of more than 256 bytes that prefixes, base addresses and JSON-LD contexts write out
+  in full may take 32 MiB and 16 times the size of the text; past that the answer is `400`. Files
+  that you load yourself are read as before.
+- The start and end values that `VALUES` or a sub-select gives to `SERVICE
+  <http://w3id.org/tripletrail/pgr>` and `SERVICE <http://w3id.org/tripletrail/path>` are kept
+  within the query's memory and timeout, and lists of them that have no variable in common are
+  no longer combined first. What the path service finds counts against the query memory
+  (`--query-memory`, `queryMemory`, else 1 GiB); past it the query answers 503.
+- Long queries are read and planned faster, and reading and planning end at the query's timeout.
+  What is inside a `LATERAL` counts toward the size a query may have.
+- A `SERVICE` call to a remote endpoint, and the reading of a source from a URL, end with their
+  query: at its timeout, or when its client leaves. `SERVICE SILENT` does not hide the query's own
+  timeout.
+- A `lift` step with an RML, R2RML or YARRRML mapping ends at the step's timeout, and when the
+  client leaves, as the other steps do; so do the updates of its `then`, and a mapping's SQL. It
+  also ends once it gives more triples than the dataset may hold, or when what it holds takes more
+  than the memory a query may use.
+- A client of HTTP/1.0 gets an answer of 64 MiB at most, and a 503 that names HTTP/1.1 for a larger
+  one. An answer that the timeout stops is a 503 for such a client, where the connection closed
+  without one. Behind nginx, set `proxy_http_version 1.1`.
+- The limits on how deep a query nests and how large it is hold wherever a query is read: also in
+  shapes, import mappings, the MCP tools, the explanation of an empty answer and the edge queries
+  and constraints of routing.
+- `geof:intersection` and `ST_Intersection` have what two geometries share where they only touch: the
+  common border of two parcels is a line, and a corner they share a point, where the answer was
+  empty. An intersection of polygons that overlap in one place and touch in another is now a
+  collection of polygons and lines, as in PostGIS; `ST_CollectionExtract(…, 3)` keeps the polygons
+  (#2345).
+- The four set operations take a `GEOMETRYCOLLECTION` as an argument, which gave no value (#2349),
+  and a part of a line that is there twice counts once.
+- An intersection or a difference of a small polygon with a very large one is as exact as between
+  polygons of one size, and a new corner is where two edges cross to the last digit, `1.6` where it
+  was `1.5999999940395355` (#2360).
+- The union of a group (`geof:aggUnion`, `st:ST_UnionAgg`, `st:ST_MemUnion`) also merges lines and
+  points, as PostGIS does: a stretch that several lines share counts once, equal points are one,
+  and the part of a line inside a polygon is left out. Lengths over the result were too large.
+  `st:ST_UnaryUnion` and `st:ST_Node` are much faster for many lines, and `st:ST_UnaryUnion` no
+  longer keeps a stretch of a line that runs along a merged polygon's edge (#2347).
+- The aggregates `geof:aggUnion`, `geof:aggConvexHull`, `geof:aggConcaveHull`, `st:ST_UnionAgg`,
+  `st:ST_MemUnion`, `st:ST_CollectAgg`, `st:ST_PolygonizeAgg` and `st:ST_ClusterIntersecting`
+  keep the heights (Z) of their input (#2352).
+- Geometries with vertices above each other, such as a mast, a shaft or a wall, keep every height in
+  the 3-D functions: `st:ST_3DLength`, `ST_3DPerimeter`, `ST_3DDistance`, `ST_3DMaxDistance`,
+  `ST_3DDWithin`, `ST_3DDFullyWithin`, `ST_3DIntersects`, `ST_3DClosestPoint`, `ST_3DShortestLine`,
+  `ST_3DLongestLine`, `ST_3DLineInterpolatePoint` and `ST_LocateBetweenElevations` gave a wrong
+  answer. A polygon is a face for them whatever its direction. The functions that rewrite or pick
+  vertices, among them `st:ST_Force3D`, `ST_Reverse`, `ST_Simplify`, `ST_Segmentize`,
+  `ST_SnapToGrid`, `ST_EndPoint` and `ST_MakeLine`, keep the heights too. `ST_3DLength` and
+  `ST_3DPerimeter` of a collection measure its lines and its polygons (#2346).
+- `st:ST_AsTWKB` without a precision keeps 5 decimals of a geometry in degrees, as PostGIS does. It
+  rounded to whole degrees (#2350).
+- `st:ST_RemoveRepeatedPoints` with a tolerance keeps the first and the last point of a line. It
+  dropped a line shorter than the tolerance, and the last point next to the one before it (#2354).
+- Measures across 180 degrees: `geof:metricArea` of a polygon that crosses the meridian was that of
+  the rest of the earth, and `geof:distance` from a point to a polygon on the other side of it was
+  too large. An edge between two longitudes more than 180 degrees apart now goes the short way
+  round, as in PostGIS's `geography`. Relations, `bbox` and `area` filters still take a wide box as it
+  is drawn (#2348).
+- An update may declare prefixes and a base again after each `;`, as SPARQL and Fuseki allow. It was
+  a syntax error (#2175).
+- `st:ST_LargestEmptyCircle` finds the largest circle where a larger one would fit outside the hull:
+  the search looked for it there and gave a smaller one (#2355).
+- `st:ST_BuildArea` keeps a hole that touches the outer ring in a point. The hole was filled.
+  `st:ST_Polygonize` writes such a hole as a ring of its own (#2356).
+- `st:ST_SharedPaths` and `st:ST_WrapX` count a part of a line that runs back over itself once, as
+  PostGIS does. `st:ST_Node` and `st:ST_UnaryUnion` already do since #2347 (#2358).
+- The convex and concave hull of points on one line is that line, and of one point that point, as in
+  PostGIS. They were polygons with a ring of two or three points, which other programs refuse. This
+  covers `geof:convexHull`, `geof:concaveHull`, their `st:` functions and the aggregates.
+  `st:ST_SimplifyVW` keeps four points in an outer ring, leaves out holes that have fewer left, and
+  now also simplifies the members of a collection (#2353).
+- `st:ST_IsSimple` and `geof:isSimple` are false for lines where one ends in the middle of another,
+  and no longer false for polygons that share an edge. `st:ST_IsValid` is false for a polygon whose
+  ring is flat. `st:ST_Relate` and `geof:relate` give no boundary to lines that close a ring together
+  (#2357).
+- `st:ST_Snap` of an empty geometry gives that geometry instead of an error (#2359).
+- Functions that gave nothing for geometry types that PostGIS takes now have a value for them:
+  `st:ST_Reverse`, `ST_StartPoint` and `ST_MaximumInscribedCircle` for every type,
+  `ST_ClosestPoint` and `ST_FrechetDistance` between any two geometries, `ST_ClipByBox2D` for points
+  and collections, `ST_FilterByM` without M, `ST_CollectionExtract` without a dimension,
+  `ST_SwapOrdinates` with the names of two ordinates, `ST_Scale` by a point, about a point or with
+  a third factor, and `ST_Translate` with a third distance. `ST_IsValid` is false for a point that is
+  not a number. `ST_ChaikinSmoothing` also smooths the members of a collection and, as PostGIS
+  does, adds no points next to the ends of a line. `ST_ShortestLine` of two lines that cross is
+  the point where they do. `ST_LargestEmptyCircle` may lie inside a polygon, as in PostGIS (#2351).
+- While a single sign-on provider is slow to answer, requests that don't need it no longer wait.
+- A remote `SERVICE` gets the arithmetic of a query with its brackets. `(?a + 1) * 2` was sent as
+  `?a + 1 * 2`, and the endpoint answered that (#2405).
+- `/{ds}/why-empty` takes a query with a long chain of `||`, `&&` or `UNION`, as `/{ds}/query` does.
+- A named network whose `tt:edgeQuery` cannot be read answers 400 and names the network. It
+  answered 500.
+- N3 whose lists, blank nodes or formulas nest more than 65,536 deep is refused, as Turtle is.
+- The query memory (`--query-memory`) covers more of what a request keeps: the values of
+  TripleTrail's own aggregates, the rows of a GeoParquet result, a `CONSTRUCT` as RDF/JSON, and
+  the results of SPARQL constraints and the triples of rules in SHACL. Past it, the request
+  answers 503. A `DELETE … INSERT … WHERE` of many rows takes less memory, and so do
+  `st:ST_Extent`, `st:ST_3DExtent` and `geof:aggBoundingBox`.
+- Geometry functions and their aggregates stop at the query's timeout, and hold no more than the
+  query's memory limit (at most 1 GiB per call), also in spatial joins and in the
+  map's filters by area. `tt:levenshtein`, `tt:jaroWinkler`, `tt:ngramSimilarity` and joins of
+  `apf:strSplit` stop at the timeout too, and splitting a text into many parts is faster
+  (enterprise #288, #307).
+- Without `--max-upload`, a gzip or zip file sent to `/repositories/{id}/statements` may unpack to
+  256 MiB, or to 100 times its size if that is more, and gets a 413 past that. Set `--max-upload`
+  for files that unpack to more.
+- A CSV file or a sheet with very many columns is read in a moment, where 100,000 columns took
+  ten seconds and more. A header that names thousands of columns alike is refused with the reason.
+- The Import page's endpoint refuses a file over the largest size it says it takes (256 MiB)
+  also when `--max-body` is higher.
+- A write to a dataset that keeps its RDFS or OWL 2 RL entailment (`--rdfs`, `--owl-rl`) is
+  refused when it leads to too many inferred triples: at most 10 million, plus 3 for each quad
+  the dataset holds and 10 for each triple the write adds. It gets a `422`. The entailment of a
+  write of up to 100,000 triples also keeps to `--timeout`, with a `503`. A refused write leaves
+  the dataset as it was (enterprise #295).
+- With a kept entailment, a load of up to 100,000 triples is entailed from its own triples where
+  it can be, no longer from the whole dataset.
+- Row rules (TripleTrail Enterprise) that take more than half an hour to compute in the background
+  are stopped, with a line in the log that names their shapes, and tried again half an hour
+  later. They used to keep the server's cores busy for as long as they took.
+- A long check of SHACL shapes in a routing query (`tt:shapes`, `tt:shaclRules`), or a long run
+  of SHACL rules, no longer makes writes to the dataset, and the reads after them, wait for it.
+- `geof:asDGGS` and `st:ST_H3Cells` keep to the timeout and the memory of a query for many areas that
+  overlap.
 
 ## 0.7.0 - 2026-12-23
 

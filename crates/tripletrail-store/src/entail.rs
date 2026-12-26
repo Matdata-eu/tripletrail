@@ -94,6 +94,7 @@ pub enum Regime {
 }
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 mod consistency;
 pub use consistency::{CAP, Inconsistencies, Inconsistency, inconsistencies};
@@ -111,21 +112,169 @@ pub struct Entailed {
     pub removed: usize,
 }
 
+/// The most inferred triples any write may lead to, however little the dataset holds.
+const MOST_ANYWAY: usize = 10_000_000;
+
+/// The most triples a write to a store that keeps its entailment may lead to, where the store
+/// holds `held` quads (the inferred ones too) and the write adds `written` (enterprise #295).
+/// A chain of classes, or a transitive property, gives a number of triples that grows with
+/// the square of its length: ten million and three for each quad held leave room for a new
+/// axiom about all of the data, and ten for each triple written for a first load.
+pub fn most_inferred(held: usize, written: usize) -> usize {
+    MOST_ANYWAY
+        .saturating_add(held.saturating_mul(3))
+        .saturating_add(written.saturating_mul(10))
+}
+
+/// When an entailment stops before it is done: once `cancelled` says so, or once it has more
+/// than a number of triples.
+pub struct Bounds<'a> {
+    cancelled: &'a (dyn Fn() -> bool + Sync),
+    most: usize,
+    over: AtomicBool,
+}
+
+impl<'a> Bounds<'a> {
+    pub fn new(cancelled: &'a (dyn Fn() -> bool + Sync)) -> Self {
+        Self {
+            cancelled,
+            most: usize::MAX,
+            over: AtomicBool::new(false),
+        }
+    }
+
+    /// With at most `most` triples in the end.
+    #[must_use]
+    pub fn at_most(self, most: usize) -> Self {
+        Self { most, ..self }
+    }
+
+    /// The most triples, when it stopped because there would be more.
+    pub fn exceeded(&self) -> Option<usize> {
+        self.over.load(Ordering::Relaxed).then_some(self.most)
+    }
+
+    /// Whether to stop.
+    pub fn stopped(&self) -> bool {
+        self.over.load(Ordering::Relaxed) || (self.cancelled)()
+    }
+
+    /// Whether to stop, with `n` triples that are all different.
+    fn distinct(&self, n: usize) -> bool {
+        if n > self.most {
+            self.over.store(true, Ordering::Relaxed);
+        }
+        self.stopped()
+    }
+
+    /// Whether to stop, with `n` triples of one round: some of them come more than once.
+    fn at(&self, n: usize) -> bool {
+        self.full(n) || self.stopped()
+    }
+
+    /// Whether `n` triples of one round are too many.
+    fn full(&self, n: usize) -> bool {
+        let full = n > self.most.saturating_mul(2);
+        if full {
+            self.over.store(true, Ordering::Relaxed);
+        }
+        full
+    }
+}
+
+/// What says that a write should stop: its request's timeout, or a client that left.
+pub type WriteCancelled = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+thread_local! {
+    static CANCELLED: std::cell::RefCell<Option<WriteCancelled>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Puts back what an outer write stops with.
+#[must_use]
+pub struct Limited(Option<WriteCancelled>);
+
+impl Drop for Limited {
+    fn drop(&mut self) {
+        CANCELLED.with(|c| *c.borrow_mut() = self.0.take());
+    }
+}
+
+/// While the answer lives, the entailment that a write on this thread leads to stops once
+/// `cancelled` says so, and the write is refused ([`crate::StoreError::EntailmentStopped`]).
+pub fn stop_writes_with(cancelled: Option<WriteCancelled>) -> Limited {
+    Limited(CANCELLED.with(|c| c.replace(cancelled)))
+}
+
+thread_local! {
+    static TIMEOUT: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long the entailment that a write on this thread leads to may take, from when it
+/// starts, until this is called again. It doesn't hold for a load of more than
+/// 100,000 quads, which takes the time it needs.
+pub fn limit_writes(timeout: Option<std::time::Duration>) {
+    TIMEOUT.with(|t| t.set(timeout));
+}
+
+/// When the entailment of a write on this thread that starts now is to end.
+pub(crate) fn write_deadline() -> Option<std::time::Instant> {
+    TIMEOUT
+        .with(std::cell::Cell::get)
+        .and_then(|t| std::time::Instant::now().checked_add(t))
+}
+
+/// What a write on this thread stops with.
+pub(crate) fn write_cancelled() -> WriteCancelled {
+    CANCELLED
+        .with(|c| c.borrow().clone())
+        .unwrap_or_else(|| std::sync::Arc::new(|| false))
+}
+
+/// Counts the triples that the threads of one round make, for [`Bounds::at`].
+struct Made<'a, 'b> {
+    bounds: &'a Bounds<'b>,
+    made: AtomicUsize,
+}
+
+impl<'a, 'b> Made<'a, 'b> {
+    /// How many triples a thread makes before it asks.
+    const ASK: usize = 1 << 16;
+
+    fn new(bounds: &'a Bounds<'b>, already: usize) -> Self {
+        Self {
+            bounds,
+            made: AtomicUsize::new(already),
+        }
+    }
+
+    /// Whether to stop, asked after each triple a thread read, with how many it made so far;
+    /// `told` is what it said before.
+    fn stop(&self, len: usize, read: usize, told: &mut usize) -> bool {
+        if len - *told < Self::ASK && !read.is_multiple_of(Self::ASK) {
+            return false;
+        }
+        let n = self.made.fetch_add(len - *told, Ordering::Relaxed) + len - *told;
+        *told = len;
+        self.bounds.at(n)
+    }
+}
+
 /// For each node, the nodes it reaches over one or more edges, itself only on a cycle;
-/// `None` once `cancelled`.
+/// `None` once stopped.
 fn closure(
     edges: &[(TermId, TermId)],
-    cancelled: &dyn Fn() -> bool,
+    bounds: &Bounds<'_>,
 ) -> Option<HashMap<TermId, Vec<TermId>>> {
     let mut next: HashMap<TermId, Vec<TermId>> = HashMap::new();
     for &(a, b) in edges {
         next.entry(a).or_default().push(b);
     }
     let mut out = HashMap::with_capacity(next.len());
+    let mut pairs = 0;
     for &start in next.keys() {
         // A start reads up to every edge: on a closed hierarchy of thousands of classes
         // (each with an edge to each of its super classes) that is milliseconds each.
-        if cancelled() {
+        if bounds.distinct(pairs) {
             return None;
         }
         let mut seen = HashSet::new();
@@ -139,6 +288,7 @@ fn closure(
         }
         let mut reached: Vec<TermId> = seen.into_iter().collect();
         reached.sort_unstable();
+        pairs += reached.len();
         out.insert(start, reached);
     }
     Some(out)
@@ -373,7 +523,7 @@ impl Joins {
         derived: &[[TermId; 3]],
         delta: &[[TermId; 3]],
         out: &mut Vec<[TermId; 3]>,
-        cancelled: &dyn Fn() -> bool,
+        bounds: &Bounds<'_>,
     ) {
         let Some(t) = v.rdf_type else {
             return;
@@ -426,7 +576,7 @@ impl Joins {
         let mut derived_subjects: Option<HashMap<(TermId, TermId), Vec<TermId>>> = None;
         let mut ys = Vec::new();
         for (i, &[s, p, o]) in delta.iter().enumerate() {
-            if i % 4096 == 4095 && cancelled() {
+            if i % 4096 == 4095 && bounds.at(out.len()) {
                 return;
             }
             if p == t {
@@ -487,7 +637,7 @@ impl Joins {
         }
         .indexed();
         if rest.read(v, delta) {
-            rest.run(snapshot, skip, v, derived, out, cancelled);
+            rest.run(snapshot, skip, v, derived, out, bounds);
         }
     }
 
@@ -499,7 +649,7 @@ impl Joins {
         v: Vocab,
         derived: &[[TermId; 3]],
         out: &mut Vec<[TermId; 3]>,
-        cancelled: &dyn Fn() -> bool,
+        bounds: &Bounds<'_>,
     ) {
         let Some(t) = v.rdf_type else {
             return;
@@ -511,7 +661,7 @@ impl Joins {
         let mut by_property: HashMap<TermId, Vec<(TermId, TermId)>> = HashMap::new();
         let mut by_class: HashMap<TermId, Vec<TermId>> = HashMap::new();
         for (i, &[s, p, o]) in derived.iter().enumerate() {
-            if i % 65_536 == 65_535 && cancelled() {
+            if i % 65_536 == 65_535 && bounds.at(out.len()) {
                 return;
             }
             if self.properties.binary_search(&p).is_ok() {
@@ -541,7 +691,7 @@ impl Joins {
         };
         let resource = |t: TermId| matches!(t.kind(), Kind::Iri | Kind::Blank);
         for &(r, p, c) in &self.some {
-            if cancelled() {
+            if bounds.at(out.len()) {
                 return;
             }
             let ms = members(c);
@@ -553,7 +703,7 @@ impl Joins {
             );
         }
         for &(r, p, c) in &self.all {
-            if cancelled() {
+            if bounds.at(out.len()) {
                 return;
             }
             let ms = members(r);
@@ -582,7 +732,7 @@ impl Joins {
             };
             let mut reached = pairs(*first);
             for &q in rest {
-                if cancelled() {
+                if bounds.at(out.len()) {
                     return;
                 }
                 let mut next: HashMap<TermId, Vec<TermId>> = HashMap::new();
@@ -594,8 +744,8 @@ impl Joins {
                 // million, so no sort is long and the duplicates take no memory.
                 let mut more: Vec<(TermId, TermId)> = Vec::new();
                 let mut kept = 0;
-                for part in reached.chunks(1024) {
-                    if cancelled() {
+                for part in reached.chunks(64) {
+                    if bounds.at(more.len()) {
                         return;
                     }
                     more.extend(part.iter().flat_map(|&(x, y)| {
@@ -622,7 +772,7 @@ impl Joins {
                     xs.sort_unstable();
                     xs.dedup();
                     for (i, &a) in xs.iter().enumerate() {
-                        if i % 256 == 255 && cancelled() {
+                        if i % 16 == 15 && bounds.at(out.len()) {
                             return;
                         }
                         out.extend(xs.iter().filter(|&&b| b != a).map(|&b| [a, same, b]));
@@ -630,7 +780,7 @@ impl Joins {
                 }
             };
             for &p in &self.functional {
-                if cancelled() {
+                if bounds.stopped() {
                     return;
                 }
                 let mut by: HashMap<TermId, Vec<TermId>> = HashMap::new();
@@ -642,7 +792,7 @@ impl Joins {
                 group(by.into_values().collect());
             }
             for &p in &self.inverse_functional {
-                if cancelled() {
+                if bounds.stopped() {
                     return;
                 }
                 let mut by: HashMap<TermId, Vec<TermId>> = HashMap::new();
@@ -652,7 +802,7 @@ impl Joins {
                 group(by.into_values().collect());
             }
             for &(r, p, c) in &self.max_one {
-                if cancelled() {
+                if bounds.stopped() {
                     return;
                 }
                 let (ms, of_class) = (members(r), c.map(members));
@@ -668,7 +818,7 @@ impl Joins {
                 group(by.into_values().collect());
             }
             for (c, ps) in &self.keys {
-                if cancelled() {
+                if bounds.stopped() {
                     return;
                 }
                 let ms = members(*c);
@@ -725,12 +875,12 @@ impl Joins {
                 };
                 let mut same_pairs: HashSet<(TermId, TermId)> = HashSet::new();
                 for (_, mut xs) in sharing(&values[narrow]) {
-                    if xs.len() > 64 && cancelled() {
+                    if xs.len() > 64 && bounds.stopped() {
                         return;
                     }
                     xs.sort_unstable();
                     for (i, &x) in xs.iter().enumerate() {
-                        if i % 256 == 255 && cancelled() {
+                        if i % 256 == 255 && bounds.at(same_pairs.len()) {
                             return;
                         }
                         for &y in &xs[i + 1..] {
@@ -794,7 +944,7 @@ impl Same {
         all: &[[TermId; 3]],
         delta: &[[TermId; 3]],
         out: &mut Vec<[TermId; 3]>,
-        cancelled: &dyn Fn() -> bool,
+        bounds: &Bounds<'_>,
     ) -> bool {
         let Some(same) = v.same_as else {
             return false;
@@ -804,7 +954,7 @@ impl Same {
             if !self.classes.is_empty() {
                 let mut expanded = std::mem::take(&mut self.expanded);
                 // The caller asks again and stops.
-                self.replace_each(&mut expanded, delta, out, cancelled);
+                self.replace_each(&mut expanded, delta, out, bounds);
                 self.expanded = expanded;
             }
             return false;
@@ -829,7 +979,7 @@ impl Same {
             .map(|q| (q[0], q[2]))
             .chain(all.iter().filter(|t| t[1] == same).map(|t| (t[0], t[2])));
         for (i, (a, b)) in pairs.enumerate() {
-            if i % 65_536 == 65_535 && cancelled() {
+            if i % 65_536 == 65_535 && bounds.at(out.len()) {
                 return true;
             }
             if a != b && resource(a) && resource(b) {
@@ -858,7 +1008,7 @@ impl Same {
             if !self.classes.is_empty() {
                 let mut expanded = std::mem::take(&mut self.expanded);
                 // The caller asks again and stops.
-                self.replace_each(&mut expanded, delta, out, cancelled);
+                self.replace_each(&mut expanded, delta, out, bounds);
                 self.expanded = expanded;
             }
             return false;
@@ -879,7 +1029,7 @@ impl Same {
             }
             for (i, &a) in c.iter().enumerate() {
                 // The caller asks again and stops: what is out by then is dropped.
-                if i % 256 == 255 && cancelled() {
+                if i % 16 == 15 && bounds.at(out.len()) {
                     return true;
                 }
                 out.extend(c.iter().map(|&b| [a, same, b]));
@@ -887,7 +1037,7 @@ impl Same {
         }
         for c in &self.classes {
             for (i, &m) in c.iter().enumerate() {
-                if i % 256 == 255 && cancelled() {
+                if i % 256 == 255 && bounds.at(out.len()) {
                     return true;
                 }
                 for pattern in [
@@ -902,7 +1052,7 @@ impl Same {
                         GraphSelector::All,
                     ) {
                         if Some(q[3]) != skip
-                            && self.replace(&mut expanded, [q[0], q[1], q[2]], out, cancelled)
+                            && self.replace(&mut expanded, [q[0], q[1], q[2]], out, bounds)
                         {
                             return true;
                         }
@@ -910,7 +1060,7 @@ impl Same {
                 }
             }
         }
-        if self.replace_each(&mut expanded, all, out, cancelled) {
+        if self.replace_each(&mut expanded, all, out, bounds) {
             return true;
         }
         self.expanded = expanded;
@@ -930,16 +1080,18 @@ impl Same {
         }
     }
 
-    /// [`Self::replace`] for each of `triples`; whether it stopped, `cancelled`.
+    /// [`Self::replace`] for each of `triples`; whether it stopped.
     fn replace_each(
         &self,
         expanded: &mut HashSet<[TermId; 3]>,
         triples: &[[TermId; 3]],
         out: &mut Vec<[TermId; 3]>,
-        cancelled: &dyn Fn() -> bool,
+        bounds: &Bounds<'_>,
     ) -> bool {
         for (i, &t) in triples.iter().enumerate() {
-            if (i % 65_536 == 65_535 && cancelled()) || self.replace(expanded, t, out, cancelled) {
+            if (i % 65_536 == 65_535 && bounds.at(out.len()))
+                || self.replace(expanded, t, out, bounds)
+            {
                 return true;
             }
         }
@@ -947,14 +1099,14 @@ impl Same {
     }
 
     /// eq-rep-s/p/o: `t` with each of its terms replaced by those the same as it, unless a
-    /// triple with the same canonical form was. Whether it stopped, `cancelled` (a triple
+    /// triple with the same canonical form was. Whether it stopped (a triple
     /// with two terms in a class of thousands is millions of triples).
     fn replace(
         &self,
         expanded: &mut HashSet<[TermId; 3]>,
         [s, p, o]: [TermId; 3],
         out: &mut Vec<[TermId; 3]>,
-        cancelled: &dyn Fn() -> bool,
+        bounds: &Bounds<'_>,
     ) -> bool {
         let (s1, p1, o1) = ([s], [p], [o]);
         let ((ss, a), (ps, b), (os, c)) = (self.class(&s1), self.class(&p1), self.class(&o1));
@@ -965,14 +1117,14 @@ impl Same {
             return false;
         }
         for (i, &x) in ss.iter().enumerate() {
-            if i % 256 == 255 && cancelled() {
+            if i % 16 == 15 && bounds.at(out.len()) {
                 return true;
             }
             for &q in ps {
                 out.extend(os.iter().map(|&y| [x, q, y]));
             }
         }
-        false
+        bounds.full(out.len())
     }
 }
 
@@ -1153,6 +1305,7 @@ impl Restrictions {
         super_classes: &HashMap<TermId, Vec<TermId>>,
         super_properties: &HashMap<TermId, Vec<TermId>>,
         shared: &impl Fn(TermId) -> bool,
+        bounds: &Bounds<'_>,
     ) -> Vec<(TermId, TermId)> {
         let differ = |a: TermId, b: TermId| a != b || shared(a);
         let under = |m: &HashMap<TermId, Vec<TermId>>, a: TermId, b: TermId| {
@@ -1160,6 +1313,10 @@ impl Restrictions {
         };
         let mut out = Vec::new();
         for &(r1, p1, i1) in &self.value {
+            // The caller asks again and stops.
+            if bounds.at(out.len()) {
+                return out;
+            }
             for &(r2, p2, i2) in &self.value {
                 if differ(r1, r2) && i1 == i2 && under(super_properties, p1, p2) {
                     out.push((r1, r2));
@@ -1167,6 +1324,10 @@ impl Restrictions {
             }
         }
         for &(r1, p1, c1) in &self.some {
+            // The caller asks again and stops.
+            if bounds.at(out.len()) {
+                return out;
+            }
             for &(r2, p2, c2) in &self.some {
                 if differ(r1, r2)
                     && ((p1 == p2 && under(super_classes, c1, c2))
@@ -1177,6 +1338,10 @@ impl Restrictions {
             }
         }
         for &(r1, p1, c1) in &self.all {
+            // The caller asks again and stops.
+            if bounds.at(out.len()) {
+                return out;
+            }
             for &(r2, p2, c2) in &self.all {
                 if differ(r1, r2) && p1 == p2 && under(super_classes, c1, c2) {
                     out.push((r1, r2));
@@ -1240,7 +1405,7 @@ impl Schema {
         derived: &[[TermId; 3]],
         canon: &impl Fn(TermId) -> TermId,
         shared: &impl Fn(TermId) -> bool,
-        cancelled: &dyn Fn() -> bool,
+        bounds: &Bounds<'_>,
     ) -> Option<Self> {
         let raw_pairs = |p: Option<TermId>| -> Vec<(TermId, TermId)> {
             let Some(p) = p else {
@@ -1319,13 +1484,13 @@ impl Schema {
         properties.extend(typed(v.datatype_property));
         properties.sort_unstable();
         properties.dedup();
-        let super_properties = closure(&both(v.sub_property, v.equivalent_property), cancelled)?;
+        let super_properties = closure(&both(v.sub_property, v.equivalent_property), bounds)?;
         // Each of these reads all of `derived`: tens of millions of triples, with owl:sameAs.
-        if cancelled() {
+        if bounds.stopped() {
             return None;
         }
         let restrictions = Restrictions::read(snapshot, skip, v, &pairs, &raw_pairs, canon);
-        if cancelled() {
+        if bounds.stopped() {
             return None;
         }
         let mut class_edges = both(v.sub_class, v.equivalent_class);
@@ -1343,8 +1508,11 @@ impl Schema {
         let declared = [classes, properties];
         // scm-hv, scm-svf1/2, scm-avf1/2 read the closed hierarchies and add to them.
         let super_classes = loop {
-            let super_classes = closure(&class_edges, cancelled)?;
-            let more = restrictions.sub_classes(&super_classes, &super_properties, shared);
+            let super_classes = closure(&class_edges, bounds)?;
+            let more = restrictions.sub_classes(&super_classes, &super_properties, shared, bounds);
+            if bounds.stopped() {
+                return None;
+            }
             let known: HashSet<(TermId, TermId)> = class_edges.iter().copied().collect();
             let more: Vec<(TermId, TermId)> =
                 more.into_iter().filter(|e| !known.contains(e)).collect();
@@ -1353,7 +1521,7 @@ impl Schema {
             }
             class_edges.extend(more);
         };
-        if cancelled() {
+        if bounds.stopped() {
             return None;
         }
         let mut inverses: HashMap<TermId, Vec<TermId>> = HashMap::new();
@@ -1373,7 +1541,7 @@ impl Schema {
             }
             m
         };
-        if cancelled() {
+        if bounds.stopped() {
             return None;
         }
         let (mut domains, ranges) = (classes_with(v.domain), classes_with(v.range));
@@ -1416,7 +1584,12 @@ impl Schema {
         properties.extend(valued.keys().copied());
         let mut plans = HashMap::new();
         let mut scoped = Vec::new();
+        // The classes in the plans.
+        let mut planned = 0;
         for p in properties {
+            if bounds.at(planned + scoped.len()) {
+                return None;
+            }
             let supers = super_properties.get(&p).cloned().unwrap_or_default();
             let mut domain = Vec::new();
             let mut range = Vec::new();
@@ -1445,6 +1618,7 @@ impl Schema {
                 scoped.extend(stated.into_iter().map(|c| [p, d, c]));
                 scoped.extend(range.iter().map(|&c| [p, rg, c]));
             }
+            planned += supers.len() + domain.len() + range.len();
             inverse.sort_unstable();
             inverse.dedup();
             values.sort_unstable();
@@ -1584,16 +1758,22 @@ impl Schema {
         skip: Option<TermId>,
         v: Vocab,
         derived: &[[TermId; 3]],
-        cancelled: &dyn Fn() -> bool,
+        bounds: &Bounds<'_>,
     ) -> Vec<[TermId; 3]> {
+        let made = Made::new(bounds, 0);
         let mut out: Vec<[TermId; 3]> = self
             .read(v)
             .par_iter()
             .flat_map_iter(|&p| {
-                let mut out = Vec::new();
-                for [x, _, y, g] in
-                    snapshot.quad_ids_for_pattern(None, Some(p), None, GraphSelector::All)
+                let (mut out, mut told) = (Vec::new(), 0);
+                for (i, [x, _, y, g]) in snapshot
+                    .quad_ids_for_pattern(None, Some(p), None, GraphSelector::All)
+                    .enumerate()
                 {
+                    // The caller asks again and stops.
+                    if made.stop(out.len(), i, &mut told) {
+                        break;
+                    }
                     if Some(g) != skip {
                         self.apply(v, [x, p, y], &mut out);
                     }
@@ -1601,18 +1781,13 @@ impl Schema {
                 out
             })
             .collect();
-        out.extend(self.step(v, derived));
+        if bounds.at(out.len()) {
+            return out;
+        }
+        out.extend(self.step(v, derived, bounds));
         self.closures(v, &mut out);
-        self.transitive(
-            snapshot,
-            skip,
-            derived,
-            &self.transitive,
-            &mut out,
-            cancelled,
-        );
-        self.joins
-            .run(snapshot, skip, v, derived, &mut out, cancelled);
+        self.transitive(snapshot, skip, derived, &self.transitive, &mut out, bounds);
+        self.joins.run(snapshot, skip, v, derived, &mut out, bounds);
         out
     }
 
@@ -1625,7 +1800,7 @@ impl Schema {
         derived: &[[TermId; 3]],
         properties: &[TermId],
         out: &mut Vec<[TermId; 3]>,
-        cancelled: &dyn Fn() -> bool,
+        bounds: &Bounds<'_>,
     ) {
         for &p in properties {
             if self.transitive.binary_search(&p).is_err() {
@@ -1638,7 +1813,7 @@ impl Schema {
                 .collect();
             edges.extend(derived.iter().filter(|d| d[1] == p).map(|d| (d[0], d[2])));
             // The caller asks again and stops.
-            let Some(reached) = closure(&edges, cancelled) else {
+            let Some(reached) = closure(&edges, bounds) else {
                 return;
             };
             for (a, bs) in reached {
@@ -1657,18 +1832,23 @@ impl Schema {
     /// `x q y` comes from `x p y` with `p` a sub property of `q`, whose plan holds all of
     /// `q`'s; and an rdf:type triple comes out closed over the super classes. So only
     /// triples of those few properties are read again (none, in most stores).
-    fn step(&self, v: Vocab, triples: &[[TermId; 3]]) -> Vec<[TermId; 3]> {
+    fn step(&self, v: Vocab, triples: &[[TermId; 3]], bounds: &Bounds<'_>) -> Vec<[TermId; 3]> {
         // Under OWL 2 RL an inverse can lead to a property whose plan the first one's lacks:
         // every derived triple is read again.
         let owl = v.owl();
         let again = |p: TermId| {
             owl || ((Some(p) == v.rdf_type || v.is_schema(p)) && self.plans.contains_key(&p))
         };
+        let made = Made::new(bounds, 0);
         triples
             .par_chunks(4096)
             .flat_map_iter(|chunk| {
-                let mut out = Vec::new();
-                for &t in chunk {
+                let (mut out, mut told) = (Vec::new(), 0);
+                for (i, &t) in chunk.iter().enumerate() {
+                    // The caller asks again and stops.
+                    if made.stop(out.len(), i, &mut told) {
+                        break;
+                    }
                     if again(t[1]) {
                         self.apply(v, t, &mut out);
                     }
@@ -1687,35 +1867,32 @@ pub fn rdfs(snapshot: &Snapshot, skip: Option<TermId>) -> Vec<[TermId; 3]> {
 }
 
 /// [`rdfs`] under a regime.
-#[allow(
-    clippy::expect_used,
-    reason = "only cancelled when `cancelled` says so, never here"
-)]
+#[allow(clippy::expect_used, reason = "it has no bounds to stop at")]
 pub fn entail(snapshot: &Snapshot, skip: Option<TermId>, regime: Regime) -> Vec<[TermId; 3]> {
-    entail_until(snapshot, skip, regime, &|| false).expect("never cancelled")
+    entail_until(snapshot, skip, regime, &Bounds::new(&|| false)).expect("never stopped")
 }
 
-/// [`entail`], asking `cancelled` between the rules and inside the ones that join many
-/// triples (#647): `None` once it says so.
+/// [`entail`] within `bounds`, asked between the rules and inside the ones that join many
+/// triples (#647): `None` once it stopped.
 pub fn entail_until(
     snapshot: &Snapshot,
     skip: Option<TermId>,
     regime: Regime,
-    cancelled: &dyn Fn() -> bool,
+    bounds: &Bounds<'_>,
 ) -> Option<Vec<[TermId; 3]>> {
     let v = vocab(snapshot, regime);
-    let mut schema = Schema::compile(snapshot, skip, v, &[], &|t| t, &|_| false, cancelled)?;
+    let mut schema = Schema::compile(snapshot, skip, v, &[], &|t| t, &|_| false, bounds)?;
     // Everything derived so far, sorted, each once.
     let mut all: Vec<[TermId; 3]> = Vec::new();
-    let mut new = schema.pass(snapshot, skip, v, &[], cancelled);
+    let mut new = schema.pass(snapshot, skip, v, &[], bounds);
     let mut same = Same::default();
     // New owl:sameAs classes: the schema compiled again on the canonical terms.
-    let mut stale = same.round(snapshot, skip, v, &[], &[], &mut new, cancelled);
+    let mut stale = same.round(snapshot, skip, v, &[], &[], &mut new, bounds);
     loop {
-        if cancelled() {
+        if bounds.stopped() {
             return None;
         }
-        if !sort_until(&mut new, cancelled) {
+        if !sort_until(&mut new, bounds) {
             return None;
         }
         let delta = minus(new, &all);
@@ -1723,12 +1900,12 @@ pub fn entail_until(
             break;
         }
         all = union(all, &delta);
-        if cancelled() {
+        if bounds.distinct(all.len()) {
             return None;
         }
         let mut rewritten = Vec::new();
-        stale |= same.round(snapshot, skip, v, &all, &delta, &mut rewritten, cancelled);
-        if cancelled() {
+        stale |= same.round(snapshot, skip, v, &all, &delta, &mut rewritten, bounds);
+        if bounds.stopped() {
             return None;
         }
         if stale || delta.iter().any(|t| v.is_schema_triple(t)) {
@@ -1740,28 +1917,28 @@ pub fn entail_until(
                 &all,
                 &|t| same.canon(t),
                 &|t| same.of.contains_key(&t),
-                cancelled,
+                bounds,
             )?;
             if compiled != schema {
                 // A new schema: every triple read again with it.
                 schema = compiled;
-                new = schema.pass(snapshot, skip, v, &all, cancelled);
+                new = schema.pass(snapshot, skip, v, &all, bounds);
                 new.extend(rewritten);
                 continue;
             }
         }
-        new = schema.step(v, &delta);
+        new = schema.step(v, &delta, bounds);
         new.extend(rewritten);
         if !schema.transitive.is_empty() {
             let mut touched: Vec<TermId> = delta.iter().map(|t| t[1]).collect();
             touched.sort_unstable();
             touched.dedup();
-            schema.transitive(snapshot, skip, &all, &touched, &mut new, cancelled);
+            schema.transitive(snapshot, skip, &all, &touched, &mut new, bounds);
         }
         if schema.joins.read(v, &delta) {
             schema
                 .joins
-                .run_delta(snapshot, skip, v, &all, &delta, &mut new, cancelled);
+                .run_delta(snapshot, skip, v, &all, &delta, &mut new, bounds);
         }
     }
     // Inside the fixpoint the rules read generalized triples (a blank node property from a
@@ -1778,10 +1955,13 @@ pub fn entail_until(
 /// `None` (entail again) when the writes or what they lead to touch the schema (a schema
 /// triple, a list cell, a class or property declaration) or owl:sameAs: an owl:sameAs
 /// triple derived, or a term of a triple in an owl:sameAs class, whose triples the
-/// equality rules copy to every member.
-pub fn owl_rl_added(snapshot: &Snapshot, added: &[[TermId; 3]]) -> Option<Vec<[TermId; 3]>> {
+/// equality rules copy to every member. Also `None` once `bounds` stopped it.
+pub fn owl_rl_added(
+    snapshot: &Snapshot,
+    added: &[[TermId; 3]],
+    bounds: &Bounds<'_>,
+) -> Option<Vec<[TermId; 3]>> {
     let v = vocab(snapshot, Regime::OwlRl);
-    let never = || false;
     let declared = [v.class, v.object_property, v.datatype_property];
     let in_class = |t: TermId| {
         v.same_as.is_some_and(|same| {
@@ -1806,7 +1986,7 @@ pub fn owl_rl_added(snapshot: &Snapshot, added: &[[TermId; 3]]) -> Option<Vec<[T
     if !added.iter().all(simple) {
         return None;
     }
-    let schema = Schema::compile(snapshot, None, v, &[], &|t| t, &|_| false, &never)?;
+    let schema = Schema::compile(snapshot, None, v, &[], &|t| t, &|_| false, bounds)?;
     let held = |&[s, p, o]: &[TermId; 3]| {
         snapshot
             .quad_ids_for_pattern(Some(s), Some(p), Some(o), GraphSelector::All)
@@ -1818,18 +1998,21 @@ pub fn owl_rl_added(snapshot: &Snapshot, added: &[[TermId; 3]]) -> Option<Vec<[T
     delta.sort_unstable();
     delta.dedup();
     loop {
-        let mut new = schema.step(v, &delta);
+        let mut new = schema.step(v, &delta, bounds);
         if !schema.transitive.is_empty() {
             let mut touched: Vec<TermId> = delta.iter().map(|t| t[1]).collect();
             touched.sort_unstable();
             touched.dedup();
-            schema.transitive(snapshot, None, &all, &touched, &mut new, &never);
+            schema.transitive(snapshot, None, &all, &touched, &mut new, bounds);
         }
         if schema.joins.read(v, &delta) {
             // `all` lacks the added triples, which the snapshot holds.
             schema
                 .joins
-                .run_delta(snapshot, None, v, &all, &delta, &mut new, &never);
+                .run_delta(snapshot, None, v, &all, &delta, &mut new, bounds);
+        }
+        if bounds.at(new.len()) {
+            return None;
         }
         new.par_sort_unstable();
         new.dedup();
@@ -1842,20 +2025,23 @@ pub fn owl_rl_added(snapshot: &Snapshot, added: &[[TermId; 3]]) -> Option<Vec<[T
             return None;
         }
         all = union(all, &fresh);
+        if bounds.distinct(all.len()) {
+            return None;
+        }
         delta = fresh;
     }
     all.retain(rdf);
     Some(all)
 }
 
-/// `triples` sorted, each once; false once `cancelled`. A round can derive tens of millions
+/// `triples` sorted, each once; false once stopped. A round can derive tens of millions
 /// of triples (owl:sameAs over a class of thousands), seconds to sort: they are sorted in
 /// parts, asking between, and the sorted parts merged.
-fn sort_until(triples: &mut Vec<[TermId; 3]>, cancelled: &dyn Fn() -> bool) -> bool {
+fn sort_until(triples: &mut Vec<[TermId; 3]>, bounds: &Bounds<'_>) -> bool {
     const PART: usize = 1 << 22;
     if triples.len() > 2 * PART {
         for part in triples.chunks_mut(PART) {
-            if cancelled() {
+            if bounds.stopped() {
                 return false;
             }
             part.par_sort_unstable();
@@ -1866,7 +2052,7 @@ fn sort_until(triples: &mut Vec<[TermId; 3]>, cancelled: &dyn Fn() -> bool) -> b
         triples.par_sort_unstable();
     }
     triples.dedup();
-    !cancelled()
+    !bounds.stopped()
 }
 
 /// An RDF triple: a resource subject and an IRI predicate.
@@ -1885,7 +2071,7 @@ pub struct Change {
 /// held the entailment of the other graphs before triples `added` and `removed` were written
 /// to them (the snapshot shows the writes, not yet the entailment's change). `None` when the
 /// writes change the schema, or the change touches derived schema: then entail again with
-/// [`rdfs`].
+/// [`rdfs`]. Also `None` once `bounds` stopped it.
 ///
 /// With the schema fixed every rule reads one triple, so a triple is entailed when a chain
 /// of rules leads to it from an asserted one. Removals go by delete and rederive: what the
@@ -1896,6 +2082,7 @@ pub fn rdfs_changed(
     into: TermId,
     added: &[[TermId; 3]],
     removed: &[[TermId; 3]],
+    bounds: &Bounds<'_>,
 ) -> Option<Change> {
     let v = vocab(snapshot, Regime::Rdfs);
     if added.iter().chain(removed).any(|t| v.is_schema(t[1])) {
@@ -1903,7 +2090,7 @@ pub fn rdfs_changed(
     }
     // With the schema the entailment holds too (derived, as by a sub property of
     // rdfs:subClassOf).
-    let schema = Schema::compile(snapshot, None, v, &[], &|t| t, &|_| false, &|| false)?;
+    let schema = Schema::compile(snapshot, None, v, &[], &|t| t, &|_| false, bounds)?;
     // Whether a triple is in a graph other than `into`, and whether in `into`.
     let held = |&[s, p, o]: &[TermId; 3]| {
         let (mut asserted, mut inferred) = (false, false);
@@ -1921,7 +2108,12 @@ pub fn rdfs_changed(
     let mut frontier: Vec<[TermId; 3]> = removed.iter().filter(|t| !held(t).0).copied().collect();
     gone.extend(frontier.iter().copied());
     let mut out = Vec::new();
+    let mut read = 0;
     while let Some(t) = frontier.pop() {
+        read += 1;
+        if read % 256 == 0 && bounds.stopped() {
+            return None;
+        }
         schema.apply(v, t, &mut out);
         for o in out.drain(..) {
             if !gone.contains(&o) && held(&o) == (false, true) {
@@ -1950,6 +2142,10 @@ pub fn rdfs_changed(
             .collect();
         back.extend(queue.iter().copied());
         while let Some(t) = queue.pop() {
+            read += 1;
+            if read % 256 == 0 && bounds.stopped() {
+                return None;
+            }
             schema.apply(v, t, &mut out);
             for o in out.drain(..) {
                 if gone.contains(&o) && back.insert(o) {
@@ -1966,10 +2162,16 @@ pub fn rdfs_changed(
     };
     let mut all: Vec<[TermId; 3]> = Vec::new();
     let mut new = Vec::new();
-    for &t in added {
+    for (i, &t) in added.iter().enumerate() {
+        if i % 256 == 255 && bounds.at(new.len()) {
+            return None;
+        }
         schema.apply(v, t, &mut new);
     }
     loop {
+        if bounds.at(new.len()) {
+            return None;
+        }
         new.par_sort_unstable();
         new.dedup();
         let mut delta = minus(new, &all);
@@ -1981,7 +2183,10 @@ pub fn rdfs_changed(
             return None;
         }
         all = union(all, &delta);
-        new = schema.step(v, &delta);
+        if bounds.distinct(all.len()) {
+            return None;
+        }
+        new = schema.step(v, &delta, bounds);
     }
     let mut change = Change::default();
     // Back, but not in `into`: a removed triple that is still entailed.
@@ -2257,8 +2462,8 @@ mod tests {
 
     #[test]
     fn a_stopped_entailment_leaves_the_transactions_writes_as_they_were() {
-        use super::Regime;
-        use std::cell::Cell;
+        use super::{Bounds, Regime};
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let d = GraphNameRef::DefaultGraph;
         // Enough triples for the changes to be noted in several parts, each asking.
         let write = |t: &mut crate::Transaction<'_>| {
@@ -2271,16 +2476,19 @@ mod tests {
             t.insert(QuadRef::new(n("urn:old"), rdf::TYPE, n("urn:B"), G));
         };
         // How often an entailment that runs to the end asks.
-        let asked = Cell::new(0);
+        let asked = AtomicUsize::new(0);
         let store = Store::new();
         store
             .transaction(|t| {
                 write(t);
                 let count = || {
-                    asked.set(asked.get() + 1);
+                    asked.fetch_add(1, Ordering::Relaxed);
                     false
                 };
-                assert!(t.entail_until(G, Regime::Rdfs, &count).is_some());
+                assert!(
+                    t.entail_until(G, Regime::Rdfs, &Bounds::new(&count))
+                        .is_some()
+                );
                 Ok::<_, StoreError>(())
             })
             .unwrap();
@@ -2292,17 +2500,20 @@ mod tests {
         );
         // Stopped at its last question, after every change is noted: the transaction commits
         // what it wrote itself, and no entailment.
-        for last in [asked.get(), asked.get() - 1] {
+        for last in [
+            asked.load(Ordering::Relaxed),
+            asked.load(Ordering::Relaxed) - 1,
+        ] {
             let store = Store::new();
-            let calls = Cell::new(0);
+            let calls = AtomicUsize::new(0);
             store
                 .transaction(|t| {
                     write(t);
-                    let stop = || {
-                        calls.set(calls.get() + 1);
-                        calls.get() >= last
-                    };
-                    assert!(t.entail_until(G, Regime::Rdfs, &stop).is_none());
+                    let stop = || calls.fetch_add(1, Ordering::Relaxed) + 1 >= last;
+                    assert!(
+                        t.entail_until(G, Regime::Rdfs, &Bounds::new(&stop))
+                            .is_none()
+                    );
                     Ok::<_, StoreError>(())
                 })
                 .unwrap();

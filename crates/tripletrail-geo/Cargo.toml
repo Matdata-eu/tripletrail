@@ -21,6 +21,9 @@ geo-traits.workspace = true
 quick-xml.workspace = true
 rstar = "0.14"
 robust = "1.2"
+# The traits of `geo`'s numbers, which it does not export.
+num-traits = "0.2"
+float_next_after = "2"
 h3o = { version = "0.11", features = ["geo"] }
 proj4rs = { version = "0.3", default-features = false }
 # The EPSG registry as proj4 strings and WKT, for the codes national.rs has no entry for (CC0-1.0).

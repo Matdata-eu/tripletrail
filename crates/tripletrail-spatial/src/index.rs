@@ -1239,7 +1239,7 @@ impl SpatialIndex {
     /// entries in the CRS searched); small answers are counted exactly in the R-tree instead.
     pub(crate) fn estimate_candidates(&self, search: &Search) -> usize {
         let (position, envelope, tag) = match search {
-            Search::Frame { only, envelope } => {
+            Search::Frame { only, envelope, .. } => {
                 let tag = match only {
                     Some(crs) => match self.tag(crs) {
                         Some(t) => Some(t),
@@ -1346,8 +1346,28 @@ impl SpatialIndex {
         search: &Search,
     ) -> Box<dyn Iterator<Item = &'a Entry> + 'a> {
         match search {
-            Search::Frame { only, envelope } => {
-                let found = self.frame.locate_in_envelope_intersecting(widen(envelope));
+            Search::Frame {
+                only,
+                envelope,
+                wide,
+            } => {
+                let found = widen(envelope);
+                let all = self.frame.envelope();
+                // All of them hold longitude 0.
+                let across = (*wide && all.upper()[0] - all.lower()[0] > 180.0).then(|| {
+                    let (lo, hi) = (found.lower(), found.upper());
+                    let middle = AABB::from_corners([0.0, lo[1]], [0.0, hi[1]]);
+                    self.frame
+                        .locate_in_envelope_intersecting(middle)
+                        .filter(move |e| {
+                            e.upper[0] - e.lower[0] > 180.0
+                                && !(e.lower[0] <= hi[0] && lo[0] <= e.upper[0])
+                        })
+                });
+                let found = self
+                    .frame
+                    .locate_in_envelope_intersecting(found)
+                    .chain(across.into_iter().flatten());
                 match only {
                     None => Box::new(found),
                     Some(crs) => match self.tag(crs) {
@@ -1434,6 +1454,9 @@ pub(crate) enum Search {
     Frame {
         only: Option<Crs>,
         envelope: AABB<[f64; 2]>,
+        /// Also those wider than half the world at the latitudes of `envelope`: in metres, they
+        /// may be a narrow one across the 180 degree meridian (#2348).
+        wide: bool,
     },
     Own {
         iri: String,
@@ -1531,6 +1554,7 @@ mod tests {
         Search::Frame {
             only: Some(Crs::Crs84),
             envelope,
+            wide: false,
         }
     }
 
@@ -1664,6 +1688,7 @@ mod tests {
             index.estimate_candidates(&Search::Frame {
                 only: Some(other),
                 envelope: small,
+                wide: false,
             }),
             0
         );

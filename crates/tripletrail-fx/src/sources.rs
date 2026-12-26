@@ -4,6 +4,7 @@
 
 pub use crate::spreadsheet::sheet_cells;
 use crate::{FxConfig, FxError, Options};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -553,7 +554,7 @@ impl<'a> CsvRows<'a> {
                 n += 1;
             }
             if n == options.header_row {
-                headers = header_names(&record, options.sanitize.as_deref());
+                headers = header_names(&record, options.sanitize.as_deref())?;
                 if headers.iter().any(Option::is_some) {
                     skip = Some(n);
                 }
@@ -612,8 +613,12 @@ fn read_record(reader: &mut Records<'_>, record: &mut csv::StringRecord) -> Resu
     }
 }
 
-fn header_names(record: &csv::StringRecord, sanitize: Option<&str>) -> Vec<Option<String>> {
+fn header_names(
+    record: &csv::StringRecord,
+    sanitize: Option<&str>,
+) -> Result<Vec<Option<String>>, FxError> {
     let mut names: Vec<Option<String>> = Vec::new();
+    let mut unique = UniqueNames::default();
     for cell in record {
         let mut name = cell.trim().to_owned();
         if let Some(with) = sanitize {
@@ -623,15 +628,47 @@ fn header_names(record: &csv::StringRecord, sanitize: Option<&str>) -> Vec<Optio
             names.push(None);
             continue;
         }
-        let mut c = 0;
-        while names.iter().any(|n| n.as_deref() == Some(name.as_str())) {
-            c += 1;
-            name.push('_');
-            name.push_str(&c.to_string());
-        }
-        names.push(Some(name));
+        names.push(Some(unique.add(name)?));
     }
-    names
+    Ok(names)
+}
+
+/// Makes the names of columns unique: `_1` after one that is there already, `_2` after that
+/// when it is there too, and so on, as SPARQL Anything does.
+#[derive(Default)]
+pub(crate) struct UniqueNames {
+    taken: HashSet<String>,
+    /// The last name made of each that came more than once, and its number.
+    last: HashMap<String, (usize, String)>,
+    bytes: usize,
+}
+
+impl UniqueNames {
+    /// The most that the names made for repeated ones take together: each is longer than the
+    /// one before.
+    const MAX_BYTES: usize = 16 << 20;
+
+    pub fn add(&mut self, name: String) -> Result<String, FxError> {
+        if self.taken.insert(name.clone()) {
+            return Ok(name);
+        }
+        let (mut c, mut made) = self.last.remove(&name).unwrap_or((0, name.clone()));
+        while self.taken.contains(&made) {
+            c += 1;
+            made.push('_');
+            made.push_str(&c.to_string());
+        }
+        self.bytes += made.len();
+        if self.bytes > Self::MAX_BYTES {
+            let name: String = name.chars().take(50).collect();
+            return Err(FxError::Unsupported(format!(
+                "the header names too many columns {name:?}: give the columns names of their own"
+            )));
+        }
+        self.taken.insert(made.clone());
+        self.last.insert(name, (c, made.clone()));
+        Ok(made)
+    }
 }
 
 /// `name` with each run of characters other than letters and digits replaced by `with`, and
@@ -702,11 +739,25 @@ mod tests {
         assert_eq!(sanitized("  a  ", "_"), "a");
     }
 
+    /// Enterprise #289: many columns, of names of their own and of one name.
+    #[test]
+    fn many_headers_take_no_time() {
+        let started = std::time::Instant::now();
+        let names: Vec<String> = (0..200_000).map(|i| format!("c{i}")).collect();
+        let made = header_names(&names.into(), None).unwrap();
+        assert_eq!(made[199_999].as_deref(), Some("c199999"));
+        let same = |n: usize| header_names(&vec!["a"; n].into(), None);
+        assert_eq!(same(1000).unwrap()[3].as_deref(), Some("a_1_2_3"));
+        let e = same(200_000).unwrap_err().to_string();
+        assert!(e.contains("too many columns \"a\""), "{e}");
+        assert!(started.elapsed().as_secs() < 10);
+    }
+
     #[test]
     fn duplicate_headers_get_suffixes() {
         let record = csv::StringRecord::from(vec!["a", "a", "", "a", " b "]);
         assert_eq!(
-            header_names(&record, None),
+            header_names(&record, None).unwrap(),
             vec![
                 Some("a".into()),
                 Some("a_1".into()),

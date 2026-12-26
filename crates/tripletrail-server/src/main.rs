@@ -4849,6 +4849,7 @@ fn run() -> Result<()> {
                     explain,
                     quiet: false,
                     overwrite_targets,
+                    max_triples: None,
                     remote: urls.remote()?,
                     #[cfg(feature = "postgres")]
                     database,
@@ -5030,6 +5031,7 @@ fn run() -> Result<()> {
                     explain: false,
                     quiet: true,
                     overwrite_targets: false,
+                    max_triples: None,
                     remote: Default::default(),
                     database: Some(database),
                     connections: std::collections::HashMap::new(),

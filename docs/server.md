@@ -136,7 +136,17 @@ for Fuseki or oxigraph-server work unchanged:
   fastest way to write millions of triples), `DELETE`. `/{ds}/get` is read only. An upload is
   parsed in full before anything is written, so a body with a syntax error is answered with
   400 and changes nothing (`PUT` does not empty the graph). A triple term nested more than 128
-  levels deep is such an error, in every format (in Thrift and Protobuf, more than 64). `--max-upload` (bytes) caps its size.
+  levels deep is such an error, in every format (in Thrift and Protobuf, more than 64), and so
+  are other values nested deeper than the parser of the format goes: 128 levels in JSON-LD,
+  1,024 elements in RDF/XML, and 65,536 lists or blank nodes in Turtle and TriG.
+  A name longer than 256 bytes counts each time it is written out in full, from a prefix, a base
+  address, a JSON-LD context or a subject given once: past 32 MiB and 16 times the size of the
+  body, the body is refused with 400 too. The same holds for the text of a query or an update.
+  Files that you load yourself (`tripletrail load`, `query --data`, `serve --load`, a restore) have
+  no such limit, except RDF/JSON and TriX files, which are read whole: write one that is refused as
+  Turtle or N-Triples.
+  A request that runs longer than its timeout, or whose client leaves, stops while its body is
+  parsed too. `--max-upload` (bytes) caps its size.
   An upload of up to 100,000 quads is one transaction: a `PUT` replaces the graph at once
   (readers never see it empty), and the spatial index and cached counts are updated rather
   than rebuilt. So is a `PUT` of up to 1,000,000 quads that replaces a graph holding quads on
@@ -259,7 +269,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 ```
 
 - `--timeout` (seconds) cancels queries and updates that run longer, with a 503; a request
-  can ask for a shorter one with `?timeout=`, never a longer one. Query, update and form bodies
+  can ask for a shorter one with `?timeout=`, never a longer one. It also bounds what a write of
+  up to 100,000 triples leads to in a
+  [kept entailment](validation-and-reasoning.md#rdfs-entailment). Query, update and form bodies
   over `--max-body` (16 MiB by default) are answered with 413. Cancellation is checked at each
   store access, while the spatial rewrite plans the query, in the routing algorithms, in the
   sub-selects of the built-in services (`pgr`, `st`, `window`, `path`) and in long-running geo
@@ -2067,7 +2079,8 @@ kind key naming its files (a file, a folder, or a list), relative to the `pipeli
 Every step may also have `name` (its number and kind by default), `graph` (the graph it writes or
 exports; an update names its own), `clear: true` (drop `graph` before the step, so running it
 again replaces what it wrote), `variables:` (a map of name to value that this step binds over the
-parameters, with `${name}` in a value being a parameter's value) and `timeout` (seconds). `parameters:` gives defaults for
+parameters, with `${name}` in a value being a parameter's value) and `timeout` (seconds, after which the
+step stops and fails, whatever it is at). `parameters:` gives defaults for
 parameters, which `-v name=value` overrides; they bind as for `tripletrail lift`: `?_name` is the
 literal value, `?_name_iri` the IRI, `?_name_number` the number, in lift queries, updates and
 export queries, and `${name}` in a python step's `args` and `kwargs`. `union_default_graph: true`
@@ -2736,6 +2749,9 @@ in `auth.trustedProxies` (addresses or CIDR ranges), and the server takes the la
 - With several proxies in a row, the last address is that of the one before the last. Have the
   outer proxies' addresses resolved by the inner one (`real_ip` in nginx,
   `use-forwarded-headers` in ingress-nginx).
+- Let the proxy speak HTTP/1.1 to the server (`proxy_http_version 1.1` in nginx, which may
+  speak HTTP/1.0 otherwise). A client of HTTP/1.0 gets an answer of 64 MiB at most, and only once
+  it is whole; a larger one is refused with a 503.
 
 ### Single sign-on (OIDC)
 
@@ -3655,7 +3671,14 @@ version.
   same way. The values an aggregate keeps count too: the text of `GROUP_CONCAT` and the
   values a `DISTINCT` aggregate (`COUNT(DISTINCT …)`) has seen, and a count of a
   property path (`COUNT(*) { ?a :p+ ?b }`) whose edges would pass the limit goes to the
-  evaluator. An `ORDER BY` under a `LIMIT`
+  evaluator. So do the values and geometries that TripleTrail's own aggregates keep, such as
+  `tt:median`, `tt:mode` (each different value once) or `st:ST_UnionAgg`; a box
+  (`st:ST_Extent`, `geof:aggBoundingBox`) keeps no geometry.
+  Answers that are made whole before they are sent count what they hold as well, on their
+  own: the rows of a GeoParquet file, and the triples of a `CONSTRUCT` as RDF/JSON. The other
+  formats go out row by row. In a SHACL validation the triples that rules make and the
+  solutions of SPARQL constraints count together, and an inference counts the triples of its
+  rules. An `ORDER BY` under a `LIMIT`
   holds only about twice the rows the `LIMIT` and `OFFSET` read (#874). These parts of the
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
@@ -3667,7 +3690,10 @@ version.
   each different text once, until the query ends. One value (a string, an IRI or a geometry's
   text) may take a quarter of the limit, at least 16 MiB and at most 256 MiB, and 256 MiB
   without a limit: a query that computes a longer one fails with 400 ("computes a value longer
-  than the limit"), also when a `COALESCE` would replace it. Without the option,
+  than the limit"), also when a `COALESCE` would replace it. One call of a
+  geometry function or aggregate (`geof:`, `st:`) may hold what is left of the limit, and at most 1 GiB: a
+  call that needs more, such as the union of thousands of polygons that all overlap, fails the
+  query with 503, and every call stops at the query's timeout. Without the option,
   id joins take up to 1 GB and the evaluator has no limit, as
   before. On a shared server with many concurrent queries, a lower value caps what each
   query takes before its timeout. Raise it for ETL queries with
@@ -3676,6 +3702,8 @@ version.
   values over 1,000 subjects (#476): 2.4 GB at the timeout by default, and a 503 after
   0.26 s at 245 MB with `256M`. The limit counts the rows' allocations, so actual memory is
   close to it.
+  A query may take more than the limit for a moment before it is refused: leave the server some
+  hundreds of MB to spare.
   A dataset's `queryMemory` limit (below) applies to its queries only, to both kinds of
   join, and a SPARQL query may ask for less with `query-memory=` (e.g. `16MB`) in its URL or
   form body, never for more; `query-memory=0` (or any size under one byte) answers 400. Each
@@ -6295,7 +6323,7 @@ generated shapes unless the dataset has its own), and writes them with mutations
   shape says a record) is `null`, or left out of its list. An error beside the data has its
   `path`, and in `extensions.value` the value as the REST API gives it. The rest of the answer stays (#2005).
 - **Limits.** A query is at most 16 levels deep and selects at most 10,000 fields (aliases
-  and introspection counted). A request reads at most 500,000 values in all (each object,
+  and introspection counted). One whose brackets nest more than 200 levels deep answers `400`. A request reads at most 500,000 values in all (each object,
   list, text and number, over every root field and level; a record that several places refer
   to counts once per place), and the dataset's query timeout (or `timeout=`) is for the whole
   request, not each read. Past either, the fields not yet read fail with a GraphQL error.
@@ -6460,7 +6488,9 @@ Queries and updates are read as RDF4J's server reads them:
   (a blank node) is refused. A value of a variable that the query or update does not have is
   ignored. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
   refused; write `USING`, `WITH` or `GRAPH` in the update instead.
-- **Uploads.** Uploads may be gzip or zip files. Their blank nodes are new ones unless the
+- **Uploads.** Uploads may be gzip or zip files. What they unpack to, all files of a zip
+  together, is held to `--max-upload`; without it, to 256 MiB, or to 100 times the upload's size
+  if that is more. Past that the answer is 413. Their blank nodes are new ones unless the
   client sends `preserveNodeId=true`.
 - **Errors.** Errors carry RDF4J's types (`MALFORMED QUERY`, `MALFORMED DATA`, `QUERY
   EVALUATION ERROR`), which the client turns into its exceptions.
@@ -6500,10 +6530,11 @@ tripletrail serve --location /data --dataset kg \
 - Each call sends the SERVICE pattern as a `SELECT *` query (POST,
   `application/sparql-query`) and reads SPARQL JSON, XML or TSV results.
 - `--service-timeout` (30 s) bounds a call, and `--service-max-bytes` (64 MiB) bounds its
-  answer. A larger answer is an error, never a cut result.
+  answer. A larger answer is an error, never a cut result. A call also ends with its query, at
+  the query's own timeout (503, also with `SILENT`) or when its client leaves.
 - `--service-cache-seconds` (0, off by default) reuses an answer for the same endpoint and
   query for that long, for up to 256 answers.
-- `SERVICE SILENT` turns a failed call into no rows. `SERVICE ?endpoint` calls each endpoint
+- `SERVICE SILENT` turns a failed call into one empty solution. `SERVICE ?endpoint` calls each endpoint
   the patterns before it in its group bind, once per row of them, as Fuseki does
   (`?project void:sparqlEndpoint ?endpoint SERVICE ?endpoint { ... }`), also under `OPTIONAL`,
   with or without more patterns in its group, where a row whose endpoint answers nothing
@@ -6790,6 +6821,7 @@ the data conforms, in Turtle or the format `Accept` or `format=` asks for.
 - Shapes that do not parse are a `400`, shapes that do not compile a `422`, another method
   than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query: a validation
   that runs longer stops with a `503`, and one whose client closes the connection stops too.
+  The time to parse the shapes counts, and the shapes count against the query memory.
 - The data is read from one snapshot of the store, taken when the validation starts. Writes
   go on while it runs and it does not see them (it does not hold the store's dictionary lock
   for the run). The same holds for `/$/datasets/{name}/validate`.

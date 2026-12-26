@@ -1,0 +1,30 @@
+# oxjsonld, patched for TripleTrail
+
+Base: oxjsonld 0.2.8
+
+This is [oxjsonld](https://crates.io/crates/oxjsonld) 0.2.8, Oxigraph's JSON-LD parser and
+serializer (MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`),
+used through `[patch.crates-io]` in the workspace, `python/Cargo.toml` and `fuzz/Cargo.toml`.
+Every change is marked with a `tripletrail:` comment. All of them keep what a document can take
+in bounds:
+
+1. **Objects and arrays nest at most 128 levels deep** (`MAX_NESTING`, `parse_event` in
+   `src/to_rdf.rs`), as in TriX and RDF/JSON. A deeper document is a syntax error.
+
+2. **Buffers give their memory back while they are read** (`Replay` in `src/buffer.rs`): the
+   parser keeps the events of an object until it has seen all of its keys, for each object in an
+   object again. The buffers of all levels now hold each event once together, not once per level.
+
+3. **A parse can be stopped** (`set_stop_check` in `src/buffer.rs`): the object at the root is
+   converted in one step, once it is read, so the reader of the quads could not stop it. It asks
+   every 1,024 events and after each `@context`, and then ends with an error.
+
+4. **Names may not be written out to too much** (`Written` in `src/context.rs`,
+   `src/expansion.rs` and `src/to_rdf.rs`): a vocabulary, base address, prefix, type or language of
+   the context counts each time it is written out, as in Turtle (`oxttl::written`, a dependency for
+   this alone).
+
+`Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
+
+To move to a newer oxjsonld: copy it over `src/`, apply the `tripletrail:` changes again, and run
+`cargo test --manifest-path vendor/oxjsonld/Cargo.toml --lib` and the server's `nested_input` test.

@@ -58,6 +58,12 @@ pub(crate) fn reference_text(r: &quick_xml::events::BytesRef<'_>) -> Option<Stri
     quick_xml::escape::resolve_predefined_entity(r).map(str::to_owned)
 }
 
+/// How deep the elements of a literal may nest. What reads, writes and drops the tree calls
+/// itself for each level.
+const MAX_DEPTH: usize = 128;
+
+/// The root element of `text`; `None` when it is not XML or nests more than [`MAX_DEPTH`]
+/// elements deep.
 fn parse_xml(text: &str) -> Option<Element> {
     let mut reader = Reader::from_str(text);
     let mut stack: Vec<Element> = vec![Element::default()];
@@ -74,6 +80,7 @@ fn parse_xml(text: &str) -> Option<Element> {
     };
     loop {
         match reader.read_event().ok()? {
+            Event::Start(_) if stack.len() > MAX_DEPTH => return None,
             Event::Start(e) => stack.push(start(&e)?),
             Event::Empty(e) => {
                 let el = start(&e)?;
@@ -551,5 +558,29 @@ mod tests {
             ),
             "MULTIPOINT((0 0),(1 1))"
         );
+    }
+
+    #[test]
+    fn deep_literals_are_no_geometry() {
+        let gml = |n: usize| {
+            format!(
+                "{}<Point><pos>1 2</pos></Point>{}",
+                "<MultiGeometry><geometryMember>".repeat(n),
+                "</geometryMember></MultiGeometry>".repeat(n)
+            )
+        };
+        let kml = |n: usize| {
+            format!(
+                "{}<Point><coordinates>1,2</coordinates></Point>{}",
+                "<MultiGeometry>".repeat(n),
+                "</MultiGeometry>".repeat(n)
+            )
+        };
+        assert!(parse_gml(&gml(60)).is_some());
+        assert!(parse_kml(&kml(100)).is_some());
+        for n in [130, 200_000] {
+            assert!(parse_gml(&gml(n)).is_none());
+            assert!(parse_kml(&kml(n)).is_none());
+        }
     }
 }

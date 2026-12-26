@@ -1567,12 +1567,11 @@ checksum = "54b4ed3a7192fa19f5f48f99871f2755047fabefd7f222f12a1df1773796a102"
 [[package]]
 name = "oxjsonld"
 version = "0.2.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbcaf58b44e2e7504c77e7f7eeddf4322e446227d1cd8b6d2c5d7e5ac6d12a8b"
 dependencies = [
  "json-event-parser",
  "oxiri",
  "oxrdf",
+ "oxttl",
  "ryu-js",
  "thiserror 2.0.21",
 ]
@@ -2458,6 +2457,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "oxrdf",
+ "oxttl",
  "peg",
  "rand",
  "thiserror 2.0.21",
@@ -2846,9 +2846,11 @@ version = "1.0.0-rc.1"
 dependencies = [
  "crs-definitions",
  "flate2",
+ "float_next_after",
  "geo",
  "geo-traits",
  "h3o",
+ "num-traits",
  "oxigraph",
  "proj4rs",
  "quick-xml",
@@ -2905,6 +2907,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio-postgres-rustls",
  "tripletrail-fx",
+ "tripletrail-geo",
  "webpki-roots",
  "yaml-rust2",
  "zip",

@@ -16,6 +16,7 @@ updates:
     commit-message: { prefix: "chore(deps)" }
     ignore:
       - dependency-name: "oxigraph*"
+      - dependency-name: "oxjsonld"
       - dependency-name: "oxrdfxml"
       - dependency-name: "oxttl"
       - dependency-name: "sparesults"
