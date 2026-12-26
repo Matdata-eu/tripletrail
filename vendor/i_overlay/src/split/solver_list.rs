@@ -3,6 +3,7 @@ use crate::segm::segment::Segment;
 use crate::segm::winding::WindingCount;
 use crate::split::snap_radius::SnapRadius;
 use crate::split::solver::SplitSolver;
+use crate::watch::{MARK_BYTES, look};
 use alloc::vec::Vec;
 
 impl SplitSolver {
@@ -27,6 +28,7 @@ impl SplitSolver {
             for i in 0..segments.len() - 1 {
                 let ei = &segments[i].x_segment;
                 let ri = ei.y_range();
+                let mut steps = 0;
                 for (j, s) in segments.iter().enumerate().skip(i + 1) {
                     let ej = &s.x_segment;
                     if ei.b.x < ej.a.x {
@@ -37,9 +39,12 @@ impl SplitSolver {
                         continue;
                     }
 
+                    steps += 1;
                     let is_round = SplitSolver::cross(i, j, ei, ej, &mut self.marks, radius);
                     need_to_fix = need_to_fix || is_round
                 }
+                // tripletrail: see `watch`.
+                look(steps, self.marks.len() * MARK_BYTES);
             }
 
             if self.marks.is_empty() {

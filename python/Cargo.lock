@@ -2848,6 +2848,7 @@ dependencies = [
  "geo",
  "geo-traits",
  "h3o",
+ "i_overlay",
  "num-traits",
  "oxigraph",
  "proj4rs",

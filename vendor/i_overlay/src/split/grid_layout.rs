@@ -112,19 +112,14 @@ impl FragmentBuffer {
         let width = (s.b.x - s.a.x) as u64;
         let height = (s.b.y - s.a.y).unsigned_abs() as u64;
 
-        let log = (width * height).ilog2();
-        let p = 63 - log;
-        let k = (height << p) / width;
-
         let mut w = (self.layout.pos(i0 + 1) - s.a.x) as u64;
         let dw = 1 << self.layout.power;
 
         for i in i0..i1 {
-            let h_min = (w * k) >> p;
-            let mut h_max = h_min;
-            while h_max * width < height * w {
-                h_max += 1;
-            }
+            // tripletrail: divided, since counting up from an estimate took millions of steps for a
+            // long and steep edge. Both factors are less than 2^32.
+            let h_min = height * w / width;
+            let h_max = (height * w).div_ceil(width);
 
             let max_x = x0 + (w as i32);
 
@@ -278,6 +273,13 @@ impl GridLayout {
         let max_power = log >> 1;
 
         Self::with_min_max(min_x, max_x, max_power)
+    }
+
+    /// tripletrail: how many parts the columns cut the edges into.
+    pub(super) fn count_parts(&self, edges: impl Iterator<Item = XSegment>) -> usize {
+        edges
+            .map(|s| 1 + self.index(s.b.x) - self.index(s.a.x))
+            .sum()
     }
 
     fn with_min_max(min_x: i32, max_x: i32, max_power: u32) -> Option<Self> {
