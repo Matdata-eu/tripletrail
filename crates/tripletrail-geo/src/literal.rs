@@ -154,11 +154,11 @@ impl Geom {
     }
 
     /// `geof:metricArea`: the geodesic area on the WGS 84 ellipsoid in m² for geographic
-    /// coordinates, else the planar area. Computed once and kept with the geometry, so a
+    /// coordinates, else the planar area; `None` in a CRS whose unit is not known. Computed once and kept with the geometry, so a
     /// store's geometries computed ahead on every core (see `tripletrail`'s `measures`) are not
     /// computed again row by row.
-    pub fn metric_area(&self) -> f64 {
-        *self.prepared.1.get_or_init(|| {
+    pub fn metric_area(&self) -> Option<f64> {
+        let area = *self.prepared.1.get_or_init(|| {
             if self.crs.is_geographic() {
                 crate::functions::geodesic_area(&self.geometry)
             } else if crate::crs::is_measured_on_the_ground(&self.crs)
@@ -167,9 +167,19 @@ impl Geom {
                 crate::functions::geodesic_area(&ground.geometry)
             } else {
                 use geo::Area;
-                self.geometry.unsigned_area()
+                match self.geometry.unsigned_area() {
+                    // A line has no area in any unit.
+                    0.0 => 0.0,
+                    area => {
+                        crate::crs::metres_per_unit(&self.crs).map_or(f64::NAN, |m| area * m * m)
+                    }
+                }
             }
-        })
+        });
+        if area.is_nan() {
+            crate::crs::metres_or_note(&self.crs)?;
+        }
+        Some(area)
     }
 
     /// A 3-D geometry, with its footprint and the Z of the footprint's vertices.

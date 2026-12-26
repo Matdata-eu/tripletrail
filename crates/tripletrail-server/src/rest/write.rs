@@ -34,8 +34,9 @@
 //! take turns, from reading the record to writing it; a SPARQL update at the same time is not
 //! held back.
 
+use super::kept::{carry, checks, record_sets};
 use super::shown::{Reading, shows};
-use super::{ApiSet, Field, MAX_VALUES, Sets, find, records, sets};
+use super::{ApiSet, Field, MAX_VALUES, find, records};
 use crate::View;
 use crate::admin::Entry;
 use crate::ogc::percent_decode;
@@ -159,7 +160,12 @@ pub(crate) fn flagged_write(
             )));
         }
     };
-    let sets = sets(state, entry, view)?;
+    // Reading the record, checking it and writing it are one step among the REST writes to
+    // this dataset: two of them must not both check against the record as it was before the
+    // other.
+    let lock = writer(entry.id);
+    let writing = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (sets, version) = record_sets(state, entry, view)?;
     let (set, id) = match (request.method, rest) {
         (Method::Create, ["v1", slug]) => (find(&sets, slug)?, None),
         (Method::Create, ["v1", _, _]) => {
@@ -210,11 +216,6 @@ pub(crate) fn flagged_write(
         graph: params.get("graph"),
         if_match: request.if_match,
     };
-    // Reading the record, checking it and writing it are one step among the REST writes to
-    // this dataset: two of them must not both check against the record as it was before the
-    // other.
-    let lock = writer(entry.id);
-    let writing = lock.lock().unwrap_or_else(|e| e.into_inner());
     let plan = match plan(
         state,
         entry,
@@ -263,12 +264,13 @@ pub(crate) fn flagged_write(
     }
     may_write_plan(&plan, request.options)?;
     commit(entry, &[&plan], request.options, timeout)?;
+    carry(state, entry, view, &sets, version, &[(set, &plan)]);
     drop(writing);
     if request.method == Method::Delete {
         return Ok(Reply::bytes(204, "text/plain", Vec::new()));
     }
     // The record as it is now, under the new data's shapes.
-    let sets: Sets = super::sets(state, entry, view)?;
+    let (sets, _) = record_sets(state, entry, view)?;
     let set = find(&sets, &set.slug)?;
     let mut record = records(
         entry,
@@ -1647,14 +1649,29 @@ pub(crate) fn violations(
     if records.is_empty() {
         return Ok(out);
     }
-    let projected = crate::shapes::projected(state, entry, Reader::RestApi, view)?;
-    let declared = crate::shapes::declared(state, entry, Reader::RestApi)?.unwrap_or_default();
-    let shapes = own(&projected, &declared);
+    let checks = checks(state, entry, view, || {
+        let projected = crate::shapes::projected(state, entry, Reader::RestApi, view)?;
+        let declared = crate::shapes::declared(state, entry, Reader::RestApi)?.unwrap_or_default();
+        Ok(own(&projected, &declared))
+    })?;
     let mut roots: Vec<Term> = records.iter().map(|(set, _)| set.node.clone()).collect();
     roots.sort_by_key(ToString::to_string);
     roots.dedup();
-    let compiled = match Shapes::compile_with(&shapes, &roots) {
-        Ok(compiled) => compiled,
+    let of: Vec<String> = roots.iter().map(ToString::to_string).collect();
+    let known = checks.compiled().get(&of).cloned();
+    let compiled = match known.map_or_else(
+        || Shapes::compile_with(&checks.shapes, &roots).map(Arc::new),
+        Ok,
+    ) {
+        Ok(compiled) => {
+            let mut kept = checks.compiled();
+            // A batch may ask for any classes together.
+            if kept.len() >= 64 {
+                kept.clear();
+            }
+            kept.insert(of, Arc::clone(&compiled));
+            compiled
+        }
         // Never an empty list, which reads as "conforms" (#1723): the records were not checked.
         Err(e) => {
             for errors in &mut out {
@@ -1714,7 +1731,7 @@ pub(crate) fn violations(
         explain(
             &validator,
             &compiled,
-            &shapes,
+            &checks.shapes,
             focus,
             shape,
             &set.fields,

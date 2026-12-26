@@ -1034,7 +1034,9 @@ percent-encoded, so a customised set can override it by IRI) with:
   xsd:decimal )`, and every reader takes the property as a number, #1715; `xsd:date` beside
   `xsd:dateTime` gives `sh:datatype ( xsd:date xsd:dateTime )`, and every reader takes the
   property as a date, #1839; so do `xsd:gYear` and `xsd:gYearMonth` beside those or each other,
-  for dates known only to the year or the month, #2056), `sh:in` for a code
+  for dates known only to the year or the month, #2056; a datatype that a written shape of the
+  class or of a superclass declares for the property goes before all of these for every reader,
+  so one wrong value does not turn a column of numbers into text, #2243), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -2681,7 +2683,10 @@ file count like the options; `open: true` there is `--open`.
   `.domain` entries do not count) or one listed with `--cors`, and from clients
   that send neither header (curl, scripts, agents). With `--cors` for every origin, a script's
   change is taken but a form body (`application/x-www-form-urlencoded`, `multipart/form-data`,
-  `text/plain`), which a browser sends with credentials without asking first, is not.
+  `text/plain`), which a browser sends with credentials without asking first, is not. A query
+  sent as a form to `/{ds}/query` or `/{ds}/sparql`, as SPARQL editors on other sites do, changes
+  nothing and is answered there as the same `GET` is; a form that holds an `update` is refused
+  (#2223).
 - Without `--auth-config`, the server answers only for its own host names, against DNS
   rebinding (a page of another site giving its own name the server's address): IP addresses,
   `localhost` and names under `.localhost`, and those of `--allowed-host`
@@ -3787,8 +3792,10 @@ version.
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
   once it is done with them. A join on ids has the limit to itself, and so has a function of
-  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Texts of 1 KiB
-  or more that a query computes in a `BIND` or `SELECT` expression count in that total too,
+  the `pgr` service, whose paths and rows count (without the option up to 1 GB). The rows that
+  a built-in service (`pgr`, `path`, `window`, `st`) collects from a sub-select, such as the
+  edges of a network, count on their own, only when a limit is set. Texts of 1 KiB or more that a query computes in a `BIND` or
+  `SELECT` expression count in the query's total,
   each different text once, until the query ends. One value (a string, an IRI or a geometry's
   text) may take a quarter of the limit, at least 16 MiB and at most 256 MiB, and 256 MiB
   without a limit: a query that computes a longer one fails with 400 ("computes a value longer
@@ -5811,7 +5818,8 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   dataset's shapes: the first write or shapes change after a tile was made gives a new one. The
   collections are kept the same way, so a cached tile is a lookup; after a write, the
   collections made before it are used while new ones are made in the background (making them
-  profiles the data), so a class a write adds shows up a moment later. Until the warm-up after a
+  profiles the data), so the lists of collections and the style wait up to a second for a class that a write
+  adds or removes (#2280); if making them takes longer, it shows up a moment later. Until the warm-up after a
   write has brought a collection's facet index up to date, its tiles are drawn from the index of
   the data before the write, with no query (#870), when the collection reads what it read then:
   the write shows in the tiles a few seconds late after a small write, rather than every layer
@@ -6648,13 +6656,16 @@ The server speaks protocol 12 (RDF4J 4 and 5) under `/rdf4j-server`, and at the 
 | `/repositories/{id}` | SPARQL queries (`GET ?query=`, `POST` form or `application/sparql-query`) |
 | `/repositories/{id}/statements` | `GET` by `subj`, `pred`, `obj`, `context`; `POST` adds (any RDF format, also `application/x-binary-rdf`) or runs `update=`; `PUT` replaces; `DELETE` removes by pattern |
 | `/repositories/{id}/contexts`, `/size` | named graphs, and the number of statements (by `context`) |
+| `/repositories/{id}/rdf-graphs/service` | the Graph Store Protocol with `?graph=` or `?default`, as `/{ds}/data` (#2286); `/rdf-graphs/{name}` is the graph whose IRI is that address |
 | `/repositories/{id}/namespaces[/{prefix}]` | prefixes; kept in `namespaces.json` in the dataset directory |
 | `/repositories/{id}/transactions[/{txn}]` | `POST` begins; `PUT ?action=ADD`, `DELETE`, `UPDATE`, `QUERY`, `GET`, `SIZE`, `PING`, `COMMIT`, `ROLLBACK` |
 
 `context=null` is the default graph. A transaction's changes are kept by the server and
 applied at `COMMIT` as one update, so a commit is all or nothing; reads inside a transaction see
 the committed data, not the transaction's own changes. Transactions idle for an hour are
-dropped, and one whose queued changes pass `--max-upload` is rolled back. Every write in a
+dropped. When a commit fails, or the queued changes pass `--max-upload`, nothing of the
+transaction is written and only a rollback is left, which answers `204` as RDF4J's client expects
+(#2284); other changes to it are a `409`. A `LOAD` in an update is refused when it is added. Every write in a
 transaction (`ADD`, `DELETE`, `UPDATE`, `COMMIT`) needs the update token or write access, as
 on the SPARQL endpoints, and a transaction belongs to the caller who began it.
 
@@ -6816,7 +6827,7 @@ node already stored, give it an IRI, or load its triples in one file.
   otherwise. `--union-default-graph` queries the union of all graphs, as on the server, and
   `--text-properties IRI` (repeated, or a comma-separated list) indexes more properties for
   full-text search, as `serve --text-properties` does for a dataset. What the server says in
-  `TripleTrail-Warning` (geometries in two coordinate systems) goes to standard error.
+  `TripleTrail-Warning` (geometries in two coordinate systems, say) goes to standard error.
 - `tripletrail update --update U` runs an update. A dataset folder keeps the changes. With
   `--data`, the dataset after the update is written to `--output` (or as N-Quads to standard
   output). The number of quads before and after goes to standard error.

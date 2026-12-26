@@ -823,9 +823,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, s] = args else { return None };
             let g = geom(a)?;
             let to = crs_of_srid(int(s)?)?;
-            Some(crate::literal::geom_literal(&crate::crs::transform_geom(
-                &g, &to,
-            )?))
+            Some(crate::literal::geom_literal(
+                &crate::crs::transform_for_query(&g, &to, None)?,
+            ))
         }),
     );
     add(
