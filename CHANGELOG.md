@@ -11,6 +11,18 @@ Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `relea
 the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
 
+## Unreleased
+
+### Fixed
+
+- A buffer with a negative distance of detailed areas that lie in each other, such as a collection of
+  a region and its towns, no longer loses a strip along the inner borders (#2442).
+
+### Performance
+
+- A buffer of very many lines, such as the streets of a large town, is made of groups that lie
+  together, in less than half the time (#2442).
+
 ## 1.0.0-rc.1 - 2026-12-27
 
 The first release candidate of 1.0: 0.7.x made faster, with the fixes of several rounds of user
