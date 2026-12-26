@@ -4231,6 +4231,20 @@ impl Engine {
         Ok(())
     }
 
+    /// Runs work outside the query engine, such as reading a body, within this engine's limits:
+    /// [`tripletrail_geo::cancel::stopped`] says so in `f` once the engine's cancellation token
+    /// fires, or once `f` holds more than the query memory. What a stopped `f` made is dropped.
+    pub fn within_limits<T>(&self, f: impl FnOnce() -> T) -> Result<T, Error> {
+        use oxigraph::sparql::QueryEvaluationError;
+        use tripletrail_pgr::held::{Ended, within_limits};
+        within_limits(self.cancellation.as_ref(), f).map_err(|ended| {
+            Error::Query(match ended {
+                Ended::Cancelled => QueryEvaluationError::Cancelled,
+                Ended::Memory(limit) => QueryEvaluationError::MemoryLimit(limit),
+            })
+        })
+    }
+
     /// Whether the cancellation token of this engine (a deadline, a client gone) has fired.
     pub fn is_cancelled(&self) -> bool {
         self.cancellation

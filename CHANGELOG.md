@@ -992,6 +992,10 @@ version by name. No change to the store format is planned between this candidate
 - A GraphQL request whose brackets nest more than 200 levels deep answers `400` with a message
   that names the limit. A GML or KML literal whose elements nest more than 128 deep is not a
   geometry.
+- Parsing an RDF body keeps to the request's limits: it stops at the timeout and when the client
+  leaves, and the shapes sent to the SHACL service count against the query memory. Each format has a
+  deepest nesting, which the [reference](docs/server.md#endpoints) gives; a
+  body past it is answered 400.
 
 ## 0.7.0 - 2026-12-23
 
