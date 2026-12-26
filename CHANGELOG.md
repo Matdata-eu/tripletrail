@@ -1211,6 +1211,8 @@ version by name. No change to the store format is planned between this candidate
 - The map's Overview shows a property's values and span under that property's own filter too: it
   listed values that the filter leaves out. `/{ds}/tiles/facets` takes `filtered=true` for it
   (#2423).
+- A colour or a filter picked on the map while the server brings its tiles up to date after a write
+  is drawn at once: on a busy machine the features could stay grey until the map was moved (#2409).
 
 ## 0.7.0 - 2026-12-23
 

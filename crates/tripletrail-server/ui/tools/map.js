@@ -113,32 +113,49 @@ function catchUp(now = true) {
   return going;
 }
 /** Asks for the tiles on the map again, at the current tile version. */
-const askTiles = () => styled((m) => setTiles(m, m.getSource("tripletrail").tiles.map(withVersion)));
+const askTiles = () => styled((m) => setTiles(m, (wanted ?? m.getSource("tripletrail").tiles).map(withVersion)));
 /** Runs `f` with the map once it has its style: at once, or as soon as it has. A colour or a
  *  filter picked before that would find no layer to go to, and be lost. */
 function styled(f) {
   const m = map;
   if (!m) return;
-  if (m.getSource("tripletrail")) f(m);
-  else m.once("style.load", () => { if (m === map) f(m); });
-}
-/** Asks the tiles of map `m` at `urls`. MapLibre doesn't ask a tile again that was still on its
- *  way from the old address, so with any of those they are set once more when all have come. */
-function setTiles(m, urls) {
-  const source = m.getSource("tripletrail");
-  const late = !m.isSourceLoaded("tripletrail");
-  source.setTiles(urls);
-  if (!late) return;
-  const again = () => {
-    const current = m === map && source.tiles === urls;
-    if (current && !m.isSourceLoaded("tripletrail")) return;
-    m.off("sourcedata", again);
-    m.off("idle", again);
-    if (current) source.setTiles(urls);
+  const run = () => {
+    const before = wanted;
+    f(m);
+    // A change of a layer keeps the map from taking new addresses: it gets them again.
+    if (before && wanted === before) setTiles(m, [...before]);
   };
-  m.on("sourcedata", again);
+  if (m.getSource("tripletrail")) run();
+  else m.once("style.load", () => { if (m === map) run(); });
+}
+/** The addresses of the tiles that the map is given and has not taken yet, if any. */
+let wanted = null;
+/** Asks the tiles of map `m` at `urls`, once it has drawn what changed in its layers: MapLibre
+ *  draws the tiles it has again for such a change, and forgets addresses that it takes before
+ *  that (#2409). It doesn't ask a tile again either that was still on its way from the old
+ *  address, so with any of those they are set once more when all have come. */
+function setTiles(m, urls) {
+  wanted = urls;
+  m.once("render", () => { if (m === map && wanted === urls) take(m, urls); });
+  m.triggerRepaint();
+}
+function take(m, urls) {
+  const source = m.getSource("tripletrail");
+  let late = !m.isSourceLoaded("tripletrail");
+  const taken = (e) => {
+    if (e.sourceId !== "tripletrail") return;
+    if (m !== map || source.tiles !== urls) { m.off("sourcedata", taken); m.off("idle", idle); return; }
+    if (e.sourceDataType === "metadata" && wanted === urls) wanted = null;
+    if (wanted === urls || (late && !m.isSourceLoaded("tripletrail"))) return;
+    m.off("sourcedata", taken);
+    m.off("idle", idle);
+    if (late && !wanted) setTiles(m, [...urls]);
+  };
   // Of a tile that the map had already it says nothing (see `settle`).
-  m.on("idle", again);
+  const idle = () => taken({ sourceId: "tripletrail" });
+  m.on("sourcedata", taken);
+  m.on("idle", idle);
+  source.setTiles(urls);
 }
 /** Asks the dataset's tile version, every 30 s while the page is visible and when it shows again. */
 function followVersion(ds) {
@@ -1632,6 +1649,7 @@ function leave() {
   nothing = false;
   zoomNote = () => {};
   stopVersion();
+  wanted = null;
   tileVersion = null;
   catching = null;
   behind = false;
