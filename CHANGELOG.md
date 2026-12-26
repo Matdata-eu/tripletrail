@@ -11,6 +11,10 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
 [`changelog.d/`](changelog.d/README.md): while `Cargo.toml` names a released version,
 `.github/scripts/release-notes.sh --check` refuses entries left there.
 
+## 0.7.2 - 2026-12-26
+
+Writes that could be lost, and queries that could hold up or stop the server. Updating is recommended for every server, and first of all for servers that others can query. Read the changes in behaviour below before you update. The store format is unchanged: 0.7.2 opens 0.7.1 datasets as they are.
+
 ### Changed
 
 - **Change in behaviour:** on Linux, a query stops when its client closes the connection, on every
@@ -22,6 +26,11 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
   administers those datasets only, as their `admins` do. The Access page and everything else
   server-wide need an admin without that limit (enterprise#269). See
   [chapter 12](docs/guide/12-access-control.md#level-2-api-keys-and-groups) of the guide.
+- **Change in behaviour:** what a routing function finds counts against the query memory. On a server
+  without `--query-memory` a routing answer above 1 GiB, such as a very large cost matrix, is now
+  refused with a 503 where 0.7.1 computed it. To allow larger answers, raise the limit: start the
+  server with `--query-memory` (such as `4G`), or set the dataset's `queryMemory`. See
+  [Routing](docs/routing.md#graph-analysis).
 
 ### Fixed
 
@@ -34,9 +43,7 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
   change nothing, as `MOVE` did.
 - The RDF4J API binds the values a prepared update gives its variables (`$name=`), alone and in a
   transaction. They were ignored, so a `DELETE` with a bound subject ran for every subject.
-- What a routing function finds counts against the query memory (`--query-memory`, `queryMemory`,
-  else 1 GiB), and every function stops at the query's timeout (enterprise#253, enterprise#254). Past
-  the limit the query answers 503. See [Routing](docs/routing.md#graph-analysis).
+- Every routing function stops at the query's timeout. See [Routing](docs/routing.md#graph-analysis).
 - On a full disk a write is refused with `507` and a text that says so, and nothing of it is there
   after a restart. A write that failed half way could be completed by the next one, or come back
   when the server started again. The server no longer reports an internal error, stops cleanly, and
@@ -48,13 +55,6 @@ Fixes for 0.7.x, backported from `main`. A backport adds its entry here, not as 
   deleted without a word. A `PUT` that would still delete such data, by changing an object with more
   below it than the record gives, is refused with a 422 that names the key. Values sent back as
   they were read also keep their form (`1.50`) and their graph (#2002).
-
-## 0.7.2 - 2026-12-25
-
-One fix: GeoSPARQL functions of two geometries in different coordinate systems now do a bounded amount of work. Updating is recommended for servers that others can query. The store format is unchanged: 0.7.2 opens 0.7.1 datasets as they are.
-
-### Fixed
-
 - A GeoSPARQL function of two geometries in different coordinate systems does a bounded amount of work
   for every geometry. `st:ST_Segmentize` gives no value when it would add more than 10 million points
   (#1966).
