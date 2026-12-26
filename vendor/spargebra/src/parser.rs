@@ -589,6 +589,21 @@ enum PartialGraphPattern {
     Other(GraphPattern),
 }
 
+/// tripletrail: the variables in scope in `pattern`.
+fn in_scope_variables(pattern: &GraphPattern) -> HashSet<Variable> {
+    let mut scope = HashSet::new();
+    add_in_scope_variables(pattern, &mut scope);
+    scope
+}
+
+fn add_in_scope_variables(pattern: &GraphPattern, scope: &mut HashSet<Variable>) {
+    pattern.on_in_scope_variable(|v| {
+        if !scope.contains(v) {
+            scope.insert(v.clone());
+        }
+    });
+}
+
 fn new_join(l: GraphPattern, r: GraphPattern) -> GraphPattern {
     // Avoid to output empty BGPs
     if let GraphPattern::Bgp { patterns: pl } = &l {
@@ -716,6 +731,7 @@ fn build_select(
             p.on_in_scope_variable(|v| {
                 visible.insert(v.clone());
             });
+            let mut selected = HashSet::new(); // tripletrail
             for sel_item in sel_items {
                 let v = match sel_item {
                     SelectionMember::Variable(at, v) => {
@@ -751,7 +767,7 @@ fn build_select(
                         variable
                     }
                 };
-                if pv.contains(&v) {
+                if !selected.insert(v.clone()) {
                     return Err("Duplicated variable name in SELECT");
                 }
                 pv.push(v)
@@ -763,8 +779,9 @@ fn build_select(
                 return Err("SELECT * is not authorized with GROUP BY");
             }
             // TODO: is it really useful to do a projection?
+            let mut selected = HashSet::new(); // tripletrail
             p.on_in_scope_variable(|v| {
-                if !pv.contains(v) {
+                if selected.insert(v) {
                     pv.push(v.clone());
                 }
             });
@@ -1717,39 +1734,46 @@ parser! {
         rule GroupGraphPatternSub() -> (GraphPattern, Option<Expression>) = a:TriplesBlock()? _ b:GroupGraphPatternSub_item()* {?
             let mut filter: Option<Expression> = None;
             let mut g = a.map_or_else(GraphPattern::default, build_bgp);
+            // tripletrail: the variables in scope so far, kept from the first element that is
+            // checked against them: looked up again for each, many elements took ever longer.
+            let mut scope: Option<HashSet<Variable>> = None;
             for e in b.into_iter().flatten() {
+                match &e {
+                    PartialGraphPattern::Optional(p, _) | PartialGraphPattern::Other(p) => {
+                        if let Some(scope) = &mut scope {
+                            add_in_scope_variables(p, scope);
+                        }
+                    }
+                    #[cfg(feature = "sep-0006")]
+                    PartialGraphPattern::Lateral(p) => {
+                        let scope = scope.get_or_insert_with(|| in_scope_variables(&g));
+                        let mut defined_variables = HashSet::new();
+                        add_defined_variables(p, &mut defined_variables);
+                        if defined_variables.into_iter().any(|v| scope.contains(v)) {
+                            return Err("An existing variable is overridden in the right side of LATERAL");
+                        }
+                        add_in_scope_variables(p, scope);
+                    }
+                    PartialGraphPattern::Bind(_, variable) => {
+                        let scope = scope.get_or_insert_with(|| in_scope_variables(&g));
+                        if !scope.insert(variable.clone()) {
+                            return Err("BIND is overriding an existing variable")
+                        }
+                    }
+                    PartialGraphPattern::Minus(_) | PartialGraphPattern::Filter(_) => {}
+                }
                 match e {
                     PartialGraphPattern::Optional(p, f) => {
                         g = GraphPattern::LeftJoin { left: Box::new(g), right: Box::new(p), expression: f }
                     }
                     #[cfg(feature = "sep-0006")]
                     PartialGraphPattern::Lateral(p) => {
-                        let mut defined_variables = HashSet::new();
-                        add_defined_variables(&p, &mut defined_variables);
-                        let mut contains = false;
-                        g.on_in_scope_variable(|v| {
-                            if defined_variables.contains(v) {
-                                contains = true;
-                            }
-                        });
-                        if contains {
-                            return Err("An existing variable is overridden in the right side of LATERAL");
-                        }
                         g = GraphPattern::Lateral { left: Box::new(g), right: Box::new(p) }
                     }
                     PartialGraphPattern::Minus(p) => {
                         g = GraphPattern::Minus { left: Box::new(g), right: Box::new(p) }
                     }
                     PartialGraphPattern::Bind(expression, variable) => {
-                        let mut contains = false;
-                        g.on_in_scope_variable(|v| {
-                            if *v == variable {
-                                contains = true;
-                            }
-                        });
-                        if contains {
-                            return Err("BIND is overriding an existing variable")
-                        }
                         g = GraphPattern::Extend { inner: Box::new(g), variable, expression }
                     }
                     PartialGraphPattern::Filter(expr) => filter = Some(if let Some(f) = filter {

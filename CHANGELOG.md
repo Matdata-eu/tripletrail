@@ -1014,6 +1014,8 @@ version by name. No change to the store format is planned between this candidate
   within the query's memory and timeout, and lists of them that have no variable in common are
   no longer combined first. What the path service finds counts against the query memory
   (`--query-memory`, `queryMemory`, else 1 GiB); past it the query answers 503.
+- Long queries are read and planned faster, and reading and planning end at the query's timeout.
+  What is inside a `LATERAL` counts toward the size a query may have.
 
 ## 0.7.0 - 2026-12-23
 
