@@ -6534,7 +6534,7 @@ generated shapes unless the dataset has its own), and writes them with mutations
   shape says a record) is `null`, or left out of its list. An error beside the data has its
   `path`, and in `extensions.value` the value as the REST API gives it. The rest of the answer stays (#2005).
 - **Limits.** A query is at most 16 levels deep and selects at most 10,000 fields (aliases
-  and introspection counted). A request reads at most 500,000 values in all (each object,
+  and introspection counted). One whose brackets nest more than 200 levels deep answers `400`. A request reads at most 500,000 values in all (each object,
   list, text and number, over every root field and level; a record that several places refer
   to counts once per place), and the dataset's query timeout (or `timeout=`) is for the whole
   request, not each read. Past either, the fields not yet read fail with a GraphQL error.
