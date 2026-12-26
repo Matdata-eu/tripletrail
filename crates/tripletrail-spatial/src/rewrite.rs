@@ -1394,6 +1394,41 @@ fn tests_below_binds(
     (expr, inner, above)
 }
 
+/// Whether `e` gives the same value each time for the same row: no `RAND()`, `UUID()`,
+/// `STRUUID()` or `BNODE()`, no `EXISTS`, and of the functions with an IRI only the geometry
+/// functions and casts (a user-defined function may call any of those).
+fn same_each_time(e: &Expression) -> bool {
+    use Expression as E;
+    match e {
+        E::Variable(_) | E::Bound(_) | E::NamedNode(_) | E::Literal(_) => true,
+        E::Exists(_)
+        | E::FunctionCall(
+            Function::Rand | Function::Uuid | Function::StrUuid | Function::BNode,
+            _,
+        ) => false,
+        E::FunctionCall(f, args) => {
+            custom(f).is_none_or(|iri| [GEOF, ST, XSD].iter().any(|ns| iri.starts_with(ns)))
+                && args.iter().all(same_each_time)
+        }
+        E::Coalesce(args) => args.iter().all(same_each_time),
+        E::In(a, list) => same_each_time(a) && list.iter().all(same_each_time),
+        E::Or(a, b)
+        | E::And(a, b)
+        | E::Equal(a, b)
+        | E::SameTerm(a, b)
+        | E::Greater(a, b)
+        | E::GreaterOrEqual(a, b)
+        | E::Less(a, b)
+        | E::LessOrEqual(a, b)
+        | E::Add(a, b)
+        | E::Subtract(a, b)
+        | E::Multiply(a, b)
+        | E::Divide(a, b) => same_each_time(a) && same_each_time(b),
+        E::UnaryPlus(a) | E::UnaryMinus(a) | E::Not(a) => same_each_time(a),
+        E::If(a, b, c) => [a, b, c].into_iter().all(|e| same_each_time(e)),
+    }
+}
+
 /// The conjunction of `tests`, if there are any.
 fn all_of(tests: Vec<Expression>) -> Option<Expression> {
     tests
@@ -1419,7 +1454,8 @@ fn joins_two(test: &Expression) -> bool {
 
 /// `p` with the `BIND`s among its join operands applied after the join, where that gives the
 /// same rows: `{ ?a … ?b … BIND(f(?a, ?b) AS ?m) ?a ex:name ?n }` binds `?m` last. A `BIND` of
-/// one of `used` stays where it is.
+/// one of `used` stays where it is, and so does one that gives a new value each time, such as
+/// `BIND(STRUUID() AS ?id)`: after the join it would give one per joined row.
 fn binds_last(p: GraphPattern, used: &HashSet<Variable>) -> GraphPattern {
     use GraphPattern as G;
     /// Takes the `BIND`s that can go above a join with `other` off `p`, innermost first.
@@ -1441,6 +1477,7 @@ fn binds_last(p: GraphPattern, used: &HashSet<Variable>) -> GraphPattern {
         // What it reads must be bound by its own side, whatever the other one binds.
         let movable = !used.contains(&variable)
             && !other.contains(&variable)
+            && same_each_time(&expression)
             && expression_variables(&expression, &mut read)
             && {
                 let bound = certain(&inner);

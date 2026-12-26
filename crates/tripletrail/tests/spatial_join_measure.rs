@@ -271,3 +271,45 @@ fn classes_the_query_does_not_name_change_nothing() {
         many.last_spatial_stats().candidates
     );
 }
+
+/// A new value per row of the join stays one, also when more triples multiply the rows.
+#[test]
+fn a_new_value_per_pair_is_not_one_per_row() {
+    let e = engine(0);
+    e.load(
+        RdfFormat::Turtle,
+        "@prefix ex: <http://example.com/> . ex:r5 ex:tag 'a', 'b', 'c' . ex:r6 ex:tag 'a', 'b' ."
+            .as_bytes(),
+    )
+    .unwrap();
+    for new in [
+        "STRUUID()",
+        "UUID()",
+        "RAND()",
+        "BNODE()",
+        "CONCAT(\"n\", STRUUID())",
+    ] {
+        for tests in [MEET.to_owned(), format!("{MEASURE} {MEET} FILTER(?m > 1)")] {
+            let group = format!("{ROADS} {ZONES} BIND({new} AS ?id) ?r ex:tag ?tag . {tests}");
+            let q = format!(
+                "SELECT (COUNT(*) AS ?rows) (COUNT(DISTINCT ?id) AS ?ids) \
+                 (COUNT(DISTINCT CONCAT(STR(?r), STR(?f))) AS ?pairs) {{ {group} }}"
+            );
+            let found = sorted(&e, &q);
+            e.set_spatial_rewrite(false);
+            assert_eq!(found, sorted(&e, &q), "{group}");
+            e.set_spatial_rewrite(true);
+            let count = |name: &str| {
+                let at = found[0].find(&format!("{name}=\"")).unwrap() + name.len() + 2;
+                found[0][at..]
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap()
+            };
+            assert_eq!(count("?ids"), count("?pairs"), "{group}: {found:?}");
+            assert!(count("?rows") > count("?ids"), "{group}: {found:?}");
+        }
+    }
+}
