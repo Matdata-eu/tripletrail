@@ -1159,6 +1159,8 @@ version by name. No change to the store format is planned between this candidate
 - `geof:boundingCircle`, `geof:aggBoundingCircle`, `st:ST_MinimumBoundingCircle` and
   `st:ST_MinimumBoundingRadius` are fast for detailed borders and stop with their query, and the
   circle is more exact in a coordinate system in metres.
+- A spatial join with a measure of each pair in a `BIND` and a `FILTER` on it is planned as the same
+  join in a sub-select, and gives no coordinate system warning for classes the query does not name.
 
 ## 0.7.0 - 2026-12-23
 
