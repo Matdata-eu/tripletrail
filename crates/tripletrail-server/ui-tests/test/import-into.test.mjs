@@ -6,7 +6,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -56,8 +57,13 @@ const CSV = "id,name,lat,lon\nS1,Gent,51.03,3.71\nS2,Brugge,51.19,3.21\n";
 
 /** A server of its own with `args`, and a page on it. */
 async function open(t, args = []) {
-  const { child, address: base } = await start(args);
-  t.after(() => child.kill());
+  const workspaces = mkdtempSync(join(tmpdir(), "tripletrail-import-into-"));
+  const { child, address: base } = await start(["--workspace-dir", workspaces, ...args]);
+  // A killed server leaves its workspaces, so they are in a folder that goes with the test.
+  t.after(async () => {
+    await new Promise((done) => child.once("exit", done).kill());
+    rmSync(workspaces, { recursive: true, force: true });
+  });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   t.after(() => context.close());
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
