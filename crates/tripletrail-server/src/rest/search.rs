@@ -268,11 +268,15 @@ pub(crate) fn classes(
             if let Term::NamedNode(n) = &s.node {
                 c["shape"] = n.as_str().into();
             }
-            if let Some((n, blank)) = count {
-                c["count"] = (*n).into();
+            if let Some(m) = count {
+                c["count"] = m.records.into();
                 // Members, but no records to list: they are all blank nodes (#1382).
-                if *blank {
+                if m.blank {
                     c["blankNodes"] = true.into();
+                }
+                // Or they are in graphs that the pages don't read (#2209).
+                if !m.graphs.is_empty() {
+                    c["graphs"] = json!(m.graphs);
                 }
             }
             if let Some((_, id)) = served.iter().find(|(class, _)| *class == s.class) {
@@ -367,23 +371,45 @@ fn first_rank(c: &Value) -> u8 {
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 
+/// What a class has.
+#[derive(Clone, Default)]
+struct Members {
+    records: u64,
+    /// It has no records, and members that are all blank nodes (#1382).
+    blank: bool,
+    /// It has no records in the default graph: some of the named graphs that have them, at most
+    /// [`GRAPHS_NAMED`] (#2209).
+    graphs: Vec<String>,
+}
+
+impl Members {
+    fn counted(records: u64) -> Self {
+        Self {
+            records,
+            ..Self::default()
+        }
+    }
+}
+
+/// How many graphs a class without records in the default graph names.
+const GRAPHS_NAMED: usize = 3;
+
 /// A fill of the counts for one data version: each class's count once it is made.
 #[derive(Default)]
 pub(crate) struct Counting {
-    /// Each class's records, and whether its members are all blank nodes (#1382).
-    by_class: std::sync::Mutex<HashMap<NamedNode, (u64, bool)>>,
+    by_class: std::sync::Mutex<HashMap<NamedNode, Members>>,
     done: AtomicBool,
     /// Set when a newer data version starts its own fill: this one stops.
     stale: AtomicBool,
 }
 
 impl Counting {
-    fn get(&self, class: &NamedNode) -> Option<(u64, bool)> {
+    fn get(&self, class: &NamedNode) -> Option<Members> {
         self.by_class
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(class)
-            .copied()
+            .cloned()
     }
 }
 
@@ -449,11 +475,11 @@ fn counts(
     sets: &[ApiSet],
     reader: Reader,
     wait: Duration,
-) -> Vec<Option<(u64, bool)>> {
+) -> Vec<Option<Members>> {
     let Some(version) = crate::ogc::data_version(state, entry) else {
         return sets
             .iter()
-            .map(|s| s.instances.map(|n| (n, false)))
+            .map(|s| s.instances.map(Members::counted))
             .collect();
     };
     let profiles = crate::shapes::asked_profiles(reader)
@@ -523,11 +549,32 @@ fn counts(
                             &view,
                         )
                         .is_ok_and(|rows| !rows.is_empty());
+                    let graphs = if n == 0 && !blank && !engine.union_default_graph() {
+                        let query = format!(
+                            "SELECT DISTINCT ?g WHERE {{ GRAPH ?g {{ {members} FILTER(isIRI(?s)) }} }} \
+                             LIMIT {GRAPHS_NAMED}"
+                        );
+                        crate::ogc::rows_of(&engine, &query, &view)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|row| match row.into_iter().next().flatten() {
+                                Some(Term::NamedNode(g)) => Some(g.into_string()),
+                                _ => None,
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let found = Members {
+                        records: n,
+                        blank,
+                        graphs,
+                    };
                     filling
                         .by_class
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(class, (n, blank));
+                        .insert(class, found);
                 }
             }
             filling.done.store(true, Ordering::Release);
@@ -542,7 +589,7 @@ fn counts(
             counting
                 .get(&s.class)
                 .or_else(|| previous.as_ref().and_then(|p| p.get(&s.class)))
-                .or(s.instances.map(|n| (n, false)))
+                .or(s.instances.map(Members::counted))
         })
         .collect()
 }
@@ -571,11 +618,11 @@ pub(super) fn rest_counts(
                 .filter(|&i| search[i].excludes == s.excludes)
         })
         .collect();
-    let number = |count: Option<(u64, bool)>| count.map(|(n, _)| n);
+    let number = |count: Option<Members>| count.map(|m| m.records);
     Ok(match shared {
         Some(at) => {
             let counts = counts(state, entry, view, &search, Reader::Search, COUNT_WAIT);
-            at.into_iter().map(|i| number(counts[i])).collect()
+            at.into_iter().map(|i| number(counts[i].clone())).collect()
         }
         None => counts(state, entry, view, sets, Reader::RestApi, COUNT_WAIT)
             .into_iter()

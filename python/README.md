@@ -84,9 +84,9 @@ RDF 1.2 triple terms and directional language strings work as in pyoxigraph. Not
 `custom_functions` and `custom_aggregate_functions` in `query`, `backup` (use `save(path)`),
 and SPARQL `LOAD` (no HTTP client). Three differences remain with the TripleTrail store (the default; `Engine(store="oxigraph")` behaves as pyoxigraph):
 
-- **Language tags are written as `en-GB`.** What a query's `LANG()` gives and what `serialize`
-  and `dump` write has the form of RFC 5646, as in Jena. `Literal("colour", language="en-GB").language`
-  is still `"en-gb"`, as in pyoxigraph: compare tags without looking at case.
+- **Language tags are written as `en-GB`.** What a query's `LANG()` gives, what `serialize` and
+  `dump` write, and the `language` and `str()` of a term have the form of RFC 5646, as in Jena.
+  pyoxigraph's terms have `"en-gb"`. Literals whose tags differ only in case are equal in both.
 - **Literals keep their lexical form.** Oxigraph stores typed literals in canonical form, so
   `100.0` (`xsd:decimal`) reads back as `"100"`, `"01"^^xsd:integer` as `"1"`, `1.5e0` as
   `"1.5"`, `"1"^^xsd:boolean` as `"true"` and `"…T00:00:00.000Z"` as `"…T00:00:00Z"`. The TripleTrail
