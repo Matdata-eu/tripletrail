@@ -141,6 +141,10 @@ mod tests {
         let all = MultiPoint(points.iter().copied().map(Point).collect());
         let triangles = all.unconstrained_triangulation().unwrap();
         assert_eq!(delaunay(points.clone()).unwrap(), triangles);
+        if cfg!(debug_assertions) {
+            // An assertion in `geo` fails when a Voronoi edge starts outside the box around all.
+            return;
+        }
         let edges = all.voronoi_edges_with_params(VoronoiParams::new()).unwrap();
         let found = voronoi_edges(points, 0.0, None).unwrap();
         assert_eq!(found.len(), edges.len());
