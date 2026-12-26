@@ -3843,9 +3843,8 @@ version.
   values over 1,000 subjects (#476): 2.4 GB at the timeout by default, and a 503 after
   0.26 s at 245 MB with `256M`. The limit counts the rows' allocations, so actual memory is
   close to it.
-  Some calls take more than the limit for a moment before they are refused, such as a union of
-  lines that cross everywhere or an aggregate over many buffers: leave the server some hundreds
-  of MB to spare.
+  A query may take more than the limit for a moment before it is refused: leave the server some
+  hundreds of MB to spare.
   A dataset's `queryMemory` limit (below) applies to its queries only, to both kinds of
   join, and a SPARQL query may ask for less with `query-memory=` (e.g. `16MB`) in its URL or
   form body, never for more; `query-memory=0` (or any size under one byte) answers 400. Each
