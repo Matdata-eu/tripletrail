@@ -1029,6 +1029,7 @@ version by name. No change to the store format is planned between this candidate
 - The limits on how deep a query nests and how large it is hold wherever a query is read: also in
   shapes, import mappings, the MCP tools, the explanation of an empty answer and the edge queries
   and constraints of routing.
+- While a single sign-on provider is slow to answer, requests that don't need it no longer wait.
 
 ## 0.7.0 - 2026-12-23
 
