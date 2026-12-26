@@ -221,6 +221,13 @@ jobs:
           cargo test -p tripletrail-server --test failover
           cargo test -p tripletrail-server --lib failover::etcd
           docker rm -f etcd
+      # The programs of `cargo test --all` leave a hosted runner too little disk for the browser and
+      # the builds below. The steps after this one build again the few they run.
+      - name: Free the disk space of the test programs
+        if: runner.environment == 'github-hosted'
+        run: |
+          find target/debug/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -delete
+          df -h /
       # The W3C SPARQL, RDF and SHACL suites and the GeoSPARQL benchmark against TripleTrail (#224): fails on a new failure, on a known
       # failure that now passes, and when docs/conformance.md is out of date.
       - name: W3C SPARQL, RDF and SHACL conformance
