@@ -1012,7 +1012,8 @@ Above the grid are the class's name and count, **Edit cells**, the **⋯** menu 
   `maxSpeed ≥ 120` and its **×** takes it off. While the search or a filter is on, the count
   says how many of the class's records are left (*6 of 12 records*).
 - The **⋯** menu has **Download CSV** (the filtered records, up to 10,000, read with your token
-  like the grid), **Import CSV…** (for a class that can be written, see
+  like the grid; each with every value of its columns, separated by `|`, also under a filter on
+  that column), **Import CSV…** (for a class that can be written, see
   [below](#edit-a-record)), **Open as SPARQL** (the grid's query on the Query page), **Fit
   columns to the page**, **Fit to content**, **Pages instead of scrolling** (see below), and
   **Columns shown**, a box per column to hide or show it. Esc closes it.
@@ -1211,15 +1212,15 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     whose geometry cells are empty keeps the record's geometry.
   - **Review** checks every row against the shapes by itself, and writes nothing. The rows show
     as they will be written: links by their labels, yes/no, numbers with their unit, and a changed
-    value as old → new, and the geometry as the point's latitude and longitude. A cell that cannot
+    value as old → new, where old is everything the record has there and the import replaces, and the geometry as the point's latitude and longitude. A cell that cannot
     be written is outlined, with the reason under the row ("maxSpeed: “fast” is not a whole
     number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). Columns of numbers with a decimal comma (`23,689`)
     are named above the rows. In a file with `;` between the cells they are read as numbers for a
     key of numbers, and the rows show them as they will be written (23.689). **Decimal sign of its
     numbers**, under the file in the first step, changes that; choose *comma* for a file with
     commas between the cells, where `"1,234"` may also be a thousand. A row that breaks a
-    shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **Needs
-    a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
+    shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **No
+    change** (when there are any), **Needs a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
     that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves
     them out, or fix the file and choose it again (the columns you matched are kept). The button
     says what it does: **Import 4 records**.
@@ -1229,7 +1230,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     the skipped lines as a CSV, as they were in the file.
 
   A row whose `id` is a record already changes it, and its empty cells leave those keys as they
-  are; any other row is a new record. A key that takes several values takes them in one cell,
+  are. So do cells that say what the record has: a file from **Download CSV**, corrected in a
+  spreadsheet, changes only what you corrected. Any other row is a new record. A key that takes several values takes them in one cell,
   separated by `|`, and a key of texts with a language takes a column per language, mapped as
   `label@nl`.
 - A link with `field` opens a record's form at that field, marked and with the cursor in it:
@@ -1297,8 +1299,10 @@ New**, for a class you may write) turns the grid into a sheet:
   first group, and `(?i)` at the start ignores case. **Preview** counts the records it changes
   and shows five, before and after. One save writes at most 1,000 records, those with changes
   already included: narrow the filter when there are more. Both take keys with one value.
-- Geometries, embedded objects, text with a language and keys with ten values or more are
-  edited in the record's form, not in the grid. **Done editing** goes back to opening a record
+- A cell that does not show all the values of a record says so: *N100, N101, … +2 more*. Open the
+  record to see them all.
+- Geometries, embedded objects, text with a language, keys with ten values or more and cells with
+  *+2 more* are edited in the record's form, not in the grid. **Done editing** goes back to opening a record
   with a click; it waits until the changes are saved or discarded.
 
 The save is a [batch of the REST API](#the-rest-api): a `PATCH` per record with the keys you
