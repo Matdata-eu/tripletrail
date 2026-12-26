@@ -96,10 +96,12 @@ pub fn old_names(files: &[SetFile], place: &str) -> Vec<String> {
 }
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
-/// Map colours, in turn per class with a geometry.
-const PALETTE: [&str; 12] = [
+/// Map colours, in turn per class with a geometry. Each of the second twelve is as far as it
+/// can be, to the eye (Oklab), from the ones before it, so two layers never look the same (#2255).
+pub const PALETTE: [&str; 24] = [
     "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf",
-    "#bcbd22", "#7f7f7f", "#393b79", "#637939",
+    "#bcbd22", "#7f7f7f", "#393b79", "#637939", "#004400", "#0000ee", "#660000", "#cc00ee",
+    "#880088", "#cc0088", "#aaaaee", "#6644ee", "#22cc00", "#006666", "#aa8800", "#220088",
 ];
 
 fn sh(local: &str) -> NamedNode {

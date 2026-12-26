@@ -782,6 +782,12 @@ version by name. No change to the store format is planned between this candidate
   a space, is shown with a readable name: *In dienst*, not *In%20dienst* (#2232).
 - In the form of a record, **+ Add** puts the cursor in the new box, and removing a value keeps the
   focus in the list. The numbers beside the classes follow a create, an import and a delete (#2234).
+- The map has 24 colours for its layers, no longer 12, so from the thirteenth class on a layer does not
+  look like one of the first (#2255). The first twelve keep their colours.
+- The temporal extent of an OGC API collection has an open beginning when a feature has an end and no
+  start, as its end is open for one with a start and no end. The time sliders of the Map page then
+  start at the earliest start or end that is known. `tts:time` marks on a shape without a geometry
+  count for the extent and for JSON-FG's `time` too (#2257).
 
 ## 0.7.0 - 2026-12-23
 
