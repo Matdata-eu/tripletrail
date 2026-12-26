@@ -360,7 +360,8 @@ curl -s -X PUT 'http://localhost:7878/era/data?graph=https://example.org/rail%23
 ```
 
 Each section is an edge, and `tt:focus "c_track"` checks its running track rather than the
-section itself. `tt:route` with the vehicle goes round by Junction:
+section itself. Without it the rules find no gauge anywhere and every train may go everywhere, so
+the Query page then shows a warning. `tt:route` with the vehicle goes round by Junction:
 
 <!-- test: query era -->
 ```sparql
