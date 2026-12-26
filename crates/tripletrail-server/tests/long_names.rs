@@ -375,3 +375,79 @@ fn texts_with_names_that_grow_too_much_are_refused() {
     let (code, text) = send("POST", &query, SPARQL, "ASK {}");
     assert_eq!(code, 200, "{text}");
 }
+
+/// A file is parsed as it is read, and its terms are not held: the operator's own have no limit.
+#[test]
+fn files_have_no_limit_unless_someone_else_gave_them() {
+    let dir = std::env::temp_dir().join(format!("tripletrail-long-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let n = 70_000;
+    let long = format!("http://e/{}/", "a".repeat(1_000));
+    let files = [
+        (
+            "a.ttl",
+            format!(
+                "@prefix p: <{long}> . {}",
+                many(n, |i| format!("p:s <urn:p> {i} ; p:p {i} .\n"))
+            ),
+        ),
+        (
+            "b.trig",
+            format!(
+                "@base <{long}> . {}",
+                many(n, |i| format!("<g> {{ <s> <p> {i} }}\n"))
+            ),
+        ),
+        (
+            "c.rdf",
+            format!(
+                "<rdf:RDF xmlns:rdf=\"{RDF}\" xmlns:e=\"{long}\">{}</rdf:RDF>",
+                many(n, |i| format!(
+                    "<rdf:Description rdf:about=\"urn:a\"><e:p>{i}</e:p></rdf:Description>"
+                ))
+            ),
+        ),
+        (
+            "d.jsonld",
+            format!(
+                "{{\"@context\":{{\"@vocab\":\"{long}\"}},\"@id\":\"urn:a\",\"p\":[0{}]}}",
+                many(n, |i| format!(",{i}"))
+            ),
+        ),
+    ];
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .args(args)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {error:.500}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for (name, text) in &files {
+        let file = dir.join(name);
+        std::fs::write(&file, text).unwrap();
+        let file = file.to_str().unwrap();
+        let store = dir.join(format!("{name}.store"));
+        run(&["load", "--location", store.to_str().unwrap(), file]);
+        let ask = "ASK { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } FILTER(STR(?o) = '5') }";
+        let answer = run(&["query", "--data", file, "--query", ask]);
+        assert!(
+            answer.contains("yes") || answer.contains("true"),
+            "{answer}"
+        );
+
+        let format =
+            tripletrail::oxigraph::io::RdfFormat::from_extension(name.split_once('.').unwrap().1)
+                .unwrap();
+        let load = || Engine::new_tripletrail().load(format, text.as_bytes());
+        let refused = oxttl::written::limited(load).unwrap_err().to_string();
+        assert!(
+            refused.contains("more than the limit"),
+            "{name}: {refused:.300}"
+        );
+        load().unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

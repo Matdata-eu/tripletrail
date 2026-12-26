@@ -4,10 +4,15 @@
 //! one makes a small document very large in memory. The parsers count the long names they write
 //! out here, and end with an error past [`Written::limit`]. The module is public: the other
 //! vendored parsers and TripleTrail's own readers count with it.
+//!
+//! The limit is for a text that is in memory as a whole. A document read from a reader is parsed
+//! piece by piece, and the terms made so far need not be held: it has no limit, unless the parser
+//! is made in [`limited`].
 
 use oxrdf::{GraphName, Literal, NamedOrBlankNode, Quad, Term, Triple};
+use std::cell::Cell;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Shorter names are not counted: what a term takes besides its text is as much.
 const LONG: usize = 256;
@@ -18,11 +23,30 @@ const ALWAYS: u64 = 32 * 1024 * 1024;
 /// How many times the length of the document they may take on top.
 const TIMES: u64 = 16;
 
+thread_local! {
+    static LIMITED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `f`, in which the parsers this thread makes keep to the limit for readers too: for
+/// documents that someone else gave.
+pub fn limited<T>(f: impl FnOnce() -> T) -> T {
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            LIMITED.set(self.0);
+        }
+    }
+    let _before = Before(LIMITED.replace(true));
+    f()
+}
+
 /// The bytes of the long names written out so far, and those of the document they come from.
 #[derive(Debug, Default)]
 pub struct Written {
     names: AtomicU64,
     read: AtomicU64,
+    /// The document has no limit.
+    unlimited: AtomicBool,
 }
 
 // Only one thread counts at a time, so that adding does not need an atomic operation.
@@ -32,6 +56,11 @@ impl Written {
         let written = Self::default();
         written.set_read(read as u64);
         written
+    }
+
+    /// The document comes from a reader: it has no limit, but in [`limited`].
+    pub fn from_reader(&self) {
+        self.unlimited.store(!LIMITED.get(), Ordering::Relaxed);
     }
 
     /// Says how many bytes of the document are read by now.
@@ -109,7 +138,7 @@ impl Written {
     #[inline]
     pub fn too_much(&self) -> bool {
         let names = self.names.load(Ordering::Relaxed);
-        names > ALWAYS && names > self.limit()
+        names > ALWAYS && names > self.limit() && !self.unlimited.load(Ordering::Relaxed)
     }
 }
 
@@ -147,6 +176,19 @@ mod tests {
         written.name(&long);
         assert!(written.too_much());
         written.set_read(1024 * 1024);
+        assert!(!written.too_much());
+    }
+
+    #[test]
+    fn a_reader_has_the_limit_only_when_asked() {
+        let written = Written::new(0);
+        written.bytes(33 * 1024 * 1024);
+        assert!(written.too_much());
+        written.from_reader();
+        assert!(!written.too_much());
+        limited(|| written.from_reader());
+        assert!(written.too_much());
+        written.from_reader();
         assert!(!written.too_much());
     }
 }

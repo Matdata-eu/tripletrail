@@ -129,7 +129,7 @@ impl RdfXmlParser {
     pub fn for_reader<R: Read>(self, reader: R) -> ReaderRdfXmlParser<R> {
         ReaderRdfXmlParser {
             results: Vec::new(),
-            parser: self.into_internal(BufReader::new(reader)),
+            parser: self.into_internal(BufReader::new(reader)).from_reader(),
             reader_buffer: Vec::new(),
         }
     }
@@ -173,7 +173,7 @@ impl RdfXmlParser {
     ) -> TokioAsyncReaderRdfXmlParser<R> {
         TokioAsyncReaderRdfXmlParser {
             results: Vec::new(),
-            parser: self.into_internal(AsyncBufReader::new(reader)),
+            parser: self.into_internal(AsyncBufReader::new(reader)).from_reader(),
             reader_buffer: Vec::new(),
         }
     }
@@ -885,6 +885,12 @@ struct InternalRdfXmlParser<R> {
 }
 
 impl<R> InternalRdfXmlParser<R> {
+    /// tripletrail: what is read piece by piece has no limit on its names.
+    fn from_reader(self) -> Self {
+        self.written.from_reader();
+        self
+    }
+
     /// tripletrail: converts an event, and ends the parse when what names are written out to is
     /// too much.
     fn parse_event(

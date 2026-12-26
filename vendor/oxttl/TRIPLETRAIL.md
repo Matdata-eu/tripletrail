@@ -41,7 +41,8 @@ PR 2019) before an oxttl release has it (0.2.6 does not).
    `src/lexer.rs`, `src/terse.rs`, `src/n3.rs`): a prefix or base address is in a document once and
    in each term made from it again, so a small document could take all the memory. Names of more
    than 256 bytes are counted as they are written out, and past 32 MiB and 16 times what is read
-   of the document the parse ends with an error. The module is public: the other vendored parsers
+   of the document the parse ends with an error. A document parsed from a reader has no such limit,
+   unless the parser is made in `written::limited`. The module is public: the other vendored parsers
    and TripleTrail's own readers count with it.
 
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).

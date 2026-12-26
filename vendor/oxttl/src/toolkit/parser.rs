@@ -158,6 +158,10 @@ impl<RR: RuleRecognizer> Parser<Vec<u8>, RR> {
     }
 
     pub fn for_reader<R: Read>(self, reader: R) -> ReaderIterator<R, RR> {
+        // tripletrail: what is read piece by piece has no limit on its names
+        if let Some(written) = RR::written(&self.context) {
+            written.from_reader();
+        }
         ReaderIterator {
             reader,
             parser: self,
@@ -169,6 +173,10 @@ impl<RR: RuleRecognizer> Parser<Vec<u8>, RR> {
         self,
         reader: R,
     ) -> TokioAsyncReaderIterator<R, RR> {
+        // tripletrail: what is read piece by piece has no limit on its names
+        if let Some(written) = RR::written(&self.context) {
+            written.from_reader();
+        }
         TokioAsyncReaderIterator {
             reader,
             parser: self,
