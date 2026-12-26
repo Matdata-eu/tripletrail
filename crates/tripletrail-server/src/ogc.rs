@@ -647,6 +647,46 @@ impl Time {
     fn is_empty(&self) -> bool {
         self.instant.is_none() && self.start.is_none() && self.end.is_none()
     }
+
+    /// Takes `path`, that of the property shape `p`, when `tts:time` marks it.
+    fn mark(&mut self, shapes: &Graph, p: NamedOrBlankNodeRef<'_>, path: &str) {
+        let time = NamedNode::new_unchecked(format!("{TTS}time"));
+        let Some(TermRef::NamedNode(role)) = shapes.object_for_subject_predicate(p, &time) else {
+            return;
+        };
+        let slot = match role.as_str().strip_prefix(TTS) {
+            Some("Time-Instant") => &mut self.instant,
+            Some("Time-Start") => &mut self.start,
+            Some("Time-End") => &mut self.end,
+            _ => return,
+        };
+        slot.get_or_insert_with(|| path.to_owned());
+    }
+
+    /// The marks on the shapes that target `class`: `datetime` reads those of a shape without
+    /// a geometry too (#2257).
+    fn of_class(shapes: &Graph, class: &NamedNode) -> Time {
+        let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
+        let mut nodes: Vec<_> = shapes
+            .subjects_for_predicate_object(&sh("targetClass"), class)
+            .collect();
+        nodes.sort_by_key(ToString::to_string);
+        let mut time = Time::default();
+        for node in nodes {
+            for p in shapes
+                .objects_for_subject_predicate(node, &sh("property"))
+                .filter_map(subject)
+            {
+                if let Some(path) = shapes
+                    .object_for_subject_predicate(p, &sh("path"))
+                    .and_then(|path| sparql_path(shapes, path))
+                {
+                    time.mark(shapes, p, &path);
+                }
+            }
+        }
+        time
+    }
 }
 
 impl Collection {
@@ -1224,13 +1264,17 @@ fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Val
             value.insert("spatial".into(), json!({ "bbox": [bbox], "crs": CRS84 }));
         }
         if let Some((start, end)) = &extent.interval {
-            value.insert(
-                "temporal".into(),
-                json!({
-                    "interval": [[start, end]],
-                    "trs": "http://www.opengis.net/def/uom/ISO-8601/0/Gregorian",
-                }),
-            );
+            let mut temporal = json!({
+                "interval": [[start, end]],
+                "trs": "http://www.opengis.net/def/uom/ISO-8601/0/Gregorian",
+            });
+            // Where the times that are known lie, for the map's sliders (#2257).
+            if let Some((first, last)) = &extent.known
+                && (start.is_none() || end.is_none())
+            {
+                temporal["tripletrail:known"] = json!([first, last]);
+            }
+            value.insert("temporal".into(), temporal);
         }
         if !value.is_empty() {
             out["extent"] = value.into();
@@ -1245,6 +1289,9 @@ fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Val
 pub(crate) struct Extent {
     bbox: Option<[f64; 4]>,
     interval: Option<(Option<String>, Option<String>)>,
+    /// The earliest and the latest time any feature has, whether it is a start, an end or an
+    /// instant.
+    known: Option<(String, String)>,
     /// The coordinate system all the geometries are in, when it is one.
     crs: Option<Crs>,
 }
@@ -1428,11 +1475,11 @@ fn extent_of(
     let members = collection.members("?f");
     let (bbox, crs) = bbox_of(engine, collection, stale, view)?;
     let time = &collection.time;
-    let interval = if time.is_empty() {
-        None
+    let (interval, known) = if time.is_empty() {
+        (None, None)
     } else {
         // The earliest start (or instant) and the latest end (or instant); a feature with a
-        // start and no end leaves the span open. Each value is cast in a BIND: an error in an
+        // start and no end leaves the span's end open, one with an end and no start its start. Each value is cast in a BIND: an error in an
         // aggregate's input would void the whole aggregate.
         let dt = xsd::DATE_TIME.as_str();
         // RFC 3339 wants an offset: a value without one is UTC, as `datetime` reads it.
@@ -1463,12 +1510,12 @@ fn extent_of(
                 branches.join(" UNION ")
             )))
         };
-        let first = bound("MIN", &[&time.instant, &time.start]);
-        let open = match (&time.start, &time.end) {
-            (Some(start), Some(end)) => {
+        // Whether a feature has a value for `side` and none for `other`.
+        let open = |side: &Option<String>, other: &Option<String>| match (side, other) {
+            (Some(side), Some(other)) => {
                 let (engine, _deadline) = crate::with_deadline(engine, Some(EXTENT_TIMEOUT));
                 let query = format!(
-                    "ASK {{ {members} ?f {start} ?s . FILTER NOT EXISTS {{ ?f {end} ?e }} }}"
+                    "ASK {{ {members} ?f {side} ?s . FILTER NOT EXISTS {{ ?f {other} ?e }} }}"
                 );
                 // When it cannot tell, the span is left open.
                 !matches!(
@@ -1479,16 +1526,23 @@ fn extent_of(
             (Some(_), None) => true,
             _ => false,
         };
-        let last = if open {
-            None
+        let first = bound("MIN", &[&time.instant, &time.start]);
+        let last = bound("MAX", &[&time.instant, &time.end]);
+        let (open_start, open_end) = (open(&time.end, &time.start), open(&time.start, &time.end));
+        let known = if open_start || open_end {
+            let all = [&time.instant, &time.start, &time.end];
+            bound("MIN", &all).zip(bound("MAX", &all))
         } else {
-            bound("MAX", &[&time.instant, &time.end])
+            None
         };
-        (first.is_some() || last.is_some()).then_some((first, last))
+        let interval = (first.is_some() || last.is_some())
+            .then(|| (first.filter(|_| !open_start), last.filter(|_| !open_end)));
+        (interval, known)
     };
     (!stale.load(Ordering::Acquire)).then_some(Extent {
         bbox,
         interval,
+        known,
         crs,
     })
 }
@@ -2399,19 +2453,7 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
             if path == drawn || path == first_step {
                 continue;
             }
-            if let Some(TermRef::NamedNode(role)) =
-                shapes.object_for_subject_predicate(p, &tts("time"))
-            {
-                let slot = match role.as_str().strip_prefix(TTS) {
-                    Some("Time-Instant") => Some(&mut time.instant),
-                    Some("Time-Start") => Some(&mut time.start),
-                    Some("Time-End") => Some(&mut time.end),
-                    _ => None,
-                };
-                if let Some(slot) = slot.filter(|s| s.is_none()) {
-                    *slot = Some(path.clone());
-                }
-            }
+            time.mark(shapes, p, &path);
             let key = text(p, &tts("key")).unwrap_or_else(|| match path_term {
                 TermRef::NamedNode(n) => local_name(n.as_str()).to_owned(),
                 _ => path.clone(),
@@ -2477,6 +2519,9 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
                 schemas.insert(key.clone(), property_schema(shapes, p, &key));
                 properties.push((key, path));
             }
+        }
+        if time.is_empty() {
+            time = Time::of_class(shapes, class);
         }
         out.push(Collection {
             id_base: None,

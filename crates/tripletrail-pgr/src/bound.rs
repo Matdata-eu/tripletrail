@@ -10,7 +10,7 @@ use oxigraph::model::Term;
 use oxigraph::sparql::{QuerySolution, Variable};
 use spargebra::algebra::GraphPattern;
 use spargebra::term::{GroundTerm, NamedNodePattern, TermPattern};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tripletrail_routing::cancel;
 
@@ -31,7 +31,7 @@ impl Table {
         let Some(i) = self.variables.iter().position(|v| v == variable) else {
             return Vec::new();
         };
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         self.rows
             .iter()
             .filter_map(|r| r[i].clone())
@@ -83,38 +83,53 @@ fn merge(a: &[Option<Term>], b: &[Option<Term>]) -> Option<Vec<Option<Term>>> {
         .ok()
 }
 
+/// A start of a table of pairs, with what belongs to it.
+pub struct Pairs {
+    pub start: Term,
+    /// Its ends, each once, in the order they first come.
+    pub ends: Vec<Term>,
+    /// Its rows of values.
+    pub rows: Table,
+}
+
+/// Whether every row of values binds both `start` and `end`: then they are [`pairs`].
+pub fn are_pairs(table: &Table, start: &Variable, end: &Variable) -> bool {
+    let place = |v| table.variables.iter().position(|w| w == v);
+    let (Some(i), Some(j)) = (place(start), place(end)) else {
+        return false;
+    };
+    table.rows.iter().all(|r| r[i].is_some() && r[j].is_some())
+}
+
 /// The rows of values as pairs of `start` and `end` (#785): each start once, in the order it
-/// first comes, with its own ends, so that a search from it looks for those only and no answer
-/// is made for a start and end that are no pair. `None` when a row leaves one of them unbound.
-pub fn pairs(table: &Table, start: &Variable, end: &Variable) -> Option<Vec<(Term, Vec<Term>)>> {
-    let i = table.variables.iter().position(|v| v == start)?;
-    let j = table.variables.iter().position(|v| v == end)?;
-    let mut out: Vec<(Term, Vec<Term>)> = Vec::new();
-    let mut at: HashMap<Term, usize> = HashMap::new();
-    for row in &table.rows {
-        let (Some(s), Some(e)) = (&row[i], &row[j]) else {
-            return None;
-        };
-        let n = *at.entry(s.clone()).or_insert_with(|| {
-            out.push((s.clone(), Vec::new()));
-            out.len() - 1
-        });
-        if !out[n].1.contains(e) {
-            out[n].1.push(e.clone());
-        }
-    }
-    Some(out)
+/// first comes, with its own ends and rows, so that a search from it looks for those only and no
+/// answer is made for a start and end that are no pair. A row that leaves one of them unbound
+/// ([`are_pairs`]) is left out.
+pub fn pairs(table: Table, start: &Variable, end: &Variable) -> Vec<Pairs> {
+    let Some(j) = table.variables.iter().position(|v| v == end) else {
+        return Vec::new();
+    };
+    groups(table, start)
+        .into_iter()
+        .map(|(start, rows)| {
+            // A set, as a start may have many ends (#2205).
+            let mut seen = HashSet::new();
+            let ends = rows.rows.iter().filter_map(|r| r[j].as_ref());
+            let ends = ends.filter(|e| seen.insert(*e)).cloned().collect();
+            Pairs { start, ends, rows }
+        })
+        .collect()
 }
 
 /// The rows of values by the value of `variable`, in the order each first comes (#952); a
 /// row that leaves it unbound goes with none.
-pub fn groups(table: &Table, variable: &Variable) -> Vec<(Term, Table)> {
+pub fn groups(table: Table, variable: &Variable) -> Vec<(Term, Table)> {
     let Some(i) = table.variables.iter().position(|v| v == variable) else {
         return Vec::new();
     };
     let mut out: Vec<(Term, Table)> = Vec::new();
     let mut at: HashMap<Term, usize> = HashMap::new();
-    for row in &table.rows {
+    for row in table.rows {
         let Some(value) = &row[i] else { continue };
         let n = *at.entry(value.clone()).or_insert_with(|| {
             out.push((
@@ -126,7 +141,7 @@ pub fn groups(table: &Table, variable: &Variable) -> Vec<(Term, Table)> {
             ));
             out.len() - 1
         });
-        out[n].1.rows.push(row.clone());
+        out[n].1.rows.push(row);
     }
     out
 }
@@ -165,6 +180,7 @@ pub fn values_without(table: &Table, variable: &Variable) -> Option<GraphPattern
         return None;
     }
     let mut bindings: Vec<Vec<Option<GroundTerm>>> = Vec::new();
+    let mut seen = HashSet::new();
     for row in &table.rows {
         let r: Vec<Option<GroundTerm>> = keep
             .iter()
@@ -174,7 +190,7 @@ pub fn values_without(table: &Table, variable: &Variable) -> Option<GraphPattern
                 _ => None,
             })
             .collect();
-        if !bindings.contains(&r) {
+        if seen.insert(r.clone()) {
             bindings.push(r);
         }
     }

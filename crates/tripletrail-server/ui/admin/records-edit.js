@@ -131,6 +131,8 @@
       description: p.description || null,
       kind: p.kind,
       target: p.target || null,
+      // A link whose records are found by name: of its class, or of any when it names none (#2208).
+      byName: !!p.target || (p.kind === "iri" && !p.datatype),
       single: !!p.single,
       required: !!p.required,
       lang: datatype === "langString",
@@ -153,7 +155,7 @@
     const r = await fetch(path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
     const text = await r.text();
     let json = null;
-    try { json = JSON.parse(text); } catch (e) { /* text */ }
+    try { json = window.TripleTrailKit.parseJson(text); } catch (e) { /* text */ }
     if (r.status === 401) ui.openToken("Writing records needs a token that may write.");
     // An error is a problem (RFC 9457): its detail says what is wrong.
     const said = json && typeof json.detail === "string" ? json.detail : text.trim();
@@ -330,11 +332,11 @@
       // A record referred to by its name, with its IRI as the box's title (#1420); an IRI as is.
       const iriOf = value && typeof value === "object" ? value.id : value || "";
       const shown = value && typeof value === "object" ? value.label || nameOf(value.id)
-        : value && f.kind === "reference" ? nameOf(value) : value || "";
+        : value && (f.kind === "reference" || names.has(value)) ? nameOf(value) : value || "";
       const listId = id + "-list";
       const options = el("datalist", { id: listId });
       const input = el("input", { type: "text", id, list: listId, "aria-label": f.label, value: shown, size: 30, title: iriOf || null,
-        placeholder: f.target ? "Find by name" : "IRI" });
+        placeholder: f.target ? "Find by name" : f.byName ? "Find by name, or an IRI" : "IRI" });
       let found = [];
       let asking = null;
       /** Takes `hit` as the value, or `text` when it is an IRI; otherwise marks the box. */
@@ -354,10 +356,10 @@
         const same = found.filter((r) => (r.label || r.iri).toLowerCase() === text.toLowerCase());
         return same.length === 1 ? same[0] : null;
       };
-      /** Finds the records of the target class named like `text`, for the list. */
+      /** Finds the records of the target class (of any without one) named like `text`, for the list. */
       async function lookup(text) {
         try {
-          const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: text, class: f.target, limit: "10" } });
+          const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: text, ...(f.target ? { class: f.target } : {}), limit: "10" } });
           if (input.value.trim() !== text) return;
           found = out.results || [];
           // Records of one label are told apart by their IRI.
@@ -371,14 +373,14 @@
         const text = input.value.trim();
         if (take(text, found.find((r) => r.shown === text))) { clearTimeout(asking); return; }
         clearTimeout(asking);
-        if (!f.target || text.length < 2) return;
+        if (!f.byName || text.length < 2) return;
         asking = setTimeout(() => lookup(text), 250);
       });
       // Leaving a box whose text is not yet a record: the text is looked up now, and taken when
       // it is exactly one record's label. Save waits for it.
       input.addEventListener("change", () => {
         const text = input.value.trim();
-        if (!unpicked.has(id) || !f.target || !text) return;
+        if (!unpicked.has(id) || !f.byName || !text) return;
         clearTimeout(asking);
         const done = lookup(text).then(() => {
           if (input.value.trim() === text && unpicked.has(id)) take(text, exact(text));
