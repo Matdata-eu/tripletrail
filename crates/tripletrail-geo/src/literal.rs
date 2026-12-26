@@ -104,10 +104,15 @@ pub struct Geom {
 }
 
 /// What is derived from a geometry and kept with it, built on first use: the
-/// [`crate::fast::Prepared`] form of a polygonal geometry, and its metric area (#703). Equal to
-/// any other (it is derived from the geometry), and cloned with it.
+/// [`crate::fast::Prepared`] form of a polygonal geometry, its metric area (#703), and where the
+/// stretches of a large one lie (#2400). Equal to any other (it is derived from the geometry), and
+/// cloned with it.
 #[derive(Default, Clone)]
-pub struct PreparedCell(OnceLock<Option<Arc<crate::fast::Prepared>>>, OnceLock<f64>);
+pub struct PreparedCell(
+    OnceLock<Option<Arc<crate::fast::Prepared>>>,
+    OnceLock<f64>,
+    OnceLock<Option<Arc<crate::collections::Boxes>>>,
+);
 
 impl PartialEq for PreparedCell {
     fn eq(&self, _: &Self) -> bool {
@@ -151,6 +156,14 @@ impl Geom {
         self.prepared
             .0
             .get_or_init(|| crate::fast::Prepared::new(&self.geometry).map(Arc::new))
+            .as_deref()
+    }
+
+    /// The boxes of the stretches of a large line or polygon, made once and kept with it.
+    pub(crate) fn boxes(&self) -> Option<&crate::collections::Boxes> {
+        self.prepared
+            .2
+            .get_or_init(|| crate::collections::Boxes::new(&self.geometry).map(Arc::new))
             .as_deref()
     }
 
