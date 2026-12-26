@@ -757,6 +757,9 @@ version by name. No change to the store format is planned between this candidate
 - A read replica logs a warning when its leader has a shape pack or own shapes, which a replica
   does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
   place that a replica takes its leader's shapes; it now says how to put them on the new leader.
+- [docs/library.md](docs/library.md) now covers transactions, threads, stopping a query, errors,
+  panics and backups for a Rust application that embeds the engine, with examples that CI builds and
+  runs. It says that `panic = "abort"` is not supported (#2237).
 
 ## 0.7.0 - 2026-12-23
 
