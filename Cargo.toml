@@ -69,6 +69,7 @@ debug = 1
 spargebra = { path = "vendor/spargebra" }
 sparopt = { path = "vendor/sparopt" }
 spareval = { path = "vendor/spareval" }
+oxjsonld = { path = "vendor/oxjsonld" }
 oxrdfxml = { path = "vendor/oxrdfxml" }
 oxttl = { path = "vendor/oxttl" }
 sparesults = { path = "vendor/sparesults" }

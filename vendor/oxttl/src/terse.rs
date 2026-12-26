@@ -13,6 +13,9 @@ use oxrdf::{BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Te
 use std::collections::HashMap;
 use std::collections::hash_map::Iter;
 
+/// tripletrail: how deep lists `( … )` and blank nodes `[ … ]` may nest.
+const MAX_NESTING: usize = 65_536;
+
 pub struct TriGRecognizer {
     stack: Vec<TriGState>,
     cur_subject: Vec<NamedOrBlankNode>,
@@ -63,6 +66,13 @@ impl RuleRecognizer for TriGRecognizer {
         let TokenOrLineJump::Token(token) = token else {
             return self;
         };
+        // tripletrail: a limit on the nesting, as each level is kept until it ends
+        if self.cur_subject.len() > MAX_NESTING {
+            return self.error(
+                errors,
+                format!("Lists and blank nodes nest more than {MAX_NESTING} deep"),
+            );
+        }
         if let Some(rule) = self.stack.pop() {
             match rule {
                 // [1] 	trigDoc 	::= 	(directive | block)*

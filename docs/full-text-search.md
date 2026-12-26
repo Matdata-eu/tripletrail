@@ -16,6 +16,12 @@ labels), and the first search after a write adds and removes the labels that cha
 40 ms on the same data). A search then takes milliseconds. Full-text search needs the
 TripleTrail store, the default.
 
+The index is built beside the requests, so a build goes on when the search that began it reaches
+its [timeout](server.md) or its client leaves. On a server, a search that can't wait any longer
+answers 503 with `Retry-After` and `the full-text index is still being built: try again soon`.
+To keep workers free for other requests, a quarter of the `--threads` (at least one) wait for the
+index up to their timeout; further searches get that answer after a quarter of a second.
+
 The index takes about 90 MiB of memory on RINF Germany (11.7M quads, 572,000 labels), and its
 build at most a third more than that while it runs. `/$/stats` counts it (`textIndex`).
 
@@ -30,7 +36,7 @@ property, `*=IRI` for every dataset, including those created over the admin API 
 holds one is written with `%2C`; a name that is no dataset at start is reported on standard
 error. `tripletrail query` and `tripletrail update` take `--text-properties IRI` for the dataset
 they open. The server also adds the last property of each `tts:Facet-Text` path of the map's
-shapes in the dataset's own shape set or shape pack (not the generated ones), for the map's `q` (#820, see [vector tiles](server.md#vector-tiles)). They play the part
+shapes, and each property that a node shape names its records by (`tts:labelPath`, #2253), in the dataset's own shape set or shape pack (not the generated ones), for the map's `q` (#820, see [vector tiles](server.md#vector-tiles)). They play the part
 of the fields of a jena-text `text:entityMap`: `text:query (ex:code "bxn")` searches one of
 them, and `tt:search` searches them all. A `text:query` on a property outside the list answers
 400. `Engine::set_text_properties` sets them from Rust.

@@ -21,6 +21,9 @@ use std::str;
 use tokio::io::{AsyncRead, BufReader as AsyncBufReader};
 
 const MAX_ENTITY_NESTING: usize = 1024;
+/// tripletrail: how deep elements may nest. Each is read with the namespaces, base and language
+/// of those around it, so the time grew with the square of the depth.
+const MAX_ELEMENT_NESTING: usize = 1024;
 
 /// A [RDF/XML](https://www.w3.org/TR/rdf-syntax-grammar/) streaming parser.
 ///
@@ -1011,6 +1014,14 @@ impl<R> InternalRdfXmlParser<R> {
             Rdf,
             NodeElt,
             PropertyElt { subject: NamedOrBlankNode },
+        }
+
+        // tripletrail: a limit on the nesting
+        if self.state.len() + self.in_literal_depth > MAX_ELEMENT_NESTING {
+            return Err(RdfXmlSyntaxError::msg(format!(
+                "RDF/XML: elements nest more than {MAX_ELEMENT_NESTING} deep"
+            ))
+            .into());
         }
 
         // Literal case

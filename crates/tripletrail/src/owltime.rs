@@ -331,6 +331,7 @@ pub fn aggregate(
         Box::new(Parts {
             offset: Arc::clone(&offset),
             rows: Vec::new(),
+            bytes: 0,
         })
     }
 }
@@ -338,6 +339,8 @@ pub fn aggregate(
 struct Parts {
     offset: Arc<AtomicI64>,
     rows: Vec<Vec<Term>>,
+    /// The bytes of the rows besides their list.
+    bytes: usize,
 }
 
 impl AggregateFunctionAccumulator for Parts {
@@ -345,8 +348,17 @@ impl AggregateFunctionAccumulator for Parts {
         if let Some(row) = crate::statagg::unpack(&element)
             && row.len() == 5
         {
+            self.bytes += row.capacity() * size_of::<Term>()
+                + row
+                    .iter()
+                    .map(tripletrail_pgr::held::text_bytes)
+                    .sum::<usize>();
             self.rows.push(row);
         }
+    }
+
+    fn held_bytes(&self) -> usize {
+        self.rows.capacity() * size_of::<Vec<Term>>() + self.bytes
     }
 
     fn finish(&mut self) -> Option<Term> {

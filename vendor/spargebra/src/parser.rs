@@ -183,7 +183,7 @@ impl SparqlParser {
         check_if_insert_data_are_sharing_blank_nodes(&operations)?;
         Ok(Update {
             operations,
-            base_iri: state.base_iri,
+            base_iri: state.first_base.unwrap_or(state.base_iri),
         })
     }
 }
@@ -580,6 +580,21 @@ enum PartialGraphPattern {
     Other(GraphPattern),
 }
 
+/// tripletrail: the variables in scope in `pattern`.
+fn in_scope_variables(pattern: &GraphPattern) -> HashSet<Variable> {
+    let mut scope = HashSet::new();
+    add_in_scope_variables(pattern, &mut scope);
+    scope
+}
+
+fn add_in_scope_variables(pattern: &GraphPattern, scope: &mut HashSet<Variable>) {
+    pattern.on_in_scope_variable(|v| {
+        if !scope.contains(v) {
+            scope.insert(v.clone());
+        }
+    });
+}
+
 fn new_join(l: GraphPattern, r: GraphPattern) -> GraphPattern {
     // Avoid to output empty BGPs
     if let GraphPattern::Bgp { patterns: pl } = &l {
@@ -707,6 +722,7 @@ fn build_select(
             p.on_in_scope_variable(|v| {
                 visible.insert(v.clone());
             });
+            let mut selected = HashSet::new(); // tripletrail
             for sel_item in sel_items {
                 let v = match sel_item {
                     SelectionMember::Variable(at, v) => {
@@ -742,7 +758,7 @@ fn build_select(
                         variable
                     }
                 };
-                if pv.contains(&v) {
+                if !selected.insert(v.clone()) {
                     return Err("Duplicated variable name in SELECT");
                 }
                 pv.push(v)
@@ -754,8 +770,9 @@ fn build_select(
                 return Err("SELECT * is not authorized with GROUP BY");
             }
             // TODO: is it really useful to do a projection?
+            let mut selected = HashSet::new(); // tripletrail
             p.on_in_scope_variable(|v| {
-                if !pv.contains(v) {
+                if selected.insert(v) {
                     pv.push(v.clone());
                 }
             });
@@ -1023,6 +1040,8 @@ pub struct ParserState {
     aggregates: Vec<Vec<(Variable, AggregateExpression)>>,
     // tripletrail: the last mistake found in a query that is well formed (#2059).
     mistake: Option<Mistake>,
+    // tripletrail: in an update past its first prologue, the base IRI of that one (#2175).
+    first_base: Option<Option<Iri<String>>>,
 }
 
 impl ParserState {
@@ -1041,6 +1060,7 @@ impl ParserState {
             currently_used_bnodes: HashSet::new(),
             aggregates: Vec::new(),
             mistake: None,
+            first_base: None,
         }
     }
 
@@ -1083,6 +1103,21 @@ impl ParserState {
             }
             _ => Err("Only some custom aggregate functions take more than one argument"),
         }
+    }
+
+    // tripletrail: `IRI(e)`. An update has one base IRI for the evaluation, that of its first
+    // prologue. After another `BASE` the call is resolved by a function that takes it (#2175).
+    fn iri_call(&self, e: Expression) -> Expression {
+        let e = match (&self.first_base, &self.base_iri) {
+            (Some(first), Some(base)) if first.as_ref() != Some(base) => {
+                Expression::FunctionCall(
+                    Function::Custom(NamedNode::new_unchecked(crate::RESOLVE_URI)),
+                    vec![e, Literal::new_simple_literal(base.as_str()).into()],
+                )
+            }
+            _ => e,
+        };
+        Expression::FunctionCall(Function::Iri, vec![e])
     }
 
     fn parse_iri(&self, iri: String) -> Result<Iri<String>, IriParseError> {
@@ -1389,7 +1424,10 @@ parser! {
             i("VALUES") _ p:DataBlock() { Some(p) } /
             { None }
 
-        rule Update() -> Vec<GraphUpdateOperation> = _ Prologue() _ u:(Update_item() ** (";" _))  ( ";" _)? { u.into_iter().flatten().collect() }
+        // tripletrail: a prologue may follow every `;` (#2175).
+        rule Update() -> Vec<GraphUpdateOperation> = _ Prologue() _ Update_started() u:(Update_item() ** Update_next()) Update_next()? { u.into_iter().flatten().collect() }
+        rule Update_started() = { state.first_base = Some(state.base_iri.clone()); }
+        rule Update_next() = ";" _ Prologue() _
         rule Update_item() -> Vec<GraphUpdateOperation> = u:Update1() Update_clear() _ { u }
         rule Update_clear() = {
             state.used_bnodes.clear();
@@ -1613,39 +1651,46 @@ parser! {
         rule GroupGraphPatternSub() -> (GraphPattern, Option<Expression>) = a:TriplesBlock()? _ b:GroupGraphPatternSub_item()* {?
             let mut filter: Option<Expression> = None;
             let mut g = a.map_or_else(GraphPattern::default, build_bgp);
+            // tripletrail: the variables in scope so far, kept from the first element that is
+            // checked against them: looked up again for each, many elements took ever longer.
+            let mut scope: Option<HashSet<Variable>> = None;
             for e in b.into_iter().flatten() {
+                match &e {
+                    PartialGraphPattern::Optional(p, _) | PartialGraphPattern::Other(p) => {
+                        if let Some(scope) = &mut scope {
+                            add_in_scope_variables(p, scope);
+                        }
+                    }
+                    #[cfg(feature = "sep-0006")]
+                    PartialGraphPattern::Lateral(p) => {
+                        let scope = scope.get_or_insert_with(|| in_scope_variables(&g));
+                        let mut defined_variables = HashSet::new();
+                        add_defined_variables(p, &mut defined_variables);
+                        if defined_variables.into_iter().any(|v| scope.contains(v)) {
+                            return Err("An existing variable is overridden in the right side of LATERAL");
+                        }
+                        add_in_scope_variables(p, scope);
+                    }
+                    PartialGraphPattern::Bind(_, variable) => {
+                        let scope = scope.get_or_insert_with(|| in_scope_variables(&g));
+                        if !scope.insert(variable.clone()) {
+                            return Err("BIND is overriding an existing variable")
+                        }
+                    }
+                    PartialGraphPattern::Minus(_) | PartialGraphPattern::Filter(_) => {}
+                }
                 match e {
                     PartialGraphPattern::Optional(p, f) => {
                         g = GraphPattern::LeftJoin { left: Box::new(g), right: Box::new(p), expression: f }
                     }
                     #[cfg(feature = "sep-0006")]
                     PartialGraphPattern::Lateral(p) => {
-                        let mut defined_variables = HashSet::new();
-                        add_defined_variables(&p, &mut defined_variables);
-                        let mut contains = false;
-                        g.on_in_scope_variable(|v| {
-                            if defined_variables.contains(v) {
-                                contains = true;
-                            }
-                        });
-                        if contains {
-                            return Err("An existing variable is overridden in the right side of LATERAL");
-                        }
                         g = GraphPattern::Lateral { left: Box::new(g), right: Box::new(p) }
                     }
                     PartialGraphPattern::Minus(p) => {
                         g = GraphPattern::Minus { left: Box::new(g), right: Box::new(p) }
                     }
                     PartialGraphPattern::Bind(expression, variable) => {
-                        let mut contains = false;
-                        g.on_in_scope_variable(|v| {
-                            if *v == variable {
-                                contains = true;
-                            }
-                        });
-                        if contains {
-                            return Err("BIND is overriding an existing variable")
-                        }
                         g = GraphPattern::Extend { inner: Box::new(g), variable, expression }
                     }
                     PartialGraphPattern::Filter(expr) => filter = Some(if let Some(f) = filter {
@@ -2395,7 +2440,7 @@ parser! {
             } /
             i("DATATYPE") _ "(" _ e:Expression() _ ")" { Expression::FunctionCall(Function::Datatype, vec![e]) } /
             i("BOUND") _ "(" _ v:Var() _ ")" { Expression::Bound(v) } /
-            (i("IRI") / i("URI")) _ "(" _ e:Expression() _ ")" { Expression::FunctionCall(Function::Iri, vec![e]) } /
+            (i("IRI") / i("URI")) _ "(" _ e:Expression() _ ")" { state.iri_call(e) } /
             i("BNODE") _ "(" _ e:Expression() _ ")" { Expression::FunctionCall(Function::BNode, vec![e]) } /
             i("BNODE") NIL() { Expression::FunctionCall(Function::BNode, vec![]) }  /
             i("RAND") _ NIL() { Expression::FunctionCall(Function::Rand, vec![]) } /
