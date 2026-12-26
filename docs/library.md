@@ -69,6 +69,14 @@ A term's `Literal::language()` and `to_string()` have the tag in lower case (`en
 keeps it, while `LANG()` in a query and every written format give the form of RFC 5646 (`en-GB`).
 `tripletrail::language::format_language_tag` makes the second of the first.
 
+To read the reference of every type and method, run `cargo doc -p tripletrail --open` in your
+project or in a checkout. The engine's crates are there under the name `tripletrail`:
+`tripletrail::store` is the store, `tripletrail::oxigraph` the RDF terms and results.
+
+Releases are built for Linux and macOS on x86-64 and ARM64, and for Windows on x86-64. The tests
+run on Linux on x86-64. Other targets, such as Android, iOS and WebAssembly, are not built or
+tested.
+
 ### The engine
 
 ```rust
@@ -130,6 +138,170 @@ changed geometries in the spatial index; otherwise it drops both. On the synthet
 rebuild, and the next indexed spatial query 1 ms instead of 0.45 s. After writing to
 `engine.store()` directly, call `engine.invalidate()`.
 
+### Transactions
+
+An update is one transaction, also when it has several operations: all of it is written, or
+nothing. `update_all` runs several updates as one, each with values of its own. A value goes in
+`substitutions`, never into the text, so nobody can write SPARQL through it:
+
+<!-- library-example: updates -->
+```rust
+use tripletrail::UpdateOptions;
+use tripletrail::oxigraph::model::{Literal, NamedNode};
+use tripletrail::oxigraph::sparql::Variable;
+
+let rename = "DELETE { ?s <urn:name> ?old } INSERT { ?s <urn:name> ?name }
+              WHERE { OPTIONAL { ?s <urn:name> ?old } }";
+let values = |s: &str, name: &str| -> Result<_, Box<dyn std::error::Error>> {
+    Ok(vec![
+        (Variable::new("s")?, NamedNode::new(s)?.into()),
+        (Variable::new("name")?, Literal::from(name).into()),
+    ])
+};
+// One update with values.
+let options = UpdateOptions { substitutions: values("urn:a", "Ghent")?, ..Default::default() };
+engine.update_with_options(rename, &options)?;
+// Two updates, both or neither.
+engine.update_all(
+    &[
+        (rename.to_owned(), values("urn:a", "Gent")?),
+        (rename.to_owned(), values("urn:b", "Brugge")?),
+    ],
+    &UpdateOptions::default(),
+)?;
+assert_eq!(engine.store().len()?, 2);
+```
+
+`engine.change_quads` removes (`false`) and adds (`true`) exactly the quads you give it, in one
+transaction. When your own code decides during the transaction what to write, use
+`Store::transaction`. An `Err` from the closure rolls everything back:
+
+<!-- library-example: transactions -->
+```rust
+use tripletrail::oxigraph::model::{GraphName, Literal, NamedNode, Quad};
+use tripletrail::store::{Dataset, StoreError};
+
+let quad = |n: i32| -> Result<_, Box<dyn std::error::Error>> {
+    let (s, p) = (NamedNode::new("urn:a")?, NamedNode::new("urn:value")?);
+    Ok(Quad::new(s, p, Literal::from(n), GraphName::DefaultGraph))
+};
+let (one, two) = (quad(1)?, quad(2)?);
+engine.change_quads([(true, one.clone())])?;
+
+let Dataset::TripleTrail(store) = engine.store() else {
+    return Err("not the TripleTrail store".into());
+};
+store.transaction(|t| {
+    if t.remove(&one) {
+        t.insert(&two);
+    }
+    Ok::<_, StoreError>(())
+})?;
+engine.invalidate(); // the engine did not see this write
+
+let failed: Result<(), Box<dyn std::error::Error>> = store.transaction(|t| {
+    t.remove(&two);
+    Err("changed my mind".into())
+});
+assert!(failed.is_err() && store.contains(&two));
+```
+
+- Queries through the engine don't see the writes of a transaction that is still running, also
+  inside its closure. `t.view()` gives a snapshot with them.
+- Call `engine.invalidate()` after it. Until then spatial and routing queries may answer from
+  before the write. `update_all` and `change_quads` don't need it.
+- One transaction writes at a time and others wait for it, so don't write through the engine
+  inside the closure: that would wait for itself.
+- When the call returns on a dataset on disk, the write is in the log and synced to disk.
+
+### Threads
+
+`Engine` is `Send` and `Sync`, and `clone()` gives another handle to the same store and indexes.
+Share one engine between threads rather than open one per thread:
+
+<!-- library-example: threads -->
+```rust
+std::thread::scope(|scope| {
+    let writer = scope.spawn(|| engine.update("INSERT DATA { <urn:a> <urn:b> 1 }"));
+    let reader = scope.spawn(|| engine.query("ASK { ?s ?p ?o }").map(|_| ()));
+    writer.join().map_err(|_| "the writer panicked")??;
+    reader.join().map_err(|_| "the reader panicked")??;
+    Ok::<_, Box<dyn std::error::Error>>(())
+})?;
+```
+
+Readers don't wait for writers. A query reads the data as it was when the query started, also while you
+are still reading its rows. Two queries may have a write between them: put what must agree in one
+query. The calls block, so in an async program run them on a thread for blocking work, such as
+with Tokio's `spawn_blocking`.
+
+### Stopping a query
+
+Give the engine a token, and cancel it from another thread, for example after a timeout:
+
+<!-- library-example: stopping -->
+```rust
+use std::time::Duration;
+use tripletrail::oxigraph::sparql::{CancellationToken, QueryEvaluationError, QueryResults};
+
+let numbers: String = (0..2000).map(|n| format!("<urn:{n}> <urn:n> {n} . ")).collect();
+engine.update(&format!("INSERT DATA {{ {numbers} }}"))?;
+
+let token = CancellationToken::new();
+let stoppable = engine.with_cancellation_token(token.clone());
+std::thread::spawn(move || {
+    std::thread::sleep(Duration::from_millis(50));
+    token.cancel();
+});
+let slow = "SELECT * { ?a <urn:n> ?x . ?b <urn:n> ?y . ?c <urn:n> ?z FILTER(?x + ?y + ?z < 0) }";
+let count = || -> Result<usize, tripletrail::Error> {
+    let mut n = 0;
+    if let QueryResults::Solutions(rows) = stoppable.query(slow)? {
+        for row in rows {
+            row?;
+            n += 1;
+        }
+    }
+    Ok(n)
+};
+let stopped = count();
+assert!(matches!(
+    stopped,
+    Err(tripletrail::Error::Query(QueryEvaluationError::Cancelled))
+));
+```
+
+The error comes from `query`, or from a row while you read them. A cancelled token stays
+cancelled: make a new one for each query. An update that is stopped writes nothing. To limit the
+memory of a query instead of its time, see `engine.with_query_memory(bytes)`.
+
+### Errors
+
+Every method of the engine returns `tripletrail::Error`:
+
+| Variant | When |
+|---|---|
+| `Syntax` | the query or update can't be parsed |
+| `Request` | the engine refuses the request before it runs it, such as a value for a variable the query does not have |
+| `Query`, `Update` | it failed while it ran, or was cancelled |
+| `Dataset` | the store: opening, saving, loading, writing. `DatasetError::Store` holds the `StoreError`, such as `Locked`, `ReadOnly` or `Corrupt` |
+| `Storage`, `Loader` | Oxigraph's store, and data that can't be parsed |
+| `Forbidden`, `Shacl`, `GeoParquet`, `Io` | graph access, validation, GeoParquet files, the folder of saved networks |
+
+`error.is_bad_service_request()` says whether a wrong parameter of a service such as `pgr:` is to
+blame. A function that can't compute its value is not an error of the query: as SPARQL has it, the
+value is unbound.
+
+### Panics
+
+Keep the default `panic = "unwind"` in the profile you ship. `panic = "abort"` is not supported.
+The engine and the geometry libraries it uses may panic on unusual input. The engine catches a
+panic in a geometry function, and the value is unbound. With `panic = "abort"` the same query ends
+your application.
+
+A caught panic still goes to the panic hook of your application, so a crash reporter that sets one
+may report it although the application goes on.
+
 ## How some queries are planned
 
 `FILTER EXISTS`/`NOT EXISTS` sub-patterns that share variables with the enclosing pattern are
@@ -173,6 +345,55 @@ which have to leave out the copies of a triple, don't use them.
 step; `Engine::open_tripletrail(dir)` opens the same directory read-write. In Python:
 `engine.save(path)`, `Engine.open_read_only(path)` (or `Store.read_only(path)`, as in
 pyoxigraph) and `engine.read_only`.
+
+### One process at a time
+
+One process at a time can have a dataset open for writing, and nobody else can open it meanwhile,
+also not read-only. Several processes can have it open read-only together. Otherwise opening fails
+with `StoreError::Locked`, after waiting 2 seconds.
+
+To move a dataset between your application and a server, close it in the one before you open it in
+the other. It is closed when the last clone of the engine, and the last result that still reads
+it, is dropped. Then run `tripletrail serve --location <dir>` on the same directory, with the
+same release of TripleTrail or a later one. To use both at the same time, let the application talk to the
+server over HTTP, or give one of them a copy made with `engine.save(dir)`.
+
+### Backup
+
+Don't copy the directory of a dataset that is open: the copy may be of two different moments.
+
+| Method of `Store` | What it is for |
+|---|---|
+| `save_to(dir)` | a copy of the dataset as it is now, which opens like any other. `engine.save(dir)` does the same |
+| `save_base(dir)` | the same copy, which also remembers its place in the log, so that `restore` can go on from it |
+| `set_wal_archive(Some(dir))` | keeps each log that a checkpoint would delete. Set it again each time you open the dataset |
+| `Store::restore(base, logs, until, target)` | makes a new dataset from a base and the logs since, up to a moment you choose |
+
+Writes wait while a copy is made; queries go on.
+
+<!-- library-example: backup -->
+```rust
+use tripletrail::Engine;
+use tripletrail::store::{Dataset, Store};
+
+let (live, archive) = (dir.join("live"), dir.join("archive"));
+let engine = Engine::open_tripletrail(&live)?;
+let Dataset::TripleTrail(store) = engine.store() else {
+    return Err("not the TripleTrail store".into());
+};
+store.set_wal_archive(Some(archive.clone()))?;
+engine.update("INSERT DATA { <urn:a> <urn:b> 1 }")?;
+store.save_base(dir.join("base"))?;
+engine.update("INSERT DATA { <urn:a> <urn:b> 2 }")?;
+
+// The archive has the logs that are finished, the dataset's own directory the current one.
+let restored = dir.join("restored");
+Store::restore(dir.join("base"), &[archive, live], None, &restored)?;
+assert_eq!(Engine::open_read_only(&restored)?.store().len()?, 2);
+```
+
+A bulk load goes into the dataset without the log, so take a new base after one. An N-Quads
+export, written from `engine.store().iter()`, can be read by any other RDF store.
 
 Validation, rules and entailment from the library are in
 [validation-and-reasoning.md](validation-and-reasoning.md), GeoParquet in
