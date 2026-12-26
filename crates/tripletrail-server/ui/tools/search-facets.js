@@ -25,6 +25,9 @@ const measuresOf = (types) => [
 /** Whether a property's values compare as numbers: a year (#1777) does too. */
 const numeric = (p) => p.kind === "number" || p.kind === "year";
 
+/** Whether a date property's values may have a time of day. */
+const timed = (p) => p.kind === "date" && [p.datatype, ...(p.datatypes || [])].some((d) => /#dateTime(Stamp)?$/.test(d || ""));
+
 /** How a property is filtered: by ticking its values, by a from/to range, or not at all. */
 function facetKind(p) {
   if (numeric(p) || p.kind === "date") return "range";
@@ -48,7 +51,7 @@ function owns(p, w) {
     return tickOf(p, w) != null;
   }
   if (kind === "range" && !Array.isArray(w.any) && w.key === p.key && String(w.value ?? "").trim() !== "") {
-    return numeric(p) ? ["between", "ge", "le"].includes(w.op) : ["after", "before"].includes(w.op);
+    return numeric(p) ? ["between", "ge", "le"].includes(w.op) : ["from", "until"].includes(w.op);
   }
   return false;
 }
@@ -104,14 +107,14 @@ function range(model, p) {
     const w = model.where[i];
     const v = String(w.value).trim();
     if (w.op === "between") [from, to] = v.split("..").map((x) => x.trim());
-    else if (w.op === "ge" || w.op === "after") from = v;
+    else if (w.op === "ge" || w.op === "from") from = v;
     else to = v;
   }
   return { from, to };
 }
 
-/** Writes a range facet: numbers as `between`, `ge` or `le` (ends included); dates as `after`
- *  and `before`. An empty end is open. */
+/** Writes a range facet: numbers as `between`, `ge` or `le` (ends included); dates as `from`
+ *  and `until`, the days themselves included (#2215). An empty end is open. */
 function setRange(model, p, from, to) {
   const f = String(from ?? "").trim();
   const t = String(to ?? "").trim();
@@ -120,7 +123,7 @@ function setRange(model, p, from, to) {
     made = f && t ? [{ key: p.key, op: "between", value: f + ".." + t }]
       : f ? [{ key: p.key, op: "ge", value: f }] : t ? [{ key: p.key, op: "le", value: t }] : [];
   } else {
-    made = [...(f ? [{ key: p.key, op: "after", value: f }] : []), ...(t ? [{ key: p.key, op: "before", value: t }] : [])];
+    made = [...(f ? [{ key: p.key, op: "from", value: f }] : []), ...(t ? [{ key: p.key, op: "until", value: t }] : [])];
   }
   replace(model, p, made);
 }
@@ -130,4 +133,4 @@ function shownByFacet(model, c, i) {
   return filters(c).some((p) => owned(model, p).includes(i));
 }
 
-export { MISSING, GEOMETRY, LENGTH, AREA, filters, measuresOf, numeric, facetKind, owns, owned, ticked, setTicked, range, setRange, shownByFacet };
+export { MISSING, GEOMETRY, LENGTH, AREA, filters, measuresOf, numeric, timed, facetKind, owns, owned, ticked, setTicked, range, setRange, shownByFacet };

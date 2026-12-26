@@ -20,12 +20,13 @@ import { icon } from "./map.js";
 import * as AI from "./ai.js";
 
 
-/** The operators per kind of property, with how each reads. */
+/** The operators per kind of property, with how each reads, and how the list names it if not so. */
 const OPS = {
   text: [["contains", "contains"], ["is", "is"], ["starts", "starts with"], ["exists", "has a value"], ["missing", "has no value"]],
   number: [["eq", "="], ["ne", "≠"], ["lt", "<"], ["le", "≤"], ["gt", ">"], ["ge", "≥"], ["between", "between"], ["exists", "has a value"], ["missing", "has no value"]],
   boolean: [["true", "is yes"], ["false", "is no"], ["exists", "has a value"], ["missing", "has no value"]],
-  date: [["before", "before"], ["after", "after"], ["on", "on"], ["exists", "has a value"], ["missing", "has no value"]],
+  date: [["from", "from", "from (included)"], ["until", "until", "until (included)"], ["on", "on"],
+    ["before", "before", "before (not included)"], ["after", "after", "after (not included)"], ["exists", "has a value"], ["missing", "has no value"]],
   reference: [["is", "is"], ["exists", "has a value"], ["missing", "has no value"]],
   other: [["exists", "has a value"], ["missing", "has no value"]],
 };
@@ -496,21 +497,46 @@ function facet(p, s = main) {
   return d;
 }
 
-/** A from/to pair: numbers between (ends included), dates after and before. */
+/** The boxes of a date: its day and, for a property with times, a time of day that may stay empty.
+ *  `set` is called with the value (`2026-12-27`, `2026-12-27T06:00`), "" without a day. */
+function dateBoxes(p, value, name, cls, set) {
+  const [day, time = ""] = String(value || "").split("T");
+  const on = () => set(date.value && clock && clock.value ? date.value + "T" + clock.value : date.value);
+  const date = el("input", { type: "date", class: cls, value: day, "aria-label": name, onchange: on });
+  // A time that the box cannot show, with a zone or an hour alone, stays as it is until it is changed.
+  const clock = Facets.timed(p) ? el("input", { type: "time", class: cls + " sb-time", value: (/^\d\d:\d\d(:\d\d)?/.exec(time) || [""])[0],
+    "aria-label": name + ", time", title: "A time of day, or empty for the whole day", onchange: on }) : null;
+  return clock ? [date, clock] : [date];
+}
+
+/** A from/to pair: both ends are included, for a date the whole day (#2215). */
 function rangeInputs(p, s = main) {
   const r = Facets.range(s.model(), p);
-  const type = p.kind === "date" ? "date" : "text";
+  if (p.kind === "date") {
+    const now = { ...r };
+    const box = (end) => {
+      const word = end === "from" ? "from" : "until";
+      return el("div", { class: "sb-range-pair" }, el("span", { class: "muted small sb-range-word", "aria-hidden": "true" }, word),
+        dateBoxes(p, r[end], p.title + " " + word, "sb-range", (v) => {
+          now[end] = v;
+          Facets.setRange(s.model(), p, now.from, now.to);
+          markFacet(p, s);
+          s.changed();
+        }));
+    };
+    return el("div", { class: "sb-range-dates" }, box("from"), box("to"));
+  }
   // The facets are not drawn again, so the focus stays where Tab took it.
   const set = () => {
     Facets.setRange(s.model(), p, from.value, to.value);
     markFacet(p, s);
     s.changed();
   };
-  const from = el("input", { type, class: "sb-range", value: r.from, inputmode: Facets.numeric(p) ? "decimal" : null,
-    "aria-label": p.title + (p.kind === "date" ? " after" : " from"), placeholder: p.kind === "date" ? null : "from", onchange: set });
-  const to = el("input", { type, class: "sb-range", value: r.to, inputmode: Facets.numeric(p) ? "decimal" : null,
-    "aria-label": p.title + (p.kind === "date" ? " before" : " to"), placeholder: p.kind === "date" ? null : "to", onchange: set });
-  return el("div", { class: "sb-range-pair" }, from, el("span", { class: "muted small" }, p.kind === "date" ? "to" : "–"), to);
+  const from = el("input", { type: "text", class: "sb-range", value: r.from, inputmode: Facets.numeric(p) ? "decimal" : null,
+    "aria-label": p.title + " from", placeholder: "from", onchange: set });
+  const to = el("input", { type: "text", class: "sb-range", value: r.to, inputmode: Facets.numeric(p) ? "decimal" : null,
+    "aria-label": p.title + " to", placeholder: "to", onchange: set });
+  return el("div", { class: "sb-range-pair" }, from, el("span", { class: "muted small" }, "–"), to);
 }
 
 /** Loads the values of every open facet again (after a change elsewhere). */
@@ -690,7 +716,7 @@ function condition(c, w, wordText, at, set, remove, or, changed, alt) {
   const prop = el("select", { class: "sb-prop", "aria-label": "Property", onchange: (e) => { set(blank(c, e.target.value)); redo(); } },
     [...c.properties, ...(c.properties.includes(p) ? [] : [p])].map((q) => el("option", { value: q.key, selected: q.key === p.key, title: q.description || null }, q.title)));
   const op = el("select", { "aria-label": "Operator", onchange: (e) => { w.op = e.target.value; redo(); } },
-    opsOf(p).map(([k, t]) => el("option", { value: k, selected: k === w.op }, t)));
+    opsOf(p).map(([k, t, listed]) => el("option", { value: k, selected: k === w.op }, listed || t)));
   const orBtn = el("button", { class: "sb-x sb-or-btn", type: "button", title: "Add an alternative: either this or that",
     onclick: () => { or(); redo(); } }, "or");
   const del = el("button", { class: "sb-x", type: "button", "aria-label": "Remove this condition", title: "Remove",
@@ -699,8 +725,8 @@ function condition(c, w, wordText, at, set, remove, or, changed, alt) {
   if (!NO_VALUE.has(w.op)) {
     if (p.kind === "reference" || p.kind === "iri") value = picker(p, w, at, changed, true);
     else if (p.kind === "date") {
-      value = el("input", { type: "date", class: "sb-value", value: w.value || "", "aria-label": "Value",
-        oninput: (e) => { w.value = e.target.value; changed(); }, onkeydown: (e) => { if (e.key === "Enter") run(); } });
+      value = el("span", { class: "sb-dates", onkeydown: (e) => { if (e.key === "Enter") run(); } },
+        dateBoxes(p, w.value, "Value", "sb-value", (v) => { w.value = v; changed(); }));
     } else if (w.op === "between") {
       value = el("input", { type: "text", class: "sb-value", value: w.value || "", "aria-label": "Value", placeholder: p.kind === "year" ? "1900..1950" : "10..20",
         oninput: (e) => { w.value = e.target.value; changed(); }, onkeydown: (e) => { if (e.key === "Enter") run(); } });

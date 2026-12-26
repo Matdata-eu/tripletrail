@@ -2623,3 +2623,79 @@ fn dates_compare_by_when_they_are() {
         assert_eq!(rows("utc", m).replace('e', ""), order);
     }
 }
+
+/// #2266: durations and clock times compare and sort by value, as in SPARQL.
+#[test]
+fn durations_and_clock_times_compare_by_value() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            ex:a a ex:Dep ; ex:at "PT9H"^^xsd:dayTimeDuration ; ex:opens "07:30:00"^^xsd:time .
+            ex:b a ex:Dep ; ex:at "PT10H"^^xsd:dayTimeDuration ; ex:opens "10:00:00"^^xsd:time .
+            ex:c a ex:Dep ; ex:at "PT90M"^^xsd:dayTimeDuration ; ex:opens "09:15:00"^^xsd:time .
+            ex:d a ex:Dep ; ex:at "PT25H10M"^^xsd:dayTimeDuration ; ex:opens "23:00:00"^^xsd:time .
+            ex:e a ex:Dep ; ex:at "P1D"^^xsd:dayTimeDuration .
+            "#
+            .as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let names = |m: Value| -> String {
+        let (code, answer, body) = find(&base, &m, None);
+        assert_eq!(code, 200, "{m}: {body}");
+        answer["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["iri"].as_str().unwrap().rsplit('/').next().unwrap())
+            .collect()
+    };
+    for (key, desc, order) in [
+        ("at", false, "cabed"),
+        ("at", true, "debac"),
+        ("opens", false, "acbde"),
+    ] {
+        let sort = json!({ "key": key, "desc": desc });
+        assert_eq!(
+            names(json!({ "class": "Dep", "show": [key], "sort": sort })),
+            order
+        );
+    }
+    for (key, op, value, found) in [
+        ("at", "gt", "PT10H", "de"),
+        ("at", "ge", "PT600M", "bde"),
+        ("at", "lt", "PT9H", "c"),
+        ("at", "eq", "PT24H", "e"),
+        ("at", "between", "PT9H..P1D", "abe"),
+        ("opens", "ge", "09:15", "bcd"),
+        ("opens", "le", "09:15:00", "ac"),
+        ("opens", "between", "07:30..10:00", "abc"),
+    ] {
+        let m = json!({ "class": "Dep", "where": [{ "key": key, "op": op, "value": value }] });
+        assert_eq!(names(m), found, "{key} {op} {value}");
+    }
+    for (key, op, value, says) in [
+        ("at", "gt", "10", "at needs a duration, such as PT1H30M"),
+        (
+            "opens",
+            "lt",
+            "soon",
+            "opens needs a time of day, such as 07:30",
+        ),
+        ("opens", "between", "7..8", "two times, like 07:30..09:00"),
+    ] {
+        let m = json!({ "class": "Dep", "where": [{ "key": key, "op": op, "value": value }] });
+        let (code, _, body) = find(&base, &m, None);
+        assert_eq!(code, 422, "{body}");
+        assert!(body.contains(says), "{body}");
+    }
+}

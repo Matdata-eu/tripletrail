@@ -1,9 +1,10 @@
-//! Conditions on dates in a search: `before`, `after`, `from`, `until` and `on` (#2214, #2215).
+//! Conditions on times in a search: `before`, `after`, `from`, `until` and `on` of dates (#2214,
+//! #2215), and comparisons of durations and clock times (#2266).
 
-use oxsdatatypes::{DateTime, DayTimeDuration};
+use oxsdatatypes::{DateTime, DayTimeDuration, Duration, Time};
 use std::str::FromStr;
 use tripletrail::oxigraph::model::vocab::xsd;
-use tripletrail::oxigraph::model::{Literal, NamedNodeRef};
+use tripletrail::oxigraph::model::{Literal, NamedNode, NamedNodeRef};
 use tripletrail::temporal::{PERIOD, period_of};
 
 /// TripleTrail's functions.
@@ -45,6 +46,40 @@ pub(super) fn filter(op: &str, v: &str, value: &str) -> String {
         _ => format!("<{TT}periodContains>({span}, {v})"),
     };
     format!("COALESCE({test}, {as_text})")
+}
+
+/// The datatype of a key whose values are lengths of time or times of day, which compare and sort
+/// as SPARQL does, by value (#2266).
+pub(super) fn measured(datatype: Option<&NamedNode>) -> Option<NamedNodeRef<'_>> {
+    datatype.map(NamedNode::as_ref).filter(|d| {
+        [
+            xsd::DURATION,
+            xsd::DAY_TIME_DURATION,
+            xsd::YEAR_MONTH_DURATION,
+            xsd::TIME,
+        ]
+        .contains(d)
+    })
+}
+
+/// `value` in SPARQL, as a duration or a clock time of `datatype` ([`measured`]); else what it
+/// should be.
+pub(super) fn measure(value: &str, datatype: NamedNodeRef<'_>) -> Result<String, &'static str> {
+    let value = value.trim();
+    let (text, datatype) = if datatype == xsd::TIME {
+        // The hour and minute alone, as people write a time.
+        let text = match value.len() {
+            5 => format!("{value}:00"),
+            _ => value.to_owned(),
+        };
+        Time::from_str(&text).map_err(|_| "a time of day, such as 07:30")?;
+        (text, datatype)
+    } else {
+        Duration::from_str(value).map_err(|_| "a duration, such as PT1H30M")?;
+        // Of any kind: PT90M beside a key of xsd:yearMonthDuration is still a duration.
+        (value.to_owned(), xsd::DURATION)
+    };
+    Ok(Literal::new_typed_literal(text, datatype).to_string())
 }
 
 /// `text` as a literal of `datatype`, when it is a period of time.

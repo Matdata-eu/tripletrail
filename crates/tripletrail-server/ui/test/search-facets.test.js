@@ -29,7 +29,7 @@ test("ticks become an `is`, an `any` group of them, or `missing`, in the place o
   assert.deepStrictEqual(m.where[1], { key: "electrified", op: "true" });
 });
 
-test("number ranges are between, ge or le; date ranges are after and before", () => {
+test("number ranges are between, ge or le; date ranges are from and until (#2215)", () => {
   const m = { class: "Section", where: [] };
   F.setRange(m, speed, "120", "250");
   assert.deepStrictEqual(m.where, [{ key: "maxSpeed", op: "between", value: "120..250" }]);
@@ -37,7 +37,7 @@ test("number ranges are between, ge or le; date ranges are after and before", ()
   F.setRange(m, speed, "", "200");
   assert.deepStrictEqual(m.where, [{ key: "maxSpeed", op: "le", value: "200" }]);
   F.setRange(m, opened, "2020-01-01", "2024-01-01");
-  assert.deepStrictEqual(m.where.slice(1), [{ key: "opened", op: "after", value: "2020-01-01" }, { key: "opened", op: "before", value: "2024-01-01" }]);
+  assert.deepStrictEqual(m.where.slice(1), [{ key: "opened", op: "from", value: "2020-01-01" }, { key: "opened", op: "until", value: "2024-01-01" }]);
   assert.deepStrictEqual(F.range(m, opened), { from: "2020-01-01", to: "2024-01-01" });
   F.setRange(m, speed, "", "");
   F.setRange(m, opened, "", "");
