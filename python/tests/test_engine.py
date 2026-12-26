@@ -1,6 +1,7 @@
 """tripletrail against the acceptance test of issue #21."""
 
 import io
+import pickle
 import threading
 import time
 
@@ -225,11 +226,11 @@ def test_other_threads_run_while_a_query_does(form, prepared):
 
 
 def test_language_tags_are_written_as_rfc_5646():
-    # As Jena writes them; the term itself keeps pyoxigraph's lower case (#2073).
+    # As Jena writes them (#2073), and the terms too (#2258).
     e = Engine()
     e.load(b'<http://e/a> <http://e/p> "colour"@en-gb .', format=ox.RdfFormat.N_TRIPLES)
     rows = list(e.query('SELECT ?l (LANG(?l) AS ?t) { ?s ?p ?l FILTER(LANG(?l) = "en-GB") }'))
-    assert [(r["l"].language, r["t"].value) for r in rows] == [("en-gb", "en-GB")]
+    assert [(r["l"].language, r["t"].value) for r in rows] == [("en-GB", "en-GB")]
     assert b'"colour"@en-GB' in e.dump(format=ox.RdfFormat.N_QUADS)
     assert b'"colour"@en-GB' in ox.serialize(iter(e), format=ox.RdfFormat.N_QUADS)
     results = e.query("SELECT ?l { ?s ?p ?l }").serialize(format=ox.QueryResultsFormat.JSON)
@@ -262,3 +263,29 @@ def test_results_in_another_thread():
         json = b'{"head":{"vars":["o"]},"results":{"bindings":[{"o":{"type":"literal","value":"x"}}]}}'
         parsed = pool.submit(ox.parse_query_results, json, ox.QueryResultsFormat.JSON).result()
         assert [v.value for v in parsed.variables] == ["o"] and len(list(parsed)) == 1
+
+
+def test_terms_have_the_language_tag_lang_gives():
+    e = Engine()
+    tags = ["de-CH-1996", "en-GB", "fr", "zh-Hant-TW"]
+    for tag in tags:
+        e.load(f'<http://e/s> <http://e/p> "x"@{tag.upper()} .'.encode(), format=ox.RdfFormat.N_TRIPLES)
+    rows = list(e.query("SELECT ?o (LANG(?o) AS ?l) { ?s ?p ?o } ORDER BY LANG(?o)"))
+    assert [r["l"].value for r in rows] == tags
+    assert [r["o"].language for r in rows] == tags
+    assert sorted(t.object.language for t in e.query("CONSTRUCT WHERE { ?s ?p ?o }")) == tags
+    quads = list(e.quads_for_pattern(None, None, None, None))
+    assert sorted(q.object.language for q in quads) == tags
+    # The same term whatever the case, and written one way.
+    literal = ox.Literal("x", language="EN-gb")
+    assert literal == ox.Literal("x", language="en-GB") and hash(literal) == hash(ox.Literal("x", language="en-gb"))
+    assert literal in [q.object for q in quads]
+    assert (literal.language, str(literal), repr(literal)) == ("en-GB", '"x"@en-GB', "<Literal value=x language=en-GB>")
+    s, p = ox.NamedNode("http://e/s"), ox.NamedNode("http://e/p")
+    assert str(ox.Quad(s, p, literal)) == str(ox.Triple(s, p, literal)) == '<http://e/s> <http://e/p> "x"@en-GB'
+    assert '"x"@en-GB' in str(ox.Dataset([ox.Quad(s, p, literal)]))
+    assert pickle.loads(pickle.dumps(literal)) == literal
+    assert ox.Quad(s, p, literal) in e
+    # A term of another library with the tag in upper case is that term too.
+    other = type("Literal", (), {"value": "x", "language": "en-GB", "datatype": None})()
+    assert len(list(e.quads_for_pattern(None, None, other, None))) == 1
