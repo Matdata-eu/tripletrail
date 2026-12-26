@@ -208,7 +208,7 @@ for Fuseki or oxigraph-server work unchanged:
   another datatype or language tag), `object-not-found` (with the predicate's values),
   `swapped` (subject and object), `join-empty` (the shared variables, with the kinds of
   values on each side) and `filter-never-true`. The probes run as the caller's queries do,
-  with its graph grants and row rules and the query timeout, so the hints never name what the
+  with its graph grants and row rules and the query timeout (`503` past it), so the hints never name what the
   caller may not read. A query to `/{ds}/query` runs none of this. `hasResults` is true, with
   no hints, when the query does have results.
 - `POST /{ds}/shacl`: validates the dataset against shapes in the body, as Fuseki's SHACL
@@ -618,8 +618,11 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   the writes: when every worker is busy, writes still go to their threads, and `/$/ping`,
   `/$/ready`, `/$/role/{name}` and the replicas' requests (`/$/replication/…`) are answered on
   threads of their own. A thread that mostly waits for its client, to send the body or to take
-  the answer, does not count: within a few tenths of a second another stands in for it, up to
-  64 for the workers and 64 for the write threads. Each of those threads holds the
+  the answer, does not count: within a few tenths of a second another stands in for it. There
+  are up to 64 stand-ins for the workers and 64 for the write threads, and 1,024 more of each
+  for threads that wait for a body, as long as the bodies being waited for hold less than
+  256 MiB together. However many bodies arrive at once, no more than `--threads` and 64
+  requests of each kind are worked on. Each of those threads holds the
   update it is waiting with in memory, a few times the size of its text.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
@@ -1064,7 +1067,9 @@ percent-encoded, so a customised set can override it by IRI) with:
   property as a date, #1839; so do `xsd:gYear` and `xsd:gYearMonth` beside those or each other,
   for dates known only to the year or the month, #2056; a datatype that a written shape of the
   class or of a superclass declares for the property goes before all of these for every reader,
-  so one wrong value does not turn a column of numbers into text, #2243), `sh:in` for a code
+  so one wrong value does not turn a column of numbers into text, #2243; what such a shape
+  says of the resources a property links to, its `sh:node`, `sh:class` and `sh:nodeKind`, does
+  too, but for a class found that is below the one it names, #2411), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -2074,7 +2079,10 @@ scratch store (#401):
   many entailed triples each has, most first), `triples` (the first 10,000, `limit=` for
   more, `truncated`), `ms`, and under OWL 2 RL `inconsistencies`: `count`, `atLeast` and the
   `first` 1,000 (`rule`, such as `cax-dw`, and the `terms` it found contradicting each
-  other). RDF by `Accept` (or `format=turtle`): the entailed triples.
+  other). RDF by `Accept` (or `format=turtle`): the entailed triples. The request keeps to the
+  server's timeout (`timeout=` for less) and to `--query-memory`, counted as 300 bytes for each
+  entailed triple, with at most 10 million triples and 3 for each triple of the workspace: past
+  either it answers `503`. As JSON, `limit=` lists no more triples than that memory holds.
   `…/reason/why?regime=…&subject=…&predicate=…&object=…` (N-Triples terms) gives the
   derivation of a triple, down to asserted triples:
 
@@ -2090,8 +2098,9 @@ scratch store (#401):
   `null` when the triple is not entailed (`entailed` is then `false`) or no derivation is found (a few corner cases of
   OWL 2 RL, such as triples about a schema property used as data), and also when the search
   goes beyond its bounds: 20,000 triples, and the first 256 entries of each index lookup.
-  The entailment keeps to the server's timeout (`timeout=` for less), as `…/reason` does, and
-  the search too, or to 10 s when the server has none; either answers `503` past it.
+  The entailment keeps to the same timeout and memory as `…/reason` does. The
+  search keeps to the timeout too, or to 10 s when the server has none; past it the answer is
+  `503`.
 - `…/validate` checks the data, plus what the rules of `rules/` infer (`rules=false` for the
   data alone), against `shapes/`. JSON: `conforms`, `resultCount`, `results` (the first
   10,000, `limit=` for more: `focusNode`, `resultPath` as a SPARQL path, `value`,
@@ -2186,7 +2195,7 @@ kind key naming its files (a file, a folder, or a list), relative to the `pipeli
 | `load` | RDF files (`.gz` too) into the step's graph |
 | `update` | a SPARQL update, or a folder of `.ru` files in name order |
 | `infer` | SHACL-AF rules on `data:` (the default graph if omitted); what they infer goes into the step's graph (`data` if omitted). `max_passes:` (64), `all_constructed: true` to also write the constructed triples that were already there. `ordered: true` runs each rule once, in `sh:order` and then by rule IRI, each seeing what the rules before it inferred: one pass, no fixpoint, as a list of `INSERT`s run in that order (rail KG's rule stages) |
-| `reason` | `reason: rdfs` (or `owl-rl`, which adds owl:equivalentClass/Property, inverseOf, SymmetricProperty, TransitiveProperty, the value restrictions, intersections, unions, property chains, owl:sameAs, (inverse) functional properties, a maximum cardinality of 1, owl:hasKey and owl:oneOf; see `tripletrail entail --regime`): what Jena's default RDFS rules derive from the other graphs (domain, range, subproperty and subclass, with their closures; see `tripletrail entail`), written to the step's graph (`urn:tripletrail:inferred` if omitted), replacing what it held. An `owl-rl` step reports the contradictions it finds, and fails on one with `fail_on_inconsistency: true` (see [Consistency](validation-and-reasoning.md#consistency)) |
+| `reason` | `reason: rdfs` (or `owl-rl`, which adds owl:equivalentClass/Property, inverseOf, SymmetricProperty, TransitiveProperty, the value restrictions, intersections, unions, property chains, owl:sameAs, (inverse) functional properties, a maximum cardinality of 1, owl:hasKey and owl:oneOf; see `tripletrail entail --regime`): what Jena's default RDFS rules derive from the other graphs (domain, range, subproperty and subclass, with their closures; see `tripletrail entail`), written to the step's graph (`urn:tripletrail:inferred` if omitted), replacing what it held. In a workspace, the step fails when it would infer more triples than the run may hold, or than fit `--query-memory`. An `owl-rl` step reports the contradictions it finds, and fails on one with `fail_on_inconsistency: true` (see [Consistency](validation-and-reasoning.md#consistency)) |
 | `validate` | a gate: validates `data:` against the shapes and stops the pipeline when results of `fail_on:` (`violation`, the default; `warning`, `info`, or `never`) or worse remain. `report:` writes the validation report |
 | `export` | the step's graph, or a CONSTRUCT `query:` (the path of a `.rq` file, or the query itself: a value with a `{` is the query), to a file (format from its extension). Without either, the default graph; a `.nq` or `.trig` file without a graph gets every graph |
 | `publish` | a new on-disk dataset folder where it says (serve it with `tripletrail serve --attach NAME=DIR`, or publish to `LOCATION/NAME` for `--location LOCATION`; a server already serving it keeps the old data until it is restarted): `graphs:` lists the graphs it gets (IRIs; one ending in `*` stands for every graph starting with the rest; `default` is the default graph; all of them if omitted), `merge: true` puts them all into its default graph instead of under their names. It is written beside the folder and swapped in when complete, replacing the dataset there; a folder that holds other files, and the store the pipeline runs on, are refused. `tripletrail pipeline run` only |
@@ -3796,7 +3805,10 @@ version.
   spans are written by TripleTrail itself (no OpenTelemetry SDK); build without the `otel`
   feature to leave them out.
 - **Timeouts**: `--timeout` seconds for every query and update; `?timeout=` on a request
-  can ask for less, never for more.
+  can ask for less, never for more. The time a query's answer takes to send counts too, for a
+  `CONSTRUCT` as for a `SELECT`: an answer cut by the timeout ends without the last chunk of its
+  body, which HTTP clients report as an error. Take a whole graph with `GET /{dataset}/data`,
+  which has no timeout.
 - **Query memory**: `--query-memory` (`TRIPLETRAIL_QUERY_MEMORY`, e.g. `256M`) bounds the
   memory of one query's intermediate rows, also those of the sub-selects in a built-in
   service. Joins on term ids that would pass it are
@@ -3851,7 +3863,10 @@ version.
   each different text once, until the query ends. One value (a string, an IRI or a geometry's
   text) may take a quarter of the limit, at least 16 MiB and at most 256 MiB, and 256 MiB
   without a limit: a query that computes a longer one fails with 400 ("computes a value longer
-  than the limit"), also when a `COALESCE` would replace it. Without the option,
+  than the limit"), also when a `COALESCE` would replace it. One call of a
+  geometry function or aggregate (`geof:`, `st:`) may hold what is left of the limit, and at most 1 GiB: a
+  call that needs more, such as the union of thousands of polygons that all overlap, fails the
+  query with 503, and every call stops at the query's timeout. Without the option,
   id joins take up to 1 GB and the evaluator has no limit, as
   before. On a shared server with many concurrent queries, a lower value caps what each
   query takes before its timeout. Raise it for ETL queries with

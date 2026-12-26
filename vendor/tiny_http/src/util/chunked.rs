@@ -208,6 +208,8 @@ impl<R: Read> Drop for ChunkedReader<R> {
         if matches!(self.state, State::Done | State::Failed) {
             return;
         }
+        // tripletrail (ent#281)
+        let _unread = crate::UnreadBody::start();
         let mut buf = [0; 8 << 10];
         let started = std::time::Instant::now();
         loop {
