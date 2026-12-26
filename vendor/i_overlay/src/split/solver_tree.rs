@@ -5,6 +5,7 @@ use crate::segm::segment::Segment;
 use crate::segm::winding::WindingCount;
 use crate::split::snap_radius::SnapRadius;
 use crate::split::solver::SplitSolver;
+use crate::watch::{MARK_BYTES, look};
 use alloc::vec::Vec;
 use i_tree::ExpiredVal;
 use i_tree::seg::exp::{SegExpCollection, SegRange};
@@ -53,7 +54,9 @@ impl SplitSolver {
             for (i, si) in segments.iter().enumerate() {
                 let time = si.x_segment.a.x;
                 let si_range = si.x_segment.y_range().into();
+                let mut steps = 1;
                 for sj in tree.iter_by_range(si_range, time) {
+                    steps += 1;
                     let (this_index, scan_index, this, scan) = if si.x_segment < sj.x_segment {
                         (i, sj.id, &si.x_segment, &sj.x_segment)
                     } else {
@@ -65,6 +68,9 @@ impl SplitSolver {
 
                     need_to_fix = is_round || need_to_fix;
                 }
+
+                // tripletrail: see `watch`.
+                look(steps, self.marks.len() * MARK_BYTES);
 
                 tree.insert_by_range(si_range, si.id_segment(i));
             }

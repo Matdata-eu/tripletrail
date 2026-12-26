@@ -10,9 +10,6 @@ use geo::{
 };
 use std::borrow::Cow;
 
-/// The surface of the WGS 84 ellipsoid in m².
-const EARTH: f64 = 510_065_621_724_088.4;
-
 /// Whether an edge goes over the 180 degree meridian.
 fn is_crossed(l: &LineString<f64>) -> bool {
     let over = |w: &[Coord<f64>]| {
@@ -48,22 +45,40 @@ fn is_whole(ring: &LineString<f64>) -> bool {
 /// The area in m² that a ring encloses, whichever way it is drawn.
 fn enclosed(ring: &LineString<f64>) -> f64 {
     let ring = unwrapped(ring);
-    if is_whole(&ring) {
-        let area = Polygon::new(ring, Vec::new()).orient(Direction::Default);
+    if !is_whole(&ring) {
+        // Around a pole: the smaller side of the ring.
+        let area = Polygon::new(ring, Vec::new());
+        return area.geodesic_area_signed().abs();
+    }
+    let area = Polygon::new(ring, Vec::new()).orient(Direction::Default);
+    // The smaller side of the ring, below zero if that is on its right. The edges are geodesics,
+    // which bend away from the straight lines between the vertices, so in a thin ring they can
+    // swap sides: only a ring that is drawn around much of the Earth means the larger side.
+    let side = area.geodesic_area_signed();
+    if side < 0.0 && drawn_share(area.exterior()) > 0.25 {
         return area.geodesic_area_unsigned();
     }
-    // Around a pole: the smaller side of the ring.
-    let side = Polygon::new(ring, Vec::new()).geodesic_area_unsigned();
-    side.min(EARTH - side)
+    side.abs()
 }
 
-/// The area in m² of a polygon with an edge over the 180 degree meridian; `None` for others.
-pub(crate) fn area(p: &Polygon<f64>) -> Option<f64> {
-    let mut rings = std::iter::once(p.exterior()).chain(p.interiors());
-    rings.any(is_crossed).then(|| {
-        let holes: f64 = p.interiors().iter().map(enclosed).sum();
-        (enclosed(p.exterior()) - holes).max(0.0)
-    })
+/// The part of the Earth, from 0 to 1, inside a ring with straight edges between its
+/// vertices. An estimate: on a sphere, in an equal-area projection.
+fn drawn_share(ring: &LineString<f64>) -> f64 {
+    let Some(first) = ring.0.first() else {
+        return 0.0;
+    };
+    let height = |c: &Coord<f64>| c.y.to_radians().sin() - first.y.to_radians().sin();
+    let twice: f64 = (ring.0.windows(2))
+        .map(|w| (w[0].x - first.x) * height(&w[1]) - (w[1].x - first.x) * height(&w[0]))
+        .sum();
+    twice.abs() / 2.0 / (360.0 * 2.0)
+}
+
+/// The area in m² of a polygon, whichever way its rings are drawn: that of its shell without
+/// its holes.
+pub(crate) fn area(p: &Polygon<f64>) -> f64 {
+    let holes: f64 = p.interiors().iter().map(enclosed).sum();
+    (enclosed(p.exterior()) - holes).max(0.0)
 }
 
 /// A polygon or line as `unwrapped` writes its lines, unless it goes around a pole.

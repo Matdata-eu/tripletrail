@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::{
-    Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, ST, geom_predicate, is_supported_crs,
-    mixed_crs_notes, parse_wkt_literal, strict_crs,
+    Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, Limits, ST, cancel::Check, geom_predicate,
+    is_supported_crs, mixed_crs_notes, parse_wkt_literal, strict_crs,
 };
 use tripletrail_store::{IdRows, TermId};
 
@@ -255,6 +255,11 @@ pub trait SpatialContext: Sync {
     /// Checked between candidate tests, so it must be cheap.
     fn cancelled(&self) -> bool {
         false
+    }
+    /// [`SpatialContext::cancelled`] for the test of one pair of geometries, which can take
+    /// long when both are large. `None` (the default): such a test runs to its end.
+    fn cancel_check(&self) -> Option<Check> {
+        None
     }
     /// How many objects of `predicate` are not geometry literals, if known (cached by the
     /// store side; `None`, the default, if not). The nearest-neighbour path takes geometries
@@ -641,6 +646,11 @@ enum Shape {
 }
 
 impl Plan {
+    /// Keeps the test of a pair to the limits of its query.
+    fn keep_to(&mut self, limits: &Limits) {
+        self.pred = limits.on(Arc::clone(&self.pred));
+    }
+
     fn shape(&self) -> Option<Shape> {
         match (&self.args[0], &self.args[1]) {
             (Slot::Var(v), Slot::Const(c, _)) | (Slot::Const(c, _), Slot::Var(v)) => {
@@ -1382,6 +1392,109 @@ fn tests_below_binds(
     }
     let expr = all_of(tests).unwrap_or_else(|| Literal::from(true).into());
     (expr, inner, above)
+}
+
+/// Takes the tests between two geometries into the sub-select, inner group or `UNION` that gives
+/// both of them: `{ SELECT ?a ?b { … FILTER(sfIntersects(?a, ?b)) } }
+/// FILTER(distance(?a, ?b) < 1)` is planned as one join with both tests, rather than as a second
+/// join of every two geometries of the store (enterprise #320). The same rows: a test drops the
+/// same ones there as after it. The tests that stay outside are returned.
+fn tests_into_groups(expr: Expression, inner: &mut GraphPattern) -> Option<Expression> {
+    let mut tests = Vec::new();
+    split_and(expr, &mut tests);
+    tests.retain(|test| {
+        let mut used = HashSet::new();
+        !(joins_two(test)
+            && same_each_time(test)
+            && expression_variables(test, &mut used)
+            && test_into_group(test, inner, &used))
+    });
+    all_of(tests)
+}
+
+/// Puts `test`, which reads `used`, into the group of `p` that gives all of them; whether there
+/// is one. Not into a sub-select with a `LIMIT` or `OFFSET`, which counts its rows before the
+/// test.
+fn test_into_group(test: &Expression, p: &mut GraphPattern, used: &HashSet<Variable>) -> bool {
+    use GraphPattern as G;
+    match p {
+        G::Project { inner, variables } => {
+            let mut under = &mut **inner;
+            while let G::OrderBy { inner, .. } = under {
+                under = inner;
+            }
+            let given = used.iter().all(|v| variables.contains(v))
+                && !matches!(under, G::Group { .. } | G::Slice { .. });
+            if given {
+                add_test(test, under, used);
+            }
+            given
+        }
+        G::Distinct { inner } | G::Reduced { inner } => test_into_group(test, inner, used),
+        // The FILTER of a group inside this one.
+        G::Filter { inner, .. } => {
+            if !test_into_group(test, inner, used) {
+                add_test(test, p, used);
+            }
+            true
+        }
+        G::Union { left, right } => {
+            for branch in [left, right] {
+                if !test_into_group(test, branch, used) {
+                    add_test(test, branch, used);
+                }
+            }
+            true
+        }
+        G::Extend {
+            inner, variable, ..
+        } => !used.contains(variable) && test_into_group(test, inner, used),
+        // A side that leaves one of them unbound gets it from the other.
+        G::Join { left, right } => [left, right]
+            .into_iter()
+            .any(|p| certain(p).is_superset(used) && test_into_group(test, p, used)),
+        G::LeftJoin { left, .. } => {
+            certain(left).is_superset(used) && test_into_group(test, left, used)
+        }
+        _ => false,
+    }
+}
+
+/// `p` with `test`, which reads `used`, in one FILTER with the tests that are there, below the
+/// `BIND`s of other variables, so that one join answers them all.
+fn add_test(test: &Expression, p: &mut GraphPattern, used: &HashSet<Variable>) {
+    use GraphPattern as G;
+    match p {
+        G::Extend {
+            inner, variable, ..
+        } if !used.contains(variable) => add_test(test, inner, used),
+        G::Filter { expr, .. } => {
+            let there = std::mem::replace(expr, Literal::from(true).into());
+            *expr = Expression::And(Box::new(there), Box::new(test.clone()));
+        }
+        p => {
+            let inner = std::mem::replace(p, bgp(Vec::new()));
+            *p = G::Filter {
+                expr: test.clone(),
+                inner: Box::new(inner),
+            };
+        }
+    }
+}
+
+/// Whether a sub-select among the join operands of `p` gives both `a` and `b`: it is evaluated by
+/// itself and its rows are the pairs, so a test of them needs no join.
+fn sub_select_gives(p: &GraphPattern, a: &Variable, b: &Variable) -> bool {
+    match p {
+        GraphPattern::Join { left, right } => {
+            sub_select_gives(left, a, b) || sub_select_gives(right, a, b)
+        }
+        p if is_sub_select(p) => {
+            let given = certain(p);
+            given.contains(a) && given.contains(b)
+        }
+        _ => false,
+    }
 }
 
 /// Whether `e` gives the same value each time for the same row: no `RAND()`, `UUID()`,
@@ -2835,8 +2948,14 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
     Some(out)
 }
 
+/// What the tests of pairs made for the query of `ctx` keep to.
+fn limits_of(ctx: &dyn SpatialContext) -> Limits {
+    Limits::new(ctx.cancel_check(), ctx.query_memory())
+}
+
 struct Rewriter<'a> {
     ctx: &'a dyn SpatialContext,
+    limits: Limits,
     loaded: Option<Option<Arc<SpatialIndex>>>,
     stats: RewriteStats,
     /// Inside `GRAPH`, or the query has a dataset: side evaluation on the default graph would
@@ -2942,9 +3061,18 @@ const MIN_REUSE: usize = 4;
 const FEW_RATIO: f64 = 50.0;
 
 impl<'a> Rewriter<'a> {
+    /// What was done, once the whole query is rewritten.
+    fn finish(mut self) -> RewriteStats {
+        if self.limits.over_memory() {
+            self.stats.over_memory = self.stats.over_memory.or(self.ctx.query_memory());
+        }
+        self.stats
+    }
+
     fn new(ctx: &'a dyn SpatialContext) -> Self {
         Self {
             ctx,
+            limits: limits_of(ctx),
             loaded: None,
             stats: RewriteStats::default(),
             scoped: 0,
@@ -4357,6 +4485,9 @@ impl<'a> Rewriter<'a> {
         };
         let mut found = Vec::new();
         plans(&expr, &mut found);
+        for plan in &mut found {
+            plan.keep_to(&self.limits);
+        }
         // Constant tests first: they are cheaper, and their candidates narrow the joins.
         found.sort_by_key(|p| matches!(p.shape(), Some(Shape::Join { .. })));
         let mut known: HashMap<Variable, LiteralSet> = HashMap::new();
@@ -4455,6 +4586,7 @@ impl<'a> Rewriter<'a> {
                         known.insert(var, set);
                     }
                 }
+                Some(Shape::Join { a, b }) if sub_select_gives(&inner, &a, &b) => {}
                 Some(Shape::Join { a, b }) if binds(&a) && binds(&b) => {
                     let inner = split.as_ref().unwrap_or(&inner);
                     // A join after another (a chain, or the relation closing a cycle, #1478):
@@ -5129,7 +5261,11 @@ impl<'a> Rewriter<'a> {
                         *n += 1;
                     }
                 }
-                let inner = self.walk(*inner);
+                let mut inner = *inner;
+                let Some(expr) = tests_into_groups(expr, &mut inner) else {
+                    return self.walk(inner);
+                };
+                let inner = self.walk(inner);
                 // A FILTER applies to its whole group, BINDs included. The tests that do not
                 // read a BIND are applied before it, so that the spatial ones see the group's
                 // join itself (and its two sides apart) rather than an opaque BIND over it.
@@ -5465,7 +5601,7 @@ pub fn rewrite_query(query: Query, ctx: &dyn SpatialContext) -> (Query, RewriteS
             base_iri,
         },
     };
-    (query, r.stats)
+    (query, r.finish())
 }
 
 /// [`rewrite_query`] for the `WHERE` of a SPARQL update's `DELETE`/`INSERT` operations.
@@ -5506,7 +5642,7 @@ pub fn rewrite_update(
             operations,
             base_iri: update.base_iri,
         },
-        r.stats,
+        r.finish(),
     )
 }
 
@@ -5618,7 +5754,9 @@ impl Knn {
             radius.to_string(),
             oxigraph::model::vocab::xsd::DOUBLE,
         ));
-        let plan = distance_plan(&self.distance, &bound, Cmp::LessOrEqual)?;
+        let mut plan = distance_plan(&self.distance, &bound, Cmp::LessOrEqual)?;
+        let limits = limits_of(ctx);
+        plan.keep_to(&limits);
         let geom = parse_wkt_literal(&self.constant)?;
         let index = ctx.index()?;
         // Every value of the variable must be in the index or have an error distance there.
@@ -5666,6 +5804,10 @@ impl Knn {
                 // errors would push the nearest geometries out of every answer (#520).
                 None => other_crs += n,
             }
+        }
+        // The evaluator says why.
+        if limits.over_memory() {
+            return None;
         }
         let stats = RewriteStats {
             filters: 1,
