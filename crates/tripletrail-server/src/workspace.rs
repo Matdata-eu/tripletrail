@@ -718,12 +718,20 @@ impl Workspaces {
     }
 }
 
-impl Drop for Workspaces {
-    /// A temporary folder (no `--workspace-dir` nor `--location`) goes with the server.
-    fn drop(&mut self) {
+impl Workspaces {
+    /// Removes a temporary folder (no `--workspace-dir` nor `--location`), when the server
+    /// stops: a thread that works in the background may keep the state, and so the folder, until
+    /// the process has ended.
+    pub(crate) fn remove_temporary(&self) {
         if self.temporary {
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+}
+
+impl Drop for Workspaces {
+    fn drop(&mut self) {
+        self.remove_temporary();
     }
 }
 
@@ -2488,6 +2496,20 @@ fn take_sample(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Also while a thread in the background still has the server's state.
+    #[test]
+    fn a_stopped_server_leaves_no_temporary_folder() {
+        let served = [("ds".to_owned(), Engine::new_tripletrail())];
+        let server = crate::Server::bind("127.0.0.1:0", served, crate::Options::default()).unwrap();
+        let state = Arc::clone(&server.state);
+        state.workspaces.ready().unwrap();
+        let dir = state.workspaces.dir.clone();
+        assert!(dir.is_dir());
+        server.stop();
+        assert!(!dir.exists());
+        drop(state);
+    }
 
     #[test]
     fn paths() {
