@@ -790,6 +790,8 @@ version by name. No change to the store format is planned between this candidate
   count for the extent and for JSON-FG's `time` too (#2257).
 - Routing and path calls whose start and end vertices are both variables, as for an origin-destination
   matrix from the data, take time in step with the number of pairs. It grew with their square (#2205).
+- Python: the `language` and the text of a term have the tag as `LANG()` and the exports give it
+  (`en-GB`, `zh-Hant-TW`), not in lower case. Tags that differ only in case are still equal (#2258).
 
 ## 0.7.0 - 2026-12-23
 

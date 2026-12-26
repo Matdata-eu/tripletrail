@@ -10,7 +10,7 @@ used only by pyoxigraph's `Store` is not used. tripletrail additions, marked `tr
 the code: query results keep the query's timeout alive (`KeepAlive`), a cancelled query
 raises `TimeoutError`, `QuerySolution.get(key, default)`, and a result of the engine that another
 thread reads raises `RuntimeError` instead of a panic (`thread_bound.rs`, #2039), while a parsed
-one can be read in any thread.
+one can be read in any thread, and terms give and write their language tag as `en-GB` (#2258).
 
 pyoxigraph's own tests run against these classes in `python/tests/compat`.
 
