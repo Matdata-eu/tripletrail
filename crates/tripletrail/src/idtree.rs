@@ -598,6 +598,10 @@ impl Eval<'_> {
         let rows = t.len();
         // An `IF` or `COALESCE`: the term it gives back, as the evaluator holds it (a number
         // keeps its text), on several cores from 8,192 rows, each chunk with its own kernel.
+        // Long texts are held until the query ends. Past the limit of a query's memory the
+        // evaluator goes on, which ends the query if it needs them.
+        let text_limit = tripletrail_store::join_memory();
+        let long = AtomicUsize::new(self.snapshot.long_text_bytes());
         let written = crate::idstring::written_branches(e, t);
         if crate::idstring::id_kernel(e, t, self.snapshot, written).is_some() {
             let parts = tripletrail_store::par::chunks_sized(rows, 8_192, 2_048, |range| {
@@ -608,6 +612,9 @@ impl Eval<'_> {
                         return None;
                     }
                     ids.push(kernel(t.row(r))?.unwrap_or(TermId(0)));
+                    if n % 64 == 63 && self.snapshot.long_text_bytes() > text_limit {
+                        return None;
+                    }
                 }
                 Some(ids)
             });
@@ -690,6 +697,13 @@ impl Eval<'_> {
                     }
                     match kernel(t.row(r))? {
                         Ok(term) => {
+                            let bytes = text_bytes(&term);
+                            if bytes >= tripletrail_store::LONG_KEY
+                                && long.fetch_add(bytes, AtomicOrdering::Relaxed) + bytes
+                                    > text_limit
+                            {
+                                return None;
+                            }
                             terms.push(term);
                             made.push(true);
                         }
@@ -4098,6 +4112,15 @@ fn shared_loose(a: &Table, b: &Table) -> Option<(Keys, Keys)> {
 
 /// Pairs of columns, (in `a`, in `b`).
 type Keys = Vec<(usize, usize)>;
+
+/// The bytes of a computed term's text.
+fn text_bytes(term: &oxigraph::model::Term) -> usize {
+    match term {
+        oxigraph::model::Term::NamedNode(n) => n.as_str().len(),
+        oxigraph::model::Term::Literal(l) => l.value().len(),
+        _ => 0,
+    }
+}
 
 /// The rows whose computed terms are given their ids in one go.
 const TERM_BATCH: usize = 1 << 16;

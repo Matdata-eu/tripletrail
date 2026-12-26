@@ -30,8 +30,9 @@
 /* WCAG 2.1 AA contrast (#46), where MatGUI's default colours fall short; a --site-color's
    <style> comes after and sets its own. Muted text: 5:1 on the surfaces (was 4.35:1). */
 [data-theme=light] { --yasgui-text-muted: #5f6874; }
-/* Text on a filled button in the dark theme: white on #1a73cf, 4.8:1 (dark ink was 3.8:1). */
-[data-theme=dark] { --yasgui-on-brand: #ffffff; --yasgui-brand-fill-strong: #155fae; }
+/* Filled buttons and tabs in the dark theme: white on #1a73cf, 4.8:1 (on MatGUI's own #2c83dc,
+   from 6.19, which has dark text, white would be 3.9:1). */
+[data-theme=dark] { --yasgui-on-brand: #ffffff; --yasgui-brand-fill: #1a73cf; --yasgui-brand-fill-strong: #155fae; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; }
@@ -63,12 +64,18 @@ h3 { font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
 .logo-dark, [data-theme=dark] .logo-light { display: none; }
 /* --banner and --site-link (#262). Full-height pages take their height off. */
 .site-banner { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 16px; font-size: 13px; background: var(--brand-soft); color: var(--text); border-bottom: 1px solid var(--border); }
+.site-banner[hidden] { display: none; }
 .site-banner > span { flex: 1; min-width: 0; }
 .site-banner a { color: inherit; text-decoration: underline; }
 .site-banner.warning { background: #fef0c7; color: #7a2e0e; }
 [data-theme=dark] .site-banner.warning { background: #4a3410; color: #fde68a; }
 .site-banner-close { border: 0; background: none; color: inherit; cursor: pointer; font-size: 18px; line-height: 1; padding: 0 4px; }
-:root:has(#site-banner:not([hidden])) { --banner-h: 33px; }
+:root:has(.site-banner:not([hidden])) { --banner-h: 33px; }
+:root:has(#site-banner:not([hidden])):has(#licence-banner:not([hidden])) { --banner-h: 66px; }
+.licence-state.warn { color: #7a2e0e; font-weight: 600; }
+[data-theme=dark] .licence-state.warn { color: #fde68a; }
+.licence-state.bad { color: var(--danger); font-weight: 600; }
+.licence-stops { margin: 0; padding-left: 18px; }
 .site-footer { display: flex; flex-wrap: wrap; gap: 16px; padding: 6px 16px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
 .site-footer a { color: var(--muted); }
 :root:has(.site-footer) { --footer-h: 30px; }
@@ -253,6 +260,9 @@ summary.btn::-webkit-details-marker { display: none; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn:focus-visible, .icon-btn:focus-visible, .status-btn:focus-visible, .tabs a:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 input[type=text], input[type=password], input:not([type]), select { height: 32px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 0 8px; min-width: 0; }
+/* MatGUI's selects, in the editor and in its dialogs on the body, are as high as their own type
+   and padding make them (#2296). :where keeps this under every rule of MatGUI's own. */
+:where(#yasgui, .tabSettingsModalOverlay, .saveManagedQueryModalOverlay) select { height: auto; }
 /* A small select or field sits beside .btn.small at its height (#1484). */
 select.small, input.small { height: 26px; padding: 0 6px; }
 input:focus, select:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
@@ -391,7 +401,7 @@ progress { width: 100%; height: 6px; accent-color: var(--brand-fill); margin-top
 .page-query { gap: 8px; }
 .query-bar { display: flex; align-items: center; gap: 8px; }
 .query-bar label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); }
-.query-bar select { font-weight: 600; color: var(--text); min-width: 180px; }
+.query-bar select { font-size: 12px; font-weight: 600; color: var(--text); min-width: 180px; }
 /* MatGUI fills the page down to the footer (#1099): the page gets the viewport's height, like the
    Map page and the Workbench, and MatGUI's `height: 100%` the rest of it. Its results scroll
    inside it. A short window keeps a usable minimum, and the page scrolls then. */
@@ -400,7 +410,6 @@ progress { width: 100%; height: 6px; accent-color: var(--brand-fill); margin-top
 #yasgui > .yasgui { min-height: 460px; }
 #yasgui .loading { padding: 24px; }
 #yasgui .query-warning { margin: 8px 0; padding: 8px 12px; border-left: 3px solid var(--warn); }
-#yasgui .update-result { margin: 12px 0; padding: 8px 12px; border-left: 3px solid var(--ok); }
 
 /* map page (#139) */
 .page-map { gap: 8px; }
@@ -438,6 +447,12 @@ progress { width: 100%; height: 6px; accent-color: var(--brand-fill); margin-top
 .map-ctrl-btn { display: flex !important; align-items: center; justify-content: center; color: #333; }
 .map-ctrl-btn .map-icon { width: 18px; height: 18px; }
 .map-basemap-wrap { position: relative; }
+/* When the map's data is from, and its refresh (map-refresh.js, #2070). */
+.map-asof { padding: 1px 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.85); color: #333; font: 11px var(--font); font-variant-numeric: tabular-nums; }
+.map-asof.bad { background: #b3261e; color: #fff; }
+#map-refresh.busy .map-icon { animation: map-refresh 0.9s linear infinite; }
+@keyframes map-refresh { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #map-refresh.busy .map-icon { animation: none; opacity: 0.5; } }
 .map-basemaps { position: absolute; top: 0; right: calc(100% + 6px); z-index: 5; min-width: 200px; padding: 4px; display: flex; flex-direction: column; color: var(--text); box-shadow: var(--shadow); }
 .map-basemaps-head { padding: 4px 8px; }
 .map-basemaps .map-basemap { display: block; width: 100%; height: auto; padding: 6px 8px 6px 26px; border: 0; border-radius: 6px; background: none; font: 13px var(--font); color: inherit; text-align: left; cursor: pointer; position: relative; }
@@ -703,6 +718,9 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .tabulator-row.tabulator-selected { background: var(--brand-soft); }
 .tabulator-row .tabulator-cell { border-color: var(--border); }
 .tabulator .tabulator-placeholder span { color: var(--muted) !important; font-size: 13px !important; font-weight: 400 !important; }
+.records .tabulator .records-none { display: inline-block; max-width: min(64ch, calc(100vw - 72px)); white-space: normal; }
+/* The columns are wider than a phone: the message starts where the grid does. */
+@media (max-width: 700px) { .records .tabulator .tabulator-placeholder:has(.records-none) { justify-content: flex-start; padding: 0 10px; } .records .tabulator .tabulator-placeholder-contents:has(.records-none) { padding: 0; text-align: left; } }
 @media (max-width: 900px) {
   .wb { height: auto; }
   .wb-body { grid-template-columns: 1fr; }
@@ -759,7 +777,7 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-tab[aria-selected=true] { background: var(--brand-fill); color: #fff; font-weight: 600; }
 .sb-tab:first-child { border-radius: var(--radius) 0 0 var(--radius); }
 .sb-tab-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-.sb-tab[aria-selected=true] .sb-tab-count { color: inherit; opacity: .85; }
+.sb-tab[aria-selected=true] .sb-tab-count { color: inherit; }
 .sb-more { position: relative; border-left: 1px solid var(--border); }
 .sb-more-list { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; min-width: 220px; max-height: 320px; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 4px; display: flex; flex-direction: column; }
 .sb-more-list[hidden] { display: none; }
@@ -790,7 +808,13 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-fv { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 2px 0; cursor: pointer; }
 .sb-fv-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-fv-n { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
-.sb-range-pair { display: flex; align-items: center; gap: 6px; }
+.sb-range-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sb-range-dates { display: flex; flex-direction: column; gap: 6px; }
+.sb-range-word { flex: 0 0 2.4em; }
+.sb-range.sb-time { flex: 0 0 84px; }
+.sb-dates { display: inline-flex; gap: 6px; }
+.sb-misread { flex: 1 0 100%; display: block; }
+.sb-range[aria-invalid], .sb-value[aria-invalid] { border-color: var(--danger); }
 /* A number facet's bar chart (#1270): a bar per bucket, the chosen range highlighted. */
 .sb-bars { margin-bottom: 6px; }
 .sb-bars[aria-busy=true] { opacity: .6; }
@@ -1219,7 +1243,7 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .shapes-grid .kind-count { text-align: right; font-variant-numeric: tabular-nums; }
 .shapes-grid .kind-shape { white-space: nowrap; }
 .shapes-grid input[type=text] { min-width: 7em; }
-.shapes-grid input[type=number] { width: 5em; }
+.shapes-grid :is(input[type=number], .form-number) { width: 5em; }
 .shapes-off > .shapes-item-row > .shapes-item-title { color: var(--text-2); font-style: italic; }
 .shapes-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shapes-badges { display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
@@ -1232,7 +1256,7 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .shapes-main h3 { margin: 0 0 4px; }
 .shapes-main .table-wrap { overflow-x: auto; }
 .shapes-table input[type=text] { width: 100%; min-width: 7em; box-sizing: border-box; }
-.shapes-table input[type=number] { width: 5em; }
+.shapes-table :is(input[type=number], .form-number) { width: 5em; }
 .shapes-node { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 8px 0; }
 .shapes-tablebar { display: flex; justify-content: flex-end; margin: 4px 0; }
 .shapes-table td, .shapes-table th { vertical-align: top; }
@@ -1297,8 +1321,8 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .shapes-field > label, .shapes-constraint-label { padding-top: 0.3rem; }
 .shapes-field > .muted { grid-column: 2; margin-top: -0.25rem; }
 .shapes-form > p { grid-column: 1 / -1; margin: 0.3rem 0 0; }
-.shapes-form textarea, .shapes-form input[type="number"] { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; padding: 4px 8px; font: inherit; }
-.shapes-form input[type="number"] { height: 32px; }
+.shapes-form textarea, .shapes-form :is(input[type="number"], .form-number) { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; padding: 4px 8px; font: inherit; }
+.shapes-form :is(input[type="number"], .form-number) { height: 32px; }
 .shapes-form input[type="checkbox"] { justify-self: start; margin-top: 0.4rem; }
 @media (max-width: 640px) { .shapes-form { grid-template-columns: minmax(0, 1fr); } .shapes-field > .muted { grid-column: 1; } }
 .shapes-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
@@ -1796,3 +1820,5 @@ main:focus { outline: none; }
 .yasqe .cm-s-default span.cm-bracket-level-3 { color: #2e7a2e; }
 .yasgui .tabsList .yasgui-commandSearch__text { color: var(--muted); }
 .yasgui .yasgui-runButton__shortcut { background: none; box-shadow: inset 0 0 0 1px currentColor; }
+/* The "…" of folded prefixes, dark brown in both themes (1.5:1 on the dark editor). */
+[data-theme=dark] .yasqe .cm-foldPlaceholder { color: var(--yasgui-highlight-ink, #f5c242); text-shadow: none; }

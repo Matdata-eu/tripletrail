@@ -40,7 +40,7 @@ rustdoc-args = [
 default = []
 sep-0002 = []
 sep-0006 = []
-sparql-12 = ["oxrdf/rdf-12"]
+sparql-12 = ["oxrdf/rdf-12", "oxttl/rdf-12"]
 standard-unicode-escaping = []
 
 [lib]
@@ -55,6 +55,10 @@ version = "0.2.11"
 
 [dependencies.oxrdf]
 version = "=0.3.6"
+
+[dependencies.oxttl]
+version = "=0.2.6"
+path = "../oxttl"
 
 [dependencies.peg]
 version = "0.8"

@@ -5,7 +5,6 @@
 // asks for is here and every key here is asked for.
 const EN = {
   "query.matguiFailed": "MatGUI could not be loaded from {url}",
-  "query.updateSucceeded": "Update succeeded.",
   "query.warning": "Warning: {text}",
   "query.workspace": "Workbench workspace {id}",
   "query.alias": "alias, ",

@@ -27,6 +27,17 @@
     return (line.match(/;/g) || []).length > (line.match(/,/g) || []).length ? ";" : ",";
   }
 
+  /** The text of a file's bytes, and its encoding: UTF-8, or, when it is not, Windows-1252, which
+   *  spreadsheets on Windows write and which holds all of Latin-1 (#2051). */
+  function decode(bytes) {
+    try { return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), encoding: "UTF-8" }; } catch { /* not UTF-8 */ }
+    return { text: new TextDecoder("windows-1252").decode(bytes), encoding: "Windows-1252" };
+  }
+
+  /** The numbers of a cell with a point for a decimal comma, as the server reads them (#2100). */
+  const pointed = (cell) => cell.split("|").map((v) => (COMMA.test(v) || THOUSANDS.test(v) ? v.replace(/\./g, "").replace(",", ".") : v)).join("|");
+  const COMMA = /^\s*[-+]?(\d+|\d{1,3}(\.\d{3})+),\d+\s*$/, THOUSANDS = /^\s*[-+]?\d{1,3}(\.\d{3})+\s*$/;
+
   /** A CSV text as the server reads it: the separator, the header (cells trimmed) and the rows,
    *  each with the line it starts on, its cells (padded to the header) and its text as written.
    *  Rows whose cells are all empty are left out, as the server leaves them out. */
@@ -113,7 +124,7 @@
     decimal: "number", double: "number", float: "number", boolean: "yes / no", date: "date",
     dateTime: "date and time", gYear: "year", gYearMonth: "month", string: "text", langString: "text", anyURI: "address",
   };
-  const local = (iri) => String(iri || "").replace(/^.*[#/]/, "");
+  const local = (iri) => { const n = String(iri || "").replace(/^.*[#/]/, ""); try { return decodeURIComponent(n); } catch (e) { return n; } };
 
   /** What a key takes, in words: "whole number · km/h · required". */
   function kindText(p) {
@@ -135,7 +146,7 @@
     if (dt) {
       const k = KINDS[dt[1]];
       // #2014: a spreadsheet's `23,689`.
-      why = k === "number" && /^[-+]?\d+,\d+$/.test(e.value) ? `${v} has a decimal comma. Write it with a point: ${e.value.replace(",", ".")}.`
+      why = k === "number" && COMMA.test(e.value) ? `${v} has a decimal comma. Write it with a point: ${pointed(e.value)}, or choose the comma as the decimal sign.`
         : k === "whole number" ? `${v} is not a whole number${p && p.unit ? " of " + p.unit : ""}. It takes one such as 120.`
         : k === "number" ? `${v} is not a number. It takes one such as 12.5.`
           : k === "yes / no" ? `${v} is not yes or no. Write true or false.`
@@ -177,6 +188,14 @@
     return String(v);
   }
 
+  /** The keys whose values a row changes, of a record there already: the server says what each
+   *  one replaces (`before`), all of it (#2419). */
+  function changed(r, row, chosen, prop, commas) {
+    const before = (r && r.before) || {};
+    return [...new Set(chosen.filter((k, i) => k && k in before
+      && (chosen.filter((x) => x === k).length > 1 || changes(commas && commas.has(i) ? pointed(row.cells[i]) : row.cells[i], before[k], prop(k)))))];
+  }
+
   /** Whether a cell sets a key to something else than `old` (an empty cell changes nothing). */
   function changes(cell, old, p) {
     const c = String(cell || "").trim();
@@ -184,7 +203,7 @@
     const norm = (s) => {
       const t = String(s).trim();
       if (p && p.kind === "boolean") return /^(true|1|yes)$/i.test(t) ? "true" : /^(false|0|no)$/i.test(t) ? "false" : t;
-      if (p && p.kind === "number" && t !== "" && !isNaN(Number(t))) return String(Number(t));
+      if (p && p.kind === "number" && t !== "" && !isNaN(Number(t))) return /\d(?:\.?\d){15}/.test(t) ? t : String(Number(t));
       return t;
     };
     const set = (s) => s.split("|").map(norm).filter(Boolean).sort().join("|");
@@ -230,7 +249,7 @@
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
   const lines = (rows) => (rows.length === 1 ? "line " : "lines ") + rows.map((r) => r.line).join(", ");
 
-  const pure = { parse, separatorOf, headerOf, match, guess, columnsBody, linkBy, csvOf, template, kindText, plain, readable, changes, plural, geometryGuess, geometryColumns, geometryBody, placeText };
+  const pure = { decode, pointed, parse, separatorOf, headerOf, match, guess, columnsBody, linkBy, csvOf, template, kindText, plain, readable, changes, changed, plural, geometryGuess, geometryColumns, geometryBody, placeText };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = pure;
     return;
@@ -250,7 +269,7 @@
     const keys = props.filter((p) => p.kind !== "geometry");
     const prop = (key) => props.find((p) => p.key === key);
     const url = "/" + enc(ctx.ds) + "/api/import";
-    const s = { step: 1, file: null, parsed: null, chosen: [], how: [], linkBy: [], by: "id", report: null, filter: "all", skip: true, done: null, olds: {}, labels: {}, geo: null };
+    const s = { step: 1, file: null, parsed: null, chosen: [], how: [], linkBy: [], by: "id", report: null, filter: "all", skip: true, done: null, labels: {}, geo: null, decimal: "", found: "", commas: new Set() };
     // The geometry is imported when the OGC API writes the class's (#1496).
     const geoWritable = !!cls.collection;
     const geoUsed = () => geometryColumns(s.geo);
@@ -297,9 +316,10 @@
 
     async function take(f) {
       if (!f) return;
-      const text = await f.text();
-      s.file = { name: f.name, size: f.size };
+      const { text, encoding } = decode(await f.arrayBuffer());
+      s.file = { name: f.name, size: f.size, encoding };
       s.parsed = parse(text);
+      s.decimal = "";
       // Columns the person matched are kept when the same header comes back.
       const old = s.oldHeader;
       s.chosen = []; s.how = []; s.linkBy = [];
@@ -332,7 +352,7 @@
         el("span", { class: "ri-file-icon", "aria-hidden": "true" }, "▤"),
         el("div", { class: "ri-drop-text" }, s.file
           ? [el("b", {}, s.file.name), el("span", { class: "muted small", id: "records-import-read" },
-            [plural(p.rows.length, "row"), plural(p.header.length, "column"), "separated by " + SEPARATORS[p.sep], ui.fmtBytes(s.file.size)].join(" · "))]
+            [plural(p.rows.length, "row"), plural(p.header.length, "column"), "separated by " + SEPARATORS[p.sep], ...(s.file.encoding === "UTF-8" ? [] : ["text in " + s.file.encoding]), ui.fmtBytes(s.file.size)].join(" · "))]
           : [el("b", {}, "Drop a CSV file here"), el("span", { class: "muted small" }, "or choose one.")]),
         choose, input);
       zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("over"); });
@@ -342,7 +362,11 @@
         e.preventDefault();
         download(template(props), title.replace(/\W+/g, "-").toLowerCase() + ".csv");
       } }, "Download an empty CSV for " + title);
-      const out = [zone, el("p", { class: "muted small" },
+      // How `23,689` is read (#2100): found from the numbers, or chosen.
+      const decimal = p && p.rows.length ? el("p", { class: "small" }, el("label", {}, "Decimal sign of its numbers ",
+        el("select", { id: "records-import-decimal", onchange: (e) => { s.decimal = e.target.value; s.report = null; } },
+          [["", "find out from the numbers"], ["comma", "comma (23,689)"], ["point", "point (23.689)"]].map(([v, name]) => el("option", { value: v, selected: v === s.decimal ? "" : null }, name))))) : null;
+      const out = [zone, decimal, el("p", { class: "muted small" },
         "Up to 1,000 rows, cells separated by , or ;. Each row is a record; several values of one key are separated by |. Not sure what goes in it? ", blank, " (a column per key).")];
       const bad = trouble();
       if (bad) out.push(el("p", { class: "error", id: "records-import-trouble", role: "alert" }, bad));
@@ -354,7 +378,7 @@
             el("tbody", {}, first.map((r) => el("tr", {}, r.cells.map((c) => el("td", { class: c ? null : "muted" }, c || "(empty)"))))))));
         if (p.rows.length > first.length) out.push(el("p", { class: "muted small" }, "and " + plural(p.rows.length - first.length, "more row") + "."));
       }
-      body.replaceChildren(...out);
+      body.replaceChildren(...out.filter(Boolean));
       next.textContent = "Next: match columns";
       next.disabled = !reachable(2);
       note.textContent = "Nothing is written until the last step.";
@@ -504,7 +528,8 @@
       const r = await fetch(url + (dry ? "?dry=true" : ""), {
         method: "POST", headers: h,
         body: JSON.stringify({ dataset: cls.rest, csv: csvOf(s.parsed, rows), columns: columnsBody(s.parsed.header, chosen, s.linkBy),
-          ...(geoSet() ? { geometry: geometryBody(s.geo, s.parsed.header) } : {}) }),
+          ...(geoSet() ? { geometry: geometryBody(s.geo, s.parsed.header) } : {}),
+          ...(s.decimal || s.found ? { decimal: s.decimal || s.found } : {}) }),
       });
       const text = await r.text();
       if (r.status === 401) ui.openToken("Importing records needs a token that may write.");
@@ -518,7 +543,11 @@
      *  shape results; each row of the file gets its result. */
     async function check() {
       const p = s.parsed;
+      s.found = "";
       const first = await send(true, p.rows);
+      // The rows sent after this are read in the same way, whichever they are.
+      s.found = first.decimal || "";
+      s.commas = new Set((first.columns || []).flatMap((c, i) => (c.decimal === "comma" ? [i] : [])));
       s.warnings = first.warnings || [];
       const result = p.rows.map((row, i) => ({ row, r: first.rows.find((x) => x.row === i + 1) || { action: "create" } }));
       const good = result.filter((x) => x.r.action !== "reject");
@@ -526,26 +555,10 @@
         const again = await send(true, good.map((x) => x.row));
         good.forEach((x, i) => { x.r = again.rows.find((y) => y.row === i + 1) || x.r; });
       }
-      // The changed records' values now, for old → new and the links' labels: one search of
-      // their ids (at most 1,000, as the file's rows), as a form in a POST. A key it does not
-      // read (past a search's 20 columns, or with more values than it lists) shows its new
-      // value without old → new.
-      const ids = [...new Set(result.filter((x) => x.r.action === "update").map((x) => x.r.id || idOf(x.row)).filter(Boolean))];
-      const read = [...new Set(s.chosen.filter((k) => k && k !== "id"))].slice(0, 20);
-      s.olds = {};
-      if (ids.length && read.length) {
-        try {
-          const out = await ui.api("POST", "/" + enc(ctx.ds) + "/search/results",
-            { form: { m: JSON.stringify({ class: cls.id, ids, show: read }), limit: "1000" } });
-          for (const r of out.rows || []) {
-            const values = r.values || {}, more = r.moreValues || {};
-            s.olds[r.iri] = Object.fromEntries(read.filter((k) => !more[k]).map((k) => [k, values[k] ?? null]));
-            for (const v of Object.values(values)) for (const x of [].concat(v)) if (x && typeof x === "object" && x.iri && x.label) s.labels[x.iri] = x.label;
-          }
-        } catch (e) { /* the changed rows show their new values alone */ }
-      }
-      // The links the file sets, by their labels (one query, as a form in a POST).
+      // The links the file sets, and those it replaces, by their labels (one query, as a form
+      // in a POST).
       const links = [];
+      for (const x of result) for (const v of [x.r.before, x.r.kept].flatMap((m) => Object.values(m || {}).flat())) if (v && v.iri) links.push(v.iri);
       p.header.forEach((_, i) => {
         const k = prop(s.chosen[i]);
         if (!k || k.kind !== "reference") return;
@@ -566,10 +579,13 @@
     }
     const idOf = (row) => { const i = s.chosen.indexOf("id"); return i >= 0 && s.by === "id" ? row.cells[i].trim() : ""; };
 
-    const kind = (x) => (x.r.action === "reject" ? "bad" : x.r.action === "update" ? "chg" : "new");
+    /** What a row does: `bad`, `new`, `chg`, or `same` for a record that stays as it is. */
+    const kind = (x) => (x.r.action === "reject" ? "bad" : x.r.action !== "update" ? "new"
+      : x.r.geometry || !x.r.before || changed(x.r, x.row, s.chosen, prop, s.commas).length ? "chg" : "same");
     const notChecked = (r) => window.TripleTrailRecordEdit.notChecked(r.violations);
     const breaks = (x) => (x.r.violations || []).length > 0 && !notChecked(x.r);
     const FILTERS = [["all", "All", () => true], ["new", "New", (x) => kind(x) === "new"], ["chg", "Changed", (x) => kind(x) === "chg"],
+      ["same", "No change", (x) => kind(x) === "same"],
       ["bad", "Needs a fix", (x) => kind(x) === "bad"], ["warn", "Breaks a shape", breaks]];
 
     async function drawReview() {
@@ -591,16 +607,16 @@
       const shown = all.filter(FILTERS.find((f) => f[0] === s.filter)[2]);
       const unchecked = all.map((x) => notChecked(x.r)).find(Boolean);
       const chips = el("div", { class: "ri-chips", role: "group", "aria-label": "Show rows" },
-        FILTERS.map(([id, label, keep]) => el("button", { type: "button", class: "ri-filter", "aria-pressed": String(s.filter === id),
+        FILTERS.filter(([id, , keep]) => id !== "same" || s.filter === id || all.some(keep)).map(([id, label, keep]) => el("button", { type: "button", class: "ri-filter", "aria-pressed": String(s.filter === id),
           onclick: () => { s.filter = id; drawReview(); } }, label + " ", el("b", {}, String(all.filter(keep).length)))),
         el("span", { class: "muted small ri-checked" }, unchecked ? "Nothing written yet" : "Checked against the shapes · nothing written yet"));
-      const PILL = { new: "New", chg: "Change", bad: "Needs a fix" };
+      const PILL = { new: "New", chg: "Change", same: "No change", bad: "Needs a fix" };
       const rows = shown.flatMap((x) => {
         const k = kind(x);
         // A new record's IRI is minted when it is written: the review names only an id the row gives.
-        const id = k === "chg" ? x.r.id || idOf(x.row) : idOf(x.row);
-        const old = (k === "chg" && s.olds[id]) || {};
-        const known = (key) => Object.prototype.hasOwnProperty.call(old, key);
+        const id = k === "chg" || k === "same" ? x.r.id || idOf(x.row) : idOf(x.row);
+        const old = x.r.before || {};
+        const changing = k === "chg" ? changed(x.r, x.row, s.chosen, prop, s.commas) : [];
         const wrong = new Map((x.r.errors || []).map((e) => [e.key, e]));
         const skipped = k === "bad" && s.skip;
         const tr = el("tr", { class: "ri-row ri-k-" + k + (skipped ? " ri-skipped" : ""), "data-line": String(x.row.line) },
@@ -608,12 +624,13 @@
           el("td", {}, el("span", { class: "ri-pill ri-pill-" + k }, skipped ? "Skipped" : PILL[k])),
           el("td", { class: "ri-id", title: id || null }, id ? local(id) : k === "new" ? "new" : ""),
           cols.map((c) => {
-            const p = prop(c.key), cell = x.row.cells[c.i];
+            const p = prop(c.key), cell = s.commas.has(c.i) ? pointed(x.row.cells[c.i]) : x.row.cells[c.i];
             if (wrong.has(c.key)) return el("td", {}, el("span", { class: "ri-bad" }, cell));
-            if (k === "chg" && known(c.key) && changes(cell, old[c.key], p)) {
+            if (changing.includes(c.key) && cell.trim()) {
               return el("td", { class: "ri-changed" }, el("s", { class: "muted" }, readable(asCell(old[c.key]), p, s.labels) || "(none)"), " → ", el("b", {}, readable(cell, p, s.labels)));
             }
-            return el("td", {}, readable(cell.trim() ? cell : known(c.key) ? asCell(old[c.key]) : "", p, s.labels));
+            // An empty cell leaves what the record has.
+            return el("td", {}, readable(cell.trim() ? cell : asCell((x.r.kept || {})[c.key]), p, s.labels));
           }),
           geo ? geoCell(x, wrong.get("geometry")) : null);
         const notes = [];
@@ -659,7 +676,7 @@
     function geoCell(x, wrong) {
       if (wrong) return el("td", {}, el("span", { class: "ri-bad" }, wrong.value || ""));
       if (x.r.geometry) return el("td", { class: "ri-geo-cell", title: x.r.geometry }, placeText(x.r.geometry));
-      return el("td", { class: "muted" }, kind(x) === "chg" ? "(kept)" : "(none)");
+      return el("td", { class: "muted" }, kind(x) === "new" ? "(none)" : "(kept)");
     }
 
     async function importNow() {
@@ -671,7 +688,7 @@
       try { r = await send(false, keep.map((x) => x.row)); } catch (e) { note.textContent = "Nothing was written: " + e.message; next.disabled = false; return; }
       if (!r.written) { note.textContent = "Nothing was written: " + (r.detail || "a row cannot be written"); s.report = null; drawReview(); return; }
       const ids = r.rows.map((x, i) => x.id || idOf(keep[i].row)).filter(Boolean);
-      s.done = { created: r.created || 0, updated: r.updated || 0, flagged: r.rows.filter((x) => (x.violations || []).length && !notChecked(x)).length, unchecked: r.rows.map(notChecked).find(Boolean), skipped, ids };
+      s.done = { created: r.created || 0, updated: keep.filter((x) => kind(x) === "chg").length, same: keep.filter((x) => kind(x) === "same").length, flagged: r.rows.filter((x) => (x.violations || []).length && !notChecked(x)).length, unchecked: r.rows.map(notChecked).find(Boolean), skipped, ids };
       if (ctx.imported) ctx.imported(null);
       go(4);
     }
@@ -680,8 +697,9 @@
     // ---- done ----
     function drawDone() {
       const x = s.done;
-      const n = x.created + x.updated;
+      const n = x.created + x.updated + x.same;
       const parts = [`${x.created} new and ${x.updated} changed, in one transaction.`];
+      if (x.same) parts.push(plural(x.same, "record") + (x.same === 1 ? " stayed as it was." : " stayed as they were."));
       if (x.skipped.length) parts.push(`${x.skipped.length === 1 ? "Line" : "Lines"} ${x.skipped.map((y) => y.row.line).join(", ")} ${x.skipped.length === 1 ? "was" : "were"} skipped.`);
       const out = [el("span", { class: "ri-tick", "aria-hidden": "true" }, "✓"),
         el("h3", { id: "records-import-done" }, plural(n, "record") + " imported"),

@@ -35,12 +35,12 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::fmt::Write;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::iter::{Peekable, empty, once};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, atomic};
+use std::sync::{Arc, Mutex, PoisonError, atomic};
 use std::{fmt, io};
 // TODO: make expression raise error when relevant (storage I/O)
 
@@ -554,6 +554,23 @@ pub fn set_unknown_function_handler(handler: UnknownFunctionHandler) {
     let _first_kept = UNKNOWN_FUNCTION.set(handler);
 }
 
+static UNDECIDED_TIMES: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// tripletrail (#2241): from now on, in this process, `handler` hears of each comparison or
+/// difference of two dates or times that has no value because one of them has a timezone and the
+/// other has none, on the thread that evaluates it. Only the first handler set is kept.
+pub fn set_undecided_times_handler(handler: fn()) {
+    let _first_kept = UNDECIDED_TIMES.set(handler);
+}
+
+/// tripletrail (#2241): tells [`set_undecided_times_handler`]'s handler.
+#[cold]
+pub(crate) fn undecided_times() {
+    if let Some(handler) = UNDECIDED_TIMES.get() {
+        handler();
+    }
+}
+
 pub struct SimpleEvaluator<'a, D: QueryableDataset<'a>> {
     dataset: EvalDataset<'a, D>,
     base_iri: Option<Arc<Iri<String>>>,
@@ -624,11 +641,23 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         (
             Ok(decode_bindings(
                 self.dataset.clone(),
-                eval(from),
+                self.refusing(eval(from)),
                 Arc::from(variables),
             )),
             stats,
         )
+    }
+
+    /// tripletrail: `rows`, which end with the error of a value the query may not have.
+    fn refusing(
+        &self,
+        rows: InternalTuplesIterator<'a, D::InternalTerm>,
+    ) -> InternalTuplesIterator<'a, D::InternalTerm> {
+        Box::new(Refusing {
+            inner: rows,
+            token: self.dataset.cancellation_token.clone(),
+            done: false,
+        })
     }
 
     pub fn evaluate_ask(
@@ -649,7 +678,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         // We apply the same table as the or operation:
         // we return true if we get any valid tuple, an error if we get an error and false otherwise
         let mut error = None;
-        for solution in eval(from) {
+        for solution in self.refusing(eval(from)) {
             if let Err(e) = solution {
                 // We keep the first error
                 error.get_or_insert(e);
@@ -712,10 +741,11 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         (
             Ok(QueryTripleIter::new(ConstructIterator {
                 eval: self.clone(),
-                iter: eval(from),
+                iter: self.refusing(eval(from)),
                 template,
                 buffered_results: Vec::default(),
                 already_emitted_results: FxHashSet::default(),
+                emitted_bytes: 0,
                 bnodes: Vec::default(),
             })),
             stats,
@@ -743,7 +773,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
         (
             Ok(QueryTripleIter::new(DescribeIterator {
                 eval: self.clone(),
-                tuples_to_describe: eval(from),
+                tuples_to_describe: self.refusing(eval(from)),
                 nodes_described: FxHashSet::default(),
                 nodes_to_describe: Vec::default(),
                 quads: Box::new(empty()),
@@ -838,7 +868,13 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                         Ok(result)
                     })
                     .collect::<Result<Vec<_>, QueryEvaluationError>>()?;
+                let token = self.dataset.cancellation_token.clone();
                 Rc::new(move |from| {
+                    // tripletrail: read once per row of a `LATERAL`, whose filters may drop all
+                    // of the rows without anyone else asking.
+                    if let Err(e) = token.ensure_alive() {
+                        return Box::new(once(Err(e)));
+                    }
                     Box::new(
                         encoded_tuples
                             .iter()
@@ -1419,7 +1455,17 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     JoinAlgorithm::HashBuildLeftProbeRight { keys } => {
                         let lookup = lookup_variables(left, right, keys, encoded_variables);
                         let lookup_build = if lookup.is_empty() {
-                            lookup_variables(right, left, keys, encoded_variables)
+                            let variables =
+                                lookup_variables(right, left, keys, encoded_variables);
+                            // tripletrail (#2231): not when each lookup reads far more than
+                            // the rows that share its keys.
+                            if !variables.is_empty()
+                                && sparopt::hash_join_is_cheaper(right, left, keys)
+                            {
+                                Vec::new()
+                            } else {
+                                variables
+                            }
                         } else {
                             Vec::new()
                         };
@@ -1636,15 +1682,18 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                             Rc::new(move |from| {
                                 let mut guard = BuildGuard::new(right(from.clone()), &token);
                                 let right: Vec<_> = (&mut guard).collect();
-                                // The side's own errors are ignored, as before; a timeout or
-                                // the memory limit is not.
                                 if let Some(stop) = guard.stop {
                                     return Box::new(once(Err(stop)));
+                                }
+                                // tripletrail (#2342): nor does any other error of the side
+                                // leave rows that it might have taken away.
+                                let (errors, meter) = guard.into_parts();
+                                if !errors.is_empty() {
+                                    return Box::new(errors.into_iter());
                                 }
                                 if right.is_empty() {
                                     return left(from);
                                 }
-                                let (_, meter) = guard.into_parts();
                                 held(
                                     meter,
                                     left(from).filter(move |left_tuple| {
@@ -1674,10 +1723,13 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 if let Some(stop) = guard.stop {
                                     return Box::new(once(Err(stop)));
                                 }
+                                let (errors, meter) = guard.into_parts();
+                                if !errors.is_empty() {
+                                    return Box::new(errors.into_iter());
+                                }
                                 if right_values.is_empty() {
                                     return left(from);
                                 }
-                                let (_, meter) = guard.into_parts();
                                 held(
                                     meter,
                                     left(from).filter(move |left_tuple| {
@@ -1821,7 +1873,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 Some(false) => None,
                                 None => token
                                     .is_cancelled()
-                                    .then_some(Err(QueryEvaluationError::Cancelled)),
+                                    .then(|| Err(token.stopped())),
                             },
                             Err(e) => Some(Err(e)),
                         }
@@ -1903,6 +1955,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     Box::new(child(from).map(move |tuple| {
                         let mut tuple = tuple?;
                         if let Some(value) = expression(&tuple) {
+                            dataset.cancellation_token.keep(&value)?;
                             tuple.set(position, dataset.internalize_expression_term(value)?);
                         } else {
                             // tripletrail (#235): as for FILTER.
@@ -2031,7 +2084,15 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                 #[expect(clippy::shadow_same)]
                 let start = *start;
                 if start > 0 {
-                    child = Rc::new(move |from| Box::new(child(from).skip(start)));
+                    // tripletrail (#2342): only rows are skipped, not the error that ends them.
+                    child = Rc::new(move |from| {
+                        let mut left = start;
+                        Box::new(child(from).filter(move |row| {
+                            let skipped = left > 0 && row.is_ok();
+                            left -= usize::from(skipped);
+                            !skipped
+                        }))
+                    });
                 }
                 if let Some(length) = *length {
                     child = Rc::new(move |from| Box::new(child(from).take(length)));
@@ -2231,7 +2292,10 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                                 .transpose()
                         })),
                         Err(e) => {
-                            if silent {
+                            // tripletrail: a call that ended with its query did not fail.
+                            if let Err(stopped) = eval.dataset.cancellation_token.ensure_alive() {
+                                Box::new(once(Err(stopped)))
+                            } else if silent {
                                 Box::new(once(Ok(from)))
                             } else {
                                 Box::new(once(Err(e)))
@@ -2433,16 +2497,20 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     let evaluator =
                         self.expression_evaluator(expr, encoded_variables, stat_children)?;
                     let function = Arc::clone(function);
+                    let token = self.dataset.cancellation_token.clone();
+                    let accumulator = move || {
+                        Box::new(CustomAccumulator::new(function(), token.clone()))
+                    };
                     if *distinct {
                         Box::new(move || AccumulatorWrapper::DistinctExpression {
                             evaluator: Rc::clone(&evaluator),
                             seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(CustomAccumulator(function()))),
+                            accumulator: Some(accumulator()),
                         })
                     } else {
                         Box::new(move || AccumulatorWrapper::Expression {
                             evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(CustomAccumulator(function()))),
+                            accumulator: Some(accumulator()),
                         })
                     }
                 }
@@ -2667,7 +2735,13 @@ impl<'a, D: QueryableDataset<'a>> ExpressionEvaluatorContext<'a>
             .graph_pattern_evaluator(plan, self.encoded_variables);
         self.stat_children.push(stats);
         let eval = eval?;
-        Ok(move |tuple: &InternalTuple<D::InternalTerm>| eval(tuple.clone()).next().is_some())
+        // tripletrail (#2342): an error says nothing about a row, and ends the query.
+        let token = self.evaluator.dataset.cancellation_token.clone();
+        Ok(move |tuple: &InternalTuple<D::InternalTerm>| {
+            eval(tuple.clone())
+                .next()
+                .is_some_and(|row| row.map_err(|error| token.fail(error)).is_ok())
+        })
     }
 
     fn internalize_named_node(
@@ -3178,16 +3252,38 @@ impl Accumulator for GroupConcatAccumulator {
     }
 }
 
-struct CustomAccumulator(Box<dyn AggregateFunctionAccumulator + Send + Sync>);
+struct CustomAccumulator {
+    inner: Box<dyn AggregateFunctionAccumulator + Send + Sync>,
+    /// tripletrail: the bytes counted so far.
+    held: usize,
+    token: CancellationToken,
+}
+
+impl CustomAccumulator {
+    fn new(
+        inner: Box<dyn AggregateFunctionAccumulator + Send + Sync>,
+        token: CancellationToken,
+    ) -> Self {
+        Self {
+            inner,
+            held: 0,
+            token,
+        }
+    }
+}
 
 impl Accumulator for CustomAccumulator {
     fn accumulate(&mut self, element: ExpressionTerm) -> usize {
-        self.0.accumulate(element.into());
-        0
+        self.inner.accumulate(element.into());
+        let more = self.inner.held_bytes().saturating_sub(self.held);
+        self.held += more;
+        more
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
-        Some(self.0.finish()?.into())
+        // tripletrail: a call as that of a function, which can stop with its query.
+        let value = with_custom_function_call(Some(&self.token), || self.inner.finish());
+        Some(value?.into())
     }
 }
 
@@ -4886,7 +4982,7 @@ impl<T: Clone + Eq + Hash> Iterator for HashJoinIterator<'_, T> {
                     if self.made.is_multiple_of(CHECK_ROWS) && self.token.is_cancelled() {
                         self.done = true;
                         self.current = None;
-                        return Some(Err(QueryEvaluationError::Cancelled));
+                        return Some(Err(self.token.stopped()));
                     }
                     if let Some(result_tuple) = probe_tuple.combine_with(&matches[self.pos]) {
                         return Some(Ok(result_tuple));
@@ -5066,6 +5162,8 @@ struct ConstructIterator<'a, D: QueryableDataset<'a>> {
     template: Vec<TripleTemplate>,
     buffered_results: Vec<Result<Triple, QueryEvaluationError>>,
     already_emitted_results: FxHashSet<Triple>,
+    /// tripletrail: about the bytes of `already_emitted_results`.
+    emitted_bytes: usize,
     bnodes: Vec<BlankNode>,
 }
 
@@ -5122,10 +5220,17 @@ impl<'a, D: QueryableDataset<'a>> Iterator for ConstructIterator<'a, D> {
                             || triple.object.is_blank_node()
                             || self.already_emitted_results.insert(triple.clone());
                         if new_triple {
+                            // tripletrail: a quarter of the memory limit at most, as the set
+                            // only saves its reader some triples.
+                            self.emitted_bytes += triple_bytes(&triple);
+                            let limit = memory_limit(&self.eval.dataset.cancellation_token);
                             self.buffered_results.push(Ok(triple));
-                            if self.already_emitted_results.len() > 1024 * 1024 {
+                            if self.already_emitted_results.len() > 1024 * 1024
+                                || limit > 0 && self.emitted_bytes > limit / 4
+                            {
                                 // We don't want to have a too big memory impact
-                                self.already_emitted_results.clear();
+                                self.already_emitted_results = FxHashSet::default();
+                                self.emitted_bytes = 0;
                             }
                         }
                     }
@@ -5340,7 +5445,7 @@ fn transitive_closure<
         }
         steps += 1;
         if steps.is_multiple_of(1024) && token.is_cancelled() {
-            stop = Some(QueryEvaluationError::Cancelled);
+            stop = Some(token.stopped());
             break;
         }
         for e in next(e) {
@@ -5356,7 +5461,9 @@ fn transitive_closure<
                 }
                 Err(
                     error
-                    @ (QueryEvaluationError::Cancelled | QueryEvaluationError::MemoryLimit(_)),
+                    @ (QueryEvaluationError::Cancelled
+                    | QueryEvaluationError::MemoryLimit(_)
+                    | QueryEvaluationError::ValueTooLong(_)),
                 ) => {
                     stop = Some(error);
                     break 'walk;
@@ -5460,7 +5567,7 @@ fn look_in_transitive_closure<
         }
         steps += 1;
         if steps.is_multiple_of(1024) && token.is_cancelled() {
-            return Err(QueryEvaluationError::Cancelled);
+            return Err(token.stopped());
         }
         for e in next(e) {
             let e = e?;
@@ -5495,7 +5602,7 @@ fn top_k<T>(
     let mut meter = Meter::new(token);
     for (i, result) in iter.enumerate() {
         if i % 1024 == 1023 && token.is_cancelled() {
-            return vec![Err(QueryEvaluationError::Cancelled)];
+            return vec![Err(token.stopped())];
         }
         match result {
             Ok(tuple) => {
@@ -5514,7 +5621,9 @@ fn top_k<T>(
             }
             // A timeout or the memory limit further down ends the sort.
             Err(
-                error @ (QueryEvaluationError::Cancelled | QueryEvaluationError::MemoryLimit(_)),
+                error @ (QueryEvaluationError::Cancelled
+                    | QueryEvaluationError::MemoryLimit(_)
+                    | QueryEvaluationError::ValueTooLong(_)),
             ) => {
                 return vec![Err(error)];
             }
@@ -6010,6 +6119,22 @@ fn memory_limit(token: &CancellationToken) -> usize {
     }
 }
 
+/// tripletrail: about the bytes a triple takes in a set, its texts included.
+fn triple_bytes(triple: &Triple) -> usize {
+    let subject = match &triple.subject {
+        NamedOrBlankNode::NamedNode(n) => n.as_str().len(),
+        NamedOrBlankNode::BlankNode(b) => b.as_str().len(),
+    };
+    let object = match &triple.object {
+        Term::NamedNode(n) => n.as_str().len(),
+        Term::BlankNode(b) => b.as_str().len(),
+        Term::Literal(l) => l.value().len() + l.datatype().as_str().len(),
+        #[cfg(feature = "sparql-12")]
+        Term::Triple(t) => triple_bytes(t),
+    };
+    size_of::<Triple>() * 2 + subject + triple.predicate.as_str().len() + object
+}
+
 /// tripletrail (#874): about the bytes one value of an aggregate takes, its text included.
 fn expression_term_bytes(term: &ExpressionTerm) -> usize {
     size_of::<ExpressionTerm>()
@@ -6150,7 +6275,7 @@ impl<I: Iterator<Item = Result<InternalTuple<T>, QueryEvaluationError>>, T> Iter
             }
             self.rows += 1;
             if self.rows.is_multiple_of(1024) && self.token.is_cancelled() {
-                self.stop = Some(QueryEvaluationError::Cancelled);
+                self.stop = Some(self.token.stopped());
                 return None;
             }
             match self.inner.next()? {
@@ -6164,7 +6289,9 @@ impl<I: Iterator<Item = Result<InternalTuple<T>, QueryEvaluationError>>, T> Iter
                 // A timeout or the memory limit further down ends this side too.
                 Err(
                     error
-                    @ (QueryEvaluationError::Cancelled | QueryEvaluationError::MemoryLimit(_)),
+                    @ (QueryEvaluationError::Cancelled
+                    | QueryEvaluationError::MemoryLimit(_)
+                    | QueryEvaluationError::ValueTooLong(_)),
                 ) => {
                     self.stop = Some(error);
                     return None;
@@ -6544,6 +6671,25 @@ pub struct CancellationToken {
     /// tripletrail (#878): the flags of the tokens this one was made from
     /// ([`CancellationToken::child`]): cancelling any of them cancels this one too.
     parents: Arc<[Arc<AtomicBool>]>,
+    /// tripletrail: the limit that a value of this query was past ([`CancellationToken::fits`]),
+    /// 0 while there was none. Fresh for each query, like `texts`.
+    too_long: Arc<atomic::AtomicUsize>,
+    /// tripletrail (#2342): the error that ends this query, of an `EXISTS`, which has no rows to
+    /// pass it on with. Fresh for each query.
+    failed: Arc<Failure>,
+    /// tripletrail: the hashes of the long texts counted in `held`.
+    texts: Arc<Mutex<FxHashSet<u64>>>,
+    /// tripletrail: the bytes of the longest value, in place of the limit that follows from the
+    /// memory limit (0).
+    longest: usize,
+}
+
+/// tripletrail: see [`CancellationToken::fail`].
+#[derive(Debug, Default)]
+struct Failure {
+    any: AtomicBool,
+    /// Until [`CancellationToken::stopped`] gives it.
+    error: Mutex<Option<QueryEvaluationError>>,
 }
 
 impl CancellationToken {
@@ -6554,6 +6700,10 @@ impl CancellationToken {
             memory: 0,
             held: Arc::default(),
             parents: Arc::new([]),
+            too_long: Arc::default(),
+            failed: Arc::default(),
+            texts: Arc::default(),
+            longest: 0,
         }
     }
 
@@ -6572,6 +6722,10 @@ impl CancellationToken {
                 .cloned()
                 .chain(once(Arc::clone(&self.value)))
                 .collect(),
+            too_long: Arc::default(),
+            failed: Arc::default(),
+            texts: Arc::default(),
+            longest: self.longest,
         }
     }
 
@@ -6581,6 +6735,9 @@ impl CancellationToken {
     fn for_query(&self) -> Self {
         Self {
             held: Arc::default(),
+            too_long: Arc::default(),
+            failed: Arc::default(),
+            texts: Arc::default(),
             ..self.clone()
         }
     }
@@ -6611,14 +6768,139 @@ impl CancellationToken {
                 .parents
                 .iter()
                 .any(|p| p.load(atomic::Ordering::Relaxed))
+            || self.refused_a_value()
     }
 
     fn ensure_alive(&self) -> Result<(), QueryEvaluationError> {
         if self.is_cancelled() {
-            Err(QueryEvaluationError::Cancelled)
+            Err(self.stopped())
         } else {
             Ok(())
         }
+    }
+
+    /// tripletrail: the error of a query that [`CancellationToken::is_cancelled`] ends.
+    fn stopped(&self) -> QueryEvaluationError {
+        match self.too_long.load(atomic::Ordering::Relaxed) {
+            0 => self
+                .failed
+                .error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .unwrap_or(QueryEvaluationError::Cancelled),
+            limit => QueryEvaluationError::ValueTooLong(limit),
+        }
+    }
+
+    /// tripletrail: whether the query may compute a value of `bytes`, asked before the value
+    /// is made where its size is known. When not, the function has no value and the query ends
+    /// with [`QueryEvaluationError::ValueTooLong`], whatever the expression around it does.
+    pub(crate) fn fits(&self, bytes: usize) -> bool {
+        let limit = match (self.longest, memory_limit(self)) {
+            (0, 0) => LONGEST_VALUE,
+            (0, memory) => (memory / 4).clamp(LONGEST_VALUE / 16, LONGEST_VALUE),
+            (longest, _) => longest,
+        };
+        if bytes <= limit {
+            return true;
+        }
+        self.too_long.store(limit, atomic::Ordering::Relaxed);
+        false
+    }
+
+    /// tripletrail (#2342): ends the query with `error`, or with an earlier one.
+    fn fail(&self, error: QueryEvaluationError) {
+        self.failed
+            .error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(error);
+        self.failed.any.store(true, atomic::Ordering::Release);
+    }
+
+    /// tripletrail: whether [`CancellationToken::fits`] refused a value of this query, or
+    /// [`CancellationToken::fail`] ended it.
+    pub(crate) fn refused_a_value(&self) -> bool {
+        self.too_long.load(atomic::Ordering::Relaxed) != 0
+            || self.failed.any.load(atomic::Ordering::Acquire)
+    }
+
+    /// tripletrail: a token whose values have at most `longest` bytes, for an evaluation that
+    /// is given up on for a longer one.
+    pub(crate) fn with_longest_value(longest: usize) -> Self {
+        Self {
+            longest,
+            ..Self::new()
+        }
+    }
+
+    /// tripletrail: the error for a value the query may not have ([`CancellationToken::fits`]),
+    /// and else, for a long text, its bytes counted against the memory limit until the query
+    /// ends: the dataset keeps the terms a query makes. Each text once, and short texts not at
+    /// all: they are many, and an export that computes an IRI a row is no reason to stop.
+    fn keep(&self, term: &ExpressionTerm) -> Result<(), QueryEvaluationError> {
+        if self.refused_a_value() {
+            return Err(self.stopped());
+        }
+        let text = match term {
+            ExpressionTerm::NamedNode(n) => n.as_str(),
+            ExpressionTerm::StringLiteral(value)
+            | ExpressionTerm::LangStringLiteral { value, .. }
+            | ExpressionTerm::OtherTypedLiteral { value, .. } => value,
+            #[cfg(feature = "sparql-12")]
+            ExpressionTerm::DirLangStringLiteral { value, .. } => value,
+            _ => return Ok(()),
+        };
+        let limit = memory_limit(self);
+        if text.len() < LONG_TEXT || limit == 0 {
+            return Ok(());
+        }
+        let hash = FxBuildHasher.hash_one(text);
+        let new = self
+            .texts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(hash);
+        if new && self.held.fetch_add(text.len(), atomic::Ordering::Relaxed) + text.len() > limit {
+            return Err(QueryEvaluationError::MemoryLimit(limit));
+        }
+        Ok(())
+    }
+}
+
+/// tripletrail: the bytes of the longest value a query computes. With a memory limit, a quarter
+/// of that, and at least a sixteenth of this.
+const LONGEST_VALUE: usize = 256 << 20;
+/// tripletrail: a computed text from this many bytes counts against the memory limit.
+const LONG_TEXT: usize = 1 << 10;
+
+/// tripletrail: the rows of a query, which end with the error of a value it may not have
+/// ([`CancellationToken::fits`]) wherever the value was: a `COALESCE`, a `BOUND` or an `ORDER BY`
+/// hides that a function had none.
+struct Refusing<I> {
+    inner: I,
+    token: CancellationToken,
+    done: bool,
+}
+
+impl<I: Iterator<Item = Result<T, QueryEvaluationError>>, T> Iterator for Refusing<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<I::Item> {
+        if self.done {
+            return None;
+        }
+        let row = self.inner.next();
+        if self.token.refused_a_value() {
+            self.done = true;
+            // Of the row, when an operator took it from the token.
+            return Some(Err(match row {
+                Some(Err(error)) => error,
+                _ => self.token.stopped(),
+            }));
+        }
+        row
     }
 }
 
@@ -6657,6 +6939,53 @@ pub fn custom_function_call_cancelled() -> bool {
         let cancelled = token.as_ref().is_some_and(CancellationToken::is_cancelled);
         t.set(token);
         cancelled
+    })
+}
+
+/// tripletrail: the bytes that the query which is calling a custom function on this thread may
+/// still hold; the largest number without a limit, and outside a call.
+pub fn custom_function_call_memory() -> usize {
+    CALL_TOKEN.with(|t| {
+        let token = t.take();
+        let left = token.as_ref().map_or(usize::MAX, |token| match memory_limit(token) {
+            0 => usize::MAX,
+            limit => limit.saturating_sub(token.held.load(atomic::Ordering::Relaxed)),
+        });
+        t.set(token);
+        left
+    })
+}
+
+/// tripletrail: ends the query that is calling a custom function on this thread with
+/// [`QueryEvaluationError::MemoryLimit`], since the function needs more than it may hold: the
+/// query's limit, or `most` for one call.
+pub fn custom_function_call_holds_too_much(most: usize) {
+    CALL_TOKEN.with(|t| {
+        let token = t.take();
+        if let Some(token) = &token {
+            let limit = match memory_limit(token) {
+                0 => most,
+                limit => limit.min(most),
+            };
+            token.fail(QueryEvaluationError::MemoryLimit(limit));
+        }
+        t.set(token);
+    });
+}
+
+/// tripletrail: whether the query that is calling a custom function on this thread may have a
+/// value of `bytes`. For a function whose result can be much longer than its arguments, which
+/// asks before it makes the result and gives no value when it may not: the query then ends with
+/// [`QueryEvaluationError::ValueTooLong`]. Outside a call only the longest value of any query
+/// counts.
+pub fn custom_function_value_fits(bytes: usize) -> bool {
+    CALL_TOKEN.with(|t| {
+        let token = t.take();
+        let fits = token
+            .as_ref()
+            .map_or(bytes <= LONGEST_VALUE, |token| token.fits(bytes));
+        t.set(token);
+        fits
     })
 }
 

@@ -31,9 +31,11 @@ const DATA: &str = r#"@prefix ex: <http://example.com/> .
 const OWL_CLASS: &str = "http://www.w3.org/2002/07/owl#Class";
 const NODE_SHAPE: &str = "http://www.w3.org/ns/shacl#NodeShape";
 
-fn start() -> String {
+fn start(data: &[&str]) -> String {
     let engine = Engine::new_tripletrail();
-    engine.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+    for data in data {
+        engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    }
     let server = Server::bind(
         "127.0.0.1:0",
         [("kg".to_owned(), engine)],
@@ -87,7 +89,7 @@ fn targets(base: &str, reader: &str) -> Vec<String> {
 
 #[test]
 fn the_vocabularies_classes_are_not_records() {
-    let base = start();
+    let base = start(&[DATA]);
 
     // No reader has a shape for SHACL's classes; only Search, Describe and Validation have
     // OWL's and RDFS's.
@@ -172,5 +174,93 @@ fn the_vocabularies_classes_are_not_records() {
         let (code, body) = get(&format!("{base}/kg/describe?iri={}&format=view", enc(iri)));
         assert_eq!(code, 200, "{iri}: {body}");
         assert!(body.contains(iri), "{iri}: {body}");
+    }
+}
+
+/// Two versions of a query as MatGUI saves them from the Query page, in a folder.
+const SAVED: &str = r#"@prefix yasgui: <https://matdata.eu/ns/yasgui#> .
+    @prefix dcterms: <http://purl.org/dc/terms/> .
+    @prefix prov: <http://www.w3.org/ns/prov#> .
+    @prefix sd: <http://www.w3.org/ns/sparql-service-description#> .
+    @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+    @prefix spin: <http://spinrdf.org/spin#> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+    <http://example.com/ws> a yasgui:Workspace .
+    <http://example.com/ws/folder/a> a yasgui:WorkspaceFolder ;
+        skos:prefLabel "a" ; skos:inScheme <http://example.com/ws> .
+    <http://example.com/ws_mq_1> a yasgui:ManagedQuery ; rdfs:label "All stations" ;
+        dcterms:isPartOf <http://example.com/ws/folder/a> .
+    <http://example.com/ws_mq_v_1> a yasgui:ManagedQueryVersion ;
+        dcterms:isVersionOf <http://example.com/ws_mq_1> ; spin:text "SELECT * { ?s ?p ?o }" ;
+        prov:used [ a sd:Service ; sd:endpoint <http://example.com/sparql> ] .
+    <http://example.com/ws_mq_v_2> a yasgui:ManagedQueryVersion ;
+        dcterms:isVersionOf <http://example.com/ws_mq_1> ; spin:text "SELECT ?s { ?s ?p ?o }" ;
+        prov:used [ a sd:Service ; sd:endpoint <http://example.com/sparql> ] ."#;
+
+/// A service of the data itself, described with more than its endpoint.
+const SERVICE: &str = r#"@prefix sd: <http://www.w3.org/ns/sparql-service-description#> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+    <http://example.com/catalogue> a sd:Service ; rdfs:label "Catalogue" ;
+        sd:endpoint <http://example.com/catalogue/sparql> ."#;
+
+/// Queries saved in a dataset add no class to any reader, nor to the APIs' lists (#2295).
+#[test]
+fn saved_queries_are_not_records() {
+    let (without, with) = (start(&[DATA]), start(&[DATA, SAVED]));
+    for reader in [
+        "map",
+        "ogc-features",
+        "rest-api",
+        "graphql",
+        "ai",
+        "forms",
+        "search",
+        "describe",
+        "validation",
+    ] {
+        assert_eq!(
+            targets(&with, reader),
+            targets(&without, reader),
+            "{reader}"
+        );
+    }
+    let schema = enc("{ __schema { types { name } } }");
+    for path in [
+        "ogc/collections".to_owned(),
+        "api/v1".to_owned(),
+        "search/classes".to_owned(),
+        format!("graphql?query={schema}"),
+    ] {
+        let names = |base: &str| {
+            let mut found = Vec::new();
+            names(&json(&format!("{base}/kg/{path}")), &mut found);
+            found
+        };
+        assert_eq!(names(&with), names(&without), "{path}");
+    }
+
+    // A service that the data describes stays a record.
+    let class = "http://www.w3.org/ns/sparql-service-description#Service".to_owned();
+    let both = start(&[DATA, SAVED, SERVICE]);
+    assert!(targets(&both, "search").contains(&class));
+    let alone = start(&[DATA, SERVICE]);
+    assert!(targets(&alone, "search").contains(&class));
+}
+
+/// The ids, classes and names in an answer, in its order.
+fn names(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Array(all) => all.iter().for_each(|v| names(v, found)),
+        Value::Object(all) => {
+            for (key, v) in all {
+                match v.as_str() {
+                    Some(v) if ["id", "class", "name"].contains(&key.as_str()) => {
+                        found.push(v.to_owned());
+                    }
+                    _ => names(v, found),
+                }
+            }
+        }
+        _ => {}
     }
 }

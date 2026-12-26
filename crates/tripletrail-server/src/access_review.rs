@@ -10,6 +10,7 @@
 //! stays pending, to be rejected.
 
 use crate::access::{self, Change};
+use crate::access_change::Changed;
 use crate::admin::rfc3339;
 use crate::auth::{Auth, write_atomic};
 use crate::{HttpError, Reply, State, json_reply};
@@ -64,7 +65,12 @@ pub(crate) fn list(auth: &Auth) -> Value {
 }
 
 /// Holds `change` for a second admin: 202 with the proposal.
-pub(crate) fn propose(auth: &Auth, change: &Change, by: Option<&str>) -> Result<Reply, HttpError> {
+pub(crate) fn propose(
+    auth: &Auth,
+    change: &Change,
+    by: Option<&str>,
+    changed: &mut Changed,
+) -> Result<Reply, HttpError> {
     let Some(by) = by else {
         return Err(HttpError(
             403,
@@ -91,6 +97,7 @@ pub(crate) fn propose(auth: &Auth, change: &Change, by: Option<&str>) -> Result<
     });
     proposals.push(proposal.clone());
     write(auth, &proposals)?;
+    changed.proposal(n, Some(by), "propose");
     Ok(json_reply(202, &proposal))
 }
 
@@ -101,6 +108,7 @@ pub(crate) fn decide(
     n: u64,
     approve: bool,
     by: Option<&str>,
+    changed: &mut Changed,
 ) -> Result<Reply, HttpError> {
     let _one_at_a_time = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut proposals = read(auth)?;
@@ -119,6 +127,12 @@ pub(crate) fn decide(
     }
     let proposer = proposals[at]["by"].as_str().map(str::to_owned);
     let mut reply = None;
+    let change = Change::from_json(&proposals[at]["change"]);
+    if let Some(change) = &change {
+        changed.asked(change);
+    }
+    let asked = if approve { "approve" } else { "reject" };
+    changed.proposal(n, proposer.as_deref(), asked);
     if approve {
         let Some(by) = by else {
             return Err(HttpError(
@@ -132,8 +146,8 @@ pub(crate) fn decide(
                 format!("Proposal {n} is yours: another admin approves it"),
             ));
         }
-        let change = Change::from_json(&proposals[at]["change"])
-            .ok_or_else(|| HttpError(500, format!("Proposal {n} cannot be read")))?;
+        let change =
+            change.ok_or_else(|| HttpError(500, format!("Proposal {n} cannot be read")))?;
         // Made now, onto the files as they are: when it fails, it stays pending.
         reply = Some(access::apply(
             state,
@@ -141,6 +155,7 @@ pub(crate) fn decide(
             &change,
             Some(by),
             Some((n, proposer.as_deref())),
+            changed,
         )?);
     }
     let p = &mut proposals[at];

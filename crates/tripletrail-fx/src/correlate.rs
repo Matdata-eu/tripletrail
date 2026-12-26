@@ -114,7 +114,17 @@ fn rewrite(p: GraphPattern, counter: &mut usize) -> (GraphPattern, HashSet<Varia
         G::Join { left, right } => {
             let (left, wl) = go(left);
             let (right, wr) = go(right);
-            let (nl, nr) = (names(&left), names(&right));
+            // Only for calls that wait for a variable: a join of many parts has many names.
+            let nl = if wr.is_empty() {
+                HashSet::new()
+            } else {
+                names(&left)
+            };
+            let nr = if wl.is_empty() {
+                HashSet::new()
+            } else {
+                names(&right)
+            };
             if !wr.is_disjoint(&nl) {
                 let waits = wl.into_iter().chain(&wr - &nl).collect();
                 (lateral(left, right), waits)
@@ -139,7 +149,11 @@ fn rewrite(p: GraphPattern, counter: &mut usize) -> (GraphPattern, HashSet<Varia
         } => {
             let (left, wl) = go(left);
             let (right, wr) = go(right);
-            let nl = names(&left);
+            let nl = if wr.is_empty() {
+                HashSet::new()
+            } else {
+                names(&left)
+            };
             if !wr.is_disjoint(&nl) {
                 // `LATERAL` over an OPTIONAL with an empty left side runs the right side once
                 // per row and keeps the rows it does not extend.
@@ -165,7 +179,11 @@ fn rewrite(p: GraphPattern, counter: &mut usize) -> (GraphPattern, HashSet<Varia
         G::Lateral { left, right } => {
             let (left, wl) = go(left);
             let (right, wr) = go(right);
-            let nl = names(&left);
+            let nl = if wr.is_empty() {
+                HashSet::new()
+            } else {
+                names(&left)
+            };
             let waits = wl.into_iter().chain(&wr - &nl).collect();
             (lateral(left, right), waits)
         }

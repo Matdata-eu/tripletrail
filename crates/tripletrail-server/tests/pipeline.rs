@@ -1523,3 +1523,141 @@ fn an_owl_rl_reason_step_counts_contradictions_and_fails_on_them_when_asked() {
             .contains("RDFS has no inconsistency")
     );
 }
+
+/// A pipeline whose one step lifts `mapping`, over a table of `rows` rows with the same `k`.
+fn lift_of(name: &str, mapping: &str, rows: usize) -> (tripletrail_testdir::TestDir, Pipeline) {
+    let dir = scratch(name);
+    let mut csv = "id,k\n".to_owned();
+    for i in 0..rows {
+        csv.push_str(&format!("{i},x\n"));
+    }
+    std::fs::write(dir.join("data/rows.csv"), csv).unwrap();
+    std::fs::write(dir.join("m.rml.ttl"), mapping).unwrap();
+    let pipeline =
+        Pipeline::parse("steps:\n  - lift: m.rml.ttl\n", dir.to_path_buf(), "p").unwrap();
+    (dir, pipeline)
+}
+
+const RML_PREFIXES: &str = "@prefix rr: <http://www.w3.org/ns/r2rml#> .
+    @prefix rml: <http://semweb.mmlab.be/ns/rml#> . @prefix ql: <http://semweb.mmlab.be/ns/ql#> .
+    <#L> rml:source \"data/rows.csv\" ; rml:referenceFormulation ql:CSV .\n";
+
+/// Every row joined with every other.
+fn rml_join() -> String {
+    format!(
+        "{RML_PREFIXES} <#A> a rr:TriplesMap ; rml:logicalSource <#L> ;
+           rr:subjectMap [ rr:template \"urn:a{{id}}\" ] ;
+           rr:predicateObjectMap [ rr:predicate <urn:p> ; rr:objectMap [ rr:parentTriplesMap <#B> ;
+             rr:joinCondition [ rr:child \"k\" ; rr:parent \"k\" ] ] ] .
+         <#B> a rr:TriplesMap ; rml:logicalSource <#L> ; rr:subjectMap [ rr:template \"urn:b{{id}}\" ] ."
+    )
+}
+
+/// The same join, of two logical views, whose rows are held.
+const VIEW_JOIN: &str = r#"@prefix rml: <http://w3id.org/rml/> .
+    <#S> a rml:LogicalSource ; rml:source [ a rml:RelativePathSource ; rml:path "data/rows.csv" ] ;
+      rml:referenceFormulation rml:CSV .
+    <#B> a rml:LogicalView ; rml:viewOn <#S> ;
+      rml:field [ a rml:ExpressionField ; rml:fieldName "id" ; rml:reference "id" ] ,
+        [ a rml:ExpressionField ; rml:fieldName "k" ; rml:reference "k" ] .
+    <#A> a rml:LogicalView ; rml:viewOn <#S> ;
+      rml:field [ a rml:ExpressionField ; rml:fieldName "id" ; rml:reference "id" ] ,
+        [ a rml:ExpressionField ; rml:fieldName "k" ; rml:reference "k" ] ;
+      rml:innerJoin [ rml:parentLogicalView <#B> ;
+        rml:joinCondition [ rml:child "k" ; rml:parent "k" ] ;
+        rml:field [ a rml:ExpressionField ; rml:fieldName "other" ; rml:reference "id" ] ] .
+    <#T> a rml:TriplesMap ; rml:logicalSource <#A> ;
+      rml:subjectMap [ rml:template "urn:a{id}" ] ;
+      rml:predicateObjectMap [ rml:predicate <urn:p> ; rml:objectMap [ rml:reference "other" ] ] ."#;
+
+/// A lift with a mapping stops at the step's timeout, as the other steps do.
+#[test]
+fn a_mapping_stops_at_the_timeout_of_its_step() {
+    for (name, mapping) in [
+        ("rml-timeout", rml_join()),
+        ("view-timeout", VIEW_JOIN.to_owned()),
+    ] {
+        let (_dir, pipeline) = lift_of(name, &mapping, 20_000);
+        let options = Options {
+            timeout: Some(std::time::Duration::from_millis(500)),
+            ..Options::default()
+        };
+        let engine = Engine::new_tripletrail();
+        let started = std::time::Instant::now();
+        let report = run(&pipeline, &engine, &options, &|_, _| {});
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        assert_eq!(
+            report.steps[0].error.as_deref(),
+            Some("the step took longer than its timeout of 0.5 s"),
+            "{name}"
+        );
+        assert_eq!(engine.store().len().unwrap(), 0);
+    }
+}
+
+/// A lift with a mapping ends as soon as it gives too many triples, or holds too much.
+#[test]
+fn a_mapping_keeps_to_the_limits_of_its_step() {
+    let (_dir, pipeline) = lift_of("rml-limits", &rml_join(), 20_000);
+    let options = Options {
+        max_quads: Some(1000),
+        ..Options::default()
+    };
+    let started = std::time::Instant::now();
+    let report = run(&pipeline, &Engine::new_tripletrail(), &options, &|_, _| {});
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    let error = report.steps[0].error.clone().unwrap();
+    assert!(error.contains("more than the 1000 triples"), "{error}");
+
+    let (_dir, pipeline) = lift_of("view-limits", VIEW_JOIN, 20_000);
+    let engine = Engine::new_tripletrail().with_query_memory(20 << 20);
+    let report = run(&pipeline, &engine, &Options::default(), &|_, _| {});
+    let error = report.steps[0].error.clone().unwrap();
+    assert!(error.contains("bytes of memory"), "{error}");
+
+    // The same mappings on a small table give what they should.
+    for (name, mapping) in [
+        ("rml-small", rml_join()),
+        ("view-small", VIEW_JOIN.to_owned()),
+    ] {
+        let (_dir, pipeline) = lift_of(name, &mapping, 20);
+        let engine = Engine::new_tripletrail().with_query_memory(20 << 20);
+        let options = Options {
+            max_quads: Some(400),
+            ..Options::default()
+        };
+        let report = run(&pipeline, &engine, &options, &|_, _| {});
+        assert_eq!(report.steps[0].error, None, "{name}");
+        assert_eq!(engine.store().len().unwrap(), 400, "{name}");
+    }
+}
+
+/// The updates of a lift's `then` stop at the step's timeout too.
+#[test]
+fn the_updates_after_a_lift_stop_at_the_timeout() {
+    let (dir, _) = lift_of("then-timeout", &rml_join(), 60);
+    std::fs::write(
+        dir.join("slow.ru"),
+        "DELETE { ?a ?p ?b } WHERE { ?a ?p ?b . ?c ?q ?d . ?e ?r ?f . ?g ?s ?h \
+         FILTER(CONCAT(STR(?a), STR(?d), STR(?e), STR(?h)) = \"\") }",
+    )
+    .unwrap();
+    let pipeline = Pipeline::parse(
+        "steps:\n  - lift: m.rml.ttl\n    then: slow.ru\n    timeout: 1\n",
+        dir.to_path_buf(),
+        "p",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let report = run(
+        &pipeline,
+        &Engine::new_tripletrail(),
+        &Options::default(),
+        &|_, _| {},
+    );
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    assert_eq!(
+        report.steps[0].error.as_deref(),
+        Some("the step took longer than its timeout of 1 s")
+    );
+}

@@ -102,6 +102,69 @@ fn update(base: &str) -> ureq::Request {
 
 const INSERT: &str = "INSERT DATA { <urn:a> <urn:b> <urn:c> }";
 
+/// `/$/ready` answers everyone, and names the datasets only to who sees them elsewhere
+/// (enterprise #256).
+#[test]
+fn ready_names_the_datasets_to_who_sees_them() {
+    use serde_json::{Value, json};
+    let monitor = format!(
+        r#""apiKeys": [
+                {{"sha256": "{}", "agent": "https://example.org/people/monitor",
+                  "groups": ["tripletrail:monitor"]}},"#,
+        hash("monitor-key")
+    );
+    let served = |name: &str, anonymous: bool| {
+        let config = config(anonymous, "").replacen(r#""apiKeys": ["#, &monitor, 1);
+        let path = temp_file(name, &config);
+        (start(&path), path)
+    };
+    // With `report` it is 200 also while the spatial index is built.
+    let ready = |base: &str, key: Option<&str>| {
+        let mut request = ureq::get(&format!("{base}/$/ready?report"));
+        if let Some(key) = key {
+            request = request.set("Authorization", &format!("Bearer {key}"));
+        }
+        let response = request.call().unwrap();
+        assert_eq!(response.status(), 200, "{key:?}");
+        let body: Value = serde_json::from_str(&response.into_string().unwrap()).unwrap();
+        assert!(body["ready"].is_boolean(), "{body}");
+        let mut names: Vec<String> = body["datasets"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        names.sort();
+        (names, body["hidden"].clone())
+    };
+    let none = |datasets: u64| json!({"datasets": datasets, "copying": 0, "damaged": 0});
+
+    let (closed, _file) = served("ready-closed", false);
+    // No key, one that is unknown, and one that has expired: counts, never a refusal.
+    for key in [None, Some("nobody"), Some("old-key")] {
+        assert_eq!(ready(&closed, key), (vec![], none(2)), "{key:?}");
+    }
+    for key in ["monitor-key", "admin-token", "reader-key"] {
+        let all = vec!["kg".to_owned(), "rinf".to_owned()];
+        assert_eq!(ready(&closed, Some(key)), (all, Value::Null), "{key}");
+    }
+    // A key for one dataset sees that one.
+    assert_eq!(
+        ready(&closed, Some("rinf-key")),
+        (vec!["rinf".to_owned()], none(1))
+    );
+    // A load balancer's question about one dataset is answered as before.
+    let role = ureq::get(&format!("{closed}/$/role/kg")).call().unwrap();
+    assert_eq!(role.into_string().unwrap(), "leader\n");
+
+    // Whoever may read everything without a key sees the names too.
+    let (open, _file) = served("ready-open", true);
+    for key in [None, Some("monitor-key"), Some("admin-token")] {
+        let all = vec!["kg".to_owned(), "rinf".to_owned()];
+        assert_eq!(ready(&open, key), (all, Value::Null), "{key:?}");
+    }
+}
+
 #[test]
 fn keys_decide_who_reads_writes_and_administers() {
     let path = temp_file("keys", &config(false, r#""127.0.0.1""#));
@@ -1504,6 +1567,25 @@ fn a_graph_write_grant_writes_only_its_graphs() {
             .set("X-API-Key", "team")
             .set("Content-Type", kind);
         assert_eq!(code(r.send_string(body)), 403, "{method} {path} {body}");
+    }
+    // Its Graph Store addresses keep to the caller's graphs, as `/{ds}/data` does (#2286).
+    let service = format!("{repo}/rdf-graphs/service");
+    for (method, graph, expected) in [
+        ("GET", "?graph=urn:release", 200),
+        ("PUT", "?graph=urn:wip", 403),
+        ("DELETE", "?graph=urn:wip", 403),
+        ("POST", "?default", 403),
+        ("PUT", "", 400),
+    ] {
+        let r = ureq::request(method, &format!("{service}{graph}"))
+            .set("X-API-Key", "team")
+            .set("Content-Type", "application/n-triples");
+        let sent = if method == "GET" {
+            r.call()
+        } else {
+            r.send_string(nt)
+        };
+        assert_eq!(code(sent), expected, "{method} {graph}");
     }
     let after = ureq::get(&format!("{repo}/size"))
         .set("X-API-Key", "team")
@@ -3205,6 +3287,126 @@ fn a_lapsed_licence_keeps_row_rules_enforced_and_turns_off_changing_them() {
     assert_eq!(docs(&covered), "1");
 }
 
+/// The licence in the web UI and the metrics (enterprise #263): each standing is in
+/// `/$/server` and, when it needs attention, in the web UI's configuration, for admins only.
+#[cfg(feature = "enterprise")]
+#[test]
+fn licence_state_is_shown_to_admins_only() {
+    use tripletrail_enterprise::license::{Date, License, LicenseError};
+    let dir = tripletrail_testdir::tempdir("auth-licence-state");
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"anonymous": true, "apiKeys": [
+                {{"sha256": "{}", "agent": "https://example.org/people/root", "groups": ["tripletrail:admin"]}},
+                {{"sha256": "{}", "agent": "https://example.org/people/kgadmin", "groups": ["tripletrail:admin"], "datasets": ["kg"]}},
+                {{"sha256": "{}", "agent": "https://example.org/people/grafana", "groups": ["tripletrail:monitor"]}}]}}}}"#,
+            hash("root"),
+            hash("kgadmin"),
+            hash("grafana")
+        ),
+    )
+    .unwrap();
+    let today = Date::today();
+    let ends = |days: i64| {
+        Ok(License {
+            id: "2026-042".into(),
+            kid: "test".into(),
+            customer: "Example Rail AS".into(),
+            issued: today.plus_days(-400),
+            expires: today.plus_days(days),
+            features: ["sso".to_owned()].into(),
+            max_nodes: None,
+            max_cores: None,
+            note: None,
+        })
+    };
+    let serve = |license, options: Options| {
+        let server = Server::bind(
+            "127.0.0.1:0",
+            [("kg".to_owned(), Engine::new_tripletrail())],
+            Options {
+                threads: 2,
+                license,
+                ..options
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        base
+    };
+    let get = |base: &str, path: &str, header: Option<(&str, &str)>| -> Option<String> {
+        let mut request = ureq::get(&format!("{base}{path}"));
+        if let Some((name, value)) = header {
+            request = request.set(name, value);
+        }
+        request.call().ok().map(|r| r.into_string().unwrap())
+    };
+    let license = |text: Option<String>| -> serde_json::Value {
+        text.map_or(serde_json::Value::Null, |t| {
+            serde_json::from_str::<serde_json::Value>(&t).unwrap()["license"].take()
+        })
+    };
+    for (given, standing, warns) in [
+        (ends(300), "valid", false),
+        (ends(20), "expiring", true),
+        (ends(-10), "grace", true),
+        (ends(-40), "lapsed", true),
+        (Err(LicenseError::BadSignature), "invalid", true),
+        (Err(LicenseError::Missing), "missing", false),
+    ] {
+        let expires = given.as_ref().ok().map(|l: &License| l.expires);
+        let base = serve(
+            given,
+            Options {
+                auth_config: Some(dir.join("guard.json")),
+                ..Options::default()
+            },
+        );
+        let root = Some(("X-API-Key", "root"));
+        let shown = license(get(&base, "/$/server", root));
+        assert_eq!(shown["status"], standing);
+        let whole: serde_json::Value =
+            serde_json::from_str(&get(&base, "/$/license", root).unwrap()).unwrap();
+        assert_eq!(shown, whole);
+        let banner = license(get(&base, "/$/ui/config.json", root));
+        assert_eq!(banner["status"] == standing, warns, "{standing}: {banner}");
+        // Anyone else: nothing, not even that there is one.
+        for other in [
+            None,
+            Some(("X-API-Key", "kgadmin")),
+            Some(("X-API-Key", "grafana")),
+        ] {
+            for path in ["/$/server", "/$/ui/config.json"] {
+                let seen = license(get(&base, path, other));
+                assert!(seen.is_null(), "{standing} {path} {other:?}: {seen}");
+            }
+        }
+        let metrics = get(&base, "/$/metrics", root).unwrap();
+        let end = metrics
+            .lines()
+            .find_map(|l| l.strip_prefix("tripletrail_license_expiry_timestamp_seconds "))
+            .map(|v| v.parse::<i64>().unwrap());
+        // The end of the last day.
+        let epoch = Date::new(1970, 1, 1).unwrap();
+        assert_eq!(end, expires.map(|e| (epoch.days_until(e) + 1) * 86_400));
+    }
+    // With an admin token instead: its holder.
+    let base = serve(
+        ends(20),
+        Options {
+            admin_token: Some("secret".into()),
+            ..Options::default()
+        },
+    );
+    for path in ["/$/server", "/$/ui/config.json"] {
+        let token = Some(("Authorization", "Bearer secret"));
+        assert_eq!(license(get(&base, path, token))["status"], "expiring");
+        assert!(license(get(&base, path, None)).is_null());
+    }
+}
+
 /// Single sign-on (#198, TripleTrail Enterprise): a JWT from a trusted issuer, checked against
 /// its JWKS (served here on a local port), gives the agent and groups its claims map to.
 /// Tokens from another issuer, for another audience, expired or with a bad signature are
@@ -4099,6 +4301,202 @@ fn audit_licence() -> tripletrail_enterprise::license::License {
     }
 }
 
+/// The line of an access change says what it changed, and holds no secret (enterprise #262).
+#[cfg(feature = "enterprise")]
+#[test]
+fn audit_lines_of_access_changes_say_what_changed() {
+    use serde_json::{Value, json};
+    let dir = tripletrail_testdir::tempdir("audit-access");
+    let log = dir.join("audit.jsonl");
+    let hash = |key: &str| {
+        tripletrail_server::auth::to_hex(&tripletrail_server::auth::sha256(key.as_bytes()))
+    };
+    let config = dir.join("auth.json");
+    let admin = |name: &str| json!({"sha256": hash(name), "agent": format!("urn:{name}"), "groups": ["tripletrail:admin"]});
+    let auth = json!({"auth": {"apiKeys": [admin("ann"), admin("bob")]}});
+    std::fs::write(&config, auth.to_string()).unwrap();
+    let serve = || {
+        let server = Server::bind(
+            "127.0.0.1:0",
+            [("kg".to_owned(), Engine::new_tripletrail())],
+            Options {
+                threads: 2,
+                auth_config: Some(config.clone()),
+                audit_log: Some(log.clone()),
+                license: Ok(audit_licence()),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}/$/access", server.address());
+        server.spawn();
+        base
+    };
+    // The answer to a request, and the line it made.
+    let call = |method: &str, url: String, key: &str, body: Value| {
+        let request = ureq::request(method, &url).set("Authorization", &format!("Bearer {key}"));
+        let answer = match request.send_string(&body.to_string()) {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => panic!("{e}"),
+        };
+        let status = answer.status();
+        let answer = serde_json::from_str(&answer.into_string().unwrap()).unwrap_or(Value::Null);
+        let text = std::fs::read_to_string(&log).unwrap();
+        let line: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(line["status"], status, "{line}");
+        (status, answer, line["change"].clone())
+    };
+    let base = serve();
+
+    // A key made: its id and what it gives, not the key. And one refused.
+    let spec = json!({"agent": "urn:carol", "label": "Loader", "groups": ["editors"],
+                      "datasets": ["kg"], "expires": "2099-01-01", "password": "pa55word"});
+    let (status, made, change) = call("POST", format!("{base}/keys"), "ann", spec);
+    assert_eq!(status, 201);
+    let (id, key) = (made["id"].as_str().unwrap(), made["key"].as_str().unwrap());
+    assert_eq!(
+        change,
+        json!({"kind": "key", "id": id, "agent": "urn:carol", "label": "Loader",
+               "groups": ["editors"], "datasets": ["kg"], "expires": "2099-01-01"})
+    );
+    let (status, _, change) = call(
+        "POST",
+        format!("{base}/keys"),
+        "ann",
+        json!({"agent": "carol"}),
+    );
+    assert_eq!(status, 400);
+    assert_eq!(
+        (&change["kind"], &change["agent"]),
+        (&json!("key"), &json!("carol"))
+    );
+
+    // Policies: from one hash to the next.
+    let policies = format!("{base}/datasets/kg/policies");
+    let policy = |id: &str| json!({"id": id, "groups": ["editors"], "readAllGraphs": true});
+    let (status, _, first) = call("PUT", policies.clone(), "ann", policy("urn:p:1"));
+    assert_eq!(status, 200);
+    assert_eq!(
+        (&first["kind"], &first["dataset"], &first["id"]),
+        (&json!("policy"), &json!("kg"), &json!("urn:p:1"))
+    );
+    let (_, _, second) = call("PUT", policies.clone(), "ann", policy("urn:p:2"));
+    assert_eq!(second["before"], first["after"]);
+    assert_ne!(second["after"]["sha256"], first["after"]["sha256"]);
+    assert!(
+        second["after"]["statements"].as_u64() > first["after"]["statements"].as_u64(),
+        "{second}"
+    );
+    let file = std::fs::read(dir.join("policies/kg.ttl")).unwrap();
+    assert_eq!(
+        second["after"]["sha256"],
+        tripletrail_server::auth::to_hex(&tripletrail_server::auth::sha256(&file))
+    );
+    let (status, _, removed) = call(
+        "DELETE",
+        format!("{policies}?id=urn:p:2"),
+        "ann",
+        Value::Null,
+    );
+    assert_eq!(status, 204);
+    assert_eq!(
+        (&removed["kind"], &removed["id"]),
+        (&json!("removePolicy"), &json!("urn:p:2"))
+    );
+    assert_eq!(removed["before"], second["after"]);
+
+    // Anonymous access, and an earlier version put back: which files changed.
+    let (_, _, change) = call(
+        "PUT",
+        format!("{base}/anonymous"),
+        "ann",
+        json!({"anonymous": true}),
+    );
+    assert_eq!(change, json!({"kind": "anonymous", "anonymous": true}));
+    let (_, history, _) = call("GET", format!("{base}/history"), "ann", Value::Null);
+    let version = history["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| {
+            v["change"]
+                .as_str()
+                .unwrap()
+                .contains("urn:p:2 of kg written")
+        })
+        .unwrap()["version"]
+        .clone();
+    let (status, _, change) = call(
+        "POST",
+        format!("{base}/history/{version}/restore"),
+        "ann",
+        Value::Null,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(
+        (&change["kind"], &change["version"]),
+        (&json!("restore"), &version)
+    );
+    let files = change["files"].as_array().unwrap();
+    let kg = files.iter().find(|f| f["file"] == "kg.ttl").unwrap();
+    assert_eq!(
+        (&kg["before"], &kg["after"]),
+        (&removed["after"], &second["after"])
+    );
+    assert!(files.iter().any(|f| f["file"] == "auth.json"), "{change}");
+
+    // A key revoked: whose it was.
+    let (status, _, change) = call("DELETE", format!("{base}/keys/{id}"), "ann", Value::Null);
+    assert_eq!(status, 204);
+    assert_eq!(
+        (
+            &change["kind"],
+            &change["id"],
+            &change["agent"],
+            &change["groups"]
+        ),
+        (
+            &json!("revokeKey"),
+            &json!(id),
+            &json!("urn:carol"),
+            &json!(["editors"])
+        )
+    );
+
+    // With review: proposed by one, approved or rejected by the other.
+    let mut auth: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    auth["auth"]["review"] = true.into();
+    std::fs::write(&config, auth.to_string()).unwrap();
+    let base = serve();
+    let policies = format!("{base}/datasets/kg/policies");
+    for (n, decision) in [(1, "approve"), (2, "reject")] {
+        let (status, _, change) = call("PUT", policies.clone(), "ann", policy("urn:p:3"));
+        assert_eq!(status, 202);
+        assert_eq!(
+            change["proposal"],
+            json!({"proposal": n, "by": "urn:ann", "asked": "propose"})
+        );
+        let url = format!("{base}/proposals/{n}/{decision}");
+        let (status, _, change) = call("POST", url, "bob", Value::Null);
+        assert_eq!(status, 200);
+        assert_eq!(
+            change["proposal"],
+            json!({"proposal": n, "by": "urn:ann", "asked": decision})
+        );
+        assert_eq!(
+            (&change["kind"], &change["dataset"], &change["id"]),
+            (&json!("policy"), &json!("kg"), &json!("urn:p:3"))
+        );
+        assert_eq!(change["after"].is_null(), decision == "reject", "{change}");
+    }
+
+    let text = std::fs::read_to_string(&log).unwrap();
+    for secret in [key, "pa55word", &hash(key), &hash("ann")] {
+        assert!(!text.contains(secret), "{secret} is in the log");
+    }
+    tripletrail_enterprise::audit::verify(&log).unwrap();
+}
+
 #[cfg(feature = "enterprise")]
 #[test]
 fn changes_are_written_to_the_audit_log() {
@@ -4753,7 +5151,10 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
                sg:readAllGraphs true ; sg:appendAllGraphs true .
              ex:Loggers a sg:Policy ; sg:group \"loggers\" ; sg:appendGraph <urn:log> .
              ex:Editors a sg:Policy ; sg:group \"editors\" ;
-               sg:writeGraph <urn:wip> ; sg:appendGraph <urn:log> ."
+               sg:writeGraph <urn:wip> ; sg:appendGraph <urn:log> .
+             ex:Readers a sg:Policy ; sg:group \"readers\" ; sg:readAllGraphs true .
+             ex:Writers a sg:Policy ; sg:group \"writers\" ;
+               sg:readAllGraphs true ; sg:writeAllGraphs true ."
         ),
     )
     .unwrap();
@@ -4766,7 +5167,9 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
     std::fs::write(
         dir.join("guard.json"),
         format!(
-            r#"{{"auth": {{"apiKeys": [{}, {}, {}]}}, "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            r#"{{"auth": {{"apiKeys": [{}, {}, {}, {}, {}]}}, "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            key("reader", "readers"),
+            key("writer", "writers"),
             key("recorder", "recorders"),
             key("logger", "loggers"),
             key("editor", "editors"),
@@ -4781,7 +5184,9 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
             &b"@prefix ex: <http://example.com/> .
                @prefix geo: <http://www.opengis.net/ont/geosparql#> .
                <urn:release> { ex:a a ex:Asset ; ex:name \"first\" ;
-                 geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] . }
+                 geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .
+                 ex:unnamed a ex:Asset ;
+                 geo:hasGeometry [ geo:asWKT \"POINT(4.6 50.6)\"^^geo:wktLiteral ] . }
                <urn:wip> { <urn:w> <urn:in> \"wip\" . }
                <urn:log> { <urn:l> <urn:in> \"log\" . }"[..],
         )
@@ -4822,14 +5227,22 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
         assert_eq!(code, 200, "{body}");
         body.contains("true")
     };
+    // At both addresses, `/{ds}/data` and the RDF4J API's (#2286), which refuse the same.
     let graph_store = |key: &str, method: &str, target: &str| {
-        answer(
-            ureq::request(method, &format!("{base}/assets/data{target}"))
+        let [data, service] = ["assets/data", "repositories/assets/rdf-graphs/service"].map(|at| {
+            let sent = ureq::request(method, &format!("{base}/{at}{target}"))
                 .set("X-API-Key", key)
                 .set("Content-Type", "application/n-triples")
-                .send_string("<urn:g> <urn:in> \"posted\" .\n"),
-        )
-        .0
+                .send_string("<urn:g> <urn:in> \"posted\" .\n");
+            answer(sent).0
+        });
+        // The second write to a new graph is a 204.
+        let same = data == service || (data, service) == (201, 204);
+        assert!(
+            target.is_empty() || same,
+            "{method} {target}: {data}, {service}"
+        );
+        data
     };
 
     // A caller that reads and appends (the common case) adds through SPARQL Update: data,
@@ -5002,6 +5415,53 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
         "recorder",
         "ASK { ?f <http://example.com/name> \"fourth\" }"
     ));
+    // `OPTIONS`, the OpenAPI definition and the conformance classes name to each caller the
+    // writes it may do (#2199): Part 4's classes ask for replace and delete too.
+    for (key, on_items, on_one, classes) in [
+        ("reader", &[][..], &[][..], 0),
+        ("recorder", &["post"], &["patch"], 0),
+        ("writer", &["post"], &["delete", "patch", "put"], 2),
+    ] {
+        let ask = |method: &str, path: &str| {
+            ureq::request(method, &format!("{base}/assets/ogc/{path}"))
+                .set("X-API-Key", key)
+                .call()
+                .unwrap()
+        };
+        let definition: serde_json::Value =
+            serde_json::from_reader(ask("GET", "api").into_reader()).unwrap();
+        for (path, url, writes) in [
+            ("items", "items".to_owned(), on_items),
+            ("items/{featureId}", format!("items{a}"), on_one),
+        ] {
+            let item = &definition["paths"][format!("/collections/Asset/{path}")];
+            let described: Vec<&str> = item
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .filter(|m| *m != "get")
+                .collect();
+            assert_eq!(described, writes, "{key} {path}");
+            let options = ask("OPTIONS", &format!("collections/Asset/{url}"));
+            let mut allowed: Vec<String> = options
+                .header("Allow")
+                .unwrap()
+                .split(", ")
+                .filter(|m| !["GET", "HEAD", "OPTIONS"].contains(m))
+                .map(str::to_lowercase)
+                .collect();
+            allowed.sort();
+            assert_eq!(allowed, writes, "{key} {path}");
+        }
+        let conformance = ask("GET", "conformance").into_string().unwrap();
+        let named = conformance.matches("ogcapi-features-4/1.0/conf/").count();
+        assert_eq!(named, classes, "{key}: {conformance}");
+    }
+    // The `PATCH` an adding caller is offered: a value the feature has not.
+    let more = serde_json::json!({ "properties": { "name": "fifth" } });
+    let (code, body) = ogc("PATCH", "/http%3A%2F%2Fexample.com%2Funnamed", Some(more));
+    assert_eq!(code, 200, "{body}");
 
     // RDF Patch: only added rows pass; a patch that deletes is refused as a whole.
     let patch = |text: &str| {
@@ -5386,9 +5846,9 @@ fn a_dataset_pattern_admin_keeps_its_own_datasets() {
         names.sort();
         names
     };
-    // The dataset list shows what the key may read: net-kept too, which has no policies
-    // (and net-x: an alias is read under its own name, as everywhere).
-    assert_eq!(names("net"), ["/net", "/net-2", "/net-kept", "/net-x"]);
+    // The dataset list shows what the key may read: net-kept too, which has no policies, but not
+    // net-x, whose dataset is outside the pattern.
+    assert_eq!(names("net"), ["/net", "/net-2", "/net-kept"]);
     assert_eq!(
         names("root"),
         ["/geo-1", "/net", "/net-2", "/net-kept", "/net-x"]
@@ -5450,6 +5910,178 @@ fn a_dataset_pattern_admin_keeps_its_own_datasets() {
         }
         refused(call("GET", "/$/limits", key, &[]));
         refused(call("PUT", "/$/limits/net-2", key, &[]));
+    }
+}
+
+/// A `prefix*` pattern counts for an alias by the dataset it points to: every route answers
+/// through the alias what it answers on the dataset itself.
+#[test]
+fn an_alias_in_a_pattern_gives_the_rights_on_its_dataset() {
+    let key = |k: &str, groups: &str, datasets: &str| {
+        format!(
+            r#"{{"sha256": "{}", "agent": "https://example.org/apps/{k}", "groups": [{groups}]{datasets}}}"#,
+            hash(k)
+        )
+    };
+    let policy = |dir: &Path, name: &str, group: &str| {
+        std::fs::write(
+            dir.join(name),
+            format!(
+                "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\
+                 <urn:policy:{group}> a sg:Policy ; sg:group \"{group}\" ; sg:writeAllGraphs true .\n"
+            ),
+        )
+        .unwrap();
+    };
+    for policies in [false, true] {
+        let dir = tripletrail_testdir::tempdir("auth-alias-pattern");
+        policy(&dir, "net.ttl", "net-writers");
+        policy(&dir, "geo.ttl", "geo-writers");
+        let of = |file: &str| {
+            if policies {
+                format!(r#", "policies": ["{file}"]"#)
+            } else {
+                String::new()
+            }
+        };
+        std::fs::write(
+            dir.join("auth.json"),
+            format!(
+                r#"{{"auth": {{"apiKeys": [{}]}}, "datasets": {{
+                    "net*": {{"admins": ["builders"]{}}},
+                    "geo-1": {{"admins": ["geo-builders"]{}}},
+                    "live": {{"admins": ["builders", "geo-builders"]}}
+                }}}}"#,
+                [
+                    key("limited", r#""builders""#, r#", "datasets": ["net*"]"#),
+                    key("free", r#""builders""#, ""),
+                    key("both", r#""builders", "geo-builders""#, ""),
+                    key("policy", r#""net-writers""#, ""),
+                    key("geo", r#""geo-writers""#, ""),
+                    key(
+                        "admin-of-net",
+                        r#""tripletrail:admin""#,
+                        r#", "datasets": ["net*"]"#
+                    ),
+                    key(
+                        "writer-of-net",
+                        r#""tripletrail:writer""#,
+                        r#", "datasets": ["net*"]"#
+                    ),
+                    key(
+                        "admin-of-alias",
+                        r#""tripletrail:admin""#,
+                        r#", "datasets": ["net"]"#
+                    ),
+                ]
+                .join(", "),
+                of("net.ttl"),
+                of("geo.ttl"),
+            ),
+        )
+        .unwrap();
+        let engine = || {
+            let e = Engine::new_tripletrail();
+            e.load(
+                RdfFormat::Turtle,
+                &br#"@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+                    <urn:f> a <urn:Road> ; geo:hasGeometry [ geo:asWKT "POINT(4.4 50.8)"^^geo:wktLiteral ] ."#[..],
+            )
+            .unwrap();
+            e
+        };
+        let server = Server::bind(
+            "127.0.0.1:0",
+            [
+                ("net-1".to_owned(), engine()),
+                ("geo-1".to_owned(), engine()),
+            ],
+            Options {
+                threads: 2,
+                auth_config: Some(dir.join("auth.json")),
+                admin_token: Some("root".to_owned()),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let root = |path: &str| {
+            ureq::post(&format!("{base}{path}"))
+                .set("Authorization", "Bearer root")
+                .call()
+                .unwrap();
+        };
+        root("/$/datasets?name=net&alias-of=geo-1");
+        root("/$/datasets?name=net-same&alias-of=net-1");
+        root("/$/datasets?name=live&alias-of=geo-1");
+        // Each answers without a change to the data, whatever the rights.
+        let requests: [(&str, &str, &str, &str); 9] = [
+            ("GET", "query?query=ASK%7B%7D", "", ""),
+            (
+                "POST",
+                "update",
+                "application/sparql-update",
+                "INSERT DATA {}",
+            ),
+            ("GET", "data?default", "", ""),
+            ("POST", "data?default", "text/turtle", ""),
+            ("GET", "ogc/collections?f=json", "", ""),
+            ("GET", "tiles/feature/0/0/0.mvt", "", ""),
+            ("GET", "search/classes", "", ""),
+            ("GET", "api/openapi.json", "", ""),
+            ("GET", "describe?iri=urn%3Af", "", ""),
+        ];
+        let answers = |ds: &str, key: &str| -> Vec<u16> {
+            requests
+                .iter()
+                .map(|(method, path, mime, body)| {
+                    let mut r =
+                        ureq::request(method, &format!("{base}/{ds}/{path}")).set("X-API-Key", key);
+                    if !mime.is_empty() {
+                        r = r.set("Content-Type", mime);
+                    }
+                    match if mime.is_empty() {
+                        r.call()
+                    } else {
+                        r.send_string(body)
+                    } {
+                        Ok(r) => r.status(),
+                        Err(ureq::Error::Status(code, _)) => code,
+                        Err(e) => panic!("{e}"),
+                    }
+                })
+                .collect()
+        };
+        const ALL: [&str; 7] = [
+            "limited",
+            "free",
+            "both",
+            "policy",
+            "geo",
+            "admin-of-net",
+            "writer-of-net",
+        ];
+        for key in ALL {
+            let what = format!("{key}, policies: {policies}");
+            assert_eq!(answers("net", key), answers("geo-1", key), "{what}");
+            assert_eq!(answers("net-same", key), answers("net-1", key), "{what}");
+        }
+        let writes = |ds: &str, key: &str| answers(ds, key)[1] < 300;
+        for key in ["limited", "admin-of-net", "writer-of-net"] {
+            assert_eq!(answers("net", key), [403; 9], "{key}");
+            assert!(writes("net-same", key), "{key}");
+        }
+        assert!(!writes("net", "free") && writes("net-same", "free"));
+        // An alias with an entry of its own: its admins administer the dataset as well.
+        assert!(!writes("live", "free") && writes("live", "both"));
+        assert!(writes("net", "both"));
+        // A key that names the alias itself is let in by it, but is no admin of the dataset.
+        assert!(!writes("net", "admin-of-alias"));
+        if policies {
+            assert!(writes("net", "geo") && !writes("net", "policy"));
+            assert!(writes("net-same", "policy"));
+        }
     }
 }
 

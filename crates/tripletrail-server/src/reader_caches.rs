@@ -15,6 +15,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 pub(crate) struct ReaderCaches {
     pub(crate) sets: Mutex<crate::rest::SetCache>,
+    /// The REST API's, for data that REST writes have changed since (#2245), and the shapes that
+    /// records are checked against.
+    pub(crate) carried: Mutex<crate::rest::SetCache>,
+    pub(crate) checks: Mutex<crate::rest::kept::CheckCache>,
     /// The keys of `sets` being made again on a thread after a write (#1466).
     pub(crate) refreshing: Mutex<std::collections::HashSet<crate::rest::SetKey>>,
     pub(crate) schemas: Mutex<crate::rest::graphql::SchemaCache>,
@@ -28,6 +32,11 @@ impl ReaderCaches {
     /// Roughly the bytes these caches hold (`readerCaches` in `/$/stats` and `/$/metrics`).
     pub(crate) fn bytes(&self) -> usize {
         crate::rest::sets_bytes(&lock(&self.sets))
+            + crate::rest::sets_bytes(&lock(&self.carried))
+            + lock(&self.checks)
+                .values()
+                .map(|(_, c)| c.bytes())
+                .sum::<usize>()
             + crate::rest::graphql::schemas_bytes(&lock(&self.schemas))
             + crate::rest::search::counts_bytes(&lock(&self.counts))
             + lock(&self.history)
@@ -41,7 +50,11 @@ impl ReaderCaches {
     pub(crate) fn shrink(&self, target: usize) -> Vec<&'static str> {
         let steps: [(&'static str, &dyn Fn()); 4] = [
             ("graphqlSchemas", &|| lock(&self.schemas).clear()),
-            ("apiSets", &|| lock(&self.sets).clear()),
+            ("apiSets", &|| {
+                lock(&self.sets).clear();
+                lock(&self.carried).clear();
+                lock(&self.checks).clear();
+            }),
             ("searchCounts", &|| lock(&self.counts).clear()),
             ("shapesHistory", &|| *lock(&self.history) = None),
         ];

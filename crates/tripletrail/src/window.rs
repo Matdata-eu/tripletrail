@@ -49,6 +49,7 @@ use spargebra::term::{NamedNodePattern, TermPattern};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
+use tripletrail_pgr::held::HeldRows;
 use tripletrail_store::Dataset;
 
 pub const WINDOW_SERVICE: &str = "http://w3id.org/tripletrail/window";
@@ -287,10 +288,14 @@ impl ServiceHandler for WindowService {
         else {
             return Err(bad("the input query must be a SELECT"));
         };
+        let held = HeldRows::new(self.cancellation.as_ref());
         let mut rows: Vec<Vec<Option<Term>>> = Vec::new();
         for s in solutions {
             let s = s.map_err(|e| WindowError::Input(Box::new(e)))?;
-            rows.push(inner_vars.iter().map(|v| s.get(v).cloned()).collect());
+            let row: Vec<_> = inner_vars.iter().map(|v| s.get(v).cloned()).collect();
+            held.add_row(&row)
+                .map_err(|e| WindowError::Input(Box::new(e)))?;
+            rows.push(row);
         }
 
         // Partitions, in the order of their first row; members in order.

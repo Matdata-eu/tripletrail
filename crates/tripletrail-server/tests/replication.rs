@@ -5,8 +5,11 @@
 
 #[path = "support/listening.rs"]
 mod listening;
+#[path = "support/ports.rs"]
+mod ports;
 
-use serde_json::Value;
+use ports::free_port;
+use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tripletrail_server::{Follow, Options, Server};
@@ -808,15 +811,6 @@ fn a_promoted_replica_takes_writes_and_the_other_replicas_follow_it() {
     wait_for(&replica, "rep", 16);
 }
 
-/// A port free a moment ago.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// `tripletrail serve` with `args`, until dropped, on a port of its own (#1067); its base URL.
 fn serve_process(args: &[&str]) -> (Process, String) {
     let started = listening::spawn(
@@ -902,6 +896,93 @@ fn a_promoted_replica_restarts_as_the_leader_with_or_without_its_follow() {
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("promoted"), "{stderr}");
+}
+
+/// A replica does not copy its leader's shapes (#2179): its log says so when it starts to
+/// follow, and when it is promoted.
+#[test]
+fn a_replica_says_that_it_lacks_its_leaders_shapes() {
+    let dir = temp_dir("lacks-shapes");
+    let (leader, _leader_handle) = start(&dir.join("leader"));
+    for ds in ["shaped", "plain"] {
+        create(&leader, ds);
+        insert(&leader, ds, 0, 5);
+    }
+    let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .
+        <urn:S> a sh:NodeShape ; sh:targetClass <urn:C> ; sh:property [ sh:path <urn:p> ; sh:minCount 1 ] .";
+    let put = |base: &str, path: &str, body: Value| {
+        admin("PUT", &format!("{base}/$/datasets/shaped/shapes/{path}"))
+            .send_string(&body.to_string())
+            .unwrap();
+    };
+    let pack = json!({"name": "rail", "version": "1.0", "files": {"S.ttl": shape}});
+    put(&leader, "pack", pack.clone());
+    put(&leader, "files", json!({"files": {"S.ttl": shape}}));
+
+    let location = dir.join("standby");
+    let follows = ["shaped", "plain"].map(|ds| format!("{ds}={leader}/{ds}"));
+    let started = listening::spawn(
+        std::process::Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .args(["serve", "--bind", "127.0.0.1:0", "--admin-token", TOKEN])
+            .args(["--follow-token", TOKEN, "--location"])
+            .arg(&location)
+            .args(["--follow", &follows[0], "--follow", &follows[1]])
+            .env_remove("TRIPLETRAIL_STORE")
+            .stdout(std::process::Stdio::null()),
+    );
+    let standby = started.base();
+    let lines = started.lines;
+    let _process = Process(started.child);
+    // The lines about shapes, up to the first that contains `last`.
+    let until = |last: &str| {
+        let mut said = Vec::new();
+        loop {
+            let line = lines
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap_or_else(|e| panic!("no {last:?} in the log ({e}): {said:?}"));
+            let done = line.contains(last);
+            if line.contains("shapes") {
+                said.push(line);
+            }
+            if done {
+                return said;
+            }
+        }
+    };
+    ready(&standby);
+    let started = until("shaped: warning");
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert!(
+        started[0].contains(
+            "has the shape pack rail@1.0 and shapes of its own, which a replica does not copy"
+        ),
+        "{started:?}"
+    );
+
+    let promote = |ds: &str| {
+        admin("POST", &format!("{standby}/$/replication/{ds}/promote"))
+            .call()
+            .unwrap();
+    };
+    promote("shaped");
+    let promoted = until("its old leader had");
+    assert!(
+        promoted[0].contains("had the shape pack rail@1.0 and shapes of its own")
+            && promoted[0].contains("PUT /$/datasets/shaped/shapes/files"),
+        "{promoted:?}"
+    );
+    // The requests that the line names put them there.
+    put(&standby, "pack", pack);
+    put(&standby, "files", json!({"files": {"S.ttl": shape}}));
+    // A leader without shapes: nothing at the start, and the general line at the promotion,
+    // as it may have got some since.
+    promote("plain");
+    let promoted = until("plain: warning");
+    assert_eq!(promoted.len(), 1, "{promoted:?}");
+    assert!(
+        promoted[0].contains("a replica does not copy its leader's"),
+        "{promoted:?}"
+    );
 }
 
 /// A proxy in front of `target` that answers 500 to reads of the log and passes on the rest
@@ -1944,4 +2025,18 @@ fn a_replica_says_when_it_lets_more_people_read_than_its_leader() {
     // With the leader's configuration it hides the graph, and has nothing to say.
     let (warnings, named) = follow("same", &["--auth-config", auth]);
     assert_eq!((warnings.len(), named), (0, 0), "{warnings:?}");
+}
+
+/// The ports of members that run at the same time differ (#2181).
+#[test]
+fn no_port_is_given_twice() {
+    let threads: Vec<_> = (0..8)
+        .map(|_| std::thread::spawn(|| (0..100).map(|_| free_port()).collect::<Vec<_>>()))
+        .collect();
+    let ports: Vec<u16> = threads
+        .into_iter()
+        .flat_map(|thread| thread.join().unwrap())
+        .collect();
+    let distinct: std::collections::HashSet<u16> = ports.iter().copied().collect();
+    assert_eq!(distinct.len(), ports.len());
 }

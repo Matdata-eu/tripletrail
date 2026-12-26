@@ -21,6 +21,10 @@
 //!       cargo test -p tripletrail-server --test chaos -- --test-threads 1
 #![cfg(all(unix, feature = "replication"))]
 
+#[path = "support/ports.rs"]
+mod ports;
+
+use ports::free_port;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -46,19 +50,6 @@ fn etcd() -> Option<String> {
             None
         }
     }
-}
-
-/// A free port for a member, below the ephemeral range (#912, as #893 did for the failover
-/// tests): a port that `127.0.0.1:0` gave is free again once it is returned, and the proxies
-/// this test then binds to `127.0.0.1:0`, or the local end of an outgoing connection, could
-/// take it before the member binds it, so that the member never started.
-fn free_port() -> u16 {
-    use std::hash::{BuildHasher, RandomState};
-    let random = RandomState::new();
-    (0u32..1000)
-        .map(|attempt| 20_000 + (random.hash_one(attempt) % 12_000) as u16)
-        .find(|&port| TcpListener::bind(("127.0.0.1", port)).is_ok())
-        .expect("a free port below the ephemeral range")
 }
 
 /// A TCP proxy from a port of its own to `target`. Cut, it closes every connection it carries

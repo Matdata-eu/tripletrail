@@ -161,10 +161,8 @@ fn blank_shape(g: &Graph, shape: &tripletrail::oxigraph::model::Term) -> (Option
     {
         words.push(crate::rest::node_title(g, top.as_ref()).unwrap_or_else(|| {
             match (g.object_for_subject_predicate(top, &target), top) {
-                (Some(TermRef::NamedNode(c)), _) => crate::ogc::local_name(c.as_str()).to_owned(),
-                (_, NamedOrBlankNode::NamedNode(n)) => {
-                    crate::ogc::local_name(n.as_str()).to_owned()
-                }
+                (Some(TermRef::NamedNode(c)), _) => crate::ogc::shown_name(c.as_str()),
+                (_, NamedOrBlankNode::NamedNode(n)) => crate::ogc::shown_name(n.as_str()),
                 _ => "(unnamed shape)".to_owned(),
             }
         }));
@@ -180,7 +178,7 @@ fn blank_shape(g: &Graph, shape: &tripletrail::oxigraph::model::Term) -> (Option
 /// A path of `g` in words: local names, `←` before a property read backwards.
 fn path_words(g: &Graph, p: TermRef<'_>, depth: usize) -> String {
     let node: NamedOrBlankNodeRef<'_> = match p {
-        TermRef::NamedNode(n) => return crate::ogc::local_name(n.as_str()).to_owned(),
+        TermRef::NamedNode(n) => return crate::ogc::shown_name(n.as_str()),
         TermRef::BlankNode(b) if depth < 16 => b.into(),
         _ => return "…".to_owned(),
     };
@@ -621,7 +619,7 @@ mod tests {
             .map(|t| {
                 let shape: Term = t.subject.into_owned().into();
                 let (of, words) = blank_shape(&g, &shape);
-                let of = of.map(|o| crate::ogc::local_name(&o).to_owned());
+                let of = of.map(|o| crate::ogc::shown_name(&o));
                 (t.object.to_string()[1..2].to_owned(), of, words)
             })
             .collect();

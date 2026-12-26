@@ -9,6 +9,11 @@ pub fn infer_graph_pattern_types(
     pattern: &GraphPattern,
     mut types: VariableTypes,
 ) -> VariableTypes {
+    // tripletrail: the types of a large pattern are inferred for each of its parts again, which
+    // takes ever longer: not once the query is over, when nothing reads the plan.
+    if crate::estimate::given_up() {
+        return types;
+    }
     match pattern {
         GraphPattern::QuadPattern {
             subject,

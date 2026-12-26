@@ -5,7 +5,8 @@
 "use strict";
 
 window.TripleTrailWorkbench = (function () {
-  const VENDOR = "/$/ui/vendor/";
+  // The page names the address of this version's files (#2430).
+  const vendor = (path) => document.documentElement.dataset.assets + "vendor/" + path;
   const API = "/$/workspaces";
   let ui = null; // helpers from app.js: api, el, $, toast, fail, go, ...
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -34,9 +35,9 @@ window.TripleTrailWorkbench = (function () {
     }));
   }
   const libraries = () => Promise.all([
-    script(VENDOR + "codemirror/codemirror.min.js"),
-    script(VENDOR + "tabulator/tabulator.min.js"),
-    css(VENDOR + "tabulator/tabulator.min.css"),
+    script(vendor("codemirror/codemirror.min.js")),
+    script(vendor("tabulator/tabulator.min.js")),
+    css(vendor("tabulator/tabulator.min.css")),
   ]);
 
   // ---------- RDF terms ----------
@@ -365,7 +366,7 @@ ex:OrderShape a sh:NodeShape ;
       el("td", {}, ui.fmtTime(w.used)),
       el("td", {}, w.expires ? ui.fmtTime(w.expires) : el("span", { class: "muted" }, "kept")),
       el("td", { class: "row-actions" }, el("button", { class: "btn small danger", type: "button", onclick: () => remove(w) }, "Delete"))));
-    root.append(el("div", { class: "card table-wrap" },
+    root.append(el("div", { class: "card table-wrap", tabindex: "0", role: "region", "aria-label": "Workspaces" },
       el("table", { class: "grid" }, el("thead", {}, el("tr", {}, ...["Name", "Kept", "Files", "Triples", "Last used", "Expires", ""].map((h, i) => el("th", { class: i === 2 || i === 3 ? "num" : null }, h)))),
         el("tbody", {}, rows)),
       list.length ? null : el("p", { class: "empty muted" }, "No workspaces yet. Start a new one, or open an example.")));
