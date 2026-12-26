@@ -33,12 +33,40 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tripletrail_geo::formats;
 use tripletrail_geo::sets::{self, DumpKind};
-use tripletrail_geo::{mvt, rail, srs};
-use tripletrail_pgr::held::HeldRows;
+use tripletrail_geo::{cancel, mvt, rail, srs};
+use tripletrail_pgr::held::{self, Ended, HeldRows};
 use tripletrail_store::Dataset;
 
 pub const ST_SERVICE: &str = "http://w3id.org/tripletrail/st";
 const ST: &str = "http://w3id.org/tripletrail/st#";
+/// The functions of the service: those of `st:` by their local name. A test runs each of them with
+/// a heavy input under small limits, so one that is new needs an input there.
+pub const ST_SERVICE_FUNCTIONS: &[&str] = &[
+    "ST_Dump",
+    "ST_DumpPoints",
+    "ST_DumpSegments",
+    "ST_DumpRings",
+    "ST_Subdivide",
+    "ST_HexagonGrid",
+    "ST_SquareGrid",
+    "ST_ClusterDBSCAN",
+    "ST_ClusterKMeans",
+    "ST_ClusterIntersectingWin",
+    "ST_ClusterWithinWin",
+    "ST_CoverageInvalidEdges",
+    "ST_CoverageSimplify",
+    "ST_CoverageClean",
+    "ST_ClusterIntersecting",
+    "ST_ClusterWithin",
+    "ST_AsMVT",
+    "tt:conflate",
+    "ST_AsFlatGeobuf",
+    "ST_AsGeobuf",
+    "ST_FromFlatGeobuf",
+    "ST_IsValidDetail",
+    "srs",
+    "srsSearch",
+];
 /// Our own functions are in `tt:`; `rail:` is the namespace they had before (#1934).
 const OWN: [&str; 2] = [crate::ttfn::MG, tripletrail_geo::RAIL];
 
@@ -48,6 +76,15 @@ pub enum StError {
     Request(String),
     #[error("st: input query failed: {0}")]
     Input(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The query's cancellation token was cancelled (a timeout) while the function ran.
+    #[error("st: the query was cancelled")]
+    Cancelled,
+    /// What the function made takes more memory than the query may use.
+    #[error(
+        "st: the answer of the function needs more memory than its limit of {0} bytes (the query memory): \
+         select fewer or smaller geometries, or fewer other columns"
+    )]
+    Memory(usize),
 }
 
 fn bad(msg: impl Into<String>) -> StError {
@@ -224,6 +261,9 @@ fn srs_row(s: &srs::Srs) -> Vec<(&'static str, Term)> {
     ]
 }
 
+/// The columns of a row that are not the same for every row.
+type NamedRow = Vec<(Arc<str>, Term)>;
+
 /// What a function produces for its inputs.
 enum Output {
     /// Rows per input row: named columns.
@@ -233,7 +273,41 @@ enum Output {
     /// Rows not tied to an input row.
     Rows(Vec<Vec<(&'static str, Term)>>),
     /// Rows per input row whose columns vary: a column a row lacks is unbound.
-    Columns(Vec<Vec<Vec<(String, Term)>>>),
+    Columns(Vec<Vec<NamedRow>>),
+}
+
+/// `f` of each input, until the query stops.
+fn each<T: Default>(inputs: &[Option<Term>], f: impl Fn(&Term) -> Option<T>) -> Vec<T> {
+    inputs
+        .iter()
+        .take_while(|_| !cancel::stopped_now())
+        .map(|g| g.as_ref().and_then(&f).unwrap_or_default())
+        .collect()
+}
+
+/// Counts a row of the answer, whose own columns the function counted when it made them.
+fn hold_row(values: &[Option<Term>], own: usize) -> bool {
+    let copied: usize = values[own..].iter().flatten().map(held::text_bytes).sum();
+    cancel::hold(size_of::<QuerySolution>() + size_of_val(values) + copied)
+}
+
+/// Counts the terms that a function made without counting them.
+fn hold_terms<'a>(terms: impl IntoIterator<Item = &'a Term>) -> bool {
+    let bytes = terms
+        .into_iter()
+        .map(|t| size_of::<Term>() + held::text_bytes(t))
+        .sum();
+    cancel::hold(bytes)
+}
+
+/// Counts a feature to be written: its values, the bytes of its geometry, and `copies` of both
+/// on the way to the answer.
+fn hold_feature(geometry: usize, properties: &[(String, Term)], copies: usize) -> bool {
+    let values: usize = properties
+        .iter()
+        .map(|(name, value)| name.len() + held::text_bytes(value))
+        .sum();
+    cancel::hold(size_of::<formats::Feature>() + copies * (geometry + values))
 }
 
 impl ServiceHandler for StService {
@@ -244,6 +318,19 @@ impl ServiceHandler for StService {
         pattern: &GraphPattern,
         _base_iri: Option<&Iri<String>>,
     ) -> Result<QuerySolutionIter<'static>, StError> {
+        // Everything the call does, so that no function can be left out: it stops with the
+        // query, and what it makes counts against the query memory.
+        match held::within_limits(self.cancellation.as_ref(), || self.answer(pattern)) {
+            Ok(answer) => answer,
+            Err(Ended::Cancelled) => Err(StError::Cancelled),
+            Err(Ended::Memory(limit)) => Err(StError::Memory(limit)),
+        }
+    }
+}
+
+impl StService {
+    /// The rows of a call.
+    fn answer(&self, pattern: &GraphPattern) -> Result<QuerySolutionIter<'static>, StError> {
         let mut triples = Vec::new();
         let mut subselects = Vec::new();
         collect(pattern, &mut triples, &mut subselects)?;
@@ -282,6 +369,9 @@ impl ServiceHandler for StService {
             }
         }
         let function = function.ok_or_else(|| bad("st:function is required"))?;
+        if !ST_SERVICE_FUNCTIONS.contains(&function.as_str()) {
+            return Err(bad(format!("unsupported function st:{function}")));
+        }
         let max_inputs = if function == "tt:conflate" { 2 } else { 1 };
         if subselects.len() > max_inputs {
             return Err(bad(format!("at most {max_inputs} input sub-select(s)")));
@@ -294,6 +384,8 @@ impl ServiceHandler for StService {
             None => (Vec::new(), Vec::new()),
         };
         let second = subselects.get(1).map(|p| self.rows(p, &held)).transpose()?;
+        // What the function makes counts next to the rows it was given.
+        cancel::hold(held.bytes());
         let early_text = |name: &str| -> Result<Option<String>, StError> {
             match params.get(name) {
                 None => Ok(None),
@@ -344,21 +436,17 @@ impl ServiceHandler for StService {
             }
         };
         let geom_rows = |kind: DumpKind| -> Output {
-            Output::PerRow(
-                inputs
-                    .iter()
-                    .map(|g| {
-                        g.as_ref()
-                            .and_then(|g| sets::dump(kind, g))
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|(p, g)| {
-                                vec![("path", Literal::new_simple_literal(p).into()), ("geom", g)]
-                            })
-                            .collect()
+            Output::PerRow(each(&inputs, |g| {
+                let rows = sets::dump(kind, g)?.into_iter();
+                Some(
+                    rows.map(|(p, g)| {
+                        let path = Literal::new_simple_literal(p).into();
+                        hold_terms([&path]);
+                        vec![("path", path), ("geom", g)]
                     })
                     .collect(),
-            )
+                )
+            }))
         };
         // Window functions over partitions.
         let windowed_terms = |f: &dyn Fn(&[Term]) -> Vec<Option<Term>>| -> Vec<Option<Term>> {
@@ -369,6 +457,9 @@ impl ServiceHandler for StService {
             }
             let mut out = vec![None; inputs.len()];
             for members in groups.values() {
+                if cancel::stopped() {
+                    break;
+                }
                 let present: Vec<usize> = members
                     .iter()
                     .copied()
@@ -395,36 +486,26 @@ impl ServiceHandler for StService {
             "ST_DumpRings" => geom_rows(DumpKind::Rings),
             "ST_Subdivide" => {
                 let max = param("max_vertices")?.unwrap_or(256.0) as usize;
-                Output::PerRow(
-                    inputs
-                        .iter()
-                        .map(|g| {
-                            g.as_ref()
-                                .and_then(|g| sets::subdivide(g, max))
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(|g| vec![("geom", g)])
-                                .collect()
-                        })
-                        .collect(),
-                )
+                Output::PerRow(each(&inputs, |g| {
+                    let parts = sets::subdivide(g, max)?.into_iter();
+                    Some(parts.map(|g| vec![("geom", g)]).collect())
+                }))
             }
             "ST_HexagonGrid" | "ST_SquareGrid" => {
                 let size = required("size")?;
                 let hex = function == "ST_HexagonGrid";
-                Output::PerRow(
-                    inputs
-                        .iter()
-                        .map(|g| {
-                            g.as_ref()
-                                .and_then(|g| sets::grid(hex, size, g))
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(|(g, i, j)| vec![("geom", g), ("i", int(i)), ("j", int(j))])
-                                .collect()
-                        })
-                        .collect(),
-                )
+                Output::PerRow(each(&inputs, |g| {
+                    let cells = sets::grid(hex, size, g)?.into_iter();
+                    Some(
+                        cells
+                            .map(|(g, i, j)| {
+                                let (i, j) = (int(i), int(j));
+                                hold_terms([&i, &j]);
+                                vec![("geom", g), ("i", i), ("j", j)]
+                            })
+                            .collect(),
+                    )
+                }))
             }
             "ST_ClusterDBSCAN" => {
                 let eps = required("eps")?;
@@ -513,6 +594,9 @@ impl ServiceHandler for StService {
                 };
                 let mut features = Vec::new();
                 for (i, g) in inputs.iter().enumerate() {
+                    if cancel::stopped_now() {
+                        break;
+                    }
                     let Some(g) = g.as_ref().and_then(tripletrail_geo::parse_wkt_literal) else {
                         continue;
                     };
@@ -528,7 +612,7 @@ impl ServiceHandler for StService {
                         Term::Literal(l) => l.value().parse::<u64>().ok(),
                         _ => None,
                     });
-                    let properties = row
+                    let properties: Vec<(String, Term)> = row
                         .map(|r| {
                             input_vars
                                 .iter()
@@ -538,6 +622,7 @@ impl ServiceHandler for StService {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    hold_feature(sets::geometry_bytes(&geometry), &properties, 2);
                     features.push(mvt::Feature {
                         geometry,
                         id,
@@ -597,6 +682,9 @@ impl ServiceHandler for StService {
                 };
                 let mut features = Vec::new();
                 for (i, g) in inputs.iter().enumerate() {
+                    if cancel::stopped_now() {
+                        break;
+                    }
                     let geom = match g {
                         Some(t) => {
                             Some(tripletrail_geo::parse_wkt_literal(t).ok_or_else(|| {
@@ -606,7 +694,7 @@ impl ServiceHandler for StService {
                         None => None,
                     };
                     // The other columns become properties, as PostGIS's row argument.
-                    let properties = input_rows
+                    let properties: Vec<(String, Term)> = input_rows
                         .get(i)
                         .map(|r| {
                             input_vars
@@ -617,6 +705,11 @@ impl ServiceHandler for StService {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    // In memory, encoded, and as hexadecimal text.
+                    let bytes = geom
+                        .as_ref()
+                        .map_or(0, |g| sets::geometry_bytes(&g.geometry));
+                    hold_feature(bytes, &properties, 4);
                     features.push(formats::Feature { geom, properties });
                 }
                 Output::Rows(vec![if function == "ST_AsFlatGeobuf" {
@@ -634,6 +727,9 @@ impl ServiceHandler for StService {
             "ST_FromFlatGeobuf" => {
                 let mut per = Vec::with_capacity(inputs.len());
                 for d in &inputs {
+                    if cancel::stopped_now() {
+                        break;
+                    }
                     let Some(d) = d else {
                         per.push(Vec::new());
                         continue;
@@ -646,20 +742,18 @@ impl ServiceHandler for StService {
                         features
                             .into_iter()
                             .enumerate()
+                            .take_while(|_| !cancel::stopped())
                             .map(|(fid, f)| {
-                                let mut cols: Vec<(String, Term)> =
-                                    vec![("fid".to_owned(), int(fid as i64))];
+                                let mut cols: NamedRow = vec![("fid".into(), int(fid as i64))];
                                 if let Some(g) = f.geom {
-                                    cols.push((
-                                        "geom".to_owned(),
-                                        tripletrail_geo::geom_literal(&g),
-                                    ));
+                                    cols.push(("geom".into(), tripletrail_geo::geom_literal(&g)));
                                 }
                                 for (k, v) in f.properties {
-                                    if k != "fid" && k != "geom" {
+                                    if &*k != "fid" && &*k != "geom" {
                                         cols.push((k, v));
                                     }
                                 }
+                                hold_terms(cols.iter().map(|(_, t)| t));
                                 cols
                             })
                             .collect(),
@@ -667,26 +761,18 @@ impl ServiceHandler for StService {
                 }
                 Output::Columns(per)
             }
-            "ST_IsValidDetail" => Output::Columns(
-                inputs
-                    .iter()
-                    .map(|g| {
-                        let Some((valid, reason, location)) =
-                            g.as_ref().and_then(sets::is_valid_detail)
-                        else {
-                            return Vec::new();
-                        };
-                        let mut cols = vec![("valid".to_owned(), Literal::from(valid).into())];
-                        if let Some(r) = reason {
-                            cols.push(("reason".to_owned(), Literal::new_simple_literal(r).into()));
-                        }
-                        if let Some(l) = location {
-                            cols.push(("location".to_owned(), l));
-                        }
-                        vec![cols]
-                    })
-                    .collect(),
-            ),
+            "ST_IsValidDetail" => Output::Columns(each(&inputs, |g| {
+                let (valid, reason, location) = sets::is_valid_detail(g)?;
+                let mut cols: NamedRow = vec![("valid".into(), Literal::from(valid).into())];
+                if let Some(r) = reason {
+                    cols.push(("reason".into(), Literal::new_simple_literal(r).into()));
+                }
+                if let Some(l) = location {
+                    cols.push(("location".into(), l));
+                }
+                hold_terms(cols.iter().map(|(_, t)| t));
+                Some(vec![cols])
+            })),
             "srs" => {
                 if !subselects.is_empty() {
                     return Err(bad(
@@ -726,19 +812,15 @@ impl ServiceHandler for StService {
             }
             "srsSearch" => {
                 let auth = text("auth_name")?;
-                Output::PerRow(
-                    inputs
-                        .iter()
-                        .map(|g| {
-                            g.as_ref()
-                                .and_then(|g| srs::search(g, auth))
-                                .unwrap_or_default()
-                                .iter()
-                                .map(srs_row)
-                                .collect()
-                        })
-                        .collect(),
-                )
+                Output::PerRow(each(&inputs, |g| {
+                    let found = srs::search(g, auth)?;
+                    let row = |s| {
+                        let row = srs_row(s);
+                        hold_terms(row.iter().map(|(_, t)| t));
+                        row
+                    };
+                    Some(found.iter().map(row).collect())
+                }))
             }
             other => return Err(bad(format!("unsupported function st:{other}"))),
         };
@@ -752,66 +834,65 @@ impl ServiceHandler for StService {
                 .collect(),
         };
         variables.extend(passthrough.iter().map(|&i| input_vars[i].clone()));
-        let row = |cols: &[(&'static str, Term)],
-                   input: Option<usize>|
-         -> Result<Vec<Option<Term>>, StError> {
+        // A row of the function's columns and of those of the input row `i`. `strict` for the
+        // functions whose rows all have the same columns: another name is a mistake.
+        let mut solutions: Vec<Vec<Option<Term>>> = Vec::new();
+        let mut add = |cols: &[(&str, &Term)], i: Option<usize>, strict: bool| {
+            if cancel::stopped() {
+                return Ok(());
+            }
             let mut values = Vec::with_capacity(variables.len());
             for (name, _) in &outputs {
-                match cols.iter().find(|(n, _)| n == name) {
-                    Some((_, t)) => values.push(Some(t.clone())),
-                    None => return Err(bad(format!("{function} has no column st:{name}"))),
+                let value = cols.iter().find(|(n, _)| n == name);
+                if strict && value.is_none() {
+                    return Err(bad(format!("{function} has no column st:{name}")));
                 }
+                values.push(value.map(|(_, t)| (*t).clone()));
             }
+            let input = i.and_then(|i| input_rows.get(i));
             for &c in &passthrough {
-                values.push(input.and_then(|i| input_rows.get(i)?[c].clone()));
+                values.push(input.and_then(|r| r[c].clone()));
             }
-            Ok(values)
+            hold_row(&values, outputs.len());
+            solutions.push(values);
+            Ok(())
         };
-        let mut solutions: Vec<Vec<Option<Term>>> = Vec::new();
-        match &output {
+        // Taken apart as the rows are made, so that they are not in memory two times.
+        match output {
             Output::PerRow(per) => {
-                for (i, rows) in per.iter().enumerate() {
+                for (i, rows) in per.into_iter().enumerate() {
                     for cols in rows {
-                        solutions.push(row(cols, Some(i))?);
+                        let cols: Vec<_> = cols.iter().map(|(n, t)| (*n, t)).collect();
+                        add(&cols, Some(i), true)?;
                     }
                 }
             }
             Output::Window(name, values) => {
-                for (i, v) in values.iter().enumerate() {
+                let gives_input = name != "geom" && outputs.iter().any(|(n, _)| n == "geom");
+                for (i, v) in values.into_iter().enumerate() {
                     let mut cols = Vec::new();
-                    if let Some(v) = v {
-                        cols.push((*name, v.clone()));
-                    }
-                    if let Some(g) = inputs[i].as_ref().filter(|_| *name != "geom") {
-                        cols.push(("geom", g.clone()));
-                    }
                     // A noise row (no cluster) leaves the cluster column unbound.
-                    let mut values = Vec::with_capacity(variables.len());
-                    for (n, _) in &outputs {
-                        values.push(cols.iter().find(|(c, _)| c == n).map(|(_, t)| t.clone()));
+                    if let Some(v) = &v {
+                        cols.push((name, v));
                     }
-                    for &c in &passthrough {
-                        values.push(input_rows.get(i).and_then(|r| r[c].clone()));
+                    if let Some(g) = inputs[i].as_ref().filter(|_| gives_input) {
+                        cancel::hold(held::text_bytes(g));
+                        cols.push(("geom", g));
                     }
-                    solutions.push(values);
+                    add(&cols, Some(i), false)?;
                 }
             }
             Output::Rows(rows) => {
                 for cols in rows {
-                    solutions.push(row(cols, None)?);
+                    let cols: Vec<_> = cols.iter().map(|(n, t)| (*n, t)).collect();
+                    add(&cols, None, true)?;
                 }
             }
             Output::Columns(per) => {
-                for (i, rows) in per.iter().enumerate() {
+                for (i, rows) in per.into_iter().enumerate() {
                     for cols in rows {
-                        let mut values = Vec::with_capacity(variables.len());
-                        for (n, _) in &outputs {
-                            values.push(cols.iter().find(|(c, _)| c == n).map(|(_, t)| t.clone()));
-                        }
-                        for &c in &passthrough {
-                            values.push(input_rows.get(i).and_then(|r| r[c].clone()));
-                        }
-                        solutions.push(values);
+                        let cols: Vec<_> = cols.iter().map(|(n, t)| (&**n, t)).collect();
+                        add(&cols, Some(i), false)?;
                     }
                 }
             }

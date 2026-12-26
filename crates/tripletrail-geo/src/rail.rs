@@ -21,10 +21,10 @@
 use crate::functions::{Func, double, func, geom, num, same_space};
 use crate::literal::{Crs, Geom, WKT_LITERAL, geom_literal, wkt_literal};
 use crate::postgis_processing::{lines_of, offset_curve, polygons};
-use geo::line_measures::{Distance, Euclidean, FrechetDistance, Geodesic, Length};
+use geo::line_measures::{Distance, Euclidean, Geodesic, Length};
 use geo::{
-    BoundingRect, Coord, CoordsIter, Geometry, HausdorffDistance, LineString, MapCoords,
-    MultiLineString, MultiPoint, Point, Polygon, TriangulateDelaunayUnconstrained,
+    BoundingRect, Coord, CoordsIter, Geometry, LineString, MapCoords, MultiLineString, MultiPoint,
+    Point, Polygon, TriangulateDelaunayUnconstrained,
 };
 use oxigraph::model::Term;
 use std::sync::Arc;
@@ -664,7 +664,11 @@ fn overlap(a: &LineString<f64>, b: &MultiLineString<f64>, tol: f64) -> f64 {
     let mut walked = 0.0;
     let mut segs = a.lines().map(|s| (s, Euclidean.length(&s))).peekable();
     let mut within = 0;
+    let size: usize = b.0.iter().map(|l| l.0.len()).sum();
     for k in 0..n {
+        if crate::cancel::stopped_after(size) {
+            break;
+        }
         let d = (k as f64 + 0.5) / n as f64 * len;
         while let Some((_, l)) = segs.peek() {
             if walked + l >= d {
@@ -681,6 +685,45 @@ fn overlap(a: &LineString<f64>, b: &MultiLineString<f64>, tol: f64) -> f64 {
         }
     }
     within as f64 / n as f64
+}
+
+/// The discrete Fréchet distance of two lines, as `geo`'s, but row by row, so that it takes the
+/// memory of one line, and stops with the query.
+fn frechet(a: &LineString<f64>, b: &LineString<f64>) -> f64 {
+    let mut row = vec![f64::INFINITY; b.0.len()];
+    for (i, &p) in a.0.iter().enumerate() {
+        if crate::cancel::stopped_after(b.0.len()) {
+            break;
+        }
+        // The value left above, and the one before this in the row.
+        let (mut corner, mut left) = (f64::INFINITY, f64::INFINITY);
+        for (j, &q) in b.0.iter().enumerate() {
+            let above = row[j];
+            let reach = if i == 0 && j == 0 {
+                0.0
+            } else {
+                above.min(left).min(corner)
+            };
+            left = reach.max(Euclidean.distance(p, q));
+            (corner, row[j]) = (above, left);
+        }
+    }
+    row.last().copied().unwrap_or(0.0)
+}
+
+/// The Hausdorff distance of the vertices of two lines, as `geo`'s; it stops with the query.
+fn hausdorff(a: &LineString<f64>, b: &LineString<f64>) -> f64 {
+    let one = |a: &LineString<f64>, b: &LineString<f64>| {
+        a.0.iter()
+            .take_while(|_| !crate::cancel::stopped_after(b.0.len()))
+            .map(|&p| {
+                b.0.iter()
+                    .map(|&q| Euclidean.distance(p, q))
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max)
+    };
+    one(a, b).max(one(b, a))
 }
 
 /// Matches every source line to the target lines within `tolerance` of it (metres on
@@ -704,8 +747,12 @@ pub fn conflate(
         return Vec::new();
     }
     let parse = |t: &Term| -> Option<(Arc<Geom>, LineString<f64>)> {
+        if crate::cancel::stopped() {
+            return None;
+        }
         let g = geom(t)?;
         let l = one_line(&g.geometry)?;
+        crate::cancel::hold(size_of::<Geom>() + 2 * l.0.len() * size_of::<Coord<f64>>());
         Some((g, l))
     };
     let targets: Vec<Option<(Arc<Geom>, LineString<f64>)>> = targets.iter().map(parse).collect();
@@ -752,6 +799,10 @@ pub fn conflate(
             if !same_space(&sg, tg) {
                 continue;
             }
+            // A pair costs a sample of the source against all of the target, at the least.
+            if crate::cancel::stopped_after(sl.0.len() + tl.0.len()) {
+                return out;
+            }
             let (a, b) = if sg.crs.is_geographic() {
                 let both = Geometry::MultiLineString(MultiLineString(vec![sl.clone(), tl.clone()]));
                 let Some(frame) = LocalFrame::around(&both, true) else {
@@ -770,9 +821,10 @@ pub fn conflate(
                 continue;
             }
             let distance = match method {
-                ConflateMethod::Frechet => Euclidean.frechet_distance(&a, &b),
-                ConflateMethod::Hausdorff => a.hausdorff_distance(&b),
+                ConflateMethod::Frechet => frechet(&a, &b),
+                ConflateMethod::Hausdorff => hausdorff(&a, &b),
             };
+            crate::cancel::hold(size_of::<ConflateMatch>());
             out.push(ConflateMatch {
                 source: si,
                 target: ti,
@@ -1040,5 +1092,26 @@ mod tests {
             matches!(s, Geometry::MultiPolygon(ref m) if m.0.len() == 2),
             "{s:?}"
         );
+    }
+
+    #[test]
+    fn line_distances_are_those_of_geo() {
+        use geo::HausdorffDistance;
+        use geo::line_measures::FrechetDistance;
+        let line = |n: usize, f: &dyn Fn(f64) -> (f64, f64)| {
+            LineString::from((0..n).map(|i| f(i as f64)).collect::<Vec<_>>())
+        };
+        let lines = [
+            line(40, &|i| (i, (i * 0.7).sin())),
+            line(25, &|i| (i * 1.5, (i * 1.1).cos() * 3.0)),
+            line(2, &|i| (i * 30.0, 4.0)),
+            line(31, &|i| (30.0 - i, i * 0.1)),
+        ];
+        for a in &lines {
+            for b in &lines {
+                assert_eq!(frechet(a, b), Euclidean.frechet_distance(a, b));
+                assert_eq!(hausdorff(a, b), a.hausdorff_distance(b));
+            }
+        }
     }
 }

@@ -999,6 +999,12 @@ version by name. No change to the store format is planned between this candidate
 - Every YAML file that TripleTrail reads (configuration, pipelines, tests, YARRRML mappings) has the
   limit that Facade-X had: its aliases may make at most 100,000 nodes, and a file past that is
   refused with a message that names the line. The length of texts counts too.
+- The functions of `SERVICE <http://w3id.org/tripletrail/st>` stop at the query's timeout and when its
+  client leaves, and what they make counts against the query memory (`--query-memory`, `queryMemory`,
+  else 1 GiB). Past the limit the query answers 503. See
+  [set-returning and window functions](docs/spatial.md#set-returning-and-window-functions).
+- `ST_ClusterKMeans` is much faster with many clusters, and so is its `st:max_radius` where it needs
+  many more than `st:k`. It may give another number of clusters than before there.
 
 ## 0.7.0 - 2026-12-23
 
