@@ -5447,8 +5447,10 @@ reader's shapes, and a limited caller sees only what it can read.
   condition's property with several values shows the smallest that meets it (the SPARQL
   `MIN`), so the same data always gives the same answer. A shown property that may have
   several values (no `sh:maxCount 1`) is an array of them, the first 10 (resources in label
-  order, other values in their own), and the row's `moreValues` says how many more there are
-  by key (`{"code": 2}`); they are read by a query
+  order, other values in their own); this holds for a condition's property that is shown too, as
+  the conditions choose the resources and not their values. The row's `moreValues` says how many
+  more values there are by key (`{"code": 2}`), also of a key with one value in the answer. The
+  values of an array are read by a query
   of their own for the rows answered, so columns do not multiply the search's rows, and
   `sparql` leaves them out. `/search/sparql` has them joined (`GROUP_CONCAT`) instead. An unknown class is a 404; an unknown key or operator, or a
   value that does not fit, a 422.
@@ -5472,7 +5474,8 @@ reader's shapes, and a limited caller sees only what it can read.
     JSON libraries round one of more than 15.
   - `f=csv`: the rows as CSV (`text/csv`, as a download named after the class): `iri`,
     `label`, then a column per key, a resource as its IRI and several values joined with
-    ` | `. `limit` is then 10,000 by default and at most (#1789); the JSON answer's `count` says
+    ` | `. Each cell has every value that the record has, whatever the conditions, so that the
+    file can be changed and imported again (#2419). `limit` is then 10,000 by default and at most (#1789); the JSON answer's `count` says
     how many rows match. A cell that a spreadsheet would run as a formula
     (starting with `=`, `+`, `-`, `@`, a tab or a carriage return, not a number) gets a `'` before it. Another `f` is a
     400.
@@ -6438,10 +6441,16 @@ curl http://localhost:7878/kg/api/openapi.json
     of texts by language, "id", or null}}`. A column `columns` leaves out maps to the key of its
     name (case aside), or `id`, else to nothing. A row whose `id` is a record of the dataset is
     a `PATCH` of it (empty cells leave keys as they are); any other row a `POST` (with its `id`
-    when it has one). A key of several values takes them in one cell separated by `|`. The
+    when it has one). A key of several values takes them in one cell separated by `|`. A cell
+    that says what `f=csv` of `/search/results` writes for the record now, in any order, changes
+    nothing (#2419): a file that was downloaded and not changed leaves the data as it was. A `'`
+    that such a file puts before `=`, `+`, `-` or `@` is left out. A column of one language
+    (`label@nl`) leaves the texts in the languages that the row says nothing of. The
     answer reports `columns` (each column's key), `created`, `updated`, `rejected`, `flagged`
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
-    id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
+    id, message, errors, violations}`, with the batch's status. A row that changes a record also
+    has `before`, the values that its cells replace, all of them, by key (`{}` when nothing
+    changes), and `kept`, those of the keys with an empty cell; `?dry=true` writes nothing.
     `"decimal": "comma"` or `"point"` in the body is the decimal sign of the numbers (#2100).
     Without it, that is the comma when the cells are separated by `;` and a column of a key of
     numbers has values such as `23,689` and no other text. A key of numbers then takes `23,689`

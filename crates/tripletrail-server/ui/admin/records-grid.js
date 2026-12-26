@@ -11,8 +11,8 @@
 (function (root) {
   // ---------- pure helpers (tested in ui/test/records-grid.test.js) ----------
 
-  /** The values a list cell edits at most: a grid shows 10 values of a key, so a cell with
-   *  that many may have more, and is edited in the record's form instead. */
+  /** The values a list cell edits at most: a grid shows 10 values of a key. A cell with that
+   *  many, or that does not show all its values (#2419), is edited in the record's form. */
   const MAX_LIST = 10;
 
   /** Whether the grid edits key `p` of class `cls`: a writable key of a writable class, not a
@@ -54,6 +54,13 @@
     // One value and a list of that one value are alike: a grid may give either.
     const list = (v) => (Array.isArray(v) ? v : [v]);
     return key(list(x)) === key(list(y));
+  }
+
+  /** Whether the grid read only some of the values `now` that a record has. */
+  function some(read, now) {
+    const list = (v) => { const x = normal(v); return x == null ? [] : Array.isArray(x) ? x : [x]; };
+    const has = list(now);
+    return list(read).length < has.length && list(read).every((x) => has.some((y) => same(x, y)));
   }
 
   /** Whether a number's text has more digits than a number of the browser keeps (#2270). */
@@ -245,6 +252,9 @@
       drawBar();
     }
 
+    /** How many values of key `key` the record of `cell` has that the grid does not show. */
+    const moreOf = (cell, key) => (cell.getRow().getData()._more || {})[key] || 0;
+
     /** The cell's content: its value, a changed one marked with a pencil and its old value. */
     function formatter(p) {
       return (cell) => {
@@ -260,7 +270,8 @@
         if (problem) rowElement.title = "Not saved: " + problem.message; else rowElement.removeAttribute("title");
         element.classList.toggle("records-cell-changed", changed);
         element.classList.toggle("records-cell-refused", wrong);
-        const value = text(valueOf(iri, p.key));
+        const hidden = moreOf(cell, p.key);
+        const value = text(valueOf(iri, p.key)) + (hidden && !changed ? " +" + hidden + " more" : "");
         if (!changed && !wrong) { element.removeAttribute("title"); return document.createTextNode(value); }
         const was = text(normal((read.get(iri) || { values: {} }).values[p.key]));
         element.title = wrong ? problem.errors.filter((e) => e.key === p.key).map((e) => e.message).join("; ") : "Changed, was: " + (was || "(empty)");
@@ -426,7 +437,9 @@
           const theirs = !same(before, (read.get(iri) || { values: {} }).values[k]);
           rows.push(el("tr", {}, el("td", {}, label(iri)), el("td", {}, title(k)),
             el("td", { class: "records-diff-before" }, el("del", {}, text(before) || "(empty)"),
-              theirs ? el("span", { class: "warn small" }, " changed by someone since you read it") : null),
+              !theirs ? null : el("span", { class: "warn small" }, some((read.get(iri) || { values: {} }).values[k], (now.get(iri) || {})[k])
+                ? " the grid did not show all of these; the save replaces them all"
+                : " changed by someone since you read it")),
             el("td", { class: "records-diff-after" }, el("ins", {}, text(v) || "(empty)"))));
         }
       }
@@ -515,7 +528,7 @@
         // A column the grid does not edit still has an editor that never opens: the table's
         // keys (Enter on a picked cell) ask every column for one (#1184).
         editor: can ? editor(p) : never,
-        editable: can ? (cell) => p.single || (Array.isArray(cell.getValue()) ? cell.getValue().length < MAX_LIST : true) : () => false,
+        editable: can ? (cell) => !moreOf(cell, p.key) && (p.single || (Array.isArray(cell.getValue()) ? cell.getValue().length < MAX_LIST : true)) : () => false,
       };
     }
 
@@ -533,6 +546,7 @@
       const key = cell.getField();
       const p = cls.properties.find((x) => x.key === key);
       drawBar(key === "_label" ? "The label is edited in the record's form: click it to open the record."
+        : p && editable(cls, p) && moreOf(cell, key) ? "The record has more values than this cell shows: edit them in the record's form."
         : p && editable(cls, p) ? "This list has " + MAX_LIST + " values or more: edit it in the record's form."
         : "“" + ((p && (p.title || p.key)) || key) + "” is edited in the record's form, not in the grid.");
     }
@@ -541,7 +555,7 @@
     return { column, label, canEdit, explain, loaded, edited, hasChanges: () => pending.size > 0 };
   }
 
-  const api = { setup, editable, normal, text, same, body, operations, inverse, refusals, listText, listValues, MAX_LIST };
+  const api = { setup, editable, normal, text, same, some, body, operations, inverse, refusals, listText, listValues, MAX_LIST };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordGrid = api;
 })(typeof window !== "undefined" ? window : globalThis);

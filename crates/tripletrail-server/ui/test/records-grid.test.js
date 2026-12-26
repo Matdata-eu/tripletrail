@@ -79,3 +79,10 @@ test("a list of references is edited by IRI and keeps the labels it had", () => 
   // Plain values stay text.
   assert.deepStrictEqual(grid.listValues(key("tags"), "a\nb", []), ["a", "b"]);
 });
+
+test("some of a record's values, or others that someone put there (#2419)", () => {
+  assert.strictEqual(grid.some("N101", ["N100", "N101"]), true);
+  assert.strictEqual(grid.some("N101", ["N101"]), false);
+  assert.strictEqual(grid.some("N101", ["N100", "N102"]), false);
+  assert.strictEqual(grid.some([{ iri: "urn:a", label: "A" }], [{ id: "urn:a" }, { id: "urn:b" }]), true);
+});

@@ -64,6 +64,14 @@ test("a cell changes a key only when it holds something else", () => {
   assert.strictEqual(r.changes("https://e.org/r#A", { id: "https://e.org/r#A", label: "A" }, { kind: "reference" }), false);
 });
 
+test("a row changes the keys whose values it replaces, as the server has them all (#2419)", () => {
+  const prop = (k) => ({ road: { kind: "text" }, count: { kind: "number" } })[k];
+  const row = { cells: ["urn:c1", "N1 | N2", "160.0"] }, chosen = ["id", "road", "count"];
+  assert.deepStrictEqual(r.changed({ before: { road: ["N1", "N2", "N3"], count: ["160"] } }, row, chosen, prop), ["road"]);
+  assert.deepStrictEqual(r.changed({ before: {} }, row, chosen, prop), []);
+  assert.deepStrictEqual(r.changed({}, row, chosen, prop), []);
+});
+
 test("the server's reasons are plain sentences", () => {
   const speed = { key: "maxSpeed", title: "Max speed", unit: "km/h" };
   assert.strictEqual(r.plain({ key: "maxSpeed", value: "fast", message: "fast is not a valid http://www.w3.org/2001/XMLSchema#integer" }, speed),
