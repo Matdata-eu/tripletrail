@@ -16,7 +16,7 @@ use crate::RmlError;
 use oxigraph::model::vocab::rdf;
 use oxigraph::model::{BlankNode, Graph, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use std::collections::HashMap;
-use yaml_rust2::{Yaml, YamlLoader};
+use yaml_rust2::Yaml;
 
 const RR: &str = "http://www.w3.org/ns/r2rml#";
 const RML: &str = "http://semweb.mmlab.be/ns/rml#";
@@ -86,7 +86,7 @@ pub(crate) fn to_rml(
     text: &str,
     base_iri: Option<&str>,
 ) -> Result<(Graph, Option<String>), RmlError> {
-    let docs = YamlLoader::load_from_str(text).map_err(|e| error(e.to_string()))?;
+    let docs = tripletrail_fx::load_yaml(text).map_err(error)?;
     let doc = match docs.as_slice() {
         [doc] => doc,
         [] => return Err(error("the document is empty")),

@@ -2043,3 +2043,51 @@ fn a_file_is_checked_without_writing_it() {
         .collect();
     assert_eq!(paths, ["shapes/a.ttl"]);
 }
+
+/// Every YAML file of a workspace is read with a limit on what its aliases copy.
+#[test]
+fn yaml_aliases_have_a_limit() {
+    let dir = temp_dir("yaml-aliases");
+    let s = start(&dir, WorkspaceOptions::default(), None);
+    let mut text = format!("a0: &a0 [{}]\n", ["x"; 10].join(","));
+    for level in 1..=9 {
+        let before = format!("*a{}", level - 1);
+        let row = [before.as_str(); 10].join(",");
+        text.push_str(&format!("a{level}: &a{level} [{row}]\n"));
+    }
+    let id = s.create(json!({ "files": {
+        "pipeline.yaml": text,
+        "tests/a/test.yaml": text,
+        "tests/a/query.rq": "ASK {}",
+        "tests/b/test.yaml": "shapes: ../../shapes\n",
+        "tests/b/violations.yaml": text,
+        "tests/b/input.ttl": "<http://e/a> a <http://e/A> .",
+        "shapes/s.ttl": "<http://e/S> a <http://www.w3.org/ns/shacl#NodeShape> .",
+    } }));
+    let url = |path: &str| s.url(&format!("/$/workspaces/{id}/{path}"));
+    let answer = |r: Result<ureq::Response, ureq::Error>| match r {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r.into_string().unwrap(),
+        Err(e) => panic!("{e}"),
+    };
+    let refused = "aliases make more than 100000 nodes";
+    for text in [
+        answer(
+            ureq::post(&url("check")).send_json(json!({ "path": "pipeline.yaml", "text": text })),
+        ),
+        answer(ureq::get(&url("pipeline")).call()),
+        answer(ureq::post(&url("pipeline")).send_json(json!({}))),
+    ] {
+        assert!(text.contains(refused), "{text}");
+    }
+    let run = json_of(
+        ureq::post(&url("tests"))
+            .send_json(json!({ "tests": ["a", "b"] }))
+            .unwrap(),
+    );
+    for test in run["tests"].as_array().unwrap() {
+        assert!(
+            test["error"].as_str().unwrap_or("").contains(refused),
+            "{test}"
+        );
+    }
+}

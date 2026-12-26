@@ -4827,6 +4827,7 @@ dependencies = [
  "tar",
  "tiny_http",
  "tripletrail",
+ "tripletrail-fx",
  "tripletrail-rml",
  "tripletrail-testdir",
  "ureq 2.12.1",
