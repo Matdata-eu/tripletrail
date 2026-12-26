@@ -4784,6 +4784,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio-postgres-rustls",
  "tripletrail-fx",
+ "tripletrail-geo",
  "tripletrail-testdir",
  "webpki-roots 1.0.12",
  "yaml-rust2",
