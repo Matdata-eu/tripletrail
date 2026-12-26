@@ -9,8 +9,9 @@
 use crate::fast::{Position, Prepared, position_on_line};
 use crate::literal::Geom;
 use geo::line_intersection::{LineIntersection, line_intersection};
+use geo::orient::Direction;
 use geo::{BooleanOps, Coord, Geometry, GeometryCollection, LineString};
-use geo::{MultiLineString, MultiPoint, MultiPolygon, Point};
+use geo::{MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SetOp {
@@ -18,6 +19,22 @@ pub(crate) enum SetOp {
     Union,
     Difference,
     SymDifference,
+}
+
+/// The union of any number of polygons. `geo`'s `unary_union` counts how often rings wind around a
+/// place, in the direction of the first ring: a polygon drawn the other way is taken off, and a
+/// hole drawn as its outer ring is filled (#2310). So every outer ring is brought to one direction
+/// and every hole to the other; what a ring means does not depend on how it is drawn.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "with every ring in its direction"
+)]
+pub(crate) fn dissolve(polygons: &[Polygon<f64>]) -> MultiPolygon<f64> {
+    let oriented: Vec<Polygon<f64>> = polygons
+        .iter()
+        .map(|p| p.orient(Direction::Default))
+        .collect();
+    geo::algorithm::unary_union(&oriented)
 }
 
 /// A geometry split by dimension. Only one of the three is used per input.
