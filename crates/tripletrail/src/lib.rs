@@ -6185,6 +6185,11 @@ impl SpatialContext for Engine {
         self.is_cancelled()
     }
 
+    fn cancel_check(&self) -> Option<tripletrail_geo::cancel::Check> {
+        let token = self.cancellation.clone()?;
+        Some(Arc::new(move || token.is_cancelled()))
+    }
+
     fn query_memory(&self) -> Option<usize> {
         tripletrail_store::memory_limit()
     }
@@ -6639,6 +6644,10 @@ impl SpatialContext for Scoped<'_> {
 
     fn cancelled(&self) -> bool {
         self.engine.is_cancelled()
+    }
+
+    fn cancel_check(&self) -> Option<tripletrail_geo::cancel::Check> {
+        self.engine.cancel_check()
     }
 
     fn query_memory(&self) -> Option<usize> {

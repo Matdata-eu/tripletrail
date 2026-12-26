@@ -11,9 +11,10 @@
 
 use crate::fast::{Position, Prepared, position_on_line};
 use crate::literal::Geom;
+use crate::overlay::{Overlay, overlay};
 use crate::segments::{self, Segments, clip, key};
 use geo::orient::Direction;
-use geo::{BooleanOps, BoundingRect, Coord, Geometry, GeometryCollection, Intersects, LineString};
+use geo::{BoundingRect, Coord, Geometry, GeometryCollection, Intersects, LineString};
 use geo::{CoordsIter, MapCoordsInPlace};
 use geo::{MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect};
 use std::borrow::Cow;
@@ -27,21 +28,7 @@ pub(crate) enum SetOp {
     SymDifference,
 }
 
-/// The union of any number of polygons. `geo`'s `unary_union` counts how often rings wind around a
-/// place, in the direction of the first ring: a polygon drawn the other way is taken off, and a
-/// hole drawn as its outer ring is filled (#2310). So every outer ring is brought to one direction
-/// and every hole to the other; what a ring means does not depend on how it is drawn.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "with every ring in its direction"
-)]
-pub(crate) fn dissolve(polygons: &[Polygon<f64>]) -> MultiPolygon<f64> {
-    let oriented: Vec<Polygon<f64>> = polygons
-        .iter()
-        .map(|p| p.orient(Direction::Default))
-        .collect();
-    geo::algorithm::unary_union(&oriented)
-}
+pub(crate) use crate::overlay::dissolve;
 
 fn rings(m: &MultiPolygon<f64>) -> impl Iterator<Item = &LineString<f64>> {
     m.0.iter()
@@ -180,7 +167,8 @@ impl<'a> Set<'a> {
     /// `points` without those on this set.
     fn points_outside(&self, points: &[Point<f64>]) -> Vec<Point<f64>> {
         let mut out = self.points_apart(points);
-        out.retain(|p| !self.points.contains(p));
+        let own = keys(&self.points);
+        out.retain(|p| !own.contains(&key(p.0)));
         out
     }
 
@@ -390,6 +378,10 @@ fn points_geometry(mut points: Vec<Point<f64>>) -> Geometry<f64> {
     }
 }
 
+fn keys(points: &[Point<f64>]) -> HashSet<[u64; 2]> {
+    points.iter().map(|p| key(p.0)).collect()
+}
+
 fn on_lines(lines: &[LineString<f64>], p: Point<f64>) -> bool {
     lines
         .iter()
@@ -502,7 +494,11 @@ fn shared_areas(x: &MultiPolygon<f64>, y: &MultiPolygon<f64>, out: &mut Out) {
     );
     let touching = segments::touching(&rings_near(x, ry), &rings_near(y, rx), common);
     let (cut_x, cut_y) = (cut_near(x, y), cut_near(y, x));
-    out.areas = tidy_areas(cut_x.intersection(&*cut_y), &cut_x, &cut_y);
+    out.areas = tidy_areas(
+        overlay(Overlay::Intersection, &cut_x, &cut_y),
+        &cut_x,
+        &cut_y,
+    );
     out.lines = touching.lines;
     out.points = touching.points.into_iter().map(Point).collect();
 }
@@ -578,8 +574,9 @@ pub(crate) fn set_operation(op: SetOp, ga: &Geom, gb: &Geom) -> Geometry<f64> {
                 );
             }
             for (set, points) in [(&a, &b.points), (&b, &a.points)] {
+                let own = keys(&set.points);
                 out.points.extend(points.iter().filter(|p| {
-                    set.in_area(**p) || on_lines(&set.lines, **p) || set.points.contains(p)
+                    own.contains(&key(p.0)) || set.in_area(**p) || on_lines(&set.lines, **p)
                 }));
             }
             let size = |m: &MultiPolygon<f64>| {
@@ -591,7 +588,7 @@ pub(crate) fn set_operation(op: SetOp, ga: &Geom, gb: &Geom) -> Geometry<f64> {
         Difference => {
             out.areas = if both {
                 let y = cut_near(y, x);
-                tidy_areas(x.difference(&*y), x, &y)
+                tidy_areas(overlay(Overlay::Difference, x, &y), x, &y)
             } else {
                 x.0.clone()
             };
@@ -600,8 +597,8 @@ pub(crate) fn set_operation(op: SetOp, ga: &Geom, gb: &Geom) -> Geometry<f64> {
         }
         Union | SymDifference => {
             out.areas = match (both, op) {
-                (true, Union) => tidy_areas(x.union(y), x, y),
-                (true, _) => tidy_areas(x.xor(y), x, y),
+                (true, Union) => tidy_areas(overlay(Overlay::Union, x, y), x, y),
+                (true, _) => tidy_areas(overlay(Overlay::SymDifference, x, y), x, y),
                 (false, _) => x.0.iter().chain(&y.0).cloned().collect(),
             };
             if op == Union {
@@ -838,7 +835,7 @@ mod tests {
     /// operations add up.
     #[test]
     fn random_shapes_agree_with_the_relations() {
-        use geo::{Area, HasDimensions, Length, Validation};
+        use geo::{Area, HasDimensions, Length};
         let length = |g: &Geometry<f64>| -> f64 {
             crate::postgis_processing::lines_of(g)
                 .iter()
@@ -869,7 +866,9 @@ mod tests {
             } else {
                 Geometry::Polygon(Polygon::new(LineString(c), vec![]))
             };
-            if shape.is_valid() && (shape.unsigned_area() > 0.0 || length(&shape) > 0.0) {
+            if crate::ticking::is_valid(&shape)
+                && (shape.unsigned_area() > 0.0 || length(&shape) > 0.0)
+            {
                 return Geom::new(shape, crate::literal::Crs::Crs84);
             }
         };

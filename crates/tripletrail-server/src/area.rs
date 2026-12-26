@@ -440,6 +440,12 @@ impl Join {
                 Some(_) => Err(HttpError(503, crate::TIMED_OUT.to_owned())),
             }
         };
+        // Of one exact test: the sides are read by then.
+        let memory = view
+            .query_memory
+            .filter(|&b| b > 0)
+            .map(|b| usize::try_from(b).unwrap_or(usize::MAX))
+            .or_else(tripletrail::store::memory_limit);
         // The two sides are read at once, each with half of the request's query memory, and
         // each holds at most that much (or [`MAX_SIDE_BYTES`]) of terms.
         let view = view.share(2);
@@ -535,6 +541,7 @@ impl Join {
                     Some(Term::Literal(l)) if l.value() == "true"),
             }
         };
+        let limits = limits(deadline, memory);
         let mut matched: Vec<&Term> = Vec::new();
         let mut done: std::collections::HashSet<&Term> = std::collections::HashSet::new();
         let mut candidates = Vec::new();
@@ -559,7 +566,14 @@ impl Join {
                         return true;
                     }
                 }
-                holds(w, bw)
+                limits.run(|| holds(w, bw)).unwrap_or_else(|| {
+                    timed_out = Some(if limits.over_memory() {
+                        over_memory(memory)
+                    } else {
+                        HttpError(503, crate::TIMED_OUT.to_owned())
+                    });
+                    true
+                })
             }) {
                 if let Some(e) = timed_out {
                     return Err(e);
@@ -579,6 +593,23 @@ impl Join {
         values.push_str(" }");
         Ok(Some(values))
     }
+}
+
+/// What an exact test of two geometries keeps to outside a query.
+pub(crate) fn limits(
+    deadline: Option<std::time::Instant>,
+    memory: Option<usize>,
+) -> tripletrail::geo::Limits {
+    let past = move |d| -> tripletrail::geo::cancel::Check {
+        std::sync::Arc::new(move || std::time::Instant::now() >= d)
+    };
+    tripletrail::geo::Limits::new(deadline.map(past), memory)
+}
+
+/// The answer of a test past `memory`, as of a query with it.
+pub(crate) fn over_memory(memory: Option<usize>) -> HttpError {
+    use tripletrail::oxigraph::sparql::QueryEvaluationError::MemoryLimit;
+    HttpError(503, MemoryLimit(memory.unwrap_or(usize::MAX)).to_string())
 }
 
 /// The bytes of a term's text.

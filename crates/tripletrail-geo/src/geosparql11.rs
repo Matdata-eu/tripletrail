@@ -5,9 +5,10 @@ use crate::crs;
 use crate::functions::{Func, GEOF, hull_geometry};
 use crate::heights::Write as Heights;
 use crate::literal::{Crs, GEOJSON_LITERAL, Geom, parse_wkt_literal, wkt_literal};
+use crate::ticking::tick;
 use geo::{
     BoundingRect, Centroid, ConcaveHull, ConvexHull, Coord, CoordsIter, Geometry, HasDimensions,
-    LineString, MultiLineString, MultiPoint, Point, Polygon, Relate,
+    LineString, MultiLineString, MultiPoint, Point, Polygon,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, NamedNodeRef, Term};
@@ -367,16 +368,17 @@ pub(crate) fn is_simple(g: &Geometry<f64>) -> bool {
             m.0.iter().all(line_simple)
                 && m.0.iter().enumerate().all(|(i, a)| {
                     m.0[i + 1..].iter().all(|b| {
-                        let im = a.relate(b);
+                        tick();
+                        let (a, b) = (a.clone().into(), b.clone().into());
+                        let im = crate::fast::relate_geometries(&a, &b);
                         // Curves may only meet at boundary points of both.
                         im.matches("FF*F*****").unwrap_or(false)
                     })
                 })
         }
         Geometry::MultiPoint(m) => {
-            m.0.iter()
-                .enumerate()
-                .all(|(i, p)| m.0[i + 1..].iter().all(|q| p != q))
+            let mut seen = std::collections::HashSet::new();
+            m.0.iter().all(|p| seen.insert(crate::segments::key(p.0)))
         }
         Geometry::Polygon(p) => rings_simple(p),
         Geometry::MultiPolygon(m) => m.0.iter().all(rings_simple),

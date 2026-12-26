@@ -297,7 +297,7 @@ pub fn cluster_within(geoms: &[Term], distance: Option<f64>) -> Vec<Option<i64>>
     let groups = crate::postgis_shapes::clusters(
         &valid,
         |a, b| match distance {
-            None => a.intersects(b),
+            None => crate::fast::meet(a, b),
             Some(d) => Euclidean.distance(a, b) <= d,
         },
         reach,
@@ -344,7 +344,7 @@ pub fn cluster_dbscan(geoms: &[Term], eps: f64, min_points: usize) -> Vec<Option
             if cancel::stopped_after(a.geometry.coords_count() + b.geometry.coords_count()) {
                 return vec![None; n];
             }
-            if Euclidean.distance(&a.geometry, &b.geometry) <= eps {
+            if crate::functions::distance(&a.geometry, &b.geometry) <= eps {
                 // An index in either list, which may have room for as many again.
                 cancel::hold(4 * size_of::<usize>());
                 neighbours[i].push(j);
@@ -695,9 +695,8 @@ pub fn is_valid_detail(g: &Term) -> Option<(bool, Option<String>, Option<Term>)>
 
 /// Why a geometry is not valid, and where; nothing when it is.
 pub(crate) fn validity(g: &Geometry<f64>) -> Option<(String, Option<Coord<f64>>)> {
-    use geo::Validation;
     use geo::kernels::{Kernel, Orientation, RobustKernel};
-    if let Some(e) = g.validation_errors().first() {
+    if let Some(e) = crate::ticking::validation_errors(g).first() {
         return Some((e.to_string(), location(g, e)));
     }
     // A ring along one line has no inside. `geo` lets it pass.

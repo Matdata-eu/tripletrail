@@ -4,6 +4,7 @@
 //! in floating point: nothing is rounded to a grid.
 
 use crate::fast::{Position, Prepared};
+use crate::ticking::{grows, tick, tick_over};
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::{BoundingRect, Coord, Distance, Euclidean, Intersects, Line, LineString, Point, Rect};
 use rstar::primitives::{GeomWithData, Rectangle};
@@ -135,6 +136,7 @@ impl Segments {
     /// Calls `f` with each segment that shares a point with `s`, its number and what they share.
     fn meeting(&self, s: Line<f64>, mut f: impl FnMut(usize, Line<f64>, LineIntersection<f64>)) {
         let mut look = |i: usize| {
+            tick();
             let t = self.all[i];
             if let Some(shared) = line_intersection(s, t) {
                 f(i, t, shared);
@@ -461,6 +463,7 @@ pub(crate) fn crossings(lines: &[LineString<f64>], others: &Segments) -> Vec<Coo
         others.meeting(s, |_, _, shared| {
             if let LineIntersection::SinglePoint { intersection, .. } = shared {
                 out.push(intersection);
+                grows(&out);
             }
         });
     }
@@ -549,6 +552,7 @@ pub(crate) fn exact_crossings<'a>(
             if c.x > r.max().x + tolerance {
                 break;
             }
+            tick();
             if exact[i].is_some()
                 || c.y < r.min().y - tolerance
                 || c.y > r.max().y + tolerance
@@ -600,6 +604,7 @@ pub(crate) fn clip(area: &Prepared, lines: &[LineString<f64>]) -> Clipped {
             let mut cuts = vec![Cut::new(s, s.start), Cut::new(s, s.end)];
             let mut on_edge: Vec<Stretch> = Vec::new();
             let mut met: Vec<f64> = Vec::new();
+            tick();
             area.edges_near(s, |edge| match line_intersection(s, edge) {
                 Some(LineIntersection::SinglePoint { intersection, .. }) => {
                     let cut = Cut::new(s, intersection);
@@ -631,8 +636,12 @@ pub(crate) fn clip(area: &Prepared, lines: &[LineString<f64>]) -> Clipped {
                 if is_in {
                     inside.push((from, to));
                     covered.extend([key(from.at), key(to.at)]);
+                    grows(&inside.current);
+                    grows(&inside.lines);
                 } else {
                     outside.push((from, to));
+                    grows(&outside.current);
+                    grows(&outside.lines);
                 }
                 // The next segment goes on where this one ends, unless it ends on an edge.
                 if met.is_empty() {
@@ -649,4 +658,31 @@ pub(crate) fn clip(area: &Prepared, lines: &[LineString<f64>]) -> Clipped {
         outside: outside.finish(),
         touches: meets,
     }
+}
+
+/// The discrete Fréchet distance between two lines, as `geo` has it: 0 when one is empty.
+pub(crate) fn frechet(a: &LineString<f64>, b: &LineString<f64>) -> f64 {
+    let (short, long) = if a.0.len() <= b.0.len() {
+        (&a.0, &b.0)
+    } else {
+        (&b.0, &a.0)
+    };
+    let mut row = vec![f64::MIN; short.len()];
+    for (i, c) in long.iter().enumerate() {
+        tick_over(short.len());
+        // The value before this one, and the one before that in the row above.
+        let (mut left, mut corner) = (f64::MIN, f64::MIN);
+        for (j, (value, d)) in row.iter_mut().zip(short).enumerate() {
+            let above = *value;
+            let way = match (i, j) {
+                (_, 0) => above,
+                (0, _) => left,
+                _ => above.min(corner).min(left),
+            };
+            corner = above;
+            left = Euclidean.distance(*c, *d).max(way);
+            *value = left;
+        }
+    }
+    row.last().copied().unwrap_or(0.0)
 }

@@ -6,14 +6,15 @@ use crate::functions::{Func, ST, boolean, double, func, geom, integer, num, one_
 use crate::heights::moved;
 use crate::literal::{Crs, Geom, Zm, geom_literal};
 use crate::postgis::{collect, crs_of_srid, envelope, int, line, out, parts, srid, string};
+use crate::simplify::Simplify;
+use crate::ticking::{grows, is_valid, plain, tick, ticking_coord};
 use crate::vertical::Part;
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::line_measures::{Distance, Euclidean, InterpolateLine, Length};
 use geo::{
-    BooleanOps, BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection,
-    HasDimensions, Line, LineString, MakeValid, MinimumRotatedRect, MultiLineString, MultiPoint,
-    MultiPolygon, Point, Polygon, Rect, Relate, Simplify, TriangulateDelaunayUnconstrained,
-    Validation, Winding,
+    BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection, HasDimensions, Line,
+    LineString, MakeValid, MapCoords, MinimumRotatedRect, MultiLineString, MultiPoint,
+    MultiPolygon, Point, Polygon, Rect, Winding,
 };
 use oxigraph::model::{Literal, Term};
 use std::f64::consts::PI;
@@ -191,25 +192,29 @@ fn snap_coord(c: Coord<f64>, origin: Coord<f64>, size: Coord<f64>) -> Coord<f64>
 /// Segments of every line and ring of a geometry.
 pub(crate) fn segments(g: &Geometry<f64>) -> Vec<Line<f64>> {
     let mut out = Vec::new();
-    let mut add = |l: &LineString<f64>| out.extend(l.lines());
+    each_line(g, &mut |l| out.extend(l.lines()));
+    out
+}
+
+/// Every line and ring of a geometry.
+pub(crate) fn each_line(g: &Geometry<f64>, out: &mut dyn FnMut(&LineString<f64>)) {
     match g {
-        Geometry::Line(l) => out.push(*l),
-        Geometry::LineString(l) => add(l),
-        Geometry::MultiLineString(m) => m.0.iter().for_each(&mut add),
+        Geometry::Line(l) => out(&(*l).into()),
+        Geometry::LineString(l) => out(l),
+        Geometry::MultiLineString(m) => m.0.iter().for_each(out),
         Geometry::Polygon(p) => {
-            add(p.exterior());
-            p.interiors().iter().for_each(&mut add);
+            out(p.exterior());
+            p.interiors().iter().for_each(out);
         }
         Geometry::MultiPolygon(m) => m.0.iter().for_each(|p| {
-            add(p.exterior());
-            p.interiors().iter().for_each(&mut add);
+            out(p.exterior());
+            p.interiors().iter().for_each(&mut *out);
         }),
-        Geometry::Rect(r) => out.extend(r.to_polygon().exterior().lines()),
-        Geometry::Triangle(t) => out.extend(t.to_polygon().exterior().lines()),
-        Geometry::GeometryCollection(c) => c.0.iter().for_each(|g| out.extend(segments(g))),
+        Geometry::Rect(r) => out(r.to_polygon().exterior()),
+        Geometry::Triangle(t) => out(t.to_polygon().exterior()),
+        Geometry::GeometryCollection(c) => c.0.iter().for_each(|g| each_line(g, out)),
         Geometry::Point(_) | Geometry::MultiPoint(_) => {}
     }
-    out
 }
 
 pub(crate) fn lines_of(g: &Geometry<f64>) -> Vec<LineString<f64>> {
@@ -261,7 +266,10 @@ fn split_line(l: &LineString<f64>, cuts: &[Coord<f64>], eps: f64) -> Vec<LineStr
         let len = Euclidean.length(&seg);
         let mut on: Vec<(f64, Coord<f64>)> = cuts
             .iter()
-            .filter(|&&c| Euclidean.distance(&seg, &Point(c)) <= eps)
+            .filter(|&&c| {
+                tick();
+                Euclidean.distance(&seg, &Point(c)) <= eps
+            })
             .map(|&c| {
                 let t = if len == 0.0 {
                     0.0
@@ -280,6 +288,7 @@ fn split_line(l: &LineString<f64>, cuts: &[Coord<f64>], eps: f64) -> Vec<LineStr
             }
             if current.len() >= 2 {
                 pieces.push(LineString::new(std::mem::take(&mut current)));
+                grows(&pieces);
             }
             current = vec![c];
         }
@@ -298,7 +307,9 @@ fn crossings(a: &[Line<f64>], b: &[Line<f64>]) -> Vec<Coord<f64>> {
     let mut out = Vec::new();
     for sa in a {
         let ra = sa.bounding_rect();
+        grows(&out);
         for sb in b {
+            tick();
             let rb = sb.bounding_rect();
             if ra.max().x < rb.min().x
                 || rb.max().x < ra.min().x
@@ -375,12 +386,20 @@ fn clip_to(g: &Geometry<f64>, r: Rect<f64>, first: bool) -> Vec<Geometry<f64>> {
     let mut out = Vec::new();
     let polys = polygons_of(g);
     if !polys.is_empty() {
-        let m = MultiPolygon(polys).intersection(&rp);
+        let m = crate::overlay::overlay(
+            crate::overlay::Overlay::Intersection,
+            &MultiPolygon(polys),
+            &MultiPolygon(vec![rp.clone()]),
+        );
         out.extend(m.0.into_iter().map(Geometry::Polygon));
     }
     let lines = lines_of(g);
     if !lines.is_empty() {
-        let m = rp.clip(&MultiLineString(lines), false);
+        let m = crate::overlay::clip_lines(
+            &MultiPolygon(vec![rp.clone()]),
+            &MultiLineString(lines),
+            false,
+        );
         out.extend(m.0.into_iter().map(Geometry::LineString));
     }
     // A point on the line between the halves goes to the second half.
@@ -1074,14 +1093,16 @@ fn is_oriented(g: &Geometry<f64>, cw_shell: bool) -> bool {
 }
 
 pub(crate) fn make_valid(g: &Geometry<f64>) -> Option<Geometry<f64>> {
-    if g.is_valid() {
+    if is_valid(g) {
         return Some(g.clone());
     }
     Some(match g {
-        Geometry::Polygon(p) => polygons(in_order(p.make_valid().ok()?.0)),
-        Geometry::MultiPolygon(m) => polygons(in_order(m.make_valid().ok()?.0)),
-        Geometry::Rect(_) | Geometry::Triangle(_) => {
-            polygons(in_order(MultiPolygon(polygons_of(g)).make_valid().ok()?.0))
+        Geometry::Polygon(_)
+        | Geometry::MultiPolygon(_)
+        | Geometry::Rect(_)
+        | Geometry::Triangle(_) => {
+            let areas = MultiPolygon(polygons_of(g)).map_coords(ticking_coord);
+            polygons(in_order(areas.make_valid().ok()?.map_coords(plain).0))
         }
         Geometry::LineString(l) => {
             let c = remove_repeated(&l.0, 0.0, false);
@@ -1158,24 +1179,23 @@ fn in_order(polys: Vec<Polygon<f64>>) -> Vec<Polygon<f64>> {
 /// invalid or collapse it.
 fn simplify_preserve(g: &Geometry<f64>, tol: f64) -> Geometry<f64> {
     let poly = |p: &Polygon<f64>| {
-        let s = p.simplify(tol);
-        if s.exterior().0.len() >= 4 && s.is_valid() && s.interiors().len() == p.interiors().len() {
+        let s = p.simplified(tol);
+        if s.exterior().0.len() >= 4
+            && s.interiors().len() == p.interiors().len()
+            && is_valid(&Geometry::Polygon(s.clone()))
+        {
             s
         } else {
             p.clone()
         }
     };
     match g {
-        Geometry::LineString(l) => Geometry::LineString(l.simplify(tol)),
-        Geometry::MultiLineString(m) => Geometry::MultiLineString(m.simplify(tol)),
+        Geometry::LineString(l) => Geometry::LineString(l.simplified(tol)),
+        Geometry::MultiLineString(m) => Geometry::MultiLineString(m.simplified(tol)),
         Geometry::Polygon(p) => Geometry::Polygon(poly(p)),
         Geometry::MultiPolygon(m) => {
-            let s = MultiPolygon(m.0.iter().map(poly).collect());
-            if s.is_valid() {
-                Geometry::MultiPolygon(s)
-            } else {
-                g.clone()
-            }
+            let s = Geometry::MultiPolygon(MultiPolygon(m.0.iter().map(poly).collect()));
+            if is_valid(&s) { s } else { g.clone() }
         }
         Geometry::GeometryCollection(c) => Geometry::GeometryCollection(GeometryCollection(
             c.0.iter().map(|g| simplify_preserve(g, tol)).collect(),
@@ -1237,6 +1257,7 @@ fn snap_line(line: &mut Vec<Coord<f64>>, targets: &[Coord<f64>], tol: f64, close
             .map(|(i, _)| i)
     };
     for &t in targets {
+        tick();
         let open = line.len() - usize::from(closed);
         let mut distances = line[..open].iter().map(|&c| Euclidean.distance(c, t));
         if let Some(i) = nearest(&mut distances) {
@@ -1247,6 +1268,7 @@ fn snap_line(line: &mut Vec<Coord<f64>>, targets: &[Coord<f64>], tol: f64, close
         }
     }
     for &t in targets {
+        tick();
         if line.contains(&t) {
             continue;
         }
@@ -1723,7 +1745,11 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            boolean(a.geometry.relate(&b.geometry).matches("T**FF*FF*").ok()?)
+            boolean(
+                crate::fast::relate_geometries(&a.geometry, &b.geometry)
+                    .matches("T**FF*FF*")
+                    .ok()?,
+            )
         }),
     );
     add(
@@ -1800,6 +1826,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let mut best: Option<(f64, Coord<f64>, Coord<f64>)> = None;
             for p in a.geometry.coords_iter() {
                 for q in b.geometry.coords_iter() {
+                    tick();
                     let d = Euclidean.distance(p, q);
                     if best.is_none_or(|(bd, _, _)| d > bd) {
                         best = Some((d, p, q));
@@ -2038,8 +2065,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             }
             pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
             pts.dedup();
-            let mp = MultiPoint(pts.into_iter().map(Point).collect());
-            let tris = mp.unconstrained_triangulation().ok()?;
+            let tris = crate::triangles::delaunay(pts)?;
             match flags {
                 0 => out(
                     Geometry::GeometryCollection(GeometryCollection(
@@ -2050,6 +2076,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                     &g.crs,
                 ),
                 1 => {
+                    let bits = |c: Coord<f64>| (c.x.to_bits(), c.y.to_bits());
+                    let mut seen = std::collections::HashSet::new();
                     let mut edges: Vec<(Coord<f64>, Coord<f64>)> = Vec::new();
                     for t in &tris {
                         for (p, q) in [(t.v1(), t.v2()), (t.v2(), t.v3()), (t.v3(), t.v1())] {
@@ -2058,7 +2086,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                             } else {
                                 (q, p)
                             };
-                            if !edges.contains(&(p, q)) {
+                            tick();
+                            if seen.insert((bits(p), bits(q))) {
                                 edges.push((p, q));
                             }
                         }

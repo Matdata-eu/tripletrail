@@ -9,12 +9,13 @@ use crate::functions::{
 use crate::heights::moved;
 use crate::literal::{Crs, crs_from_iri, wkt_literal};
 use crate::solid::P3;
+use crate::ticking::{tick, tick_now};
 use crate::vertical::Part;
-use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geodesic};
+use geo::line_measures::{Densify, Destination, Euclidean, Geodesic};
 use geo::{
-    BooleanOps, BoundingRect, Closest, ClosestPoint, Contains, Coord, CoordsIter, Geometry,
-    GeometryCollection, InteriorPoint, Intersects, Line, LineString, LinesIter, MultiLineString,
-    MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect, orient::Direction,
+    BoundingRect, Closest, ClosestPoint, Contains, Coord, CoordsIter, Geometry, GeometryCollection,
+    InteriorPoint, Intersects, Line, LineString, LinesIter, MultiLineString, MultiPoint,
+    MultiPolygon, Orient, Point, Polygon, Rect, orient::Direction,
 };
 use oxigraph::model::NamedNode;
 use oxigraph::model::{Literal, Term};
@@ -196,6 +197,7 @@ fn max_distance(a: &Geometry<f64>, b: &Geometry<f64>) -> f64 {
     let mut best: f64 = 0.0;
     for p in &pa {
         for q in &pb {
+            tick();
             best = best.max((p.x - q.x).hypot(p.y - q.y));
         }
     }
@@ -216,8 +218,12 @@ fn clipped(g: &Geometry<f64>, to: Rect<f64>) -> Geometry<f64> {
     {
         return g.clone();
     }
-    let area = to.to_polygon();
-    let lines = |m: &MultiLineString<f64>| area.clip(m, false);
+    let area = MultiPolygon(vec![to.to_polygon()]);
+    let shared = |m| {
+        let how = crate::overlay::Overlay::Intersection;
+        crate::overlay::overlay(how, m, &area)
+    };
+    let lines = |m: &MultiLineString<f64>| crate::overlay::clip_lines(&area, m, false);
     match g {
         Geometry::Point(p) if to.intersects(p) => g.clone(),
         Geometry::Point(_) => Geometry::MultiPoint(MultiPoint(Vec::new())),
@@ -225,8 +231,8 @@ fn clipped(g: &Geometry<f64>, to: Rect<f64>) -> Geometry<f64> {
             let inside = m.iter().filter(|p| to.intersects(*p));
             Geometry::MultiPoint(inside.copied().collect())
         }
-        Geometry::Polygon(p) => Geometry::MultiPolygon(p.intersection(&area)),
-        Geometry::MultiPolygon(m) => Geometry::MultiPolygon(m.intersection(&area)),
+        Geometry::Polygon(p) => Geometry::MultiPolygon(shared(&MultiPolygon(vec![p.clone()]))),
+        Geometry::MultiPolygon(m) => Geometry::MultiPolygon(shared(m)),
         Geometry::LineString(l) => {
             Geometry::MultiLineString(lines(&MultiLineString(vec![l.clone()])))
         }
@@ -274,11 +280,13 @@ pub(crate) fn shortest_line(a: &Geometry<f64>, b: &Geometry<f64>) -> Option<Line
         }
     };
     for c in points(a) {
+        tick_now();
         if let Some(q) = closest_on(b, Point(c)) {
             consider(Point(c), q, false);
         }
     }
     for c in points(b) {
+        tick_now();
         if let Some(q) = closest_on(a, Point(c)) {
             consider(Point(c), q, true);
         }
@@ -1196,7 +1204,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             // The discrete distance, over the points of any geometry in their order.
             let (a, b) = (points(&a.geometry), points(&b.geometry));
             (!a.is_empty() && !b.is_empty()).then_some(())?;
-            double(Euclidean.frechet_distance(&LineString(a), &LineString(b)))
+            double(crate::segments::frechet(&LineString(a), &LineString(b)))
         }),
     );
     add(

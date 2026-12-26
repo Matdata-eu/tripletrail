@@ -1,16 +1,19 @@
 use crate::crs::is_measured_on_the_ground;
 use crate::geosparql11::literal_like;
 use crate::literal::{Crs, Geom, parse_wkt_literal, wkt_literal};
+use crate::simplify::Simplify;
+use crate::ticking::ticking;
 use crate::vertical::Part;
 use geo::algorithm::dimensions::Dimensions;
 use geo::line_measures::{Distance, Euclidean, Geodesic, InterpolateLine, Length};
 use geo::{
-    Area, BoundingRect, Buffer, Centroid, Closest, ClosestPoint, ConvexHull, Coord, GeodesicArea,
-    Geometry, HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Simplify,
+    Area, BoundingRect, Centroid, Closest, ClosestPoint, ConvexHull, Coord, GeodesicArea, Geometry,
+    HasDimensions, LineLocatePoint, LineString, MapCoords, Point,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, Term};
 use oxigraph::sparql::SparqlEvaluator;
+use spareval::AggregateFunctionAccumulator;
 use std::sync::Arc;
 
 /// GeoSPARQL function namespace.
@@ -57,6 +60,42 @@ pub fn register_with_source(
     register_with(evaluator, source, None)
 }
 
+/// The value of a function's call that stops with its query, and holds no more than the query may.
+fn limited_call(check: &crate::cancel::Check, f: impl FnOnce() -> Option<Term>) -> Option<Term> {
+    use crate::cancel::{Budget, Control};
+    let budget = Budget::new(spareval::custom_function_call_memory().min(MOST_HELD));
+    let control = Control::new(Arc::clone(check)).with_budget(Arc::clone(&budget));
+    let value = crate::limited(control, f).flatten();
+    if budget.is_over() {
+        spareval::custom_function_call_holds_too_much(MOST_HELD);
+        return None;
+    }
+    value
+}
+
+/// An aggregate whose result is made by a [`limited_call`].
+struct StoppingAggregate {
+    accumulator: Box<dyn AggregateFunctionAccumulator + Send + Sync>,
+    check: crate::cancel::Check,
+}
+
+impl AggregateFunctionAccumulator for StoppingAggregate {
+    fn accumulate(&mut self, element: Term) {
+        self.accumulator.accumulate(element);
+    }
+
+    fn finish(&mut self) -> Option<Term> {
+        limited_call(&self.check, || self.accumulator.finish())
+    }
+
+    fn held_bytes(&self) -> usize {
+        self.accumulator.held_bytes()
+    }
+}
+
+/// The bytes one call may hold when its query has no lower limit.
+const MOST_HELD: usize = 1 << 30;
+
 /// [`register_with_source`], with the functions stopping once `cancel` says so: a call
 /// then has no value, and functions that loop for long (`ST_GeometricMedian`,
 /// `ST_GeneratePoints`, ...) end early. The evaluator, with the same token, then fails the
@@ -74,10 +113,7 @@ pub fn register_with(
                     if check() {
                         return None;
                     }
-                    crate::cancel::scope(
-                        Some(crate::cancel::Control::new(Arc::clone(&check))),
-                        || f(args),
-                    )
+                    limited_call(&check, || f(args))
                 })
             }
             None => f,
@@ -93,7 +129,14 @@ pub fn register_with(
         };
     }
     for (name, make) in crate::geosparql11::aggregate_functions() {
-        evaluator = evaluator.with_custom_aggregate_function(name, make);
+        let cancel = cancel.clone();
+        evaluator = evaluator.with_custom_aggregate_function(name, move || match &cancel {
+            Some(check) => Box::new(StoppingAggregate {
+                accumulator: make(),
+                check: Arc::clone(check),
+            }),
+            None => make(),
+        });
     }
     evaluator
 }
@@ -168,7 +211,7 @@ impl LocalMercator {
 /// The parts of a plane buffer. Each part of a widening one holds a circle of radius `r`:
 /// smaller ones are slivers that rounding leaves along nearly straight lines.
 fn buffer_parts(g: &Geometry<f64>, r: f64) -> geo::MultiPolygon<f64> {
-    let mut parts = g.buffer(r);
+    let mut parts = crate::overlay::buffer(g, r);
     if r > 0.0 {
         parts.0.retain(|p| p.unsigned_area() > r * r);
     }
@@ -644,10 +687,22 @@ pub(crate) fn full(g: &Geom) -> Option<std::borrow::Cow<'_, Geom>> {
     }
 }
 
+/// Geometries with at least this many pairs of coordinates are measured by loops that stop.
+const MANY_PAIRS: usize = 1 << 24;
+
+/// `geo`'s distance between two geometries, which stops with the call it runs in.
+pub(crate) fn distance(a: &Geometry<f64>, b: &Geometry<f64>) -> f64 {
+    use geo::CoordsIter;
+    if a.coords_count().saturating_mul(b.coords_count()) < MANY_PAIRS {
+        return Euclidean.distance(a, b);
+    }
+    Euclidean.distance(&ticking(a), &ticking(b)).0
+}
+
 /// The distance in the plane of the coordinates, in their unit; `None`, no value, when either
 /// geometry is empty, as in PostGIS (#2276).
 pub(crate) fn plane_distance(a: &Geom, b: &Geom) -> Option<f64> {
-    Some(Euclidean.distance(&full(a)?.geometry, &full(b)?.geometry))
+    Some(distance(&full(a)?.geometry, &full(b)?.geometry))
 }
 
 /// Whether a distance test between `a` and `b` is false because one of them is empty: nothing
@@ -700,7 +755,7 @@ pub(crate) fn metric_distance(a: &Geom, b: &Geom) -> Option<f64> {
                 x: (ra.min().x.min(rb.min().x) + ra.max().x.max(rb.max().x)) / 2.0,
                 y: (lo + hi) / 2.0,
             });
-            let planar = Euclidean.distance(&plane.forward(a), &plane.forward(b));
+            let planar = distance(&plane.forward(a), &plane.forward(b));
             // The plane is an affine map: geometries that meet in it meet. In a small box it
             // is within a millimetre (`drift` is twice the scale change over the whole span,
             // a point is at most half the span from the middle: a quarter of it); otherwise,
@@ -1663,10 +1718,10 @@ pub fn function_table() -> FunctionTable {
                 return simplified;
             }
             let out = match &g.geometry {
-                Geometry::LineString(l) => Geometry::LineString(l.simplify(tol)),
-                Geometry::MultiLineString(l) => Geometry::MultiLineString(l.simplify(tol)),
-                Geometry::Polygon(p) => Geometry::Polygon(p.simplify(tol)),
-                Geometry::MultiPolygon(p) => Geometry::MultiPolygon(p.simplify(tol)),
+                Geometry::LineString(l) => Geometry::LineString(l.simplified(tol)),
+                Geometry::MultiLineString(l) => Geometry::MultiLineString(l.simplified(tol)),
+                Geometry::Polygon(p) => Geometry::Polygon(p.simplified(tol)),
+                Geometry::MultiPolygon(p) => Geometry::MultiPolygon(p.simplified(tol)),
                 other => other.clone(),
             };
             Some(wkt_literal(&out, &g.crs))

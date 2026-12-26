@@ -1878,9 +1878,11 @@ version = "1.0.0-rc.1"
 dependencies = [
  "crs-definitions",
  "flate2",
+ "float_next_after",
  "geo",
  "geo-traits",
  "h3o",
+ "num-traits",
  "oxigraph",
  "proj4rs",
  "quick-xml",

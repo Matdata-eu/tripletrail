@@ -13,11 +13,12 @@ use crate::postgis_processing::{
     remove_repeated,
 };
 use crate::solid::{Patch, kept_axes, projection};
+use crate::ticking::tick;
 use crate::vertical;
 use geo::line_measures::{Distance, Euclidean, Length};
 use geo::{
-    BooleanOps, BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection, Line,
-    LineString, MapCoords, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Rect,
+    BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection, Line, LineString,
+    MapCoords, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Rect,
 };
 use oxigraph::model::Term;
 use std::sync::Arc;
@@ -820,6 +821,7 @@ fn plane(ring: &[P3]) -> Option<(P3, P3)> {
 fn closest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
     let mut best: Option<(f64, P3, P3)> = None;
     let mut consider = |p: P3, q: P3| {
+        tick();
         let d = norm(sub(p, q));
         if best.is_none_or(|(bd, _, _)| d < bd) {
             best = Some((d, p, q));
@@ -833,6 +835,7 @@ fn closest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
             consider(p, closest_on_segment(p, s, t));
         }
         for face in &b.faces {
+            tick();
             if let Some(q) = face.below(p) {
                 consider(p, q);
             }
@@ -847,6 +850,7 @@ fn closest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
             consider(p, q);
         }
         for face in &b.faces {
+            tick();
             if let Some(q) = face.crossed(s, t) {
                 consider(q, q);
             }
@@ -859,11 +863,13 @@ fn closest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
     }
     for face in &a.faces {
         for &q in &b.points {
+            tick();
             if let Some(p) = face.below(q) {
                 consider(p, q);
             }
         }
         for &(u, v) in &b.segments {
+            tick();
             if let Some(p) = face.crossed(u, v) {
                 consider(p, p);
             }
@@ -891,6 +897,7 @@ fn farthest3(a: &Shape3, b: &Shape3) -> Option<(P3, P3)> {
     let mut best: Option<(f64, P3, P3)> = None;
     for &p in &va {
         for &q in &vb {
+            tick();
             let d = norm(sub(p, q));
             if best.is_none_or(|(bd, _, _)| d > bd) {
                 best = Some((d, p, q));
@@ -1191,13 +1198,21 @@ fn wrap_x(g: &Geometry<f64>, wrap: f64, shift: f64) -> Geometry<f64> {
     let mut out: Vec<Geometry<f64>> = Vec::new();
     if !polys.is_empty() {
         let mp = MultiPolygon(polys);
-        let a = mp.intersection(&MultiPolygon(vec![moving.clone()]));
-        let b = mp.intersection(&MultiPolygon(vec![staying.clone()]));
+        let a = crate::overlay::overlay(
+            crate::overlay::Overlay::Intersection,
+            &mp,
+            &MultiPolygon(vec![moving.clone()]),
+        );
+        let b = crate::overlay::overlay(
+            crate::overlay::Overlay::Intersection,
+            &mp,
+            &MultiPolygon(vec![staying.clone()]),
+        );
         let moved = match mv(Geometry::MultiPolygon(a)) {
             Geometry::MultiPolygon(m) => m,
             _ => unreachable!(),
         };
-        let u = moved.union(&b);
+        let u = crate::overlay::overlay(crate::overlay::Overlay::Union, &moved, &b);
         out.extend(u.0.into_iter().map(Geometry::Polygon));
     }
     for l in lines {
@@ -1214,8 +1229,11 @@ fn wrap_x(g: &Geometry<f64>, wrap: f64, shift: f64) -> Geometry<f64> {
             (true, true) => {
                 // The parts on both sides together, as PostGIS has it: each part once.
                 let l = MultiLineString(vec![l]);
-                let mut all = staying.clip(&l, false).0;
-                for part in moving.clip(&l, false) {
+                let clip = |area: &Polygon<f64>, l: &_| {
+                    crate::overlay::clip_lines(&MultiPolygon(vec![area.clone()]), l, false)
+                };
+                let mut all = clip(staying, &l).0;
+                for part in clip(moving, &l) {
                     if let Geometry::LineString(part) = mv(Geometry::LineString(part)) {
                         all.push(part);
                     }
@@ -1286,6 +1304,7 @@ fn removal_order(pts: &[Coord<f64>]) -> (Vec<f64>, Vec<usize>) {
         (1..n - 1).map(|i| entry(i, current[i])).collect();
     let mut floor = 0.0f64;
     while let Some(Reverse((bits, i))) = smallest.pop() {
+        tick();
         // Gone, or its area has changed since.
         if area[i] != f64::INFINITY || bits != current[i].to_bits() {
             continue;
