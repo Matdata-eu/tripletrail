@@ -1119,10 +1119,6 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
             own.iter().for_each(&mut note);
             let paths: HashSet<Term> = own.iter().filter_map(path_of).collect();
             let keys: HashSet<String> = own.iter().filter_map(key_of).collect();
-            // A class whose generated property shapes are here has one for each property its
-            // own instances use: a generated one of a superclass is of a property only other
-            // classes use (#1773).
-            let profiled = own.iter().any(|p| is_generated(p.as_ref()));
             let mut seen = HashSet::new();
             let mut todo: Vec<Term> = shapes
                 .objects_for_subject_predicate(*node, &sh("targetClass"))
@@ -1143,7 +1139,10 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
                             note(&p);
                             if path_of(&p).is_none_or(|path| !paths.contains(&path))
                                 && key_of(&p).is_none_or(|key| !keys.contains(&key))
-                                && !(profiled && is_generated(p.as_ref()))
+                                // A generated one of a superclass is of a property that
+                                // only other classes use (#1773), also where a written
+                                // shape has replaced the class's own ones (#2252).
+                                && !is_generated(p.as_ref())
                             {
                                 own.push(p);
                             }
@@ -1428,7 +1427,8 @@ mod tests {
         assert_eq!(
             up.overrides,
             [
-                o("MyTrack", "Track", "class"),
+                // A colour alone changes the pack's shape (#2252).
+                o("MyTrack", "Track", "refines"),
                 o("Signal", "Signal", "refines")
             ]
         );
