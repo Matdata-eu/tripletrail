@@ -1564,7 +1564,7 @@ struct ServeUiArgs {
     #[arg(long, env = "TRIPLETRAIL_MCP")]
     mcp: bool,
     /// Load MatGUI from this URL (a directory holding yasgui.min.js and yasgui.min.css, e.g.
-    /// https://cdn.jsdelivr.net/npm/@matdata/yasgui@6.15.0/build/) instead of the copy built
+    /// https://cdn.jsdelivr.net/npm/@matdata/yasgui@6.19.0/build/) instead of the copy built
     /// into the binary.
     #[arg(long, env = "TRIPLETRAIL_MATGUI_URL")]
     matgui_url: Option<String>,
@@ -1647,9 +1647,13 @@ struct ServeUiArgs {
     /// Where the web UI's documentation links point (About, the Documentation link, the
     /// pages' guide links): the site whose home page is the user guide, with its chapters
     /// under guide/, an http(s) URL or a path on this server. https://docs.tripletrail.eu by
-    /// default.
+    /// default, or this server's own copy with --docs-dir.
     #[arg(long, env = "TRIPLETRAIL_DOCS_URL", value_name = "URL")]
     docs_url: Option<String>,
+    /// Serve the user guide from this folder at /$/docs/, for a server without internet access:
+    /// the pages of the documentation site. The web UI's documentation links then open it.
+    #[arg(long, env = "TRIPLETRAIL_DOCS_DIR", value_name = "DIR")]
+    docs_dir: Option<PathBuf>,
     /// The e-mail address of whoever runs this server: shown in the About dialog, and the
     /// datasets' contact point in the DCAT catalog when --catalog gives none.
     #[arg(long, env = "TRIPLETRAIL_CONTACT_EMAIL", value_name = "ADDRESS")]
@@ -3172,6 +3176,7 @@ fn serve(args: ServeArgs) -> Result<()> {
                 site_links,
                 support_url,
                 docs_url,
+                docs_dir,
                 contact_email,
                 default_dataset,
                 ui_home,
@@ -3731,7 +3736,18 @@ fn serve(args: ServeArgs) -> Result<()> {
         &map_view.iter().map(String::as_str).collect::<Vec<_>>(),
     )?
     .with_css(ui_css.as_deref())?
-    .with_docs(docs_url.as_deref())?;
+    .with_docs(
+        docs_url
+            .as_deref()
+            .filter(|u| !u.trim().is_empty())
+            .or(docs_dir
+                .as_ref()
+                .map(|_| tripletrail_server::docs_site::PATH)),
+    )?;
+    let docs_dir = docs_dir
+        .as_deref()
+        .map(tripletrail_server::docs_site::folder)
+        .transpose()?;
     // The tools app's own title, datasets and base maps (#45), over the server's branding.
     let tools_config = match &tools_config {
         Some(path) => {
@@ -3777,6 +3793,7 @@ fn serve(args: ServeArgs) -> Result<()> {
             tools: web_ui.tools && !no_ui,
             mcp,
             matgui_url,
+            docs_dir,
             frame_ancestors: frame_ancestors
                 .iter()
                 .filter(|o| !o.trim().is_empty())

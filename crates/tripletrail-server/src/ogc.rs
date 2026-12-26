@@ -26,7 +26,7 @@ mod cql2;
 mod html;
 mod joined;
 pub(crate) mod write;
-pub(crate) use write::{Edit, allow, write};
+pub(crate) use write::{Edit, Writes, allow, write};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 pub(crate) const TTS: &str = "http://w3id.org/tripletrail/shapes#";
@@ -46,6 +46,13 @@ const JSON_FG_CORE: &str = "http://www.opengis.net/spec/json-fg-1/1.0/conf/core"
 const JSON: &str = "application/json";
 const OPENAPI: &str = "application/vnd.oai.openapi+json;version=3.0";
 
+/// The conformance classes of Part 4 (#1087), named to a caller who may do all it asks (#2199).
+const CONFORMANCE_WRITES: &[&str] = &[
+    "http://www.opengis.net/spec/ogcapi-features-4/1.0/conf/create-replace-delete",
+    "http://www.opengis.net/spec/ogcapi-features-4/1.0/conf/update",
+];
+
+/// The conformance classes every caller gets.
 const CONFORMANCE: &[&str] = &[
     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/core",
     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/geojson",
@@ -53,8 +60,6 @@ const CONFORMANCE: &[&str] = &[
     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/html",
     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/oas30",
     "http://www.opengis.net/spec/ogcapi-features-2/1.0/conf/crs",
-    "http://www.opengis.net/spec/ogcapi-features-4/1.0/conf/create-replace-delete",
-    "http://www.opengis.net/spec/ogcapi-features-4/1.0/conf/update",
     "http://www.opengis.net/spec/ogcapi-features-3/1.0/conf/queryables",
     "http://www.opengis.net/spec/ogcapi-features-3/1.0/conf/filter",
     "http://www.opengis.net/spec/ogcapi-features-3/1.0/conf/features-filter",
@@ -753,7 +758,7 @@ pub(crate) fn route(
     fg_first: bool,
     view: &View,
     lang: &str,
-    may_write: bool,
+    writes: Writes,
     security: Security,
 ) -> Result<Reply, HttpError> {
     let as_html = match params.get("f") {
@@ -765,7 +770,7 @@ pub(crate) fn route(
         None => fg_first && !html_first,
     };
     let mut reply = answer(
-        state, entry, rest, params, base, timeout, fg, view, lang, may_write, security,
+        state, entry, rest, params, base, timeout, fg, view, lang, writes, security,
     )?;
     if as_html {
         reply = html::page(rest, params, base, reply, &state.options.branding)?;
@@ -776,8 +781,8 @@ pub(crate) fn route(
 
 /// The JSON document of `GET /{ds}/ogc/{rest}`. `view`: the graphs the caller may read,
 /// when not all (#203); everything is then read from those graphs only. `fg`: features in
-/// JSON-FG rather than GeoJSON. `may_write`: whether the caller may write the dataset, which
-/// adds the writes to the OpenAPI definition.
+/// JSON-FG rather than GeoJSON. `writes`: what the caller may write, which the conformance
+/// classes and the OpenAPI definition name.
 #[allow(clippy::too_many_arguments)]
 fn answer(
     state: &State,
@@ -789,7 +794,7 @@ fn answer(
     fg: bool,
     view: &View,
     lang: &str,
-    may_write: bool,
+    writes: Writes,
     security: Security,
 ) -> Result<Reply, HttpError> {
     let format = params.get("f");
@@ -823,7 +828,11 @@ fn answer(
         ["conformance"] => {
             only_params(&["f"])?;
             json_only(&["json"])?;
-            Ok(json(JSON, &json!({ "conformsTo": CONFORMANCE })))
+            let mut classes = CONFORMANCE.to_vec();
+            if writes == Writes::All {
+                classes.extend(CONFORMANCE_WRITES);
+            }
+            Ok(json(JSON, &json!({ "conformsTo": classes })))
         }
         ["api"] => {
             only_params(&["f"])?;
@@ -832,7 +841,7 @@ fn answer(
             // The Part 4 writes of the collections the caller may write (#1429), as `OPTIONS`
             // lists them.
             let mut writable = Vec::new();
-            if may_write {
+            if writes != Writes::None {
                 for c in collections.iter() {
                     if write::writable(state, entry, view, c)? {
                         writable.push(c.id.clone());
@@ -841,7 +850,7 @@ fn answer(
             }
             Ok(json(
                 OPENAPI,
-                &openapi(entry, base, &collections, &writable, security),
+                &openapi(entry, base, &collections, writes, &writable, security),
             ))
         }
         ["collections"] => {
@@ -4175,11 +4184,12 @@ pub(crate) fn percent_decode(s: &str) -> Option<String> {
 
 /// A minimal OpenAPI 3.0 definition of the API, with a path per collection.
 /// The OpenAPI definition of the OGC API (#367, #659): the reads of every collection, and the
-/// Part 4 writes (#1429) of those in `writable`.
+/// Part 4 `writes` (#1429) of those in `writable`.
 fn openapi(
     entry: &Entry,
     base: &str,
     collections: &[Collection],
+    writes: Writes,
     writable: &[String],
     security: Security,
 ) -> Value {
@@ -4363,7 +4373,7 @@ fn openapi(
         paths.insert(format!("/collections/{id}/items"), json!({ "get": { "summary": format!("Features of {id}"), "operationId": format!("getFeatures_{id}"), "parameters": items_params, "responses": ok_features("A page of features") } }));
         paths.insert(format!("/collections/{id}/items/{{featureId}}"), json!({ "get": { "summary": format!("One feature of {id}"), "operationId": format!("getFeature_{id}"), "parameters": std::iter::once(param("featureId", "path", json!({ "type": "string" }), "The feature's IRI (or, with a base IRI, its local part), percent-encoded")).chain(feature_params(c)).collect::<Vec<_>>(), "responses": ok_feature("The feature") } }));
         if writable.contains(id) {
-            add_writes(&mut paths, c, &param, &problem);
+            add_writes(&mut paths, c, writes, &param, &problem);
         }
     }
     // A tag per collection (and one for the rest), and a description per operation, as
@@ -4410,11 +4420,13 @@ fn openapi(
 }
 
 /// The Part 4 operations of a collection the caller may write (#1087, #1429): `POST` on its
-/// items, `PUT`, `PATCH` and `DELETE` on a feature, with the methods [`write::methods`] lists
+/// items, `PUT`, `PATCH` and `DELETE` on a feature: the methods [`write::methods`] lists for
+/// `writes`,
 /// and the parameters [`write::PARAMS`] holds, as [`write::write`] answers them.
 fn add_writes(
     paths: &mut Map<String, Value>,
     c: &Collection,
+    writes: Writes,
     param: &dyn Fn(&str, &str, Value, &str) -> Value,
     problem: &Value,
 ) {
@@ -4558,7 +4570,7 @@ fn add_writes(
         let Some(ops) = paths.get_mut(&path).and_then(Value::as_object_mut) else {
             continue;
         };
-        for method in write::methods(true, item) {
+        for method in write::methods(writes, item) {
             if let Some(op) = operation(method) {
                 ops.insert(method.to_ascii_lowercase(), op);
             }
