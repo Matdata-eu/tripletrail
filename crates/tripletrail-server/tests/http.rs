@@ -837,6 +837,24 @@ fn select_results_as_geoparquet() {
             .unwrap();
         assert_eq!(stats.rows, 1);
     }
+    // #2283: a geometry that is left empty is named, in ASCII.
+    ureq::post(&format!("{base}/ds/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(
+            r#"INSERT DATA { <http://example.com/é> <http://www.opengis.net/ont/geosparql#asWKT>
+                "LINESTRING(1 2)"^^<http://www.opengis.net/ont/geosparql#wktLiteral> }"#,
+        )
+        .unwrap();
+    let r = ureq::get(&format!("{base}/ds/query"))
+        .query("query", &format!("{q} ORDER BY ?s"))
+        .query("format", "parquet")
+        .call()
+        .unwrap();
+    let warning = r.header("TripleTrail-Warning").unwrap();
+    assert!(
+        warning.contains("row 2 (<http://example.com/%C3%A9>) is left empty"),
+        "{warning}"
+    );
 }
 
 #[test]

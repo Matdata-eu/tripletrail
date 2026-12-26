@@ -2403,6 +2403,9 @@ fn export(
             stats.geometry_columns.join(", ")
         }
     );
+    for warning in &stats.warnings {
+        eprintln!("warning: {warning}");
+    }
     Ok(())
 }
 

@@ -976,6 +976,9 @@ version by name. No change to the store format is planned between this candidate
   timezone, as `NOW()` has, less than 14 hours apart: that has no value, as in Jena, and the row was
   left out without a word. The warning is in the `TripleTrail-Warning` header, the server's log and
   on the Query page. The documentation says how to write such a filter (#2241).
+- A GeoParquet export leaves a line of one point or a ring of fewer than four empty and warns with
+  its row, instead of writing a file that GeoPandas and QGIS cannot open. It also warns when a
+  geometry literal that cannot be read makes the column text (#2283).
 
 ## 0.7.0 - 2026-12-23
 

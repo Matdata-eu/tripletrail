@@ -127,7 +127,8 @@ e.load_geoparquet("changed.parquet", subject="https://example.org/rail/{code}",
   column with its coordinate system. A column has one system: `crs` (`"EPSG:31370"`, `"CRS84"` or
   an IRI) transforms every geometry to it, and `split_crs=True` writes a column per system.
   `projjson` is the PROJJSON of a system other than CRS84 and EPSG:4326, and `epoch` the
-  coordinate epoch, as a decimal year.
+  coordinate epoch, as a decimal year. A geometry that GeoPandas cannot open (a line of one point,
+  a ring of fewer than four) is left empty, with a `UserWarning` that names its row.
 - `load_geoparquet(input, *, subject=None, predicate_prefix=None, class_=None, to_graph=None,
   bbox=None)` loads a path, bytes or a binary file object. `subject` is the template of each row's
   IRI: `{column}` is percent-encoded, `{+column}` is taken as it is, and without a template a row is
