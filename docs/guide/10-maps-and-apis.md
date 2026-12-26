@@ -583,7 +583,7 @@ The **filter panel** left of the results has a facet for each property of the cl
   written with different UTC offsets. Above the pair of a number or a year, a small bar chart shows how its values spread among the results the
   other filters leave: click a bar, or drag over several, to set the range to them (an end at
   the lowest or highest value leaves that side open). The bars of the chosen range are
-  highlighted.
+  highlighted. `22,5` is read as 22.5. Text that is no number is flagged at its box, and the results stay.
 - **Where**, the first facet of a class with geometries, keeps the results by where they are:
   see [below](#searching-by-place).
 - **Geometry**, for the same classes, keeps the results by what they are on the map:
@@ -1149,7 +1149,9 @@ browser's, and you can pick UTC or no zone. The form is headed by the record's n
 (*Edit Brussels-Central*). A reference shows the record it holds by name, `S05` for a section
 without a label, with its IRI when you hover the box. A reference to another record is found by
 its name: type a few letters and pick it from the list. A name typed in full is taken when you
-leave the box, if exactly one record has it (whatever its case); when several do, pick one. A key the dataset's own shapes require
+leave the box, if exactly one record has it (whatever its case); when several do, pick one.
+A link to records of several classes, such as a work order's equipment, finds them by name in any
+class. A key the dataset's own shapes require
 (`sh:minCount`) is marked with `*`. The generated shapes require nothing: that every record has
 a key now does not stop you from removing it (see [The REST API](#the-rest-api) below).
 
@@ -3392,7 +3394,8 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/files/Station.ttl' | grep -c
 A profile is made in the same request that puts a shape in it. Readers then take `profile=`
 to read only that use case's shapes (and those in no profile). Putting a shape in a profile only
 chooses where it shows: a shape file that says no more than `tts:inProfile` about a class keeps
-the class's geometry and properties.
+the class's geometry and properties. So does one that only says something about the class, such
+as its `tts:labelPath` or `tts:color`, and lists no properties itself.
 
 <!-- test: file profile.json -->
 ```json
@@ -4193,7 +4196,7 @@ TripleTrail-Ignored: datetime
 ```
 
 On the Map page, the clock button above the zoom shows the time: two sliders over the span of
-the layers' times, or a date typed, or **One day**. The map, its counts, the OGC API links and
+the layers' times, from the earliest start or end that is known, or a date typed, or **One day**. The map, its counts, the OGC API links and
 the page's link follow it (`datetime=` in the link). Layers without a `tts:time` keep all of
 their features.
 

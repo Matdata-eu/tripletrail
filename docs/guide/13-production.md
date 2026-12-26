@@ -360,7 +360,9 @@ See [read replicas](../server.md#read-replicas).
 - `--keep-alive-timeout 60` (the default) closes a connection that sends nothing for 60
   seconds, between requests or in the middle of one, so that clients that keep connections
   open and forget them do not pile up: each open connection holds a thread. An answer that
-  takes longer is still sent whole, and the connection closes after it. `0` keeps connections open until the client
+  takes longer is still sent whole, and the connection closes after it. A client that takes
+  nothing of its answer for that long, or sends next to nothing of its request, is cut off
+  too; a slow line that keeps moving is not. `0` keeps connections open until the client
   closes them, which suits a reverse proxy with a pool of its own; a negative number stops
   the server at start:
 
@@ -659,6 +661,11 @@ tripletrail serve --location /data --dataset rail \
 ```
 
 ## Behind a reverse proxy or an ingress
+
+A server that strangers can reach belongs behind a proxy that limits how many connections one
+address may hold (`limit_conn` in nginx) and how long the body of a request may take
+(`read_body` among Caddy's `timeouts`): many clients that each send slowly could else keep the
+server busy.
 
 To the server, every request that a reverse proxy or a Kubernetes ingress passes on comes from
 one address: the proxy's. The server counts failed sign-ins and the limits of anonymous callers

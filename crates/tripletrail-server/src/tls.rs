@@ -102,14 +102,19 @@ impl Tls {
     }
 
     /// Accepts TLS connections on `listener` and relays them to `inner`, on threads of its own.
-    pub(crate) fn serve(self: &Arc<Self>, listener: TcpListener, inner: SocketAddr) {
+    pub(crate) fn serve(
+        self: &Arc<Self>,
+        listener: TcpListener,
+        inner: SocketAddr,
+        idle: Option<Duration>,
+    ) {
         let tls = Arc::clone(self);
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let tls = Arc::clone(&tls);
                 thread::spawn(move || {
-                    if let Err(e) = tls.relay(stream, inner) {
+                    if let Err(e) = tls.relay(stream, inner, idle) {
                         // Handshake failures from scanners and clients that go away are common;
                         // only say something when it is not a plain disconnect.
                         if !matches!(
@@ -126,7 +131,12 @@ impl Tls {
         });
     }
 
-    fn relay(&self, mut client: TcpStream, inner: SocketAddr) -> std::io::Result<()> {
+    fn relay(
+        &self,
+        mut client: TcpStream,
+        inner: SocketAddr,
+        idle: Option<Duration>,
+    ) -> std::io::Result<()> {
         let peer = client.peer_addr()?;
         let _ = client.set_nodelay(true);
         let mut conn = rustls::ServerConnection::new(self.config()).map_err(other)?;
@@ -135,6 +145,9 @@ impl Tls {
             conn.complete_io(&mut client)?;
         }
         client.set_read_timeout(None)?;
+        // As the HTTP server's own: a client that takes nothing of its answer for this long is
+        // cut off (enterprise #275).
+        client.set_write_timeout(idle)?;
 
         let upstream = TcpStream::connect(inner)?;
         let _ = upstream.set_nodelay(true);
@@ -366,7 +379,7 @@ mod tests {
         let inner = TcpListener::bind("127.0.0.1:0").unwrap();
         let public = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = public.local_addr().unwrap();
-        tls.serve(public, inner.local_addr().unwrap());
+        tls.serve(public, inner.local_addr().unwrap(), None);
 
         let mut roots = rustls::RootCertStore::empty();
         for cert in CertificateDer::pem_file_iter(fixture("ca1.pem")).unwrap() {
