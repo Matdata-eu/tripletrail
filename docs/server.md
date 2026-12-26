@@ -1064,7 +1064,9 @@ percent-encoded, so a customised set can override it by IRI) with:
   property as a date, #1839; so do `xsd:gYear` and `xsd:gYearMonth` beside those or each other,
   for dates known only to the year or the month, #2056; a datatype that a written shape of the
   class or of a superclass declares for the property goes before all of these for every reader,
-  so one wrong value does not turn a column of numbers into text, #2243), `sh:in` for a code
+  so one wrong value does not turn a column of numbers into text, #2243; what such a shape
+  says of the resources a property links to, its `sh:node`, `sh:class` and `sh:nodeKind`, does
+  too, but for a class found that is below the one it names, #2411), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
