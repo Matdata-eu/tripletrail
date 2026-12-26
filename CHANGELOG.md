@@ -1154,6 +1154,11 @@ version by name. No change to the store format is planned between this candidate
   (#2419).
 - The Records grid says *+2 more* on a cell that does not show all values of a record, and does
   not edit it. Under a filter on a property with several values it shows them all (#2419).
+- The union of some borders now ends, with the right area. An overlay whose outline does not close
+  gives no value.
+- `geof:boundingCircle`, `geof:aggBoundingCircle`, `st:ST_MinimumBoundingCircle` and
+  `st:ST_MinimumBoundingRadius` are fast for detailed borders and stop with their query, and the
+  circle is more exact in a coordinate system in metres.
 
 ## 0.7.0 - 2026-12-23
 

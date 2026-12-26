@@ -640,6 +640,35 @@ mod tests {
         wkt::ToWkt::wkt_string(g)
     }
 
+    /// Two areas on either side of a straight border, where only one of them has points on it.
+    #[test]
+    fn a_long_straight_border_goes() {
+        for lean in [0.0, 0.25] {
+            let at = |i: u32| {
+                let x = f64::from(i) / 1024.0;
+                Coord { x, y: x * lean }
+            };
+            let area = |border: Vec<Coord<f64>>, up: f64| {
+                let sawtooth = (0..=10_240).rev().map(|i| {
+                    let c = at(i);
+                    Coord {
+                        x: c.x,
+                        y: c.y + up * (1.0 + f64::from(i % 2)),
+                    }
+                });
+                let ring: Vec<_> = border.into_iter().chain(sawtooth).collect();
+                Polygon::new(LineString(ring), vec![])
+            };
+            let parts = [
+                area(vec![at(0), at(10_240)], 1.0),
+                area([0, 1000, 4000, 7000, 10_240].map(at).to_vec(), -1.0),
+            ];
+            let union = dissolve(&parts);
+            assert_eq!((union.0.len(), union.0[0].interiors().len()), (1, 0));
+            assert!((geo::Area::unsigned_area(&union) - 30.0).abs() < 1e-6);
+        }
+    }
+
     #[test]
     fn line_and_polygon() {
         let square = g("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))");
