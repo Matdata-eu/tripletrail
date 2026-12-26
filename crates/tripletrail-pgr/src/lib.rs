@@ -27,6 +27,7 @@
 pub mod bound;
 mod constraint;
 mod geometry;
+pub mod held;
 mod network;
 mod pareto;
 mod request;

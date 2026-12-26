@@ -797,6 +797,10 @@ version by name. No change to the store format is planned between this candidate
 - A node shape that only says something about its class, such as `tts:labelPath` or `tts:color`,
   leaves the class its properties. In REST, GraphQL, Search and Records the class used to lose
   them, or to get those of the other classes under the same superclass (#2252).
+- The rows that a built-in service (`pgr`, `path`, `window`, `st`) collects from its sub-selects
+  count against the query memory when a limit is set (`--query-memory`, `queryMemory`,
+  `query-memory=`). A call whose rows don't fit fails with a 503 that says so. If a routing query
+  on a large network is refused now, raise the limit.
 
 ## 0.7.0 - 2026-12-23
 
