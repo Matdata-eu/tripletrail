@@ -169,7 +169,10 @@ impl Segments {
 
     /// Whether a segment comes within `tolerance` of `p`.
     pub(crate) fn within(&self, p: Coord<f64>, tolerance: f64) -> bool {
-        let close = |l: &Line<f64>| Euclidean.distance(l, &Point(p)) <= tolerance;
+        let close = |l: &Line<f64>| {
+            tick();
+            Euclidean.distance(l, &Point(p)) <= tolerance
+        };
         match &self.tree {
             None => self.all.iter().any(close),
             Some(tree) => {
@@ -186,17 +189,22 @@ impl Segments {
 
     /// Whether `p` is on a segment.
     pub(crate) fn holds(&self, p: Coord<f64>) -> bool {
+        let on = |l: &Line<f64>| {
+            tick();
+            l.intersects(&p)
+        };
         match &self.tree {
-            None => self.all.iter().any(|l| l.intersects(&p)),
+            None => self.all.iter().any(on),
             Some(tree) => tree
                 .locate_in_envelope_intersecting(AABB::from_point(p.into()))
-                .any(|found| self.all[found.data].intersects(&p)),
+                .any(|found| on(&self.all[found.data])),
         }
     }
 
     /// Calls `f` with the number of each segment that `p` is on.
     pub(crate) fn holding(&self, p: Coord<f64>, mut f: impl FnMut(usize)) {
         let mut look = |i: usize| {
+            tick();
             if self.all[i].intersects(&p) {
                 f(i);
             }
