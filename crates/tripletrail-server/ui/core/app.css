@@ -1192,7 +1192,7 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .shapes-grid .kind-count { text-align: right; font-variant-numeric: tabular-nums; }
 .shapes-grid .kind-shape { white-space: nowrap; }
 .shapes-grid input[type=text] { min-width: 7em; }
-.shapes-grid input[type=number] { width: 5em; }
+.shapes-grid :is(input[type=number], .form-number) { width: 5em; }
 .shapes-off > .shapes-item-row > .shapes-item-title { color: var(--text-2); font-style: italic; }
 .shapes-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shapes-badges { display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
@@ -1205,7 +1205,7 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .shapes-main h3 { margin: 0 0 4px; }
 .shapes-main .table-wrap { overflow-x: auto; }
 .shapes-table input[type=text] { width: 100%; min-width: 7em; box-sizing: border-box; }
-.shapes-table input[type=number] { width: 5em; }
+.shapes-table :is(input[type=number], .form-number) { width: 5em; }
 .shapes-node { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 8px 0; }
 .shapes-tablebar { display: flex; justify-content: flex-end; margin: 4px 0; }
 .shapes-table td, .shapes-table th { vertical-align: top; }
@@ -1270,8 +1270,8 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .shapes-field > label, .shapes-constraint-label { padding-top: 0.3rem; }
 .shapes-field > .muted { grid-column: 2; margin-top: -0.25rem; }
 .shapes-form > p { grid-column: 1 / -1; margin: 0.3rem 0 0; }
-.shapes-form textarea, .shapes-form input[type="number"] { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; padding: 4px 8px; font: inherit; }
-.shapes-form input[type="number"] { height: 32px; }
+.shapes-form textarea, .shapes-form :is(input[type="number"], .form-number) { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; padding: 4px 8px; font: inherit; }
+.shapes-form :is(input[type="number"], .form-number) { height: 32px; }
 .shapes-form input[type="checkbox"] { justify-self: start; margin-top: 0.4rem; }
 @media (max-width: 640px) { .shapes-form { grid-template-columns: minmax(0, 1fr); } .shapes-field > .muted { grid-column: 1; } }
 .shapes-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }

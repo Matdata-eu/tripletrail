@@ -757,6 +757,10 @@ version by name. No change to the store format is planned between this candidate
 - A read replica logs a warning when its leader has a shape pack or own shapes, which a replica
   does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
   place that a replica takes its leader's shapes; it now says how to put them on the new leader.
+- The web UI reads a decimal comma in its number boxes: `22,5` in a Records form, in **Edit cells**,
+  in **Set value** or in a number filter of Records, Search or the Map page is 22.5, and
+  `1.234,5` is refused with a message. In a browser in English, a Records form and **Edit cells**
+  stored 225, without a warning (#2226).
 
 ## 0.7.0 - 2026-12-23
 

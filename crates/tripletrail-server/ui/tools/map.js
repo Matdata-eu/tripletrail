@@ -13,6 +13,7 @@
 // per collection the `map` reader reads, in its colour and from its zoom, over the vector
 // tiles. The layer list toggles them; a click lists the features under the pointer, with their
 // labels, and links each to its describe page.
+import { pointed } from "../core/kit.js";
 import * as MapOgc from "./map-ogc.js";
 import * as MapTools from "./map-tools.js";
 import * as MapShare from "../core/map-share.js";
@@ -1017,7 +1018,7 @@ function legend(target, collections, ds, tiles, state) {
       const between = (f, end, value) => {
         const keys = (chosen[c.id] = chosen[c.id] || Object.create(null));
         const range = (keys[f.key] = keys[f.key] || { min: "", max: "" });
-        range[end] = value.trim();
+        range[end] = value;
         if (range.min === "" && range.max === "") delete keys[f.key];
         if (!Object.keys(keys).length) delete chosen[c.id];
         refilter();
@@ -1037,9 +1038,18 @@ function legend(target, collections, ds, tiles, state) {
       const rangeBox = (f) => {
         const range = (chosen[c.id] || {})[f.key] || { min: "", max: "" };
         const input = (end) => el("input", {
-          type: numeric(f) ? "number" : "text", class: "map-bound", value: range[end], placeholder: String(f[end]),
-          "aria-label": f.title + (end === "min" ? " from" : " to"), step: "any",
-          onchange: (e) => between(f, end, e.target.value),
+          type: "text", inputmode: numeric(f) ? "decimal" : null, class: "map-bound", value: range[end], placeholder: String(f[end]),
+          "aria-label": f.title + (end === "min" ? " from" : " to"),
+          onchange: (e) => {
+            // A text box: one for numbers drops a decimal comma without a word (#2226).
+            const value = numeric(f) ? pointed(e.target.value) : e.target.value.trim();
+            const wrong = numeric(f) && isNaN(Number(value));
+            e.target.setCustomValidity(wrong ? "A number, such as 22.5 or 22,5" : "");
+            if (wrong) { e.target.reportValidity(); return; }
+            e.target.value = value;
+            between(f, end, value);
+          },
+          oninput: (e) => e.target.setCustomValidity(""),
         });
         const set = range.min !== "" || range.max !== "";
         return el("details", { class: "map-facet", open: set },
