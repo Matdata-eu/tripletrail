@@ -333,3 +333,38 @@ fn hundreds_of_pairs_search_each_start_only_for_its_own_ends() {
     );
     assert_eq!(rows(&e, &q, &["s", "t", "l"]), expected);
 }
+
+/// A start and its ends are joined with their own rows of values only (#2205): a row that is
+/// there twice, or with another value beside it, still gives an answer each time.
+#[test]
+fn pairs_keep_repeated_rows_and_the_values_beside_them() {
+    let e = Engine::new().unwrap();
+    e.update(&format!(
+        "{P} INSERT DATA {{ ex:e1 ex:from ex:a ; ex:to ex:b ; ex:cost 1 .
+           ex:e2 ex:from ex:b ; ex:to ex:c ; ex:cost 2 . ex:a ex:next ex:b . ex:b ex:next ex:c }}"
+    ))
+    .unwrap();
+    let values = "VALUES (?s ?t ?w) { (ex:a ex:b 1) (ex:b ex:c 2) (ex:a ex:c 3) (ex:a ex:b 1)
+                    (ex:a ex:b 4) (ex:c ex:a 5) }";
+    let expected = strings(&[
+        &["a", "b", "1", "1"],
+        &["a", "b", "1", "1"],
+        &["a", "b", "4", "1"],
+        &["a", "c", "3", "3"],
+        &["b", "c", "2", "2"],
+    ]);
+    for function in ["pgr_dijkstraCost", "pgr_dijkstraCostMatrix"] {
+        let q = format!(
+            "SELECT ?s ?t ?w ?c {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+               [] tt:function pgr:{function} ; pgr:start_vid ?s ; pgr:end_vid ?t ; pgr:agg_cost ?c .
+               {values} {EDGES} }} }}"
+        );
+        assert_eq!(rows(&e, &q, &["s", "t", "w", "c"]), expected, "{function}");
+    }
+    let q = format!(
+        "SELECT ?s ?t ?w {{ SERVICE <http://w3id.org/tripletrail/path> {{
+           [] path:source ?s ; path:target ?t ; path:predicate ex:next . {values} }} }}"
+    );
+    let without_cost: Vec<Vec<String>> = expected.iter().map(|r| r[..3].to_vec()).collect();
+    assert_eq!(rows(&e, &q, &["s", "t", "w"]), without_cost);
+}

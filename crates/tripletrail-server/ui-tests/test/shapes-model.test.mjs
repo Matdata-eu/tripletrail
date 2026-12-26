@@ -166,6 +166,9 @@ test("modelling in the Diagram: add, link, rename, edit, delete, undo, review an
   assert.match(text, /Added\s*Station › platforms\s*Property shape/);
   await page.locator("#shapes-save").click();
   await page.locator(".toast", { hasText: /Saved as version 1/ }).waitFor();
+  // The link says the class of its values, so that text does not conform (#2207).
+  const own = await (await fetch(base + "/$/datasets/ds/shapes?reader=rest-api")).text();
+  assert.match(own, new RegExp("sh:class <" + EX + "Section>"));
   const mermaid = await (await fetch(base + "/$/datasets/ds/shapes/diagram?format=mermaid")).text();
   assert.match(mermaid, /class Signal_head \{\n    \+string aspect \[0\.\.\*\]\n  \}/);
   assert.match(mermaid, /Signal_head --> "0\.\.1" Section : on/);

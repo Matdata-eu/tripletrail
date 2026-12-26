@@ -87,6 +87,8 @@ fn the_guide_is_served_from_its_folder() {
     }
     let css = get(&format!("{base}/$/docs/docs.css"));
     assert_eq!(css.header("Content-Type"), Some("text/css; charset=utf-8"));
+    let csp = css.header("Content-Security-Policy").unwrap();
+    assert!(csp.ends_with("sandbox"), "{csp}");
     for outside in [
         "nothing",
         "guide",

@@ -1,0 +1,1 @@
+- The Explore page shows labels in the language of the browser, as Search, Records and the map do (#2211).

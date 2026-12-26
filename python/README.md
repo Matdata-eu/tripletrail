@@ -47,10 +47,11 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
   net, as `{"added": n, "removed": m}` (`None` on the Oxigraph store). `explain(q)` gives the
   plan with row counts and timings, as JSON.
 - `load(input=None, format=None, *, path=None, base_iri=None, to_graph=None,
-  rename_blank_nodes=False, lenient=False)` (or `bulk_load`): bulk load from bytes, str, a file
-  object or a path. `format` is an `RdfFormat`, media type or extension. Blank node labels are
-  kept, as pyoxigraph's `Store.load` keeps them; `rename_blank_nodes=True` gives the document
-  its own blank nodes, as `tripletrail load`, the server's uploads and Jena do. `lenient=True`
+  rename_blank_nodes=True, lenient=False)` (or `bulk_load`): bulk load from bytes, str, a file
+  object or a path. `format` is an `RdfFormat`, media type or extension. Each call gives the
+  document its own blank nodes, as pyoxigraph's `Store.load`, `tripletrail load` and the server's
+  uploads do, so `_:b0` in two files is two nodes. `rename_blank_nodes=False` keeps the labels, for
+  a dump that is loaded in parts. `lenient=True`
   skips some validation (of IRIs, among others), as in pyoxigraph; the store keeps such IRIs as
   they are. A document that does not
   parse raises `SyntaxError`.
@@ -84,9 +85,9 @@ RDF 1.2 triple terms and directional language strings work as in pyoxigraph. Not
 `custom_functions` and `custom_aggregate_functions` in `query`, `backup` (use `save(path)`),
 and SPARQL `LOAD` (no HTTP client). Three differences remain with the TripleTrail store (the default; `Engine(store="oxigraph")` behaves as pyoxigraph):
 
-- **Language tags are written as `en-GB`.** What a query's `LANG()` gives and what `serialize`
-  and `dump` write has the form of RFC 5646, as in Jena. `Literal("colour", language="en-GB").language`
-  is still `"en-gb"`, as in pyoxigraph: compare tags without looking at case.
+- **Language tags are written as `en-GB`.** What a query's `LANG()` gives, what `serialize` and
+  `dump` write, and the `language` and `str()` of a term have the form of RFC 5646, as in Jena.
+  pyoxigraph's terms have `"en-gb"`. Literals whose tags differ only in case are equal in both.
 - **Literals keep their lexical form.** Oxigraph stores typed literals in canonical form, so
   `100.0` (`xsd:decimal`) reads back as `"100"`, `"01"^^xsd:integer` as `"1"`, `1.5e0` as
   `"1.5"`, `"1"^^xsd:boolean` as `"true"` and `"…T00:00:00.000Z"` as `"…T00:00:00Z"`. The TripleTrail
@@ -129,7 +130,8 @@ e.load_geoparquet("changed.parquet", subject="https://example.org/rail/{code}",
   column with its coordinate system. A column has one system: `crs` (`"EPSG:31370"`, `"CRS84"` or
   an IRI) transforms every geometry to it, and `split_crs=True` writes a column per system.
   `projjson` is the PROJJSON of a system other than CRS84 and EPSG:4326, and `epoch` the
-  coordinate epoch, as a decimal year.
+  coordinate epoch, as a decimal year. A geometry that GeoPandas cannot open (a line of one point,
+  a ring of fewer than four) is left empty, with a `UserWarning` that names its row.
 - `load_geoparquet(input, *, subject=None, predicate_prefix=None, class_=None, to_graph=None,
   bbox=None)` loads a path, bytes or a binary file object. `subject` is the template of each row's
   IRI: `{column}` is percent-encoded, `{+column}` is taken as it is, and without a template a row is

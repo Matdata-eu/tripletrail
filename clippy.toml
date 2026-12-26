@@ -1,3 +1,7 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+
+[[disallowed-methods]]
+path = "geo::algorithm::bool_ops::unary_union"
+reason = "depends on the direction the rings are drawn in: use `setops::dissolve`"

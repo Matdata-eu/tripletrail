@@ -131,7 +131,7 @@ fn short(iri: &str) -> String {
     let ns = super::namespace(iri);
     match KNOWN_PREFIXES.iter().find(|(_, n)| *n == ns) {
         Some((p, _)) => format!("{p}:{}", &iri[ns.len()..]),
-        None => local_name(iri).to_owned(),
+        None => crate::ogc::shown_name(iri),
     }
 }
 
@@ -298,7 +298,7 @@ pub(super) fn model(
                 }
                 let datatypes = tripletrail::shapes::datatypes_of(ctx.shapes, p);
                 m.kind = if let Some(d) = tripletrail::shapes::common_datatype(&datatypes) {
-                    local_name(d.as_str()).to_owned()
+                    crate::ogc::shown_name(d.as_str())
                 } else if ctx
                     .shapes
                     .object_for_subject_predicate(p, &sh("in"))
@@ -394,7 +394,7 @@ pub(super) fn model(
 fn name_of(l: &Link) -> String {
     l.label
         .clone()
-        .unwrap_or_else(|| local_name(l.iri.as_str()).to_owned())
+        .unwrap_or_else(|| crate::ogc::shown_name(l.iri.as_str()))
 }
 
 /// `text` cut to `n` characters, with an ellipsis.
@@ -709,7 +709,7 @@ pub(super) fn graph_panel(out: &mut String, view: &View, links: &PageLinks<'_>) 
         &view
             .label
             .clone()
-            .unwrap_or_else(|| local_name(view.iri.as_str()).to_owned()),
+            .unwrap_or_else(|| crate::ogc::shown_name(view.iri.as_str())),
         40,
     );
     let root_w = (width(&root_label, 7.4) + 28.0).max(80.0);
@@ -1154,7 +1154,7 @@ fn lines_of<'a>(b: &'a ModelBox, in_model: &HashMap<&str, usize>) -> (Vec<Line<'
         .take(MAX_SHOWN_ATTRIBUTES)
         .map(|a| {
             let kind = match &a.target {
-                Some(t) => local_name(t.iri.as_str()).to_owned(),
+                Some(t) => crate::ogc::shown_name(t.iri.as_str()),
                 None if a.kind.is_empty() => String::new(),
                 None => a.kind.clone(),
             };

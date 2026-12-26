@@ -260,6 +260,9 @@ summary.btn::-webkit-details-marker { display: none; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn:focus-visible, .icon-btn:focus-visible, .status-btn:focus-visible, .tabs a:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 input[type=text], input[type=password], input:not([type]), select { height: 32px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 0 8px; min-width: 0; }
+/* MatGUI's selects, in the editor and in its dialogs on the body, are as high as their own type
+   and padding make them (#2296). :where keeps this under every rule of MatGUI's own. */
+:where(#yasgui, .tabSettingsModalOverlay, .saveManagedQueryModalOverlay) select { height: auto; }
 /* A small select or field sits beside .btn.small at its height (#1484). */
 select.small, input.small { height: 26px; padding: 0 6px; }
 input:focus, select:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
@@ -398,7 +401,7 @@ progress { width: 100%; height: 6px; accent-color: var(--brand-fill); margin-top
 .page-query { gap: 8px; }
 .query-bar { display: flex; align-items: center; gap: 8px; }
 .query-bar label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); }
-.query-bar select { font-weight: 600; color: var(--text); min-width: 180px; }
+.query-bar select { font-size: 12px; font-weight: 600; color: var(--text); min-width: 180px; }
 /* MatGUI fills the page down to the footer (#1099): the page gets the viewport's height, like the
    Map page and the Workbench, and MatGUI's `height: 100%` the rest of it. Its results scroll
    inside it. A short window keeps a usable minimum, and the page scrolls then. */
@@ -715,6 +718,9 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .tabulator-row.tabulator-selected { background: var(--brand-soft); }
 .tabulator-row .tabulator-cell { border-color: var(--border); }
 .tabulator .tabulator-placeholder span { color: var(--muted) !important; font-size: 13px !important; font-weight: 400 !important; }
+.records .tabulator .records-none { display: inline-block; max-width: min(64ch, calc(100vw - 72px)); white-space: normal; }
+/* The columns are wider than a phone: the message starts where the grid does. */
+@media (max-width: 700px) { .records .tabulator .tabulator-placeholder:has(.records-none) { justify-content: flex-start; padding: 0 10px; } .records .tabulator .tabulator-placeholder-contents:has(.records-none) { padding: 0; text-align: left; } }
 @media (max-width: 900px) {
   .wb { height: auto; }
   .wb-body { grid-template-columns: 1fr; }
@@ -771,7 +777,7 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-tab[aria-selected=true] { background: var(--brand-fill); color: #fff; font-weight: 600; }
 .sb-tab:first-child { border-radius: var(--radius) 0 0 var(--radius); }
 .sb-tab-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-.sb-tab[aria-selected=true] .sb-tab-count { color: inherit; opacity: .85; }
+.sb-tab[aria-selected=true] .sb-tab-count { color: inherit; }
 .sb-more { position: relative; border-left: 1px solid var(--border); }
 .sb-more-list { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; min-width: 220px; max-height: 320px; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 4px; display: flex; flex-direction: column; }
 .sb-more-list[hidden] { display: none; }
@@ -802,11 +808,13 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-fv { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 2px 0; cursor: pointer; }
 .sb-fv-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-fv-n { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
-.sb-range-pair { display: flex; align-items: center; gap: 6px; }
+.sb-range-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .sb-range-dates { display: flex; flex-direction: column; gap: 6px; }
 .sb-range-word { flex: 0 0 2.4em; }
 .sb-range.sb-time { flex: 0 0 84px; }
 .sb-dates { display: inline-flex; gap: 6px; }
+.sb-misread { flex: 1 0 100%; display: block; }
+.sb-range[aria-invalid], .sb-value[aria-invalid] { border-color: var(--danger); }
 /* A number facet's bar chart (#1270): a bar per bucket, the chosen range highlighted. */
 .sb-bars { margin-bottom: 6px; }
 .sb-bars[aria-busy=true] { opacity: .6; }

@@ -75,6 +75,7 @@ test("a zipped shapefile is drafted with its geometry, and another in the zip ca
   await select.selectOption("platforms.shp");
   await page.waitForFunction(() => document.getElementById("imp-graph")?.value === "urn:import:platforms");
   assert.equal(await select.inputValue(), "platforms.shp");
+  await page.selectOption("#imp-into", "graph");
   await page.click("#imp-run");
   await page.locator("#imp-out h2", { hasText: "Added to urn:import:platforms" }).waitFor();
   const ask = "ASK { GRAPH <urn:import:platforms> { ?s <http://www.opengis.net/ont/geosparql#hasGeometry>/<http://www.opengis.net/ont/geosparql#asWKT> ?w } }";

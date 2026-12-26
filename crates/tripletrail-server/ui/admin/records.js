@@ -30,7 +30,8 @@
 "use strict";
 
 window.TripleTrailRecords = (function () {
-  const VENDOR = "/$/ui/vendor/";
+  // The page names the address of this version's files (#2430).
+  const vendor = (path) => document.documentElement.dataset.assets + "vendor/" + path;
   /** Rows a grid page holds: one of SIZES, the one picked last kept in the browser (#1217). */
   const SIZES = [25, 50, 100, 500];
   const SIZE_KEY = "tripletrail-records-page-size";
@@ -88,7 +89,7 @@ window.TripleTrailRecords = (function () {
       document.head.insertBefore(l, document.querySelector('link[rel="stylesheet"]'));
     }));
   }
-  const tabulator = () => Promise.all([script(VENDOR + "tabulator/tabulator.min.js"), css(VENDOR + "tabulator/tabulator.min.css")]);
+  const tabulator = () => Promise.all([script(vendor("tabulator/tabulator.min.js")), css(vendor("tabulator/tabulator.min.css"))]);
 
   // ---------- the link ----------
   function writeLink() {
@@ -380,7 +381,7 @@ window.TripleTrailRecords = (function () {
             // The class's count changes too: the classes are read again, then the grid.
             imported: () => { if (state.cls && state.cls.id === c.id) reclass(state.cls); },
             // Show them in the grid (#1494): the grid keeps to the imported records.
-            show: (ids) => { if (state.cls && state.cls.id === c.id) { state.ids = ids; refilter(); } } })) : null,
+            show: (ids) => { if (state.cls && state.cls.id === c.id) { state.ids = ids; refilter(); } recount(); } })) : null,
         // A column is a property shape of the class's node shape (#1487): added as the Shapes
         // page adds one, then the classes are read again for the new column.
         c.writable && c.shape && window.TripleTrailRecordColumn ? item("records-add-column", "Add a column…", "Add a property to the class's node shape, as a new column",
@@ -456,7 +457,7 @@ window.TripleTrailRecords = (function () {
     const undo = state.undo && state.undo.ds === state.ds && state.undo.cls === c.id ? state.undo.batch : null;
     const cells = editing ? Grid.setup(ui, { ds: state.ds, cls: c, bar, undo, table: () => state.table,
       keys, model: () => last || searchModel([]),
-      reload: reread,
+      reload: written,
       saved: (batch) => { state.undo = batch ? { ds: state.ds, cls: c.id, batch } : null; } }) : null;
     state.gridEdit = cells;
     const menu = [
@@ -475,7 +476,7 @@ window.TripleTrailRecords = (function () {
       // A class whose members are all blank nodes (#1382): none has an IRI to list or open.
       placeholder: c.blankNodes
         ? "No records: this class's members are blank nodes, which have no IRI to list. Describe shows them on the resources they belong to."
-        : "No records",
+        : el("span", { class: "records-none" }, window.TripleTrailKit.elsewhere([c], state.ds) || "No records"),
       index: "iri",
       ...(pages
         ? { pagination: true, paginationMode: "remote", paginationSize: size, paginationSizeSelector: SIZES }
@@ -496,12 +497,15 @@ window.TripleTrailRecords = (function () {
         last = m;
         state.total = out.count;
         // "11 of 12 records" while a search or a chip narrows the class.
-        const all = m.q || m.where.length || m.ids ? c.count : null;
+        const narrow = m.q || m.where.length || m.ids;
+        // The rail says what the heading says (#2234).
+        if (!narrow && c.count !== out.count) { c.count = out.count; if (state.cls === c) navigator(); }
+        const all = narrow ? c.count : null;
         count.textContent = all != null && all !== out.count
           ? ui.fmtNum(out.count) + " of " + ui.fmtNum(all) + (all === 1 ? " record" : " records")
           : ui.fmtNum(out.count) + (out.count === 1 ? " record" : " records");
         // A record without a label goes by its IRI's local name (#1262).
-        const data = out.rows.map((r) => ({ iri: r.iri, _label: r.label || shortName(r.iri), _short: !r.label, ...r.values }));
+        const data = out.rows.map((r) => ({ iri: r.iri, _label: r.label || shortName(r.iri), _short: !r.label, _more: r.moreValues || {}, ...r.values }));
         // Scrolling stops at CAP records, so the page's memory stays bounded.
         const reach = pages ? out.count : Math.min(out.count, CAP);
         return { last_page: Math.max(1, Math.ceil(reach / rows)), data: cells ? cells.loaded(data) : data };
@@ -524,7 +528,11 @@ window.TripleTrailRecords = (function () {
         ...keys.map((p) => ({ title: p.key, titleFormatter: () => document.createTextNode(p.title || p.key),
           field: p.key, headerSort: p.single,
           hozAlign: p.kind === "number" || p.kind === "year" ? "right" : "left",
-          formatter: (cell) => readable(p, cell.getValue()),
+          formatter: (cell) => {
+            const out = readable(p, cell.getValue()), more = moreValues(cell.getRow().getData(), p.key);
+            if (more) out.append(more);
+            return out;
+          },
           ...(cells ? cells.column(p) : {}) })),
       ],
     });
@@ -594,6 +602,25 @@ window.TripleTrailRecords = (function () {
   function reread() {
     if (state.table && state.table.initialized) state.table.setData();
   }
+  /** After a write: the grid's records and the rail's numbers. */
+  function written() {
+    reread();
+    recount();
+  }
+  /** Reads the rail's numbers again after a write (#2234), and once more a little later: the
+   *  server counts large classes on the side, and answers the counts it had until then. */
+  async function recount(again = true) {
+    const { ds } = state;
+    let fresh;
+    try { fresh = (await ui.api("GET", base() + "/search/classes")).classes; } catch (e) { return; }
+    if (!state || state.ds !== ds) return;
+    const counts = new Map(fresh.map((c) => [c.class, c.count]));
+    for (const c of state.classes) if (c !== state.cls || state.total == null || narrowed()) c.count = counts.has(c.class) ? counts.get(c.class) : 0;
+    navigator();
+    if (again) setTimeout(() => { if (state && state.ds === ds) recount(false); }, 2500);
+  }
+  /** Whether a search or a chip leaves records out of the grid. */
+  const narrowed = () => !!state.q || state.chips.length > 0 || !!state.ids;
   /** Reads the grid again from its first page, after the search or the chips changed. */
   function refilter() {
     writeLink();
@@ -789,6 +816,11 @@ window.TripleTrailRecords = (function () {
       } else out.append(cellText(x));
     });
     return out;
+  }
+  /** "+2 more" after a cell's values when the record has others (#2419), or null. */
+  function moreValues(row, key) {
+    const n = (row._more || {})[key];
+    return n ? el("span", { class: "muted small records-more-values", title: "The record has " + n + " more. Open it to see them all." }, " +" + n + " more") : null;
   }
   /** A reference or IRI cell: each value a chip that links to its describe page (Ctrl+click describes it). */
   function iriLinks(v) {
@@ -1107,9 +1139,9 @@ window.TripleTrailRecords = (function () {
     Promise.resolve(window.TripleTrailRecordEdit.open(ui, {
       box, ds: state.ds, cls, iri, label: label || null, field: focus, current,
       // An answer that arrives once something else is open changes the grid only (#1980).
-      saved: (id) => { reread(); if (current()) record(id, { cls }).then(() => { if (focus) recheck(id, cls); }); },
+      saved: (id) => { written(); if (current()) record(id, { cls }).then(() => { if (focus) recheck(id, cls); }); },
       closed: () => { if (current()) { if (iri) record(iri, { cls }); else shut(); } },
-      deleted: () => { if (current()) shut(); reread(); },
+      deleted: () => { if (current()) shut(); written(); },
     })).then(() => { if (current()) reveal(box); });
   }
 

@@ -658,6 +658,9 @@ pub fn encode_flatgeobuf(features: &[Feature], index: bool, name: Option<&str>) 
     // Features.
     let mut encoded: Vec<Vec<u8>> = Vec::new();
     for f in &features {
+        if stopped_after(f) {
+            break;
+        }
         let mut fields = Vec::new();
         if let Some(g) = &f.geom
             && !is_empty(&g.geometry)
@@ -759,11 +762,29 @@ pub fn encode_flatgeobuf(features: &[Feature], index: bool, name: Option<&str>) 
     out
 }
 
+/// Whether the query stopped, asked for each feature that is written.
+fn stopped_after(f: &Feature) -> bool {
+    let coords = f.geom.as_ref().map_or(0, |g| g.geometry.coords_count());
+    crate::cancel::stopped_after(1 + coords)
+}
+
 /// A feature read from FlatGeobuf.
 #[derive(Debug, Clone)]
 pub struct DecodedFeature {
     pub geom: Option<Geom>,
-    pub properties: Vec<(String, Term)>,
+    /// The name of its column, and the value.
+    pub properties: Vec<(Arc<str>, Term)>,
+}
+
+/// How deep geometry collections may nest in FlatGeobuf, as in GML.
+const MAX_DEPTH: usize = 128;
+
+/// Takes `bytes` from what is `left` of a table, `None` past its end. The offsets of a file can
+/// lead to one part or text many times, and what is read could then be far larger than the
+/// file; a file that a writer made has everything once.
+fn take(left: &mut usize, bytes: usize) -> Option<()> {
+    *left = left.checked_sub(bytes)?;
+    Some(())
 }
 
 fn decode_geometry(
@@ -771,7 +792,15 @@ fn decode_geometry(
     t: usize,
     header_type: u8,
     zm: &mut Vec<(f64, f64)>,
+    depth: usize,
+    left: &mut usize,
 ) -> Option<Geometry<f64>> {
+    (depth < MAX_DEPTH).then_some(())?;
+    // Each vector's elements, before they are read.
+    for (id, size) in [(0, 4), (1, 8), (2, 8), (3, 8), (7, 4)] {
+        let count = r.vector(t, id).map_or(0, |(_, n)| n);
+        take(left, count.checked_mul(size)?)?;
+    }
     let kind = match r.field_u8(t, 6, 0) {
         0 => header_type,
         k => k,
@@ -805,10 +834,10 @@ fn decode_geometry(
         }
         Some(out)
     };
-    let parts = |zm: &mut Vec<(f64, f64)>| -> Option<Vec<Geometry<f64>>> {
+    let parts = |zm: &mut Vec<(f64, f64)>, left: &mut usize| -> Option<Vec<Geometry<f64>>> {
         r.tables(t, 7)
             .into_iter()
-            .map(|p| decode_geometry(r, p, 0, zm))
+            .map(|p| decode_geometry(r, p, 0, zm, depth + 1, left))
             .collect()
     };
     let g = match kind {
@@ -822,7 +851,7 @@ fn decode_geometry(
         5 => Geometry::MultiLineString(MultiLineString(split()?)),
         6 => {
             zm.truncate(start);
-            let polys = parts(zm)?
+            let polys = parts(zm, left)?
                 .into_iter()
                 .map(|p| match p {
                     Geometry::Polygon(p) => Some(p),
@@ -833,7 +862,7 @@ fn decode_geometry(
         }
         7 => {
             zm.truncate(start);
-            Geometry::GeometryCollection(GeometryCollection(parts(zm)?))
+            Geometry::GeometryCollection(GeometryCollection(parts(zm, left)?))
         }
         _ => return None,
     };
@@ -888,11 +917,18 @@ fn column_term(r: FbReader<'_>, kind: u8, pos: &mut usize) -> Option<Term> {
     })
 }
 
-fn columns(r: FbReader<'_>, table: usize, id: u16) -> Vec<(String, u8)> {
-    r.tables(table, id)
-        .into_iter()
-        .filter_map(|c| Some((r.string(c, 0)?.to_owned(), r.field_u8(c, 1, 0))))
-        .collect()
+/// The names and types of the columns; `None` when the names are longer than the file.
+fn columns(r: FbReader<'_>, table: usize, id: u16) -> Option<Vec<(Arc<str>, u8)>> {
+    let mut left = r.b.len();
+    let mut out = Vec::new();
+    for c in r.tables(table, id) {
+        let Some(name) = r.string(c, 0) else {
+            continue;
+        };
+        take(&mut left, name.len())?;
+        out.push((Arc::from(name), r.field_u8(c, 1, 0)));
+    }
+    Some(out)
 }
 
 /// Reads a FlatGeobuf file: its features, in file order, with their properties. The CRS comes
@@ -910,7 +946,7 @@ pub fn decode_flatgeobuf(bytes: &[u8]) -> Option<Vec<DecodedFeature>> {
     let header_type = hr.field_u8(h, 2, 0);
     let has_z = hr.field_u8(h, 3, 0) != 0;
     let has_m = hr.field_u8(h, 4, 0) != 0;
-    let header_columns = columns(hr, h, 7);
+    let header_columns = columns(hr, h, 7)?;
     let count = hr.field(h, 8).and_then(|p| hr.u64(p)).unwrap_or(0) as usize;
     let node_size = hr.field(h, 9).and_then(|p| hr.u16(p)).unwrap_or(16) as usize;
     let crs = match hr.table(h, 10) {
@@ -936,8 +972,11 @@ pub fn decode_flatgeobuf(bytes: &[u8]) -> Option<Vec<DecodedFeature>> {
             b: bytes.get(pos + 4..pos.checked_add(4 + size)?)?,
         };
         pos += 4 + size;
+        if crate::cancel::stopped_after(1 + size / 16) {
+            break;
+        }
         let f = r.root()?;
-        let feature_columns = columns(r, f, 2);
+        let feature_columns = columns(r, f, 2)?;
         let cols = if feature_columns.is_empty() {
             &header_columns
         } else {
@@ -946,7 +985,8 @@ pub fn decode_flatgeobuf(bytes: &[u8]) -> Option<Vec<DecodedFeature>> {
         let geom = match r.table(f, 0) {
             Some(g) => {
                 let mut zm = Vec::new();
-                let geometry = decode_geometry(r, g, header_type, &mut zm)?;
+                let geometry =
+                    decode_geometry(r, g, header_type, &mut zm, 0, &mut r.b.len().clone())?;
                 let zm = (has_z || has_m)
                     .then(|| Arc::new(Zm::from_coords(&geometry, has_z, has_m, zm)));
                 Some(Geom {
@@ -1197,6 +1237,9 @@ pub fn encode_geobuf(features: &[Feature]) -> Vec<u8> {
     let w = GeobufWriter { dim, e };
     let mut collection = Vec::new();
     for f in features {
+        if stopped_after(f) {
+            break;
+        }
         let mut feature = Vec::new();
         if let Some(g) = f.geom.as_ref().filter(|g| !is_empty(&g.geometry)) {
             pb_bytes(&mut feature, 1, &w.geometry(&g.geometry, g.zm.as_deref()));
@@ -1237,6 +1280,8 @@ enum FeatureFormat {
 pub(crate) struct FeatureAccumulator {
     format: FeatureFormat,
     features: Vec<Feature>,
+    /// About the bytes of the features besides their list.
+    bytes: usize,
     failed: bool,
 }
 
@@ -1253,6 +1298,7 @@ impl FeatureAccumulator {
         Box::new(Self {
             format,
             features: Vec::new(),
+            bytes: 0,
             failed: false,
         })
     }
@@ -1261,12 +1307,19 @@ impl FeatureAccumulator {
 impl AggregateFunctionAccumulator for FeatureAccumulator {
     fn accumulate(&mut self, element: Term) {
         match geom(&element) {
-            Some(g) => self.features.push(Feature {
-                geom: Some(g),
-                properties: Vec::new(),
-            }),
+            Some(g) => {
+                self.bytes += size_of::<Geom>() + g.heap_size();
+                self.features.push(Feature {
+                    geom: Some(g),
+                    properties: Vec::new(),
+                });
+            }
             None => self.failed = true,
         }
+    }
+
+    fn held_bytes(&self) -> usize {
+        self.features.capacity() * size_of::<Feature>() + self.bytes
     }
 
     fn finish(&mut self) -> Option<Term> {
@@ -1635,5 +1688,61 @@ mod tests {
             marc_coordinate(-4.5, false, &marc_format("hdddmm,mm").unwrap()),
             "S00430,00"
         );
+    }
+
+    /// A FlatGeobuf geometry of type `kind` at the end of `out`, with `field` (1 for `xy`, 7
+    /// for parts) a vector of `n` elements; gives the positions of the table and of the first
+    /// element.
+    fn table(out: &mut Vec<u8>, kind: u8, field: usize, n: u32) -> (usize, usize) {
+        let vtable = out.len();
+        let mut slots = [0u16; 10];
+        (slots[0], slots[1]) = (20, 12);
+        (slots[2 + field], slots[2 + 6]) = (4, 8);
+        out.extend(slots.iter().flat_map(|s| s.to_le_bytes()));
+        let at = out.len();
+        out.extend(((at - vtable) as i32).to_le_bytes());
+        // From this field to the vector's length.
+        out.extend(8u32.to_le_bytes());
+        out.extend([kind, 0, 0, 0]);
+        out.extend(n.to_le_bytes());
+        (at, out.len())
+    }
+
+    /// Offsets that lead to one part many times are refused, and so are collections in
+    /// collections without end: what is read is no larger than the file.
+    #[test]
+    fn flatgeobuf_is_read_once() {
+        let read = |b: &[u8], at: usize| {
+            let r = FbReader { b };
+            decode_geometry(r, at, 0, &mut Vec::new(), 0, &mut b.len().clone())
+        };
+        let shared = |parts: u32| {
+            let mut out = Vec::new();
+            let (at, first) = table(&mut out, 7, 7, parts);
+            out.extend(vec![0; 4 * parts as usize]);
+            let (line, _) = table(&mut out, 2, 1, 200);
+            out.extend((0..200).flat_map(|i| f64::from(i).to_le_bytes()));
+            for i in 0..parts as usize {
+                let slot = first + 4 * i;
+                out[slot..slot + 4].copy_from_slice(&((line - slot) as u32).to_le_bytes());
+            }
+            read(&out, at)
+        };
+        assert_eq!(shared(1).unwrap().coords_count(), 100);
+        assert!(shared(100).is_none());
+        let nested = |levels: usize| {
+            let mut out = Vec::new();
+            let (at, mut slot) = table(&mut out, 7, 7, 1);
+            for level in 0..levels {
+                out.extend([0; 4]);
+                let last = level + 1 == levels;
+                let (inner, next) = table(&mut out, 7, 7, u32::from(!last));
+                out[slot..slot + 4].copy_from_slice(&((inner - slot) as u32).to_le_bytes());
+                slot = next;
+            }
+            read(&out, at)
+        };
+        assert!(nested(100).is_some());
+        assert!(nested(50_000).is_none());
     }
 }

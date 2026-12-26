@@ -300,7 +300,8 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   speed), and a range for numbers (length).
 - **Overview**, at the top left of the map, opens a summary of what the layers shown hold in
   the map's view, under the filters, the area and the time: how many features of each layer,
-  how many per value of its facets (the most frequent first), and the span of its numbers. It
+  how many per value of its facets (the most frequent first), and the span of its numbers and
+  dates. It
   counts again as you pan, zoom, filter or show a layer, from the same facet index as the
   counts beside the layers, so a large layer costs no more than a small one. **GeoJSON** and
   **CSV** under it download the listed features (up to 50,000), each with its layer; the CSV
@@ -582,7 +583,7 @@ The **filter panel** left of the results has a facet for each property of the cl
   written with different UTC offsets. Above the pair of a number or a year, a small bar chart shows how its values spread among the results the
   other filters leave: click a bar, or drag over several, to set the range to them (an end at
   the lowest or highest value leaves that side open). The bars of the chosen range are
-  highlighted.
+  highlighted. `22,5` is read as 22.5. Text that is no number is flagged at its box, and the results stay.
 - **Where**, the first facet of a class with geometries, keeps the results by where they are:
   see [below](#searching-by-place).
 - **Geometry**, for the same classes, keeps the results by what they are on the map:
@@ -1011,7 +1012,8 @@ Above the grid are the class's name and count, **Edit cells**, the **⋯** menu 
   `maxSpeed ≥ 120` and its **×** takes it off. While the search or a filter is on, the count
   says how many of the class's records are left (*6 of 12 records*).
 - The **⋯** menu has **Download CSV** (the filtered records, up to 10,000, read with your token
-  like the grid), **Import CSV…** (for a class that can be written, see
+  like the grid; each with every value of its columns, separated by `|`, also under a filter on
+  that column), **Import CSV…** (for a class that can be written, see
   [below](#edit-a-record)), **Open as SPARQL** (the grid's query on the Query page), **Fit
   columns to the page**, **Fit to content**, **Pages instead of scrolling** (see below), and
   **Columns shown**, a box per column to hide or show it. Esc closes it.
@@ -1148,7 +1150,9 @@ browser's, and you can pick UTC or no zone. The form is headed by the record's n
 (*Edit Brussels-Central*). A reference shows the record it holds by name, `S05` for a section
 without a label, with its IRI when you hover the box. A reference to another record is found by
 its name: type a few letters and pick it from the list. A name typed in full is taken when you
-leave the box, if exactly one record has it (whatever its case); when several do, pick one. A key the dataset's own shapes require
+leave the box, if exactly one record has it (whatever its case); when several do, pick one.
+A link to records of several classes, such as a work order's equipment, finds them by name in any
+class. A key the dataset's own shapes require
 (`sh:minCount`) is marked with `*`. The generated shapes require nothing: that every record has
 a key now does not stop you from removing it (see [The REST API](#the-rest-api) below).
 
@@ -1174,7 +1178,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
 - A new record takes the IRI you give it, else one from the shape's `tts:iriTemplate`, else a
   `urn:uuid:` IRI.
 - **Delete…** first says how many links from other resources would be left pointing at the
-  record (the links you can see: those you may not read are not counted).
+  record (the links you can see: those you may not read are not counted). A record of two classes,
+  such as a room that is also a space, goes from both, with its geometry. When it has values that
+  the form does not show, those stay, and the dialog says so before you delete.
 - The geometry is a WKT box with a map under it. Type the WKT in WGS 84, longitude then
   latitude, and the map follows it; a WKT that cannot be read is named next to the box, and Save
   writes nothing until it can. On the map, **Point**, **Line** and **Polygon** draw a new part
@@ -1206,15 +1212,15 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     whose geometry cells are empty keeps the record's geometry.
   - **Review** checks every row against the shapes by itself, and writes nothing. The rows show
     as they will be written: links by their labels, yes/no, numbers with their unit, and a changed
-    value as old → new, and the geometry as the point's latitude and longitude. A cell that cannot
+    value as old → new, where old is everything the record has there and the import replaces, and the geometry as the point's latitude and longitude. A cell that cannot
     be written is outlined, with the reason under the row ("maxSpeed: “fast” is not a whole
     number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). Columns of numbers with a decimal comma (`23,689`)
     are named above the rows. In a file with `;` between the cells they are read as numbers for a
     key of numbers, and the rows show them as they will be written (23.689). **Decimal sign of its
     numbers**, under the file in the first step, changes that; choose *comma* for a file with
     commas between the cells, where `"1,234"` may also be a thousand. A row that breaks a
-    shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **Needs
-    a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
+    shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **No
+    change** (when there are any), **Needs a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
     that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves
     them out, or fix the file and choose it again (the columns you matched are kept). The button
     says what it does: **Import 4 records**.
@@ -1224,7 +1230,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     the skipped lines as a CSV, as they were in the file.
 
   A row whose `id` is a record already changes it, and its empty cells leave those keys as they
-  are; any other row is a new record. A key that takes several values takes them in one cell,
+  are. So do cells that say what the record has: a file from **Download CSV**, corrected in a
+  spreadsheet, changes only what you corrected. Any other row is a new record. A key that takes several values takes them in one cell,
   separated by `|`, and a key of texts with a language takes a column per language, mapped as
   `label@nl`.
 - A link with `field` opens a record's form at that field, marked and with the cursor in it:
@@ -1292,8 +1299,10 @@ New**, for a class you may write) turns the grid into a sheet:
   first group, and `(?i)` at the start ignores case. **Preview** counts the records it changes
   and shows five, before and after. One save writes at most 1,000 records, those with changes
   already included: narrow the filter when there are more. Both take keys with one value.
-- Geometries, embedded objects, text with a language and keys with ten values or more are
-  edited in the record's form, not in the grid. **Done editing** goes back to opening a record
+- A cell that does not show all the values of a record says so: *N100, N101, … +2 more*. Open the
+  record to see them all.
+- Geometries, embedded objects, text with a language, keys with ten values or more and cells with
+  *+2 more* are edited in the record's form, not in the grid. **Done editing** goes back to opening a record
   with a click; it waits until the changes are saved or discarded.
 
 The save is a [batch of the REST API](#the-rest-api): a `PATCH` per record with the keys you
@@ -1337,7 +1346,8 @@ the box, a chip for each class of the dataset gives its number of instances, the
 named as the dataset's shapes name it (a filter box narrows a long list): click a chip and the
 box lists that class's resources, and words typed then search that class only. A resource
 without a label is listed by the last part of its IRI (`S07` for the sections of the sample
-network), marked "no label", and typing that name finds it. Backspace in the empty box goes back
+network), marked "no label", and typing that name finds it. Labels in several languages are shown
+in your browser's, else in English. Backspace in the empty box goes back
 to all classes.
 
 <http://localhost:7878/$/ui/explore/ds?iri=https://example.org/rail%23BXC> draws the graph
@@ -2445,7 +2455,8 @@ curl -s -X POST 'http://localhost:7878/ds/api/v1/Station?dry=true' \
 "violations":[]
 ```
 
-A dry `DELETE` also says how many links to the record would be left (`referencedBy`). The
+A dry `DELETE` also says how many links to the record would be left (`referencedBy`), and what
+stays of the record when it has values that its class's keys don't show (`stays`). The
 API's definition (`/ds/api/openapi.json`) lists `dry` and `timeout` on every write, with the
 dry run's 200, so a client generated from it can make dry runs too.
 
@@ -3387,7 +3398,10 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/files/Station.ttl' | grep -c
 A profile is made in the same request that puts a shape in it. Readers then take `profile=`
 to read only that use case's shapes (and those in no profile). Putting a shape in a profile only
 chooses where it shows: a shape file that says no more than `tts:inProfile` about a class keeps
-the class's geometry and properties.
+the class's geometry and properties. So does one that only says something about the class, such
+as its `tts:labelPath` or `tts:color`, and lists no properties itself. A `tts:labelPath` also
+holds for the subclasses, so one shape for the top class of a model is enough to show every
+record by its name instead of its IRI; a subclass with a label path of its own keeps that one.
 
 <!-- test: file profile.json -->
 ```json
@@ -4188,7 +4202,7 @@ TripleTrail-Ignored: datetime
 ```
 
 On the Map page, the clock button above the zoom shows the time: two sliders over the span of
-the layers' times, or a date typed, or **One day**. The map, its counts, the OGC API links and
+the layers' times, from the earliest start or end that is known, or a date typed, or **One day**. The map, its counts, the OGC API links and
 the page's link follow it (`datetime=` in the link). Layers without a `tts:time` keep all of
 their features.
 

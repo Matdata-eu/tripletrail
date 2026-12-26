@@ -11,7 +11,9 @@ use ox::model::{
     PyTerm, PyTriple,
 };
 use pyo3::IntoPyObjectExt;
-use pyo3::exceptions::{PyIOError, PyRuntimeError, PySyntaxError, PyTypeError, PyValueError};
+use pyo3::exceptions::{
+    PyIOError, PyRuntimeError, PySyntaxError, PyTypeError, PyUserWarning, PyValueError,
+};
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use tripletrail::oxigraph::model::{
     BaseDirection, BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Term, Triple,
@@ -57,6 +59,8 @@ fn to_py_err(e: tripletrail::Error) -> PyErr {
             | DatasetError::Loader(LoaderError::Parsing(RdfParseError::Syntax(_))),
         ) => PySyntaxError::new_err(message),
         tripletrail::Error::Storage(_) => PyIOError::new_err(message),
+        // Its timeout came before the index was there.
+        tripletrail::Error::IndexBuilding => pyo3::exceptions::PyTimeoutError::new_err(message),
         _ if message.contains("cancelled") => {
             pyo3::exceptions::PyTimeoutError::new_err("The operation took longer than its timeout")
         }
@@ -186,7 +190,9 @@ fn term_from_py(o: &Bound<'_, PyAny>) -> PyResult<Term> {
         "BlankNode" => Ok(BlankNode::new_unchecked(str_attr(o, "value")?).into()),
         "Literal" => {
             let value = str_attr(o, "value")?;
+            // In lower case, as the terms of the data have it.
             let language: Option<String> = o.getattr("language")?.extract()?;
+            let language = language.map(|l| l.to_ascii_lowercase());
             let direction = match o.getattr("direction") {
                 Ok(d) if !d.is_none() => Some(match d.str()?.to_string().to_lowercase() {
                     d if d.ends_with("rtl") => BaseDirection::Rtl,
@@ -564,13 +570,13 @@ impl PyEngine {
 
     /// Bulk-loads RDF from `input` (bytes, str or a binary file object) or from `path`.
     /// `format` is a `RdfFormat`, a media type or a file extension (from `path`
-    /// if omitted). `to_graph` puts the triples in that named graph. Blank node labels are
-    /// kept, as pyoxigraph's `Store.load` keeps them, so a dump can be loaded in parts;
-    /// `rename_blank_nodes=True` gives the document its own blank nodes, as `tripletrail load`
-    /// and Jena do. `lenient=True` skips some validation, of IRIs among others, as pyoxigraph's
+    /// if omitted). `to_graph` puts the triples in that named graph. Each call gives the document
+    /// its own blank nodes (#2424), as pyoxigraph's `Store.load` and `tripletrail load` do, so
+    /// `_:b0` of two files is two nodes; `rename_blank_nodes=False` keeps the labels, to load a
+    /// dump in parts. `lenient=True` skips some validation, of IRIs among others, as pyoxigraph's
     /// `lenient` does (#968): faster, at the cost of maybe storing invalid data. A document
     /// that does not parse raises `SyntaxError`.
-    #[pyo3(signature = (input = None, format = None, *, path = None, base_iri = None, to_graph = None, rename_blank_nodes = false, lenient = false))]
+    #[pyo3(signature = (input = None, format = None, *, path = None, base_iri = None, to_graph = None, rename_blank_nodes = true, lenient = false))]
     #[allow(clippy::too_many_arguments)]
     fn load(
         &self,
@@ -633,6 +639,16 @@ impl PyEngine {
             }
             _ => Err(PyValueError::new_err("Give either input or path")),
         }
+    }
+
+    /// Whether [`PyEngine::quads_for_pattern`] over every graph gives the quads of one triple
+    /// one after the other: the tripletrail store reads an index with the graph last.
+    #[getter]
+    fn _groups_triples(&self) -> bool {
+        matches!(
+            self.inner.store(),
+            tripletrail::store::Dataset::TripleTrail(_)
+        )
     }
 
     /// The quads matching a pattern (`None` matches anything).
@@ -760,7 +776,7 @@ impl PyEngine {
     }
 
     /// The same as `load`, under pyoxigraph's bulk-loading name.
-    #[pyo3(signature = (input = None, format = None, *, path = None, base_iri = None, to_graph = None, rename_blank_nodes = false, lenient = false))]
+    #[pyo3(signature = (input = None, format = None, *, path = None, base_iri = None, to_graph = None, rename_blank_nodes = true, lenient = false))]
     #[allow(clippy::too_many_arguments)]
     fn bulk_load(
         &self,
@@ -1219,14 +1235,18 @@ impl PyEngine {
             epoch,
             ..Default::default()
         };
-        let file = py
+        let (file, stats) = py
             .detach(move || {
                 let mut file = Vec::new();
                 engine
                     .export_geoparquet(&query, &mut file, &options)
-                    .map(|_| file)
+                    .map(|stats| (file, stats))
             })
             .map_err(to_py_err)?;
+        for warning in stats.warnings {
+            let text = std::ffi::CString::new(warning)?;
+            PyErr::warn(py, &py.get_type::<PyUserWarning>(), &text, 1)?;
+        }
         write_output(py, output, |buffer| {
             buffer.extend(file);
             Ok(())

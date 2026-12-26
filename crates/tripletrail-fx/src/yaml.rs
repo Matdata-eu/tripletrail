@@ -12,7 +12,7 @@
 //!
 //! An alias stands for a copy of its anchor's node, so nested aliases can make a small file
 //! very large. Past `yaml.max-alias-nodes` nodes made through aliases (100,000 by default)
-//! the file is refused.
+//! the file is refused. [`load`] reads YAML with that limit for the rest of TripleTrail.
 
 use crate::FxError;
 use crate::options::Options;
@@ -40,11 +40,9 @@ pub(crate) fn triplify(
     };
     let mut builder = Builder {
         duplicates: options.flag("yaml.allow-duplicate-keys", false)?,
-        max_alias_nodes,
         ..Builder::default()
     };
-    // The events are read one by one rather than through `Parser::load`, which recurses once
-    // per level of nesting and so overflows the stack on deeply nested input.
+    check_copies(text, max_alias_nodes, " (yaml.max-alias-nodes)")?;
     let mut parser = Parser::new_from_str(text);
     loop {
         let (event, mark) = parser
@@ -78,6 +76,113 @@ pub(crate) fn triplify(
 /// How many nodes aliases may make, by default.
 pub(crate) const DEFAULT_MAX_ALIAS_NODES: usize = 100_000;
 
+/// The documents of `text`, a YAML stream, with the limits of Facade-X on what aliases copy and
+/// on nesting. Everything in TripleTrail that reads YAML goes through here, except Facade-X
+/// itself: `YamlLoader` alone copies aliases without a limit.
+pub fn load(text: &str) -> Result<Vec<Yaml>, String> {
+    check_copies(text, DEFAULT_MAX_ALIAS_NODES, "").map_err(|e| match e {
+        FxError::Parse(m) | FxError::Unsupported(m) => m,
+        e => e.to_string(),
+    })?;
+    yaml_rust2::YamlLoader::load_from_str(text).map_err(|e| e.to_string())
+}
+
+/// A longer text counts as one more node for each this many bytes, as its copies hold it too.
+const TEXT_PER_NODE: usize = 256;
+
+/// Refuses `text` when its aliases make more than `max` nodes, or its containers nest more
+/// than [`MAX_DEPTH`] deep, before anything is copied. `option` names the option that sets
+/// `max`. Only sizes are kept, so this takes little memory whatever the text says.
+fn check_copies(text: &str, max: usize, option: &str) -> Result<(), FxError> {
+    /// How large an anchored node is, and how deeply it nests.
+    #[derive(Clone, Copy, Default)]
+    struct Size {
+        nodes: usize,
+        height: usize,
+    }
+    let mut anchors: HashMap<usize, Size> = HashMap::new();
+    let mut open: Vec<(usize, Size)> = Vec::new();
+    let (mut read, mut aliased, mut anchored) = (0usize, 0usize, 0usize);
+    // The events are read one by one rather than through `Parser::load`, which recurses once
+    // per level of nesting and so overflows the stack on deeply nested input.
+    let mut parser = Parser::new_from_str(text);
+    loop {
+        let (event, mark) = parser
+            .next_token()
+            .map_err(|e| FxError::Parse(format!("YAML: {e}")))?;
+        let line = mark.line();
+        let (anchor, size) = match event {
+            Event::StreamEnd => return Ok(()),
+            Event::Scalar(text, _, anchor, _) => {
+                let nodes = 1 + text.len() / TEXT_PER_NODE;
+                read += nodes;
+                (anchor, Size { nodes, height: 0 })
+            }
+            Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _) => {
+                if open.len() >= MAX_DEPTH {
+                    return Err(FxError::Parse(format!(
+                        "YAML line {line}: sequences and mappings nest more than {MAX_DEPTH} deep"
+                    )));
+                }
+                read += 1;
+                open.push((
+                    anchor,
+                    Size {
+                        nodes: 1,
+                        height: 0,
+                    },
+                ));
+                continue;
+            }
+            Event::SequenceEnd | Event::MappingEnd => match open.pop() {
+                Some((anchor, size)) => (
+                    anchor,
+                    Size {
+                        height: size.height + 1,
+                        ..size
+                    },
+                ),
+                None => continue,
+            },
+            Event::Alias(id) => {
+                // An alias of a node that is still open, or of none, copies nothing.
+                let size = anchors.get(&id).copied().unwrap_or(Size {
+                    nodes: 1,
+                    height: 0,
+                });
+                if open.len() + size.height > MAX_DEPTH {
+                    return Err(FxError::Parse(format!(
+                        "YAML line {line}: through an alias, sequences and mappings nest more \
+                         than {MAX_DEPTH} deep"
+                    )));
+                }
+                aliased = aliased.saturating_add(size.nodes);
+                if aliased > max {
+                    return Err(FxError::Unsupported(format!(
+                        "YAML line {line}: aliases make more than {max} nodes{option}"
+                    )));
+                }
+                (0, size)
+            }
+            _ => continue,
+        };
+        if anchor > 0 {
+            // The reader keeps a copy of each anchored node: anchors in anchors make many.
+            anchored = anchored.saturating_add(size.nodes);
+            if anchored > max.saturating_add(read.saturating_mul(4)) {
+                return Err(FxError::Unsupported(format!(
+                    "YAML line {line}: anchors inside anchors make more than {max} nodes{option}"
+                )));
+            }
+            anchors.insert(anchor, size);
+        }
+        if let Some((_, parent)) = open.last_mut() {
+            parent.nodes = parent.nodes.saturating_add(size.nodes);
+            parent.height = parent.height.max(size.height);
+        }
+    }
+}
+
 /// A YAML node, with its plain scalars resolved.
 #[derive(Debug, Clone)]
 enum Node {
@@ -85,17 +190,6 @@ enum Node {
     Sequence(Vec<Node>),
     /// The entries in the order of the file.
     Mapping(Vec<(String, Node)>),
-}
-
-impl Node {
-    /// The number of nodes in this one, itself included.
-    fn size(&self) -> usize {
-        1 + match self {
-            Node::Scalar(_) => 0,
-            Node::Sequence(items) => items.iter().map(Node::size).sum(),
-            Node::Mapping(entries) => entries.iter().map(|(_, v)| v.size()).sum(),
-        }
-    }
 }
 
 /// The triples of the entries or items of `node`, a container at `path`.
@@ -157,15 +251,12 @@ fn scalar(sink: &Sink<'_>, s: &Yaml) -> Option<Term> {
 #[derive(Default)]
 struct Builder {
     duplicates: bool,
-    /// The nodes aliases have made so far, and how many they may.
-    alias_nodes: usize,
-    max_alias_nodes: usize,
     docs: Vec<Node>,
-    /// Open sequences and mappings: a mapping with the key waiting for its value, the
-    /// anchor, and how deeply the members so far nest.
-    stack: Vec<(Node, Option<String>, usize, usize)>,
-    /// The anchored nodes, with their number of nodes and how deeply they nest.
-    anchors: HashMap<usize, (Node, usize, usize)>,
+    /// Open sequences and mappings: a mapping with the key waiting for its value, and the
+    /// anchor.
+    stack: Vec<(Node, Option<String>, usize)>,
+    /// The anchored nodes.
+    anchors: HashMap<usize, Node>,
     error: Option<FxError>,
 }
 
@@ -179,53 +270,20 @@ impl MarkedEventReceiver for Builder {
         if self.error.is_some() {
             return;
         }
+        // `check_copies` has seen to it that aliases copy and containers nest within limits.
         let done = match ev {
-            Event::Scalar(text, style, anchor, tag) => Some((resolve(text, style, tag), anchor, 0)),
-            Event::SequenceStart(..) | Event::MappingStart(..) if self.stack.len() >= MAX_DEPTH => {
-                self.error = Some(FxError::Parse(format!(
-                    "YAML line {}: sequences and mappings nest more than {MAX_DEPTH} deep",
-                    mark.line()
-                )));
-                None
-            }
+            Event::Scalar(text, style, anchor, tag) => Some((resolve(text, style, tag), anchor)),
             Event::SequenceStart(anchor, _) => {
-                self.stack
-                    .push((Node::Sequence(Vec::new()), None, anchor, 0));
+                self.stack.push((Node::Sequence(Vec::new()), None, anchor));
                 None
             }
             Event::MappingStart(anchor, _) => {
-                self.stack
-                    .push((Node::Mapping(Vec::new()), None, anchor, 0));
+                self.stack.push((Node::Mapping(Vec::new()), None, anchor));
                 None
             }
-            Event::SequenceEnd | Event::MappingEnd => {
-                self.stack.pop().map(|(n, _, a, height)| (n, a, height + 1))
-            }
-            // An alias copies its anchor's node, which may nest as deeply as the limit
-            // allows; inside other containers the copy may not nest deeper than it.
+            Event::SequenceEnd | Event::MappingEnd => self.stack.pop().map(|(n, _, a)| (n, a)),
             Event::Alias(id) => match self.anchors.get(&id) {
-                Some((_, _, height)) if self.stack.len() + height > MAX_DEPTH => {
-                    self.error = Some(FxError::Parse(format!(
-                        "YAML line {}: through an alias, sequences and mappings nest more \
-                         than {MAX_DEPTH} deep",
-                        mark.line()
-                    )));
-                    None
-                }
-                Some((node, size, height)) => {
-                    self.alias_nodes = self.alias_nodes.saturating_add(*size);
-                    if self.alias_nodes > self.max_alias_nodes {
-                        self.error = Some(FxError::Unsupported(format!(
-                            "YAML line {}: aliases make more than {} nodes \
-                             (yaml.max-alias-nodes)",
-                            mark.line(),
-                            self.max_alias_nodes
-                        )));
-                        None
-                    } else {
-                        Some((node.clone(), 0, *height))
-                    }
-                }
+                Some(node) => Some((node.clone(), 0)),
                 None => {
                     self.error = Some(FxError::Parse(format!(
                         "YAML line {}: unknown alias",
@@ -236,8 +294,8 @@ impl MarkedEventReceiver for Builder {
             },
             _ => None,
         };
-        if let Some((node, anchor, height)) = done
-            && let Err(e) = self.insert(node, anchor, height, mark)
+        if let Some((node, anchor)) = done
+            && let Err(e) = self.insert(node, anchor, mark)
         {
             self.error = Some(e);
         }
@@ -245,24 +303,15 @@ impl MarkedEventReceiver for Builder {
 }
 
 impl Builder {
-    /// Adds `node`, in which sequences and mappings nest `height` deep, to the open
-    /// container or as a document.
-    fn insert(
-        &mut self,
-        node: Node,
-        anchor: usize,
-        height: usize,
-        mark: Marker,
-    ) -> Result<(), FxError> {
+    /// Adds `node` to the open container or as a document.
+    fn insert(&mut self, node: Node, anchor: usize, mark: Marker) -> Result<(), FxError> {
         if anchor > 0 {
-            self.anchors
-                .insert(anchor, (node.clone(), node.size(), height));
+            self.anchors.insert(anchor, node.clone());
         }
-        let Some((parent, key, _, nested)) = self.stack.last_mut() else {
+        let Some((parent, key, _)) = self.stack.last_mut() else {
             self.docs.push(node);
             return Ok(());
         };
-        *nested = (*nested).max(height);
         match parent {
             Node::Sequence(items) => items.push(node),
             Node::Mapping(entries) => match key.take() {

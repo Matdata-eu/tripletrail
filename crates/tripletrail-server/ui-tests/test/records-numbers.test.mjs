@@ -36,6 +36,9 @@ async function serve() {
   writeFileSync(rooms, `@prefix fm: <https://example.org/fm#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 fm:r1 a fm:Room ; rdfs:label "Room one" ; fm:area 18.5 ; fm:desks 4 .
 fm:r2 a fm:Room ; rdfs:label "Room two" ; fm:area 30.25 ; fm:desks 9 .
+fm:m1 a fm:Measurement ; rdfs:label "above" ; fm:value 9007199254740993 .
+fm:m2 a fm:Measurement ; rdfs:label "huge" ; fm:value 12345678901234567890 .
+fm:m3 a fm:Measurement ; rdfs:label "decimal" ; fm:value 123456789012345678.123456789 .
 `);
   const server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--location", join(dir, "store"), "--load", rooms],
     { stdio: ["ignore", "pipe", "pipe"] });
@@ -144,10 +147,50 @@ test("Edit cells and the filters read a decimal comma", async (t) => {
   await page.locator("#records-filter-value").pressSequentially("30,2");
   await page.click("#records-filter-add");
   await page.locator("#records-chips", { hasText: "area > 30.2" }).waitFor();
-  await page.goto(base + "/$/ui/search/ds");
+  await page.goto(base + "/$/ui/search/ds?m=" + encodeURIComponent('{"class":"Room"}'));
   const from = page.getByLabel("area from");
   await from.click();
   await page.keyboard.type("30,2");
   await page.keyboard.press("Tab");
   await page.locator("#sb-chips", { hasText: "30.2" }).waitFor();
+});
+
+/** Numbers with more digits than a number of the browser keeps. */
+const LONG = { huge: "12345678901234567890", decimal: "123456789012345678.123456789", above: "9007199254740993" };
+
+test("long numbers are shown and stored with all their digits (#2270)", async (t) => {
+  const { context, page, errors } = await open("/$/ui/records/ds?class=Measurement");
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const cell = (label) => page.locator("#records-table .tabulator-row", { hasText: label }).locator('.tabulator-cell[tabulator-field="value"]');
+  for (const [label, text] of Object.entries(LONG)) assert.equal((await cell(label).innerText()).trim(), text);
+  const stored = async () => {
+    const query = "PREFIX fm: <https://example.org/fm#> SELECT ?v { ?m a fm:Measurement ; fm:value ?v }";
+    const r = await fetch(base + "/ds/query?query=" + encodeURIComponent(query), { headers: { Accept: "application/sparql-results+json" } });
+    return (await r.json()).results.bindings.map((b) => b.v.value).sort();
+  };
+  assert.deepEqual(await stored(), Object.values(LONG).sort());
+  // The Search table and its CSV.
+  const m = encodeURIComponent(JSON.stringify({ class: "Measurement", where: [], show: ["value"] }));
+  const csv = await (await fetch(base + "/ds/search/results?f=csv&m=" + m)).text();
+  for (const text of Object.values(LONG)) assert.ok(csv.includes("," + text + "\r\n"), csv);
+  await page.goto(base + "/$/ui/search/ds?m=" + m);
+  for (const text of Object.values(LONG)) await page.locator("#sb-results td", { hasText: text }).waitFor();
+  await page.goto(base + "/$/ui/records/ds?class=Measurement");
+  await cell("above").waitFor();
+  // Edit cells: the box starts from the stored digits, and stores the ones typed.
+  await page.click("#records-edit-cells");
+  await page.locator("#records-edit-cells[aria-pressed=true]").waitFor();
+  await cell("above").dblclick();
+  const box = page.locator("#records-cell-value");
+  await box.waitFor();
+  assert.equal(await box.inputValue(), LONG.above);
+  await box.fill("9007199254740995");
+  await box.press("Enter");
+  await page.click("#records-save-cells");
+  await page.locator("dialog[open] button.primary").click();
+  for (let i = 0; i < 100 && !(await stored()).includes("9007199254740995"); i++) await page.waitForTimeout(100);
+  assert.deepEqual(await stored(), [LONG.huge, LONG.decimal, "9007199254740995"].sort());
 });

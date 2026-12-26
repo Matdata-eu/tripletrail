@@ -85,6 +85,80 @@ fn nested_entities_are_capped() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
+/// #2251: a literal without content, written open and closed, self-closing, or with a comment.
+#[test]
+fn an_empty_xml_literal_is_one() {
+    for content in [
+        r#"<ex:p rdf:parseType="Literal"></ex:p>"#,
+        r#"<ex:p rdf:parseType="Literal"/>"#,
+        r#"<ex:p rdf:parseType="Literal"><!-- none --></ex:p>"#,
+    ] {
+        let input = format!(
+            r#"{HEAD}<rdf:Description rdf:about="http://example.com/s">{content}<ex:n>1</ex:n></rdf:Description></rdf:RDF>"#
+        );
+        let triples = rdf_xml(&input).unwrap();
+        assert_eq!(triples.len(), 2, "{content}");
+        assert_eq!(
+            triples[0].object,
+            Literal::new_typed_literal("", oxigraph::model::vocab::rdf::XML_LITERAL).into(),
+            "{content}"
+        );
+    }
+}
+
+/// #2259: an empty `xml:lang` switches off the language of what is around it, on a property, on
+/// a node with its property attributes, and on the root.
+#[test]
+fn an_empty_language_is_none() {
+    let plain = Term::from(Literal::new_simple_literal("AB-12"));
+    let dutch = Term::from(Literal::new_language_tagged_literal_unchecked(
+        "AB-12", "nl",
+    ));
+    let in_dutch = HEAD.replace("<rdf:RDF ", r#"<rdf:RDF xml:lang="nl" "#);
+    let of_none = HEAD.replace("<rdf:RDF ", r#"<rdf:RDF xml:lang="" "#);
+    let about = r#"rdf:about="http://example.com/s""#;
+    for (head, node, expected) in [
+        (
+            &in_dutch,
+            format!("<rdf:Description {about}><ex:p>AB-12</ex:p></rdf:Description>"),
+            &dutch,
+        ),
+        (
+            &in_dutch,
+            format!(r#"<rdf:Description {about}><ex:p xml:lang="">AB-12</ex:p></rdf:Description>"#),
+            &plain,
+        ),
+        (
+            &in_dutch,
+            format!(r#"<rdf:Description {about} xml:lang=""><ex:p>AB-12</ex:p></rdf:Description>"#),
+            &plain,
+        ),
+        (
+            &in_dutch,
+            format!(r#"<rdf:Description {about} xml:lang="" ex:p="AB-12"/>"#),
+            &plain,
+        ),
+        (
+            &in_dutch,
+            format!(
+                r#"<rdf:Description {about} xml:lang=""><ex:p xml:lang="nl">AB-12</ex:p></rdf:Description>"#
+            ),
+            &dutch,
+        ),
+        (
+            &of_none,
+            format!("<rdf:Description {about}><ex:p>AB-12</ex:p></rdf:Description>"),
+            &plain,
+        ),
+    ] {
+        assert_eq!(
+            &object(&format!("{head}{node}</rdf:RDF>")),
+            expected,
+            "{node}"
+        );
+    }
+}
+
 #[test]
 fn many_attributes_parse_in_linear_time() {
     // RUSTSEC-2026-0194: checking a start tag for duplicate attribute names was quadratic.

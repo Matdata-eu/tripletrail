@@ -568,9 +568,15 @@ fn parse_geometry(
 }
 
 /// Whether two GeoJSON geometries in CRS84 are the same to about a centimetre (the features'
-/// 7 decimals): a client that sends the geometry it read back changes nothing.
+/// 7 decimals): a client that sends the geometry it read back changes nothing, also one that
+/// knows no heights (`a` is what the client sent, `b` what is stored).
 fn same_geometry(a: &Value, b: &Value) -> bool {
     match (a, b) {
+        (Value::Array(x), Value::Array(y))
+            if x.len() == 2 && y.len() == 3 && y.iter().all(Value::is_number) =>
+        {
+            x.iter().zip(y).all(|(x, y)| same_geometry(x, y))
+        }
         (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
             (Some(x), Some(y)) => (x - y).abs() <= 1.5e-7,
             _ => false,

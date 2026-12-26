@@ -36,11 +36,25 @@ pub struct ClientConnection {
     secure: bool,
 
     // tripletrail (#549): closes the connection, after a response that failed half way
-    closer: std::sync::Arc<dyn Fn() + Send + Sync>,
+    closer: std::sync::Arc<dyn Fn(std::net::Shutdown) + Send + Sync>,
+
+    // tripletrail (ent#275): the time over which a body has to bring something (see `Paced`)
+    pace: Option<std::time::Duration>,
+
+    // tripletrail (ent#275): set once a body was given up: what follows on the connection is
+    // the rest of that body, not a request
+    ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+
+    // tripletrail (ent#275): the bytes that the head being read may still have
+    head_left: usize,
 
     // tripletrail (#878): see `Request::socket_fd`
     socket: Option<i32>,
 }
+
+/// tripletrail (ent#275): the most bytes of a request line and its headers together. A query in
+/// a URL can be long, so far more than other servers take.
+const HEAD_MAX: usize = 1 << 20;
 
 /// Error that can happen when reading a request.
 #[derive(Debug)]
@@ -58,6 +72,7 @@ impl ClientConnection {
     pub fn new(
         write_socket: RefinedTcpStream,
         mut read_socket: RefinedTcpStream,
+        pace: Option<std::time::Duration>,
     ) -> IoResult<ClientConnection> {
         let remote_addr = read_socket.peer_addr();
         let secure = read_socket.secure();
@@ -75,6 +90,9 @@ impl ClientConnection {
             no_more_requests: false,
             secure,
             closer,
+            pace,
+            ended: Default::default(),
+            head_left: HEAD_MAX,
             socket,
         })
     }
@@ -106,6 +124,12 @@ impl ClientConnection {
                     .map_err(|_| IoError::new(ErrorKind::InvalidInput, "Header is not in ASCII"));
             }
 
+            // tripletrail (ent#275)
+            self.head_left = match self.head_left.checked_sub(1) {
+                Some(left) => left,
+                None => return Err(IoError::new(ErrorKind::OutOfMemory, "Header is too large")),
+            };
+
             prev_byte_was_cr = byte == b'\r';
 
             buf.push(byte);
@@ -115,6 +139,7 @@ impl ClientConnection {
     /// Reads a request from the stream.
     /// Blocks until the header has been read.
     fn read(&mut self) -> Result<Request, ReadError> {
+        self.head_left = HEAD_MAX;
         let (method, path, version, headers) = {
             // reading the request line
             let (method, path, version) = {
@@ -157,6 +182,15 @@ impl ClientConnection {
         let mut data_source = self.source.next().unwrap();
         std::mem::swap(&mut self.next_header_source, &mut data_source);
 
+        // tripletrail (ent#275): a body that comes too slowly is given up, and the connection
+        // with it
+        let (ended, closer) = (self.ended.clone(), self.closer.clone());
+        let give_up: crate::util::StopReading = std::sync::Arc::new(move || {
+            ended.store(true, std::sync::atomic::Ordering::Release);
+            closer(std::net::Shutdown::Read);
+        });
+        let data_source = crate::util::Paced::new(data_source, self.pace, give_up.clone());
+
         // building the next reader
         let request = crate::request::new_request(
             self.secure,
@@ -167,6 +201,7 @@ impl ClientConnection {
             *self.remote_addr.as_ref().unwrap(),
             data_source,
             writer,
+            Some(give_up),
         )
         .map_err(|e| {
             use crate::request;
@@ -200,7 +235,26 @@ impl Iterator for ClientConnection {
         }
 
         loop {
-            let rq = match self.read() {
+            let read = self.read();
+            // tripletrail (ent#275)
+            if self.ended.load(std::sync::atomic::Ordering::Acquire) {
+                if let Ok(rq) = read {
+                    // Made of the rest of that body: nobody asked it, so nobody is answered.
+                    rq.forget();
+                }
+                return None;
+            }
+            let rq = match read {
+                // tripletrail (ent#275)
+                Err(ReadError::ReadIoError(ref err)) if err.kind() == ErrorKind::OutOfMemory => {
+                    let writer = self.sink.next().unwrap();
+                    let response = Response::new_empty(StatusCode(431));
+                    response
+                        .raw_print(writer, HTTPVersion(1, 1), &[], false, None)
+                        .ok();
+                    return None;
+                }
+
                 Err(ReadError::WrongRequestLine) => {
                     let writer = self.sink.next().unwrap();
                     let response = Response::new_empty(StatusCode(400));

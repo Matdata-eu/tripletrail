@@ -1,6 +1,6 @@
 //! The user guide from this server (`--docs-dir`, #2064), for a server without internet access: the
-//! files of the documentation site, served at `/$/docs/`. They hold no data, so they need no
-//! credentials, as the files of the web UI.
+//! files of the documentation site, which each release has as an archive, served at `/$/docs/`. They
+//! hold no data, so they need no credentials, as the files of the web UI.
 
 use crate::{HttpError, Reply};
 use std::path::{Path, PathBuf};
@@ -13,12 +13,15 @@ const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-
                    'unsafe-inline'; img-src 'self' data:; object-src 'none'; \
                    frame-ancestors 'self'; base-uri 'self'; form-action 'self'";
 
+/// The other files, opened on their own: an SVG must not run a script as this server's page.
+const FILE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
 /// The folder of `--docs-dir`, checked: it has the site's home page.
 pub fn folder(dir: &Path) -> Result<PathBuf, String> {
     let bad = |why: &str| {
         format!(
-            "--docs-dir {}: {why}. It takes a folder with the pages of the documentation \
-             site",
+            "--docs-dir {}: {why}. It takes the folder unpacked from a release's \
+             tripletrail-docs-VERSION.tar.gz",
             dir.display()
         )
     };
@@ -56,11 +59,10 @@ pub(crate) fn serve(folder: &Path, url: &str, path: &[&str]) -> Result<Reply, Ht
     let media = media_type(&file);
     let mut reply = Reply::bytes(200, media, bytes);
     let page = media.starts_with("text/html");
-    if page {
-        reply
-            .headers
-            .push(("Content-Security-Policy", CSP.to_owned()));
-    }
+    let csp = if page { CSP } else { FILE_CSP };
+    reply
+        .headers
+        .push(("Content-Security-Policy", csp.to_owned()));
     // The pages name their style and scripts with a hash; a page itself changes with a release.
     let cache = if page {
         "no-cache"

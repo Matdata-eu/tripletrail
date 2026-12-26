@@ -276,3 +276,45 @@ fn aliases_may_not_nest_past_the_limit() {
     // Copied 100 deep, it nests 400 deep, which is allowed.
     assert!(content(&text(100), "").is_ok());
 }
+
+/// The loader of the other YAML files has the same limits, for what aliases copy as well as for
+/// what anchors do.
+#[test]
+fn the_loader_limits_what_is_copied() {
+    let levels = |n: usize, first: &str| {
+        let mut text = format!("a0: &a0 [{}]\n", [first; 10].join(", "));
+        for level in 1..=n {
+            let prev = format!("*a{}", level - 1);
+            text.push_str(&format!(
+                "a{level}: &a{level} [{}]\n",
+                [prev.as_str(); 10].join(", ")
+            ));
+        }
+        text
+    };
+    let e = tripletrail_fx::load_yaml(&levels(9, "x")).unwrap_err();
+    assert_eq!(e, "YAML line 5: aliases make more than 100000 nodes");
+    // The length of texts counts: few nodes can hold much.
+    let e = tripletrail_fx::load_yaml(&levels(3, &"x".repeat(100_000))).unwrap_err();
+    assert!(e.contains("aliases make more than"), "{e}");
+    // Anchors in anchors: each keeps a copy of all that it holds.
+    let nested = |body: usize| {
+        let mut text = String::new();
+        for i in 0..200 {
+            text.push_str(&format!("&n{i} ["));
+        }
+        text.push_str(&"x, ".repeat(body));
+        text.push_str(&"]".repeat(200));
+        text
+    };
+    let e = tripletrail_fx::load_yaml(&nested(20_000)).unwrap_err();
+    assert!(e.contains("anchors inside anchors"), "{e}");
+    assert!(tripletrail_fx::load_yaml(&nested(10)).is_ok());
+    let e = tripletrail_fx::load_yaml(&"- ".repeat(20_000)).unwrap_err();
+    assert!(e.contains("nest more than 512 deep"), "{e}");
+    // Ordinary aliases, and one large anchored node.
+    let docs = tripletrail_fx::load_yaml("base: &b {x: 1}\nmine: *b\n").unwrap();
+    assert_eq!(docs[0]["mine"]["x"].as_i64(), Some(1));
+    let large = format!("all: &all [{}]\n", "x, ".repeat(300_000));
+    assert!(tripletrail_fx::load_yaml(&large).is_ok());
+}

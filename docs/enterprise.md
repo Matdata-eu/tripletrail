@@ -283,7 +283,10 @@ the filter's hidden quads, and when there are none the shared index is read. The
 the anonymous caller, of each group of a policy with
 row rules and of the API keys of each agent such a policy names are computed in the
 background at start and after a write, with what is worked out by predicate, so that their
-first reads do not wait for them.
+first reads do not wait for them. Such a compute stops after half an hour, with a line in the
+log that names the rules' shapes, and is tried again after as long. Reads under those rules see
+the data as it was when they were last computed, or compute them within their own timeout. A
+shape with a path that leads from each node to many others takes that long.
 
 ## Updates
 

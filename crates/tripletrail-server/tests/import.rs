@@ -2,10 +2,25 @@
 //! CONSTRUCT, its preview, and running it into a named graph; writers only.
 
 use serde_json::Value;
+use std::cell::RefCell;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use tripletrail::Engine;
 use tripletrail_server::{Options, Server};
 
+/// The server keeps the 16 uploads used last, in one list for the process. Tests side by side
+/// would push each other's out (#2341), so one runs at a time, until its thread ends.
+fn take_turns() {
+    static TURN: Mutex<()> = Mutex::new(());
+    thread_local! {
+        static MINE: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+    }
+    MINE.with_borrow_mut(|mine| {
+        mine.get_or_insert_with(|| TURN.lock().unwrap_or_else(PoisonError::into_inner));
+    });
+}
+
 fn start() -> String {
+    take_turns();
     let server = Server::bind(
         "127.0.0.1:0",
         vec![("kg".to_owned(), Engine::new_tripletrail())],
@@ -221,6 +236,7 @@ fn callers_limited_to_some_graphs_cannot_import() {
             &b"<urn:secret> { <urn:a> <urn:p> \"secret\" }\n<urn:release> { <urn:a> <urn:p> \"release\" }"[..],
         )
         .unwrap();
+    take_turns();
     let server = Server::bind(
         "127.0.0.1:0",
         [("kg".to_owned(), engine)],
@@ -689,6 +705,7 @@ fn the_store_refuses_an_import_past_the_grants_at_commit() {
             &b"<urn:release> { <urn:a> <urn:p> \"release\" }"[..],
         )
         .unwrap();
+    take_turns();
     let server = Server::bind(
         "127.0.0.1:0",
         [("kg".to_owned(), engine)],
@@ -1429,6 +1446,67 @@ fn xml_names_in_namespaces_are_drafted() {
     );
 }
 
+/// #2209: a file goes into the default graph, where the pages and the search read it; the classes of
+/// one in a graph of its own say where their records are.
+#[test]
+fn a_file_goes_into_the_default_graph_or_one_of_its_own() {
+    let classes = |base: &str| -> Value {
+        let answer = ureq::get(&format!("{base}/kg/search/classes"))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let class = &answer["classes"][0];
+        serde_json::json!([class["title"], class["count"], class["graphs"]])
+    };
+    let file = b"id,name\nA,one\nB,two\n";
+    for (target, graph, named, found) in [
+        (
+            "graph=default",
+            "default",
+            false,
+            serde_json::json!(["Things", 2, null]),
+        ),
+        (
+            "default",
+            "default",
+            false,
+            serde_json::json!(["Things", 2, null]),
+        ),
+        (
+            "graph=urn:import:things",
+            "urn:import:things",
+            true,
+            serde_json::json!(["Things", 0, ["urn:import:things"]]),
+        ),
+    ] {
+        let base = start();
+        let mut before = 0;
+        for round in 0..2 {
+            let (code, body) = post(&base, "/kg/import?name=things.csv", file);
+            assert_eq!(code, 201, "{body}");
+            let upload: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(upload["namedGraphs"], named && round == 1, "{target}");
+            assert_eq!(upload["unionDefaultGraph"], false);
+            let id = upload["id"].as_str().unwrap();
+            let query = upload["query"].as_str().unwrap();
+            let run = format!("/kg/import/{id}/run");
+            let (code, body) = post(&base, &format!("{run}?{target}"), query.as_bytes());
+            assert_eq!(code, 200, "{body}");
+            let ran: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(ran["graph"], graph, "{ran}");
+            assert_eq!(ran["before"], before, "{ran}");
+            // The same file again adds only what says when it was read.
+            before = ran["after"].as_u64().unwrap();
+            assert!(before >= 6, "{ran}");
+            let (code, body) = post(&base, &run, query.as_bytes());
+            assert_eq!(code, 400, "{body}");
+        }
+        assert_eq!(classes(&base), found, "{target}");
+    }
+}
+
 /// #2216: the draft of a sheet has its dates and times as they are in it, without a time zone.
 #[test]
 fn a_workbook_keeps_its_dates_and_times() {
@@ -1447,14 +1525,57 @@ fn a_workbook_keeps_its_dates_and_times() {
         [
             "Date,2026-12-26,date",
             "Date,2026-12-27,date",
-            "Depth,4.5,double",
-            "Depth,5.0,double",
+            "Depth,4.5,decimal",
+            "Depth,5,decimal",
             "ETA,2026-12-26T13:15:00,dateTime",
             "ETA,2026-12-27T00:00:00,dateTime",
             "High%20water,00:00:00,time",
             "High%20water,07:30:00,time",
             "High%20water,20:05:30,time",
         ]
+    );
+}
+
+/// #2413, #2415: a workbook with formulas and whole numbers gives the records that the same table as
+/// a CSV file gives, and says when the file does not hold the formulas' values.
+#[test]
+fn a_workbook_gives_what_a_csv_file_does() {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tripletrail-fx/tests/spreadsheet-formulas/"
+    );
+    let import = |name: &str, bytes: &[u8]| {
+        let base = start();
+        let upload = imported(&base, &format!("/kg/import?name={name}"), bytes);
+        let rows = ask(
+            &base,
+            "SELECT (STRAFTER(STR(?s), 'src/') AS ?r) (STRAFTER(STR(?p), 'culverts/') AS ?k) \
+             (STR(?o) AS ?v) (STRAFTER(STR(DATATYPE(?o)), '#') AS ?t) \
+             { GRAPH <urn:g> { ?s ?p ?o FILTER(isLiteral(?o)) } } ORDER BY ?r ?k",
+        );
+        (upload, rows.replace('\r', ""))
+    };
+    let csv = "id,length,width,price,deck_area,next_inspection,status,note,2026\n\
+               10000001,10,5,1.25,50,2022-05-01,small,,1\n\
+               10000002,20,4.5,2,90,2022-06-01,large,,2\n\
+               123456789012,3,2,0.1,6,2022-07-01,small,,3\n";
+    let (_, expected) = import("culverts.csv", csv.as_bytes());
+    assert!(
+        expected.contains("culverts/culverts/10000001,deck_area,50,integer"),
+        "{expected}"
+    );
+    for name in ["culverts.xlsx", "culverts.ods", "culverts.xls"] {
+        let bytes = std::fs::read(format!("{folder}{name}")).unwrap();
+        let (upload, rows) = import(name, &bytes);
+        assert_eq!(rows, expected, "{name}");
+        assert_eq!(upload["warnings"], serde_json::json!([]), "{name}");
+    }
+    let bytes = std::fs::read(format!("{folder}unsaved.xlsx")).unwrap();
+    let (upload, _) = import("culverts.xlsx", &bytes);
+    let warning = upload["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.contains("formulas without their values in deck_area"),
+        "{warning}"
     );
 }
 
@@ -1491,13 +1612,32 @@ fn a_workbook_is_drafted_sheet_by_sheet() {
             "track-sections/1,Name,L50A",
             "track-sections/1,rdf:type,TrackSections",
             "track-sections/3,From,FGSP",
-            "track-sections/3,Length,14.0",
+            "track-sections/3,Length,14",
             "track-sections/3,rdf:type,TrackSections",
             "track-sections/4,From,FGSP",
             "track-sections/4,Name,L59",
             "track-sections/4,rdf:type,TrackSections",
         ]
     );
+}
+
+/// Enterprise #289: a header of very many columns is read in time, and one that names many
+/// alike is refused with the reason.
+#[test]
+fn a_file_of_very_many_columns() {
+    let base = start();
+    let row = |cell: &dyn Fn(usize) -> String| (0..100_000).map(cell).collect::<Vec<_>>().join(",");
+    let started = std::time::Instant::now();
+    let ones = row(&|_| "1".to_owned());
+    let file = format!("{}\n{ones}\n", row(&|i| format!("c{i}")));
+    let (code, body) = post(&base, "/kg/import?name=wide.csv", file.as_bytes());
+    assert_eq!(code, 201, "{body}");
+    assert!(body.contains("leaves out 99940 more"), "{body}");
+    let file = format!("{}\n{ones}\n", row(&|_| "same".to_owned()));
+    let (code, body) = post(&base, "/kg/import?name=wide.csv", file.as_bytes());
+    assert_eq!(code, 422, "{body}");
+    assert!(body.contains("too many columns"), "{body}");
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
 
 /// A file without records says so, rather than drafting a query that adds nothing in silence.

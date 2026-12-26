@@ -1,8 +1,9 @@
 //! Geometries in two coordinate systems that a function refused (#1763). The PostGIS-style
 //! `st:` functions give no value for them, as PostGIS stops with an error: a FILTER then drops
 //! the row, and the answer looks as if nothing was near. A query run in [`noting_mixed_crs`]
-//! can say so. The same goes for a nearest edge measured in degrees, and for compatibility rules
-//! that no edge has a value for.
+//! can say so. The same goes for a nearest edge measured in degrees, for a time without a
+//! timezone compared with one that has it, and for compatibility rules that no edge has a value
+//! for.
 
 use crate::Crs;
 use std::cell::RefCell;
@@ -25,6 +26,8 @@ pub struct MixedCrs {
     degrees: OnceLock<Crs>,
     /// That no edge of a network has a value for the compatibility rules (#2029).
     unused_rules: OnceLock<String>,
+    /// Whether a time with a timezone met one without, and they were not compared.
+    times: OnceLock<()>,
     /// What the text of the query already shows.
     query: OnceLock<String>,
 }
@@ -64,6 +67,7 @@ impl MixedCrs {
             || self.unmeasured.get().is_some()
             || self.heights.get().is_some()
             || self.unused_rules.get().is_some()
+            || self.times.get().is_some()
     }
 
     /// What to tell the user, on one line of ASCII; `None` when there is nothing.
@@ -84,6 +88,13 @@ impl MixedCrs {
             name(a),
             name(b)
         ));
+        let times = self.times.get().map(|()| {
+            "A date or time without a timezone was compared with one that has a timezone, less \
+             than 14 hours apart: that has no value, so a FILTER leaves the row out. Give the \
+             first one its timezone, for example with ADJUST(?t, \"PT0S\"^^xsd:dayTimeDuration) \
+             for UTC."
+                .to_owned()
+        });
         let grouped = self.grouped.get().map(|(a, b)| {
             format!(
                 "An aggregate or cluster function got geometries in two coordinate systems, {} and \
@@ -116,6 +127,7 @@ impl MixedCrs {
             unmeasured,
             heights,
             degrees,
+            times,
             self.unused_rules.get().cloned(),
         ]
         .into_iter()
@@ -181,6 +193,14 @@ fn note(f: impl FnOnce(&MixedCrs)) {
 /// Notes that geometries in `a` and `b` are not compared, for the query on this thread.
 pub(crate) fn refused(a: &Crs, b: &Crs) {
     note(|notes| notes.note(a, b));
+}
+
+/// Notes a time without a timezone that is not compared with one that has it, for the query on
+/// this thread (#2241).
+pub fn undecided_times() {
+    note(|notes| {
+        notes.times.get_or_init(|| ());
+    });
 }
 
 /// Notes that an aggregate or a cluster function got rows in `a` and `b` (#2249).

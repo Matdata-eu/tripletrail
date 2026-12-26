@@ -35,6 +35,21 @@ itself (#1444); these changes are what it still lacks:
    predicate without an XML name at its end, or a literal with a character XML doesn't allow. A
    class without such a name is written as an `rdf:type` property.
 
+7. **An unknown `rdf:parseType` is read as `Literal`** (#2272), as section 7.2.20 of RDF/XML
+   says, with a warning on standard error for each value (10 at most). Upstream leaves the
+   property out without a word.
+
+8. **An XML literal may be empty** (#2251), and **`xml:lang=""` switches the language off**
+   (#2259). Upstream refuses both.
+
+9. **Elements nest at most 1,024 deep** (`MAX_ELEMENT_NESTING`, `parse_start_event` in
+   `src/parser.rs`): each element is read with what those around it declare, so the time grew
+   with the square of the depth.
+
+10. **Names may not be written out to too much** (`written` in `src/parser.rs`): namespaces, base
+    addresses, languages and entities are in a document once and in each name made from them again.
+    They count each time, as in Turtle (`oxttl::written`), also where an XML literal declares them.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxrdfxml: copy it over `src/`, apply the `tripletrail:` changes again (drop

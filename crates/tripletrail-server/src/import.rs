@@ -10,7 +10,7 @@
 //! - `POST /{ds}/import/{id}/draft` with `{namespace, keys: {KIND: COLUMN or null}}`: the draft
 //!   again, `{namespace, whole, kinds, warnings, query}`, with other IRIs or key columns.
 //! - `POST /{ds}/import/{id}/preview` with a CONSTRUCT as the body: its triples, as a query.
-//! - `POST /{ds}/import/{id}/run?graph=IRI` with a CONSTRUCT as the body: adds its triples to
+//! - `POST /{ds}/import/{id}/run?graph=IRI` (`graph=default`: the default graph) with a CONSTRUCT as the body: adds its triples to
 //!   the named graph, as `INSERT { GRAPH <graph> { … } } WHERE { … }`, and answers
 //!   `{graph, before, after}` (the graph's triples before and after).
 //! - `DELETE /{ds}/import/{id}`: forgets the file.
@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use tiny_http::{Method, Request};
 use tripletrail::Engine;
 use tripletrail::fx::{FxGraph, Sample, SampleSize};
-use tripletrail::oxigraph::model::Term;
+use tripletrail::oxigraph::model::{GraphName, Term};
 use tripletrail::oxigraph::sparql::QueryResults;
 
 /// How long an upload is kept after it was last used.
@@ -212,6 +212,14 @@ type Kept = VecDeque<(String, Arc<Upload>)>;
 
 static UPLOADS: LazyLock<Mutex<Kept>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 
+/// The largest file taken.
+fn max_bytes(state: &crate::State) -> usize {
+    state
+        .options
+        .max_body
+        .map_or(MAX_TOTAL, |m| m.min(MAX_TOTAL))
+}
+
 /// Answers `/{ds}/import…` (`rest` is what follows `import`).
 pub(crate) fn route(
     state: &crate::State,
@@ -254,7 +262,7 @@ pub(crate) fn route(
         (Method::Get | Method::Head, []) => {
             context.operation = Some(crate::Operation::Read);
             let body = serde_json::json!({
-                "maxBytes": state.options.max_body.map_or(MAX_TOTAL, |m| m.min(MAX_TOTAL)),
+                "maxBytes": max_bytes(state),
                 "kept": MAX_UPLOADS,
                 "schemaTools": state.options.schema_tools,
             });
@@ -323,7 +331,7 @@ pub(crate) fn route(
                     "name: a file name of letters, digits, '.', '-' and '_'",
                 ));
             }
-            let bytes: Arc<[u8]> = crate::read_bytes(request, state.options.max_body)?.into();
+            let bytes: Arc<[u8]> = crate::read_bytes(request, Some(max_bytes(state)))?.into();
             let mut options = match params.get("options") {
                 Some(o) => o.trim().trim_matches(',').to_owned(),
                 // A CSV file's first row names its columns, as in most files people drop.
@@ -355,7 +363,8 @@ pub(crate) fn route(
                     .any(|e| name.to_ascii_lowercase().ends_with(e)) =>
                 {
                     "spreadsheet.headers=true,spreadsheet.align-headers=true,\
-                     spreadsheet.typed-dates=true"
+                     spreadsheet.typed-dates=true,spreadsheet.typed-numbers=true,\
+                     spreadsheet.evaluate-formulas=true"
                         .to_owned()
                 }
                 None if is_geojson(name, &bytes) => "geo=true".to_owned(),
@@ -478,6 +487,9 @@ pub(crate) fn route(
                 // The file is itself a schema the schema tools read (#276).
                 "schemaTool": schema_tool(&upload.name, &upload.bytes).map(|t| t.name()),
                 "query": d.query,
+                // Where the Import page offers to add it (#2209).
+                "namedGraphs": has_named_graphs(engine)?,
+                "unionDefaultGraph": engine.union_default_graph(),
             });
             keep(id, upload);
             let mut reply = Reply::bytes(201, "application/json", body.to_string().into_bytes());
@@ -633,11 +645,15 @@ pub(crate) fn route(
                 .map_err(caller_error);
             }
             context.operation = Some(crate::Operation::Update);
-            let graph = params
-                .get("graph")
-                .ok_or_else(|| HttpError::bad_request("Give the graph to add to: graph=IRI"))?;
-            let graph = tripletrail::oxigraph::model::NamedNode::new(graph)
-                .map_err(|e| HttpError::bad_request(format!("graph: {e}")))?;
+            let graph = match crate::target_graph(params)? {
+                Some(GraphName::NamedNode(n)) => Some(n),
+                Some(GraphName::DefaultGraph) => None,
+                _ => {
+                    return Err(HttpError::bad_request(
+                        "Give the graph to add to: graph=IRI, or graph=default",
+                    ));
+                }
+            };
             crate::update_within_quota(context, || false)?;
             let insert = template
                 .into_iter()
@@ -645,7 +661,10 @@ pub(crate) fn route(
                     subject: t.subject,
                     predicate: t.predicate,
                     object: t.object,
-                    graph_name: spargebra::term::GraphNamePattern::NamedNode(graph.clone()),
+                    graph_name: match &graph {
+                        Some(n) => spargebra::term::GraphNamePattern::NamedNode(n.clone()),
+                        None => spargebra::term::GraphNamePattern::DefaultGraph,
+                    },
                 })
                 .collect();
             let update = spargebra::Update {
@@ -658,7 +677,10 @@ pub(crate) fn route(
                 }],
             };
             let count = |e: &Engine| -> Result<u64, HttpError> {
-                let q = format!("SELECT (COUNT(*) AS ?n) {{ GRAPH {graph} {{ ?s ?p ?o }} }}");
+                let q = match &graph {
+                    Some(g) => format!("SELECT (COUNT(*) AS ?n) {{ GRAPH {g} {{ ?s ?p ?o }} }}"),
+                    None => "SELECT (COUNT(*) AS ?n) { ?s ?p ?o }".to_owned(),
+                };
                 let QueryResults::Solutions(mut s) = e.query(&q)? else {
                     unreachable!("a SELECT")
                 };
@@ -691,7 +713,7 @@ pub(crate) fn route(
                 .map_err(|e| caller_error(e.into()))?;
             let after = count(engine)?;
             let body = serde_json::json!({
-                "graph": graph.as_str(),
+                "graph": graph.as_ref().map_or("default", |g| g.as_str()),
                 "before": before,
                 "after": after,
             });
@@ -800,6 +822,14 @@ fn random_id() -> Result<String, HttpError> {
         let _ = write!(s, "{b:02x}");
         s
     }))
+}
+
+/// Whether the dataset has a triple in a named graph.
+fn has_named_graphs(engine: &Engine) -> Result<bool, HttpError> {
+    Ok(matches!(
+        engine.query("ASK { GRAPH ?g { ?s ?p ?o } }")?,
+        QueryResults::Boolean(true)
+    ))
 }
 
 /// The upload's Facade-X graph.

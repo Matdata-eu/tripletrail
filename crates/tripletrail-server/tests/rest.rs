@@ -612,6 +612,335 @@ fn a_declared_datatype_wins_over_wrong_values() {
     }
 }
 
+/// A written node shape that only says a word about its class leaves the class its own
+/// properties, and none of the other classes under the same superclass (#2252).
+#[test]
+fn a_word_about_a_class_keeps_its_keys() {
+    let single = "ex:f1 a ex:Feeder ; ex:name \"Feeder 1\" .\n\
+                  ex:t1 a ex:Terminal ; ex:name \"Terminal 1\" ; ex:number 1 ; ex:feeder ex:f1 .\n";
+    let both = "ex:f1 a ex:Feeder, ex:Named ; ex:name \"Feeder 1\" .\n\
+                ex:t1 a ex:Terminal, ex:Named ; ex:name \"Terminal 1\" ; ex:number 1 ; ex:feeder ex:f1 .\n";
+    let name = "sh:property [ sh:path ex:name ; sh:maxCount 1 ]";
+    for data in [single, both] {
+        let dir = tripletrail_testdir::tempdir("rest-word");
+        let engine = Engine::new_tripletrail();
+        let prefixes = "@prefix ex: <http://example.com/> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n";
+        let ttl = format!(
+            "{prefixes} ex:Feeder rdfs:subClassOf ex:Named . \
+             ex:Terminal rdfs:subClassOf ex:Named .\n{data}"
+        );
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options {
+                threads: 8,
+                admin_token: Some(TOKEN.to_owned()),
+                location: Some(dir.join("data")),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let keys = || {
+            let (_, _, record) = get(&format!(
+                "{base}/kg/api/v1/Feeder/http%3A%2F%2Fexample.com%2Ff1"
+            ));
+            let (_, _, api) = get(&format!("{base}/kg/search/classes"));
+            let class = api["classes"].as_array().unwrap().iter();
+            let class = class.clone().find(|c| c["id"] == "Feeder").unwrap().clone();
+            let keys = class["properties"].as_array().unwrap().iter();
+            let keys: Vec<String> = keys
+                .map(|p| p["key"].as_str().unwrap().to_owned())
+                .collect();
+            (keys, record["name"].clone())
+        };
+        let before = (vec!["name".to_owned()], json!("Feeder 1"));
+        assert_eq!(keys(), before);
+        for word in [
+            "tts:labelPath ex:name",
+            "tts:color \"#ff0000\"",
+            "sh:name \"Feeder\"",
+            "tts:labelPath ex:name ; sh:name \"Feeder\"",
+            // One that lists its properties has those alone.
+            &format!("tts:labelPath ex:name ; {name}"),
+        ] {
+            let shape =
+                format!("{prefixes} ex:S a sh:NodeShape ; sh:targetClass ex:Feeder ; {word} .");
+            ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Feeder.ttl"))
+                .set("Authorization", &format!("Bearer {TOKEN}"))
+                .send_string(&shape)
+                .unwrap();
+            assert_eq!(keys(), before, "{word} on {data}");
+        }
+    }
+}
+
+/// A server with admin access that keeps the RDFS entailment of `data`, with a union default
+/// graph or without, and its directory, which must outlive it.
+fn serve_entailed(name: &str, data: &str, union: bool) -> (tripletrail_testdir::TestDir, String) {
+    let dir = tripletrail_testdir::tempdir(name);
+    let engine = Engine::new_tripletrail();
+    engine
+        .set_rdfs_entailment(Some(
+            tripletrail::oxigraph::model::NamedNode::new("urn:tripletrail:inferred").unwrap(),
+        ))
+        .unwrap();
+    engine.set_union_default_graph(union);
+    engine
+        .load(
+            tripletrail::oxigraph::io::RdfFormat::Turtle,
+            data.as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 8,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    (dir, base)
+}
+
+/// #2253: a label path on the shape of a superclass names the records of its subclasses, in the
+/// links of the REST API, the search and the map's search; one of the class itself goes first.
+#[test]
+fn a_superclass_says_how_records_are_named() {
+    let (_dir, base) = serve_entailed(
+        "rest-named",
+        "@prefix ex: <http://example.org/grid#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:Feeder rdfs:subClassOf ex:Equipment . ex:Equipment rdfs:subClassOf ex:Named .\n\
+         ex:Terminal rdfs:subClassOf ex:Named .\n\
+         ex:f1 a ex:Feeder ; ex:name \"Feeder 1\" ; ex:code \"F-1\" ;\n\
+           geo:hasGeometry [ geo:asWKT \"POINT(4 51)\"^^geo:wktLiteral ] .\n\
+         ex:t1 a ex:Terminal ; ex:name \"Terminal 1\" ; ex:feeder ex:f1 .",
+        true,
+    );
+    let put = |name: &str, shape: &str| {
+        let prefixes = "@prefix ex: <http://example.org/grid#> .\n\
+            @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+            @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n";
+        ureq::put(&format!("{base}/$/datasets/kg/shapes/files/{name}.ttl"))
+            .set("Authorization", &format!("Bearer {TOKEN}"))
+            .send_string(&format!("{prefixes}{shape}"))
+            .unwrap();
+    };
+    let link = || {
+        let (_, _, list) = get(&format!("{base}/kg/api/v1/Terminal"));
+        list["@graph"][0]["feeder"]["label"].clone()
+    };
+    assert_eq!(link(), Value::Null);
+    put(
+        "own",
+        "ex:NamedShape a sh:NodeShape ; sh:targetClass ex:Named ; tts:labelPath ex:name ;\n\
+           sh:property [ sh:path ex:name ] .",
+    );
+    assert_eq!(link(), "Feeder 1");
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    for class in classes["classes"].as_array().unwrap() {
+        assert_eq!(class["label"], "<http://example.org/grid#name>", "{class}");
+    }
+    for url in ["search/labels?q=feeder", "tiles/search?q=feeder"] {
+        let (_, _, found) = get(&format!("{base}/kg/{url}"));
+        assert_eq!(found["results"][0]["label"], "Feeder 1", "{url}: {found}");
+    }
+    let (_, named) = send(
+        "POST",
+        &format!("{base}/kg/graphql"),
+        Some(&json!({ "query": "{ feeders(q: \"feeder\") { nodes { id } } }" })),
+    );
+    let id = "http://example.org/grid#f1";
+    assert_eq!(named["data"]["feeders"]["nodes"][0]["id"], id, "{named}");
+    // The nearer superclass goes first, and the class itself before both.
+    put(
+        "equipment",
+        "ex:EquipmentShape a sh:NodeShape ; sh:targetClass ex:Equipment ; tts:labelPath ex:code .",
+    );
+    assert_eq!(link(), "F-1");
+    put(
+        "feeder",
+        "ex:FeederShape a sh:NodeShape ; sh:targetClass ex:Feeder ; tts:labelPath ex:name .",
+    );
+    assert_eq!(link(), "Feeder 1");
+}
+
+/// #2265: a class whose instances are only inferred has no records without a union default
+/// graph, and is not listed then; with a shape of its own it is.
+#[test]
+fn a_class_that_is_only_inferred_is_not_listed_empty() {
+    let data = "@prefix ex: <http://example.org/> .\n\
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+        ex:Signal rdfs:subClassOf ex:Object .\n\
+        ex:s1 a ex:Signal ; rdfs:label \"S1\" . ex:s2 a ex:Signal ; rdfs:label \"S2\" .";
+    let listed = |base: &str| -> Vec<(String, u64)> {
+        let (_, _, index) = get(&format!("{base}/kg/api/v1"));
+        let (_, _, search) = get(&format!("{base}/kg/search/classes"));
+        let of = |all: &Value| -> Vec<(String, u64)> {
+            let mut all: Vec<_> = all
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| {
+                    (
+                        c["id"].as_str().unwrap().to_owned(),
+                        c["count"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let classes = of(&index["datasets"]);
+        assert_eq!(classes, of(&search["classes"]));
+        let (_, _, api) = get(index["openapi"].as_str().unwrap());
+        let object = !api["components"]["schemas"]["Object"].is_null();
+        assert_eq!(object, classes.iter().any(|(c, _)| c == "Object"), "{api}");
+        classes
+    };
+    let one = |c: &str, n: u64| (c.to_owned(), n);
+    let (_dir, base) = serve_entailed("rest-inferred", data, false);
+    assert_eq!(listed(&base), [one("Signal", 2)]);
+    ureq::put(&format!("{base}/$/datasets/kg/shapes/files/own.ttl"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .send_string(
+            "<http://example.org/O> a <http://www.w3.org/ns/shacl#NodeShape> ;\n\
+             <http://www.w3.org/ns/shacl#targetClass> <http://example.org/Object> ;\n\
+             <http://w3id.org/tripletrail/shapes#color> \"#ff0000\" .",
+        )
+        .unwrap();
+    assert_eq!(listed(&base), [one("Object", 0), one("Signal", 2)]);
+    let (_union_dir, base) = serve_entailed("rest-inferred-union", data, true);
+    assert_eq!(listed(&base), [one("Object", 2), one("Signal", 2)]);
+}
+
+/// #2222: a dataset without a class has a schema too, so that GraphQL clients can connect.
+#[test]
+fn graphql_answers_on_a_dataset_without_classes() {
+    for data in ["", "<urn:a> <urn:p> <urn:b> ."] {
+        let (_dir, base) = serve_entailed("rest-graphql-empty", data, false);
+        for query in [
+            "{ __typename }",
+            "{ __schema { queryType { name } types { name } } }",
+        ] {
+            let (code, answer) = send(
+                "POST",
+                &format!("{base}/kg/graphql"),
+                Some(&json!({ "query": query })),
+            );
+            assert_eq!(code, 200, "{answer}");
+            assert!(answer["errors"].is_null(), "{answer}");
+            assert!(!answer["data"].is_null(), "{answer}");
+        }
+        let insert = "INSERT DATA { <urn:x> a <urn:C> ; <urn:p> 1 }";
+        ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", &format!("Bearer {TOKEN}"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(insert)
+            .unwrap();
+        let (_, answer) = send(
+            "POST",
+            &format!("{base}/kg/graphql"),
+            Some(&json!({ "query": "{ c(id: \"urn:x\") { id } _empty }" })),
+        );
+        assert!(
+            !answer["errors"].is_null(),
+            "the placeholder is gone: {answer}"
+        );
+    }
+}
+
+/// A model as the Shapes page's Diagram saves it: a shape for each class with a name, and a
+/// link by the node shape of its values (`sh:node`). The link is a reference to the records of
+/// that shape's class (#2207), and a class keeps its shape's name once it has records (#2227).
+#[test]
+fn a_drawn_model_links_records_and_names_classes() {
+    let dir = tripletrail_testdir::tempdir("rest-drawn");
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), Engine::new_tripletrail())],
+        Options {
+            threads: 8,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let ns = "https://hospital.example/def#";
+    let of = |name: &str| format!("{ns}{name}");
+    let edited = ureq::post(&format!("{base}/$/datasets/kg/shapes/edit"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .set("Content-Type", "application/json")
+        .send_string(
+            &json!({
+            "shapes": [
+                { "iri": of("BuildingShape"), "targetClass": of("Building"), "name": "Gebouw" },
+                { "iri": of("RoomShape"), "targetClass": of("Room"), "name": "Kamer" },
+            ],
+            "properties": [
+                { "shape": of("BuildingShape"), "path": of("naam"),
+                  "datatype": "http://www.w3.org/2001/XMLSchema#string" },
+                { "shape": of("RoomShape"), "path": of("building"), "node": of("BuildingShape") },
+            ],
+        })
+            .to_string(),
+        );
+    assert!(edited.is_ok(), "{edited:?}");
+
+    let classes = || {
+        let (_, _, api) = get(&format!("{base}/kg/search/classes"));
+        let all = api["classes"].as_array().unwrap().clone();
+        let of = |id: &str| all.iter().find(|c| c["id"] == id).unwrap().clone();
+        let (building, room) = (of("Building"), of("Room"));
+        assert_eq!(building["title"], "Gebouw", "{building}");
+        assert_eq!(room["title"], "Kamer", "{room}");
+        let link = room["properties"].as_array().unwrap().iter();
+        let link = link.clone().find(|p| p["key"] == "building").unwrap();
+        assert_eq!(link["kind"], "reference", "{link}");
+        assert_eq!(link["target"], "Building", "{link}");
+    };
+    classes();
+    let records = |class: &str| format!("{base}/kg/api/v1/{class}");
+    let building = "https://hospital.example/id/A";
+    let made = json!({ "id": building, "naam": "Hoofdgebouw" });
+    assert_eq!(send("POST", &records("Building"), Some(&made)).0, 201);
+    classes();
+
+    // Text that is no IRI is no link; an IRI is one.
+    let room = |link: &str| json!({ "id": "https://hospital.example/id/A2", "building": link });
+    let (code, refused) = send("POST", &records("Room"), Some(&room("hoofd")));
+    assert_eq!(code, 422, "{refused}");
+    assert!(refused.to_string().contains("hoofd"), "{refused}");
+    let (code, saved) = send("POST", &records("Room"), Some(&room(building)));
+    assert_eq!(code, 201, "{saved}");
+    let (_, _, found) = get(&format!(
+        "{base}/kg/sparql?query=ASK%7B%3Fr%20%3C{}%3E%20%3C{building}%3E%7D",
+        of("building").replace('#', "%23")
+    ));
+    assert_eq!(found["boolean"], true, "{found}");
+    classes();
+    let (_, _, record) = get(&format!(
+        "{}/https%3A%2F%2Fhospital.example%2Fid%2FA2",
+        records("Room")
+    ));
+    assert_eq!(record["building"]["id"], building, "{record}");
+}
+
 #[test]
 fn records_are_written_and_checked_against_the_shapes() {
     let dir = tripletrail_testdir::tempdir("rest-write");
@@ -4023,4 +4352,109 @@ fn a_violation_is_told_in_the_readers_language() {
             }
         }
     }
+}
+
+/// #2212: a delete takes the whole record, also from its other classes and with the geometry that
+/// only it had; what it leaves, the dry run tells.
+#[test]
+fn a_delete_takes_the_whole_record() {
+    let dir = tripletrail_testdir::tempdir("rest-delete-whole");
+    let engine = Engine::new_tripletrail();
+    let wkt = "\"POINT(4.4 50.9)\"^^geo:wktLiteral";
+    let mut ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:hall a ex:Space ; rdfs:label \"Hall\" .\n\
+         ex:door ex:opensTo ex:r1 .\n"
+        .to_owned();
+    // r1 has its own geometry, r2 and r3 share one, r4 has a blank one.
+    for (room, geometry) in [("r1", "ex:g1"), ("r2", "ex:g2"), ("r3", "ex:g2")] {
+        ttl.push_str(&format!(
+            "ex:{room} a ex:Space, ex:Room ; rdfs:label \"{room}\" ; geo:hasGeometry {geometry} .\n\
+             {geometry} a geo:Geometry ; geo:asWKT {wkt} .\n"
+        ));
+    }
+    ttl.push_str(&format!(
+        "ex:r4 a ex:Space, ex:Room ; rdfs:label \"r4\" ; geo:hasGeometry [ a geo:Geometry ; geo:asWKT {wkt} ] .\n\
+         ex:k1 a ex:Space, ex:Kitchen ; rdfs:label \"k1\" ; ex:area 12 ; ex:floor 1 .\n"
+    ));
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let api = format!("{base}/kg/api/v1");
+    let ask = |query: &str| -> bool {
+        let r = ureq::get(&format!("{base}/kg/query"))
+            .query(
+                "query",
+                &format!("PREFIX ex: <http://example.com/> ASK {{ {query} }}"),
+            )
+            .set("Accept", "application/sparql-results+json")
+            .call()
+            .unwrap();
+        let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+        v["boolean"].as_bool().unwrap()
+    };
+    let one = |class: &str, id: &str| format!("{api}/{class}/http%3A%2F%2Fexample.com%2F{id}");
+
+    // The whole room: its other type, and the geometry that only it had.
+    let (status, answer) = send("DELETE", &format!("{}?dry=true", one("Room", "r1")), None);
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["referencedBy"], 1);
+    assert!(answer.get("stays").is_none(), "{answer}");
+    assert_eq!(send("DELETE", &one("Room", "r1"), None).0, 204);
+    assert!(!ask("ex:r1 ?p ?o"));
+    assert!(!ask("ex:g1 ?p ?o"));
+    assert_eq!(get(&one("Space", "r1")).0, 404);
+    // A shared geometry stays until its last record goes; a blank one goes with its record.
+    assert_eq!(send("DELETE", &one("Room", "r2"), None).0, 204);
+    assert!(!ask("ex:r2 ?p ?o"));
+    assert!(ask("ex:g2 a ?c"));
+    assert_eq!(send("DELETE", &one("Space", "r3"), None).0, 204);
+    assert!(!ask("ex:g2 ?p ?o"));
+    assert_eq!(send("DELETE", &one("Room", "r4"), None).0, 204);
+    assert!(!ask("?g a <http://www.opengis.net/ont/geosparql#Geometry>"));
+    assert!(ask("ex:hall a ex:Space"));
+
+    // A class whose shape shows only the label: the values it does not show stay, and are told.
+    let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+        @prefix ex: <http://example.com/> .\n\
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+        @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+        ex:KitchenShape a sh:NodeShape ; sh:targetClass ex:Kitchen ; tts:key \"Kitchen\" ;\n\
+          sh:property [ sh:path rdfs:label ] .\n";
+    let saved = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Kitchen.ttl"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .send_string(shape);
+    assert!(saved.is_ok(), "{saved:?}");
+    let stays = json!({ "classes": [{ "class": "http://example.com/Space", "title": "Space" }], "values": 2 });
+    let (status, answer) = send(
+        "DELETE",
+        &format!("{}?dry=true", one("Kitchen", "k1")),
+        None,
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["stays"], stays, "{answer}");
+    let (status, answer) = send(
+        "POST",
+        &format!("{base}/kg/api/batch?dry=true"),
+        Some(
+            &json!({ "operations": [{ "method": "DELETE", "dataset": "Kitchen", "id": "http://example.com/k1" }] }),
+        ),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["results"][0]["stays"], stays, "{answer}");
+    assert_eq!(send("DELETE", &one("Kitchen", "k1"), None).0, 204);
+    assert!(ask("ex:k1 a ex:Space ; ex:area 12 ; ex:floor 1"));
+    assert!(!ask("ex:k1 a ex:Kitchen"));
 }

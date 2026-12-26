@@ -14,7 +14,7 @@
 // per collection the `map` reader reads, in its colour and from its zoom, over the vector
 // tiles. The layer list toggles them; a click lists the features under the pointer, with their
 // labels, and links each to its describe page.
-import { pointed } from "../core/kit.js";
+import { elsewhere, pointed } from "../core/kit.js";
 import * as MapOgc from "./map-ogc.js";
 import * as MapTools from "./map-tools.js";
 import * as MapShare from "../core/map-share.js";
@@ -136,29 +136,45 @@ function catchUp(now = true) {
   return going;
 }
 /** Asks for the tiles on the map again, at the current tile version. */
-const askTiles = () => styled((m) => setTiles(m, m.getSource("tripletrail").tiles.map(withVersion)));
+const askTiles = () => styled((m) => setTiles(m, (wanted ?? m.getSource("tripletrail").tiles).map(withVersion)));
 /** Runs `f` with the map once it has its style: at once, or as soon as it has. A colour or a
  *  filter picked before that would find no layer to go to, and be lost. */
 function styled(f) {
   const m = map;
   if (!m) return;
-  if (m.getSource("tripletrail")) f(m);
-  else m.once("style.load", () => { if (m === map) f(m); });
-}
-/** Asks the tiles of map `m` at `urls`. MapLibre doesn't ask a tile again that was still on its
- *  way from the old address, so with any of those they are set once more when all have come. */
-function setTiles(m, urls) {
-  const source = m.getSource("tripletrail");
-  const late = !m.isSourceLoaded("tripletrail");
-  source.setTiles(urls);
-  if (!late) return;
-  const again = () => {
-    const current = m === map && source.tiles === urls;
-    if (current && !m.isSourceLoaded("tripletrail")) return;
-    m.off("sourcedata", again);
-    if (current) source.setTiles(urls);
+  const run = () => {
+    const before = wanted;
+    f(m);
+    // A change of a layer keeps the map from taking new addresses: it gets them again.
+    if (before && wanted === before) setTiles(m, [...before]);
   };
-  m.on("sourcedata", again);
+  if (m.getSource("tripletrail")) run();
+  else m.once("style.load", () => { if (m === map) run(); });
+}
+/** The addresses of the tiles that the map is given and has not taken yet, if any. */
+let wanted = null;
+/** Asks the tiles of map `m` at `urls`, once it has drawn what changed in its layers: MapLibre
+ *  draws the tiles it has again for such a change, and forgets addresses that it takes before
+ *  that (#2409). It doesn't ask a tile again either that was still on its way from the old
+ *  address, so with any of those they are set once more when all have come. */
+function setTiles(m, urls) {
+  wanted = urls;
+  m.once("render", () => { if (m === map && wanted === urls) take(m, urls); });
+  m.triggerRepaint();
+}
+function take(m, urls) {
+  const source = m.getSource("tripletrail");
+  let late = !m.isSourceLoaded("tripletrail");
+  const taken = (e) => {
+    if (e.sourceId !== "tripletrail") return;
+    if (m !== map || source.tiles !== urls) { m.off("sourcedata", taken); return; }
+    if (e.sourceDataType === "metadata" && wanted === urls) wanted = null;
+    if (wanted === urls || (late && !m.isSourceLoaded("tripletrail"))) return;
+    m.off("sourcedata", taken);
+    if (late && !wanted) setTiles(m, [...urls]);
+  };
+  m.on("sourcedata", taken);
+  source.setTiles(urls);
 }
 /** Asks the dataset's tile version, every 30 s while the page is visible and when it shows again. */
 function followVersion(ds) {
@@ -477,7 +493,7 @@ async function render(shared, args) {
   zoomNote = () => {
     const z = map.getZoom();
     for (const row of layers.querySelectorAll("[data-min]")) row.classList.toggle("map-off", z < Number(row.dataset.min));
-    status.textContent = `zoom ${z.toFixed(1)}` + (seeking ? ", finding where the data is…" : "");
+    status.textContent = `zoom ${z.toFixed(1)}` + (nothing ? ", no features to show" : seeking ? ", finding where the data is…" : "");
   };
   map.on("zoomend", zoomNote);
   map.on("load", zoomNote);
@@ -863,13 +879,15 @@ function ogcItems(ds, c, chosen, f, area) {
   return new URL(service(ds, "ogc/collections/" + encodeURIComponent(c.id) + "/items?" + q), location.href).href;
 }
 
-/** The temporal extents of the collections with a time (#37), from the OGC API. */
+/** The temporal extents of the collections with a time (#37), from the OGC API, each with the
+ *  earliest and the latest time known when a side is open (#2257). */
 async function timeExtents(ds, collections) {
   const out = [];
   for (const c of collections.filter((x) => x.time)) {
     try {
       const d = await getJson(service(ds, "ogc/collections/" + encodeURIComponent(c.id)));
-      for (const i of (d.extent && d.extent.temporal && d.extent.temporal.interval) || []) out.push(i);
+      const temporal = d.extent && d.extent.temporal;
+      for (const [start, end] of (temporal && temporal.interval) || []) out.push([start, end, temporal["tripletrail:known"]]);
     } catch (e) { /* a collection without its extent yet */ }
   }
   return out;
@@ -930,6 +948,7 @@ function legend(target, collections, ds, tiles, state) {
     }
     shown.count.removeAttribute("title");
     shown.count.textContent = ui.fmtNum(out.features);
+    shown.features = out.features;
     const apart = typeof out.unlocated === "number" && out.unlocated > 0 ? out.unlocated : 0;
     shown.unlocated.textContent = apart ? `· ${ui.fmtNum(apart)} without a location` : "";
     shown.unlocated.hidden = !apart;
@@ -939,6 +958,20 @@ function legend(target, collections, ds, tiles, state) {
   // Right after a write the server may answer the counts from before it, marked stale, while it
   // makes the new ones: those stay dimmed, and are asked again a few times.
   let counting = 0;
+  // Layers without a feature (#2209): when all are, the map stops looking for them, and says
+  // where their records are if it is in graphs that it does not draw.
+  const emptyOnes = async (round) => {
+    if (filterQuery(chosen, {}, state.area)) return;
+    const empty = collections.filter((c) => counts.get(c.id)?.features === 0);
+    nothing = empty.length === collections.length;
+    zoomNote();
+    target.querySelector(".map-in-graphs")?.remove();
+    if (!empty.length) return;
+    let classes;
+    try { classes = (await getJson(service(ds, "search/classes"))).classes || []; } catch (e) { return; }
+    const why = round === counting && elsewhere(classes.filter((c) => empty.some((x) => x.id === c.map)), ds);
+    if (why) target.prepend(el("p", { class: "small map-in-graphs" }, why));
+  };
   const recount = async (again = 0) => {
     const round = ++counting;
     let stale = false;
@@ -972,6 +1005,7 @@ function legend(target, collections, ds, tiles, state) {
         }
       }
     }
+    if (!stale) emptyOnes(round);
     if (!stale || again >= COUNT_AGAIN.length) return;
     const next = () => {
       if (round !== counting || !target.isConnected) return;
@@ -1305,6 +1339,7 @@ async function dataBox(ds) {
 /** How long to wait before asking the extents again while some are missing (#1947), in ms. */
 const FIT_AGAIN = [1000, 2000, 4000, 8000];
 let fits = 0; // the fits begun: a new one ends the one before
+let nothing = false; // whether no layer has a feature
 let seeking = false; // whether the map waits for the extents to know where the data is
 let zoomNote = () => {};
 
@@ -1695,8 +1730,10 @@ function leave() {
   if (map) { map.remove(); map = null; }
   fits++;
   seeking = false;
+  nothing = false;
   zoomNote = () => {};
   stopVersion();
+  wanted = null;
   tileVersion = null;
   catching = null;
   behind = false;

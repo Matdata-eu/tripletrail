@@ -5,7 +5,7 @@ use oxigraph::model::{
     Graph, GraphName, GraphNameRef, NamedNode, NamedNodeRef, NamedOrBlankNodeRef, Term, TermRef,
     TripleRef,
 };
-use tripletrail_store::{Dataset, GraphSelector, Snapshot, SnapshotReader, TermId};
+use tripletrail_store::{Dataset, GraphSelector, Snapshot, TermId};
 
 /// The lookups validation needs. Every method appends to `out`; a graph read through
 /// [`DataGraph`] has set semantics, but a [`Union`] may repeat a triple found in two graphs.
@@ -85,24 +85,6 @@ pub trait IdGraph: Sync {
     fn snapshot(&self) -> Option<&Snapshot>;
 }
 
-/// [`IdGraph`] on an [`Ids`] source and a graph of it.
-fn id_scan(
-    ids: &impl Ids,
-    graph: Option<GraphSelector>,
-    spo: (Option<TermId>, Option<TermId>, Option<TermId>),
-    at: usize,
-    out: &mut Vec<TermId>,
-) {
-    if let Some(graph) = graph {
-        let mut seen = Distinct::new(graph);
-        out.extend(
-            ids.quads(spo.0, spo.1, spo.2, graph)
-                .filter(|q| seen.first(q))
-                .map(|q| q[at]),
-        );
-    }
-}
-
 /// Over every graph, a triple in several graphs is read once (#949): the triples seen.
 struct Distinct(Option<std::collections::HashSet<[TermId; 3]>>);
 
@@ -117,44 +99,6 @@ impl Distinct {
             .as_mut()
             .is_none_or(|seen| seen.insert([q[0], q[1], q[2]]))
     }
-}
-
-macro_rules! id_graph {
-    ($ty:ty, $ids:ident, $graph:ident) => {
-        impl IdGraph for $ty {
-            fn id_of(&self, t: TermRef<'_>) -> Option<TermId> {
-                let ($ids, _) = self.parts()?;
-                Ids::id($ids, t)
-            }
-            fn term_of(&self, id: TermId) -> Option<Term> {
-                let ($ids, _) = self.parts()?;
-                Ids::term($ids, id)
-            }
-            fn object_ids(&self, s: TermId, p: TermId, out: &mut Vec<TermId>) {
-                if let Some(($ids, $graph)) = self.parts() {
-                    id_scan($ids, $graph, (Some(s), Some(p), None), 2, out);
-                }
-            }
-            fn subject_ids(&self, p: TermId, o: TermId, out: &mut Vec<TermId>) {
-                if let Some(($ids, $graph)) = self.parts() {
-                    id_scan($ids, $graph, (None, Some(p), Some(o)), 0, out);
-                }
-            }
-            fn predicate_ids(&self, s: TermId, out: &mut Vec<TermId>) {
-                if let Some(($ids, $graph)) = self.parts() {
-                    id_scan($ids, $graph, (Some(s), None, None), 1, out);
-                }
-            }
-            fn with_predicate_ids(&self, p: TermId, at: usize, out: &mut Vec<TermId>) {
-                if let Some(($ids, $graph)) = self.parts() {
-                    id_scan($ids, $graph, (None, Some(p), None), at, out);
-                }
-            }
-            fn snapshot(&self) -> Option<&Snapshot> {
-                self.store_snapshot()
-            }
-        }
-    };
 }
 
 /// A triple as `(subject, predicate, object)`.
@@ -311,8 +255,6 @@ impl StoreGraph {
 
     /// A graph of a snapshot of the tripletrail store, or with `None` every graph of it read as
     /// one (the default graph and every named graph; a triple in two graphs is found once).
-    /// Read it directly, not through [`StoreGraph::read`], when the caller looks terms up in
-    /// the store meanwhile: each lookup then takes the dictionary's lock on its own.
     pub fn of_snapshot(snapshot: &Snapshot, graph: Option<GraphNameRef<'_>>) -> Self {
         let graph = match graph {
             None => Some(GraphSelector::All),
@@ -332,27 +274,15 @@ impl StoreGraph {
         }
     }
 
-    /// Runs `f` on this graph read with the store's dictionary locked once for the whole run
-    /// (the tripletrail store; see [`tripletrail_store::SnapshotReader`]) rather than at each lookup,
-    /// which is faster and scales over threads. Call it once per thread for a batch of nodes.
+    /// Runs `f` on this graph.
+    ///
+    /// It held the store's dictionary locked for the whole run once, which one costly shape
+    /// made minutes: a write with a new term waited for it, and every read behind that write
+    /// (enterprise #298). Each lookup takes the lock on its own now, for a few terms at most.
     pub fn read<R>(&self, f: impl FnOnce(&dyn DataGraph) -> R) -> R {
-        match &self.inner {
-            Inner::TripleTrail { snapshot, graph } => f(&Locked {
-                reader: snapshot.reader(),
-                graph: *graph,
-            }),
-            Inner::Oxigraph { .. } => f(self),
-        }
+        f(self)
     }
-}
 
-/// A graph of the tripletrail store read with its dictionary locked.
-struct Locked<'a> {
-    reader: SnapshotReader<'a>,
-    graph: Option<GraphSelector>,
-}
-
-impl StoreGraph {
     /// The snapshot and graph of a graph of the tripletrail store.
     fn parts(&self) -> Option<(&Snapshot, Option<GraphSelector>)> {
         match &self.inner {
@@ -361,113 +291,119 @@ impl StoreGraph {
         }
     }
 
-    fn store_snapshot(&self) -> Option<&Snapshot> {
-        self.parts().map(|(snapshot, _)| snapshot)
-    }
-}
-
-impl Locked<'_> {
-    fn parts(&self) -> Option<(&SnapshotReader<'_>, Option<GraphSelector>)> {
-        Some((&self.reader, self.graph))
-    }
-
-    fn store_snapshot(&self) -> Option<&Snapshot> {
-        Some(self.reader.snapshot())
-    }
-}
-
-id_graph!(StoreGraph, ids, graph);
-id_graph!(Locked<'_>, ids, graph);
-
-/// Term id lookups of the tripletrail store, with or without the dictionary locked.
-trait Ids {
-    fn id(&self, t: TermRef<'_>) -> Option<TermId>;
-    fn term(&self, id: TermId) -> Option<Term>;
-    fn quads(
+    /// The terms at position `at` of the matches of a pattern, as ids.
+    fn id_scan(
         &self,
-        s: Option<TermId>,
-        p: Option<TermId>,
-        o: Option<TermId>,
-        g: GraphSelector,
-    ) -> impl Iterator<Item = [TermId; 4]>;
-}
-
-impl Ids for Snapshot {
-    fn id(&self, t: TermRef<'_>) -> Option<TermId> {
-        self.term_id(t)
-    }
-    fn term(&self, id: TermId) -> Option<Term> {
-        Snapshot::term(self, id).ok()
-    }
-    fn quads(
-        &self,
-        s: Option<TermId>,
-        p: Option<TermId>,
-        o: Option<TermId>,
-        g: GraphSelector,
-    ) -> impl Iterator<Item = [TermId; 4]> {
-        self.quad_ids_for_pattern(s, p, o, g)
+        (s, p, o): (Option<TermId>, Option<TermId>, Option<TermId>),
+        at: usize,
+        out: &mut Vec<TermId>,
+    ) {
+        if let Some((snapshot, Some(graph))) = self.parts() {
+            let mut seen = Distinct::new(graph);
+            out.extend(
+                snapshot
+                    .quad_ids_for_pattern(s, p, o, graph)
+                    .filter(|q| seen.first(q))
+                    .map(|q| q[at]),
+            );
+        }
     }
 }
 
-impl Ids for SnapshotReader<'_> {
-    fn id(&self, t: TermRef<'_>) -> Option<TermId> {
-        self.term_id(t)
+/// Of a graph of the tripletrail store ([`DataGraph::ids`] gives it for those only).
+impl IdGraph for StoreGraph {
+    fn id_of(&self, t: TermRef<'_>) -> Option<TermId> {
+        self.parts()?.0.term_id(t)
     }
-    fn term(&self, id: TermId) -> Option<Term> {
-        SnapshotReader::term(self, id).ok()
+    fn term_of(&self, id: TermId) -> Option<Term> {
+        self.parts()?.0.term(id).ok()
     }
-    fn quads(
-        &self,
-        s: Option<TermId>,
-        p: Option<TermId>,
-        o: Option<TermId>,
-        g: GraphSelector,
-    ) -> impl Iterator<Item = [TermId; 4]> {
-        self.quad_ids_for_pattern(s, p, o, g)
+    fn object_ids(&self, s: TermId, p: TermId, out: &mut Vec<TermId>) {
+        self.id_scan((Some(s), Some(p), None), 2, out);
+    }
+    fn subject_ids(&self, p: TermId, o: TermId, out: &mut Vec<TermId>) {
+        self.id_scan((None, Some(p), Some(o)), 0, out);
+    }
+    fn predicate_ids(&self, s: TermId, out: &mut Vec<TermId>) {
+        self.id_scan((Some(s), None, None), 1, out);
+    }
+    fn with_predicate_ids(&self, p: TermId, at: usize, out: &mut Vec<TermId>) {
+        self.id_scan((None, Some(p), None), at, out);
+    }
+    fn snapshot(&self) -> Option<&Snapshot> {
+        Some(self.parts()?.0)
     }
 }
 
 /// A match of a scan: `(s, p, o)`, with only the positions asked for decoded.
 type Match = (Option<Term>, Option<NamedNode>, Option<Term>);
 
-fn scan_ids(
-    ids: &impl Ids,
+/// How many matches of a scan are decoded under one lock of the dictionary.
+const DECODED_AT_ONCE: usize = 64;
+
+/// Hands every match of a pattern to `f`. The dictionary is locked for the terms of the pattern,
+/// then for [`DECODED_AT_ONCE`] matches at a time, never while the index is read: a write with
+/// a new term gets in between.
+fn scan_snapshot(
+    snapshot: &Snapshot,
     graph: Option<GraphSelector>,
     (s, p, o): (Option<&Term>, Option<NamedNodeRef<'_>>, Option<&Term>),
     decode: [bool; 3],
     f: &mut dyn FnMut(Match),
 ) {
     let Some(graph) = graph else { return };
-    let id = |t: Option<TermRef<'_>>| match t {
-        None => Some(None),
-        Some(t) => ids.id(t).map(Some),
+    let ids = {
+        let reader = snapshot.reader();
+        let id = |t: Option<TermRef<'_>>| match t {
+            None => Some(None),
+            Some(t) => reader.term_id(t).map(Some),
+        };
+        (
+            id(s.map(Term::as_ref)),
+            id(p.map(Into::into)),
+            id(o.map(Term::as_ref)),
+        )
     };
-    let (Some(s), Some(p), Some(o)) = (
-        id(s.map(Term::as_ref)),
-        id(p.map(Into::into)),
-        id(o.map(Term::as_ref)),
-    ) else {
+    let (Some(s), Some(p), Some(o)) = ids else {
         return;
     };
     let mut seen = Distinct::new(graph);
-    for q in ids.quads(s, p, o, graph) {
-        if !seen.first(&q) {
-            continue;
+    let mut quads = snapshot
+        .quad_ids_for_pattern(s, p, o, graph)
+        .filter(|q| seen.first(q));
+    if decode == [false; 3] {
+        return quads.for_each(|_| f((None, None, None)));
+    }
+    let mut found = Vec::new();
+    loop {
+        found.clear();
+        found.extend(quads.by_ref().take(DECODED_AT_ONCE));
+        if found.is_empty() {
+            return;
         }
-        let term = |i: usize| if decode[i] { ids.term(q[i]) } else { None };
-        let predicate = match term(1) {
-            Some(Term::NamedNode(n)) => Some(n),
-            _ => None,
-        };
-        f((term(0), predicate, term(2)));
+        let reader = snapshot.reader();
+        for q in &found {
+            let term = |i: usize| {
+                if decode[i] {
+                    reader.term(q[i]).ok()
+                } else {
+                    None
+                }
+            };
+            let predicate = match term(1) {
+                Some(Term::NamedNode(n)) => Some(n),
+                _ => None,
+            };
+            f((term(0), predicate, term(2)));
+        }
     }
 }
 
 /// A graph read by scanning triple patterns; [`DataGraph`] follows.
 trait Scan: Sync {
     /// Scans `s p o` (each optional) and hands every match to `f`, decoding only the
-    /// positions `decode` asks for (`[s, p, o]`; the others are `None`).
+    /// positions `decode` asks for (`[s, p, o]`; the others are `None`). `f` must not read the
+    /// store: its dictionary may be locked.
     fn scan(
         &self,
         spo: (Option<&Term>, Option<NamedNodeRef<'_>>, Option<&Term>),
@@ -498,7 +434,9 @@ impl Scan for StoreGraph {
             return;
         }
         match &self.inner {
-            Inner::TripleTrail { snapshot, graph } => scan_ids(&**snapshot, *graph, spo, decode, f),
+            Inner::TripleTrail { snapshot, graph } => {
+                scan_snapshot(snapshot, *graph, spo, decode, f);
+            }
             Inner::Oxigraph { store, graph } => {
                 let mut seen = std::collections::HashSet::new();
                 for q in store
@@ -523,24 +461,6 @@ impl Scan for StoreGraph {
                 }
             }
         }
-    }
-}
-
-impl Scan for Locked<'_> {
-    fn id_graph(&self) -> Option<&dyn IdGraph> {
-        Some(self)
-    }
-
-    fn scan(
-        &self,
-        spo: (Option<&Term>, Option<NamedNodeRef<'_>>, Option<&Term>),
-        decode: [bool; 3],
-        f: &mut dyn FnMut(Match),
-    ) {
-        if spo.0.is_some_and(|s| subject(s).is_none()) {
-            return;
-        }
-        scan_ids(&self.reader, self.graph, spo, decode, f);
     }
 }
 

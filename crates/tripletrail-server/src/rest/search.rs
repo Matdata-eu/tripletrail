@@ -5,7 +5,7 @@
 //! - `GET /{ds}/search/classes`: the classes to search, with the properties to search them
 //!   by: what the builder offers, and the SPARQL path it writes for each.
 
-use super::{ApiSet, Field, by_time, labels_at, reference, sets_for};
+use super::{ApiSet, Field, by_time, label_path, labels_at, reference, sets_for};
 use crate::admin::Entry;
 use crate::area::{Area, AreaSpec};
 use crate::{HttpError, Params, Reply, State, View};
@@ -196,15 +196,10 @@ pub(crate) fn classes(
                 .iter()
                 .map(|f| {
                     let (mut kind, target) = kind(&sets, f);
-                    // The geometry way's first step: what the map draws. A link to another
-                    // class on the way (a mast's section, whose geometry the mast is drawn
-                    // with) stays a reference: a column, a filter and a facet (#1378).
-                    if target.is_none()
-                        && s.geometry
-                            .as_ref()
-                            .and_then(|g| g.path())
-                            .is_some_and(|g| g.starts_with(&f.path))
-                    {
+                    // The geometry way's first step: what the map draws. A link to other
+                    // records on the way (a mast's section, whose geometry the mast is drawn
+                    // with) stays a link: a column, a filter and a facet (#1378, #2208).
+                    if target.is_none() && is_geometry(entry, s, f, view) {
                         kind = "geometry";
                     }
                     let mut p = json!({
@@ -273,11 +268,15 @@ pub(crate) fn classes(
             if let Term::NamedNode(n) = &s.node {
                 c["shape"] = n.as_str().into();
             }
-            if let Some((n, blank)) = count {
-                c["count"] = (*n).into();
+            if let Some(m) = count {
+                c["count"] = m.records.into();
                 // Members, but no records to list: they are all blank nodes (#1382).
-                if *blank {
+                if m.blank {
                     c["blankNodes"] = true.into();
+                }
+                // Or they are in graphs that the pages don't read (#2209).
+                if !m.graphs.is_empty() {
+                    c["graphs"] = json!(m.graphs);
                 }
             }
             if let Some((_, id)) = served.iter().find(|(class, _)| *class == s.class) {
@@ -372,23 +371,45 @@ fn first_rank(c: &Value) -> u8 {
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 
+/// What a class has.
+#[derive(Clone, Default)]
+struct Members {
+    records: u64,
+    /// It has no records, and members that are all blank nodes (#1382).
+    blank: bool,
+    /// It has no records in the default graph: some of the named graphs that have them, at most
+    /// [`GRAPHS_NAMED`] (#2209).
+    graphs: Vec<String>,
+}
+
+impl Members {
+    fn counted(records: u64) -> Self {
+        Self {
+            records,
+            ..Self::default()
+        }
+    }
+}
+
+/// How many graphs a class without records in the default graph names.
+const GRAPHS_NAMED: usize = 3;
+
 /// A fill of the counts for one data version: each class's count once it is made.
 #[derive(Default)]
 pub(crate) struct Counting {
-    /// Each class's records, and whether its members are all blank nodes (#1382).
-    by_class: std::sync::Mutex<HashMap<NamedNode, (u64, bool)>>,
+    by_class: std::sync::Mutex<HashMap<NamedNode, Members>>,
     done: AtomicBool,
     /// Set when a newer data version starts its own fill: this one stops.
     stale: AtomicBool,
 }
 
 impl Counting {
-    fn get(&self, class: &NamedNode) -> Option<(u64, bool)> {
+    fn get(&self, class: &NamedNode) -> Option<Members> {
         self.by_class
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(class)
-            .copied()
+            .cloned()
     }
 }
 
@@ -454,11 +475,11 @@ fn counts(
     sets: &[ApiSet],
     reader: Reader,
     wait: Duration,
-) -> Vec<Option<(u64, bool)>> {
+) -> Vec<Option<Members>> {
     let Some(version) = crate::ogc::data_version(state, entry) else {
         return sets
             .iter()
-            .map(|s| s.instances.map(|n| (n, false)))
+            .map(|s| s.instances.map(Members::counted))
             .collect();
     };
     let profiles = crate::shapes::asked_profiles(reader)
@@ -528,11 +549,32 @@ fn counts(
                             &view,
                         )
                         .is_ok_and(|rows| !rows.is_empty());
+                    let graphs = if n == 0 && !blank && !engine.union_default_graph() {
+                        let query = format!(
+                            "SELECT DISTINCT ?g WHERE {{ GRAPH ?g {{ {members} FILTER(isIRI(?s)) }} }} \
+                             LIMIT {GRAPHS_NAMED}"
+                        );
+                        crate::ogc::rows_of(&engine, &query, &view)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|row| match row.into_iter().next().flatten() {
+                                Some(Term::NamedNode(g)) => Some(g.into_string()),
+                                _ => None,
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let found = Members {
+                        records: n,
+                        blank,
+                        graphs,
+                    };
                     filling
                         .by_class
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(class, (n, blank));
+                        .insert(class, found);
                 }
             }
             filling.done.store(true, Ordering::Release);
@@ -547,7 +589,7 @@ fn counts(
             counting
                 .get(&s.class)
                 .or_else(|| previous.as_ref().and_then(|p| p.get(&s.class)))
-                .or(s.instances.map(|n| (n, false)))
+                .or(s.instances.map(Members::counted))
         })
         .collect()
 }
@@ -576,11 +618,11 @@ pub(super) fn rest_counts(
                 .filter(|&i| search[i].excludes == s.excludes)
         })
         .collect();
-    let number = |count: Option<(u64, bool)>| count.map(|(n, _)| n);
+    let number = |count: Option<Members>| count.map(|m| m.records);
     Ok(match shared {
         Some(at) => {
             let counts = counts(state, entry, view, &search, Reader::Search, COUNT_WAIT);
-            at.into_iter().map(|i| number(counts[i])).collect()
+            at.into_iter().map(|i| number(counts[i].clone())).collect()
         }
         None => counts(state, entry, view, sets, Reader::RestApi, COUNT_WAIT)
             .into_iter()
@@ -596,6 +638,43 @@ pub(crate) fn count_classes(state: &State, entry: &Entry, timeout: Duration) -> 
     let sets = sets_for(state, entry, &view, Reader::Search).map_err(|e| e.1)?;
     counts(state, entry, &view, &sets, Reader::Search, timeout);
     Ok(())
+}
+
+/// Whether the values of `f` are the geometries of the records of `set`: it is the first step of
+/// the way to them, and leads to a geometry node or literal, not to records that have one (#2208).
+fn is_geometry(entry: &Entry, set: &ApiSet, f: &Field, view: &View) -> bool {
+    let Some(rest) = set
+        .geometry
+        .as_ref()
+        .and_then(|g| g.path())
+        .and_then(|g| g.strip_prefix(f.path.as_str()))
+    else {
+        return false;
+    };
+    let of_geosparql = matches!(&f.predicate, Some((p, false)) if matches!(
+        p.as_str().strip_prefix(GEO), Some("hasGeometry" | "hasDefaultGeometry")
+    ));
+    // The steps after it: `/<…>`, which no IRI can hold.
+    match rest.matches("/<").count() {
+        _ if of_geosparql => true,
+        0 => true,
+        // The value holds the literal: a geometry node, or a record without such a node. The
+        // classes of a few values tell; without any it is taken for a geometry, as before.
+        1 => {
+            let query = format!(
+                "SELECT ?c WHERE {{ {{ SELECT DISTINCT ?v WHERE {{ {} ?s {} ?v }} LIMIT 20 }} ?v a ?c }}",
+                set.members("?s"),
+                f.path
+            );
+            crate::ogc::run(entry, &query, Some(SETS_WAIT), view).map_or(true, |rows| {
+                rows.iter().all(|r| {
+                    matches!(&r[0], Some(Term::NamedNode(c))
+                        if c.as_str().starts_with(GEO) || c.as_str().starts_with(SF))
+                })
+            })
+        }
+        _ => false,
+    }
 }
 
 /// How the builder offers a property, and the class id a reference points to.
@@ -1115,6 +1194,8 @@ fn of_geometry(
 
 /// GeoSPARQL's functions.
 const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
+const GEO: &str = "http://www.opengis.net/ont/geosparql#";
+const SF: &str = "http://www.opengis.net/ont/sf#";
 
 /// The pattern of one condition on `?s`, with `v` for its value, and the property it shows
 /// (none for `exists`, `missing` and a geometry's type or measure). `i` numbers its other
@@ -1170,7 +1251,7 @@ fn condition<'a>(
     // A reference or an IRI contains a text in its label or its IRI (#1217): what the grid's
     // filter box of that column finds.
     if w.op == "contains" && matches!(kind, "reference" | "iri") {
-        let label = f.and_then(|f| reference(sets, f)?.label.clone());
+        let label = f.and_then(|f| label_path(sets, f));
         let text = match label {
             Some(label) => {
                 return Ok((
@@ -1494,9 +1575,7 @@ fn sparql<'a>(
     // A reference's label path, to show a label instead of its IRI; `results` reads the
     // labels afterwards, so that each label belongs to the IRI shown.
     for c in &mut columns {
-        if let Some(target) = reference(sets, c.field) {
-            c.label = target.label.clone();
-        }
+        c.label = label_path(sets, c.field);
     }
     if let Some(label) = &set.label {
         pattern.push(format!("OPTIONAL {{ ?s {label} ?label }}"));
@@ -1767,17 +1846,14 @@ pub(crate) fn values(
             body.to_string().into_bytes(),
         ));
     }
-    let geometry = set
-        .geometry
-        .as_ref()
-        .and_then(|g| g.path())
-        .is_some_and(|g| field.is_some_and(|f| g.starts_with(&f.path)));
-    // A link to another class on the geometry way lists its values like any reference (#1378).
-    if (geometry && kind != "reference") || kind == "object" {
+    // A link to other records on the geometry way lists its values like any link (#1378, #2208).
+    if kind == "object"
+        || (kind != "reference" && field.is_some_and(|f| is_geometry(entry, set, f, view)))
+    {
         return Err(HttpError(422, format!("{key} has no values to list")));
     }
     pattern.push(binds);
-    let label = field.and_then(|f| reference(&sets, f)?.label.clone());
+    let label = field.and_then(|f| label_path(&sets, f));
     if let Some(q) = params.get("q").map(|q| q.trim()).filter(|q| !q.is_empty()) {
         let text = if let Some(label) = &label {
             pattern.push(format!("OPTIONAL {{ ?v {label} ?vl }}"));
@@ -2018,8 +2094,6 @@ pub(crate) fn results(
     view: &View,
     lang: &str,
 ) -> Result<Reply, HttpError> {
-    use std::collections::HashMap;
-    use tripletrail::oxigraph::model::{NamedNode, Term};
     let m = model(params)?;
     let csv = match params.get("f") {
         None | Some("json") => false,
@@ -2076,17 +2150,25 @@ pub(crate) fn results(
         .collect();
     // Each row's values per column: from the search's row, or for a column with several
     // values from a query of its own on the rows shown, the first MAX_SHOWN in order, with
-    // how many more there are.
+    // how many more there are. The condition on a shown property chooses the resources, not
+    // which of their values to show. A CSV has every value of every column: importing the file
+    // again must not delete what it left out (#2419).
+    let listed = |c: &Column| c.many || csv || (!c.field.single && m.show.contains(&c.field.key));
+    let most = if csv { usize::MAX } else { MAX_SHOWN };
     let mut cells: Vec<Vec<(Vec<Term>, usize)>> = vec![Vec::new(); shown.len()];
+    let one: Vec<&Column> = columns.iter().filter(|c| !listed(c)).collect();
+    let others = other_values(entry, &shown, &one, left(), view)?;
     let mut at = 2;
     for c in &columns {
-        if !c.many {
-            for (row, (_, r)) in cells.iter_mut().zip(&shown) {
-                row.push((r[at].clone().into_iter().collect(), 0));
+        if !listed(c) {
+            for (row, (s, r)) in cells.iter_mut().zip(&shown) {
+                let more = others.get(&((*s).clone(), c.field.key.as_str())).copied();
+                row.push((r[at].clone().into_iter().collect(), more.unwrap_or(0)));
             }
             at += 1;
             continue;
         }
+        at += usize::from(!c.many);
         let mut of: HashMap<&NamedNode, (Vec<Term>, usize)> = HashMap::new();
         if !shown.is_empty() {
             // References in the order of their labels (the IRI where there is none), as the
@@ -2114,7 +2196,7 @@ pub(crate) fn results(
                     && let Some(s) = iris.get(s)
                 {
                     let e = of.entry(s).or_default();
-                    if e.0.len() < MAX_SHOWN {
+                    if e.0.len() < most {
                         e.0.push(v.clone());
                     } else {
                         e.1 += 1;
@@ -2128,7 +2210,9 @@ pub(crate) fn results(
     }
     // The labels of the references shown, per label path: one query for each.
     let mut labels: HashMap<(&String, NamedNode), String> = HashMap::new();
-    let mut paths: Vec<&String> = columns.iter().filter_map(|c| c.label.as_ref()).collect();
+    // A CSV gives their IRIs alone.
+    let labelled = if csv { &[] } else { &columns[..] };
+    let mut paths: Vec<&String> = labelled.iter().filter_map(|c| c.label.as_ref()).collect();
     paths.sort();
     paths.dedup();
     for path in paths {
@@ -2162,32 +2246,7 @@ pub(crate) fn results(
             }
             v
         }
-        Some(Term::Literal(l)) => {
-            let dt = l.datatype().as_str();
-            let number = matches!(
-                dt.strip_prefix("http://www.w3.org/2001/XMLSchema#"),
-                Some("integer" | "decimal" | "double" | "float" | "int" | "long" | "short")
-            );
-            if number
-                && let Some(n) = l
-                    .value()
-                    .parse::<f64>()
-                    .ok()
-                    .and_then(serde_json::Number::from_f64)
-            {
-                if dt.ends_with("#integer")
-                    && let Ok(i) = l.value().parse::<i64>()
-                {
-                    return i.into();
-                }
-                return serde_json::Value::Number(n);
-            }
-            if dt.ends_with("#boolean") {
-                return (l.value() == "true" || l.value() == "1").into();
-            }
-            l.value().into()
-        }
-        Some(other) => other.to_string().into(),
+        Some(term) => plain(term),
     };
     let more = found.len() > limit;
     let rows: Vec<_> = shown
@@ -2204,7 +2263,7 @@ pub(crate) fn results(
                     };
                     value(&Some(t.clone()), label)
                 };
-                let v = if c.many {
+                let v = if listed(c) {
                     serde_json::Value::Array(terms.iter().map(one).collect())
                 } else {
                     terms.first().map(one).unwrap_or(serde_json::Value::Null)
@@ -2272,28 +2331,113 @@ pub(crate) fn results(
     ))
 }
 
+/// How many values the resources `shown` have beside the one that a column of `one` value shows:
+/// a condition's property, or data with more values than its shape allows (#2419).
+fn other_values<'a>(
+    entry: &Entry,
+    shown: &[(&NamedNode, &Vec<Option<Term>>)],
+    one: &[&'a Column],
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<HashMap<(NamedNode, &'a str), usize>, HttpError> {
+    let mut others = HashMap::new();
+    if shown.is_empty() || one.is_empty() {
+        return Ok(others);
+    }
+    let of: Vec<String> = one
+        .iter()
+        .enumerate()
+        .map(|(k, c)| format!("{{ ?s {} ?v BIND({k} AS ?k) }}", c.field.path))
+        .collect();
+    let query = format!(
+        "SELECT ?s ?k (COUNT(DISTINCT ?v) AS ?n) WHERE {{ VALUES ?s {{ {} }} {} }} \
+         GROUP BY ?s ?k HAVING(COUNT(DISTINCT ?v) > 1)",
+        shown
+            .iter()
+            .map(|(s, _)| s.to_string())
+            .collect::<Vec<_>>()
+            .join(" "),
+        of.join(" UNION ")
+    );
+    for r in crate::ogc::run(entry, &query, timeout, view)? {
+        if let [
+            Some(Term::NamedNode(s)),
+            Some(Term::Literal(k)),
+            Some(Term::Literal(n)),
+        ] = &r[..]
+            && let (Ok(k), Ok(n)) = (k.value().parse::<usize>(), n.value().parse::<usize>())
+            && let Some(c) = one.get(k)
+        {
+            others.insert((s.clone(), c.field.key.as_str()), n - 1);
+        }
+    }
+    Ok(others)
+}
+
+/// A value as the search's answer gives it: a number or boolean as one, other values as text.
+fn plain(term: &Term) -> Value {
+    match term {
+        Term::NamedNode(n) => n.as_str().into(),
+        Term::Literal(l) => {
+            let dt = l.datatype().as_str();
+            let number = matches!(
+                dt.strip_prefix("http://www.w3.org/2001/XMLSchema#"),
+                Some("integer" | "decimal" | "double" | "float" | "int" | "long" | "short")
+            );
+            // With all its digits, as the REST API gives it (#2270).
+            if number && let Some(n @ Value::Number(_)) = crate::ogc::value(term) {
+                return n;
+            }
+            if dt.ends_with("#boolean") {
+                return (l.value() == "true" || l.value() == "1").into();
+            }
+            l.value().into()
+        }
+        other => other.to_string().into(),
+    }
+}
+
+/// A value as a CSV of a search has it.
+pub(super) fn csv_text(term: &Term) -> String {
+    csv_cell(&plain(term))
+}
+
+/// A value of the answer as the text of a CSV's cell.
+fn csv_cell(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().map(csv_cell).collect::<Vec<_>>().join(" | "),
+        Value::Object(o) => o
+            .get("iri")
+            .and_then(|i| i.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        Value::Number(n) => crate::json_number::plain(n.as_str()).unwrap_or_else(|| n.to_string()),
+        other => other.to_string(),
+    }
+}
+
+/// Whether a spreadsheet would run a cell of a CSV as a formula: it gets a `'` before it.
+fn risky(text: &str) -> bool {
+    text.starts_with(['=', '+', '-', '@', '\t', '\r']) && text.parse::<f64>().is_err()
+}
+
+/// A cell without the `'` that a CSV puts before what a spreadsheet would run.
+pub(super) fn unguarded(cell: &str) -> &str {
+    match cell.strip_prefix('\'') {
+        Some(text) if risky(text) => text,
+        _ => cell,
+    }
+}
+
 /// The rows of a search as CSV (#81): `iri`, `label`, then a column per key; a resource is its
 /// IRI, several values are joined with ` | `, and a cell that a spreadsheet would run as a
 /// formula gets a `'` before it, as the REST API's CSV does. With `distance`, the metres the
 /// rows are sorted by come last.
 fn csv_reply(class: &str, columns: &[Value], rows: &[Value], distance: bool) -> Reply {
-    fn cell(v: &serde_json::Value) -> String {
-        match v {
-            serde_json::Value::Null => String::new(),
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Array(a) => a.iter().map(cell).collect::<Vec<_>>().join(" | "),
-            serde_json::Value::Object(o) => o
-                .get("iri")
-                .and_then(|i| i.as_str())
-                .unwrap_or_default()
-                .to_owned(),
-            other => other.to_string(),
-        }
-    }
     fn quote(text: &str) -> String {
-        let risky =
-            text.starts_with(['=', '+', '-', '@', '\t', '\r']) && text.parse::<f64>().is_err();
-        let text = if risky {
+        let text = if risky(text) {
             format!("'{text}")
         } else {
             text.to_owned()
@@ -2315,12 +2459,15 @@ fn csv_reply(class: &str, columns: &[Value], rows: &[Value], distance: bool) -> 
     out.push_str(&header.join(","));
     out.push_str("\r\n");
     for row in rows {
-        let mut line = vec![quote(&cell(&row["iri"])), quote(&cell(&row["label"]))];
+        let mut line = vec![
+            quote(&csv_cell(&row["iri"])),
+            quote(&csv_cell(&row["label"])),
+        ];
         for k in &keys {
-            line.push(quote(&cell(&row["values"][*k])));
+            line.push(quote(&csv_cell(&row["values"][*k])));
         }
         if distance {
-            line.push(quote(&cell(&row["distance"])));
+            line.push(quote(&csv_cell(&row["distance"])));
         }
         out.push_str(&line.join(","));
         out.push_str("\r\n");

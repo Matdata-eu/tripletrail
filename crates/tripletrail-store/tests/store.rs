@@ -739,6 +739,87 @@ fn read_only_open_changes_nothing_on_disk() {
     assert!(Store::open_read_only(dir.join("missing")).is_err());
 }
 
+fn numbered(n: i32) -> Quad {
+    Quad::new(
+        NamedNodeRef::new_unchecked("http://example.com/s"),
+        NamedNodeRef::new_unchecked("http://example.com/p"),
+        Literal::from(n),
+        GraphNameRef::DefaultGraph,
+    )
+}
+
+/// A folder that holds no store, or one without its `CURRENT`, is an error and not an empty
+/// dataset (#2218).
+#[test]
+fn a_read_only_open_needs_a_store() {
+    let dir = temp_dir("read-only-no-store");
+    let sub = dir.join("folder");
+    std::fs::create_dir_all(sub.join("rail")).unwrap();
+    let refused = |dir: &std::path::Path| Store::open_read_only(dir).err().unwrap().to_string();
+    assert!(
+        refused(&sub).starts_with("no store at "),
+        "{}",
+        refused(&sub)
+    );
+    assert_eq!(std::fs::read_dir(&sub).unwrap().count(), 1);
+
+    // A store without a checkpoint yet opens in both modes.
+    let new = dir.join("new");
+    {
+        let store = Store::open(&new).unwrap();
+        store.insert(numbered(1).as_ref()).unwrap();
+        // Closed as by a crash: no checkpoint is written.
+        std::mem::forget(store);
+    }
+    let copy = dir.join("copy");
+    Store::copy_dir(&new, &copy).unwrap();
+    assert!(!copy.join("CURRENT").exists());
+    assert_eq!(Store::open_read_only(&copy).unwrap().len(), 1);
+    assert_eq!(Store::open(&copy).unwrap().len(), 1);
+
+    let store = Store::open(&copy).unwrap();
+    store.checkpoint().unwrap();
+    drop(store);
+    std::fs::remove_file(copy.join("CURRENT")).unwrap();
+    assert!(refused(&copy).contains("CURRENT"), "{}", refused(&copy));
+    assert!(Store::open(&copy).is_err());
+}
+
+/// The commits since the last checkpoint are in its log: a store without the log is refused, in
+/// both modes, and an empty file in its place opens the checkpoint alone (#2218).
+#[test]
+fn a_missing_log_is_an_error() {
+    let dir = temp_dir("missing-log");
+    let store = Store::open(&dir).unwrap();
+    store.insert(numbered(1).as_ref()).unwrap();
+    store.checkpoint().unwrap();
+    store.insert(numbered(2).as_ref()).unwrap();
+    drop(store);
+    assert_eq!(Store::open_read_only(&dir).unwrap().len(), 2);
+    let current = std::fs::read_to_string(dir.join("CURRENT")).unwrap();
+    let log = dir.join(format!("wal-{}.log", current.trim()));
+    let kept = std::fs::read(&log).unwrap();
+    assert!(!kept.is_empty());
+    std::fs::remove_file(&log).unwrap();
+    for error in [
+        Store::open_read_only(&dir).err().unwrap(),
+        Store::open(&dir).err().unwrap(),
+    ] {
+        let error = error.to_string();
+        assert!(
+            error.contains(&format!("{} is missing", log.display())),
+            "{error}"
+        );
+    }
+    // Refusing it changed nothing: with the file back, everything is there.
+    assert!(!log.exists());
+    std::fs::write(&log, &kept).unwrap();
+    assert_eq!(Store::open_read_only(&dir).unwrap().len(), 2);
+    std::fs::write(&log, "").unwrap();
+    assert_eq!(Store::open_read_only(&dir).unwrap().len(), 1);
+    assert_eq!(Store::open(&dir).unwrap().len(), 1);
+}
+
 fn run(store: &Store, query: &str) -> Vec<String> {
     canonical(
         evaluator()

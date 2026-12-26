@@ -546,6 +546,46 @@ fn builder_results_carry_columns_values_and_the_sparql() {
     );
 }
 
+/// Numbers of more than 15 digits come as they are stored (#2270), as the REST API gives them.
+#[test]
+fn builder_results_keep_all_digits_of_a_number() {
+    let numbers = [
+        "12345678901234567890",
+        "123456789012345678.123456789",
+        "9007199254740993",
+        "0.0000001",
+        "4",
+    ];
+    let data: String = numbers
+        .iter()
+        .enumerate()
+        .map(|(i, n)| format!("<http://x/{i}> a <http://x/Measure> ; <http://x/value> {n} .\n"))
+        .collect();
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let model = json!({"class": "Measure", "where": [], "show": ["value"]});
+    let (_, _, body) = find(&base, &model, None);
+    let csv = ureq::get(&format!("{base}/net/search/results"))
+        .query("m", &model.to_string())
+        .query("f", "csv")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    for n in numbers {
+        assert!(body.contains(&format!("\"value\":{n}}}")), "{n}: {body}");
+        assert!(csv.contains(&format!(",{n}\r\n")), "{n}: {csv}");
+    }
+}
+
 #[test]
 fn builder_results_are_limited_and_counted() {
     let base = network();
@@ -2517,6 +2557,85 @@ fn two_conditions_on_a_property_show_it_once() {
         .into_string()
         .unwrap();
     assert_eq!(csv.lines().next(), Some("iri,label,maxSpeed"), "{csv}");
+}
+
+/// #2208: a link to records of several classes stays a link when it leads to the geometry, and its
+/// values are named; the property that holds the geometry is still the geometry.
+#[test]
+fn a_link_to_several_classes_that_leads_to_the_geometry_is_a_link() {
+    const DATA: &str = "@prefix ex: <http://example.org/> .
+        @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:P1 a ex:Pump ; rdfs:label \"Pump 1\" ; ex:hasLocation ex:R1 .
+        ex:B1 a ex:Boiler ; rdfs:label \"Boiler 1\" ; ex:hasLocation ex:R1 .
+        ex:W1 a ex:WorkOrder ; rdfs:label \"Job 1\" ; ex:onEquipment ex:P1 .
+        ex:W2 a ex:WorkOrder ; rdfs:label \"Job 2\" ; ex:onEquipment ex:B1 .
+        ex:R1 a ex:Room ; rdfs:label \"Room 1\" ";
+    let node = "[ a geo:Geometry ; geo:asWKT \"POINT(4.4 50.9)\"^^geo:wktLiteral ] .";
+    for (geometry, room) in [
+        (format!("; geo:hasGeometry {node}"), Some("hasGeometry")),
+        // A node under a property of the data's own, and none at all.
+        (format!("; ex:place {node}"), None),
+        (".".to_owned(), None),
+    ] {
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(RdfFormat::Turtle, format!("{DATA}{geometry}").as_bytes())
+            .unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("ds".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let ask = |path: &str, params: &[(&str, &str)]| -> Value {
+            let mut r = ureq::get(&format!("{base}/ds/search/{path}"));
+            for (k, v) in params {
+                r = r.query(k, v);
+            }
+            serde_json::from_str(&r.call().unwrap().into_string().unwrap()).unwrap()
+        };
+        let classes = ask("classes", &[]);
+        let class = |id: &str| -> Value {
+            let all = classes["classes"].as_array().unwrap();
+            all.iter().find(|c| c["id"] == id).unwrap().clone()
+        };
+        let kind = |class: &Value, key: &str| -> Value {
+            let all = class["properties"].as_array().unwrap();
+            let p = all.iter().find(|p| p["key"] == key);
+            p.unwrap_or_else(|| panic!("{key} in {class}"))["kind"].clone()
+        };
+        let order = class("WorkOrder");
+        assert_eq!(kind(&order, "onEquipment"), "iri", "{geometry}");
+        if let Some(key) = room {
+            // The orders are still drawn, in their room.
+            assert_eq!(order["geometry"], true, "{order}");
+            assert_eq!(kind(&class("Room"), key), "geometry");
+        }
+        let model = json!({ "class": "WorkOrder", "show": ["onEquipment"],
+            "where": [{ "key": "onEquipment", "op": "contains", "value": "pump" }] });
+        let found = ask("results", &[("m", &model.to_string())]);
+        assert_eq!(found["rows"].as_array().unwrap().len(), 1, "{found}");
+        assert!(
+            found.to_string().contains("\"label\":\"Pump 1\""),
+            "{found}"
+        );
+        let model = json!({ "class": "WorkOrder" });
+        let values = ask(
+            "values",
+            &[("m", &model.to_string()), ("key", "onEquipment")],
+        );
+        let mut labels: Vec<&str> = values["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["label"].as_str().unwrap())
+            .collect();
+        labels.sort_unstable();
+        assert_eq!(labels, ["Boiler 1", "Pump 1"], "{values}");
+    }
 }
 
 /// #2214, #2215: dates compare and sort by when they are, whatever UTC offset each is written

@@ -23,7 +23,13 @@ const dir = mkdtempSync(join(tmpdir(), "ui-geometry-link-"));
 const data = join(dir, "data.ttl");
 writeFileSync(data, readFileSync(join(workspace, "docs", "guide", "data", "network.ttl"), "utf8") +
   ["S02", "S02", "S02", "S02", "S05", "S05"].map((s, i) =>
-    `ex:M${i} a ex:Mast ; rdfs:label "Mast ${i}" ; ex:heightM ${i + 8} ; ex:onSection ex:${s} .`).join("\n") + "\n");
+    `ex:M${i} a ex:Mast ; rdfs:label "Mast ${i}" ; ex:heightM ${i + 8} ; ex:onSection ex:${s} .`).join("\n") + `
+ex:R1 a ex:Room ; rdfs:label "Room 1" ; geo:hasGeometry [ a geo:Geometry ; geo:asWKT "POINT(4.4 50.9)"^^geo:wktLiteral ] .
+ex:P1 a ex:Pump ; rdfs:label "Pump 1" ; ex:hasLocation ex:R1 .
+ex:B1 a ex:Boiler ; rdfs:label "Boiler 1" ; ex:hasLocation ex:R1 .
+ex:W1 a ex:WorkOrder ; rdfs:label "Job 1" ; ex:onEquipment ex:P1 .
+ex:W2 a ex:WorkOrder ; rdfs:label "Job 2" ; ex:onEquipment ex:B1 .
+`);
 
 let server;
 let browser;
@@ -97,4 +103,26 @@ test("Search: the link is a facet, and the masts are drawn on the Map view (#137
   await page.getByRole("radio", { name: "Map" }).click();
   await page.locator(".sb-map[data-drawn='4']").waitFor();
   assert.equal(await page.locator(".sb-maplist li").count(), 4);
+});
+
+test("A link to records of several classes on the way to the geometry is a column, a facet and a field (#2208)", async (t) => {
+  const page = await open(t, "/$/ui/records/ds?class=WorkOrder");
+  const cell = (id) => page.locator(".tabulator-row", { has: page.locator(`a[title$='#${id}']`) }).locator('.tabulator-cell[tabulator-field="onEquipment"]');
+  await cell("W1").getByText("Pump 1").waitFor();
+  await cell("W2").getByText("Boiler 1").waitFor();
+  // The form: the equipment by its name, and another found by name in any class.
+  await page.goto(base + "/$/ui/records/ds?class=WorkOrder&iri=" + encodeURIComponent("https://example.org/rail#W1"));
+  await page.click("#records-edit");
+  const box = page.locator("#records-edit-onEquipment-0");
+  await box.waitFor();
+  assert.equal(await box.inputValue(), "Pump 1");
+  await box.fill("Boiler 1");
+  await box.blur();
+  const sent = page.waitForRequest((r) => r.method() === "PATCH" && !r.url().includes("dry=true"));
+  await page.click("#records-save");
+  assert.match(JSON.stringify((await sent).postDataJSON()), /^\{"onEquipment":\[?"https:\/\/example\.org\/rail#B1"\]?\}$/);
+  await page.goto(base + "/$/ui/search/ds?m=" + encodeURIComponent(JSON.stringify({ class: "WorkOrder" })));
+  await page.locator('.sb-facet[data-key="onEquipment"] .sb-fv', { hasText: "Boiler 1" }).waitFor();
+  await page.getByRole("radio", { name: "Map" }).click();
+  await page.locator(".sb-map[data-drawn='2']").waitFor();
 });

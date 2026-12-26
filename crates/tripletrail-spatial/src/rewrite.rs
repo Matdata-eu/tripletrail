@@ -24,6 +24,8 @@ const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 const UOM: &str = "http://www.opengis.net/def/uom/OGC/1.0/";
 /// Fewest metres in a degree of latitude, so margins derived from it never fall short.
 const METRES_PER_DEGREE: f64 = 110_000.0;
+/// Half the equator in metres: how far Mercator reaches on each side of its middle, a little less.
+const HALF_EQUATOR: f64 = 20_037_000.0;
 
 /// A join whose sides cannot be evaluated separately is answered from all pairs of indexed
 /// geometries. Probing the R-tree with each of them (the fixed rules) gives up beyond this many
@@ -464,6 +466,14 @@ enum Margin {
 }
 
 impl Margin {
+    /// The margin for the side of a join that is not grown.
+    fn other_side(self) -> Self {
+        match self {
+            Margin::Metres(_) => Margin::Metres(0.0),
+            _ => Margin::None,
+        }
+    }
+
     fn envelope(self, geom: &Geom) -> Option<AABB<[f64; 2]>> {
         let rect = geom.geometry.bounding_rect()?;
         Some(self.around(
@@ -508,6 +518,18 @@ impl Margin {
                 (d, d)
             }
         };
+        // What is near over the 180 degree meridian is at the other end of the world, and what
+        // is wider than half of it may be a narrow one across the meridian (#2348).
+        let round = match self {
+            Margin::Metres(_) if crs.is_geographic() => 180.0,
+            Margin::Metres(_) if tripletrail_geo::is_measured_on_the_ground(crs) => {
+                HALF_EQUATOR / tripletrail_geo::metres_per_unit(crs).unwrap_or(1.0)
+            }
+            _ => f64::INFINITY,
+        };
+        if x0 - dx < -round || x1 + dx > round || x1 - x0 > round {
+            return AABB::from_corners([-1e30, y0 - dy], [1e30, y1 + dy]);
+        }
         AABB::from_corners([x0 - dx, y0 - dy], [x1 + dx, y1 + dy])
     }
 
@@ -766,6 +788,7 @@ fn searches(
     only: Option<&Crs>,
 ) -> Vec<Search> {
     let mut out = Vec::new();
+    let wide = matches!(plan.margin, Margin::Metres(_));
     let reached = |target: &Crs| same_space(target, crs) || plan.crosses_crs();
     if only.is_none() && plan.frame_per_crs() {
         // A distance across CRSs: each CRS of the frame with its own box.
@@ -774,6 +797,7 @@ fn searches(
                 out.push(Search::Frame {
                     only: Some(target),
                     envelope,
+                    wide,
                 });
             }
         }
@@ -785,7 +809,11 @@ fn searches(
             None if plan.crosses_crs() => None,
             None => Some(crs.clone()),
         };
-        out.push(Search::Frame { only, envelope });
+        out.push(Search::Frame {
+            only,
+            envelope,
+            wide,
+        });
     }
     for iri in index.own_trees() {
         let target = Crs::Other(iri.to_owned());
@@ -1283,6 +1311,199 @@ fn below_optional(p: &GraphPattern, used: &HashSet<Variable>) -> bool {
         } => !used.contains(variable) && below_optional(inner, used),
         _ => false,
     }
+}
+
+/// Whether `p` is a `BIND` of one of `used`.
+fn binds_one_of(p: &GraphPattern, used: &HashSet<Variable>) -> bool {
+    matches!(p, GraphPattern::Extend { variable, .. } if used.contains(variable))
+}
+
+/// What stays above the pattern a FILTER is planned on (see [`tests_below_binds`]).
+enum Above {
+    Bind(Variable, Expression),
+    Test(Expression),
+}
+
+/// Splits `FILTER(expr) { inner }` at the `BIND`s of the group: the tests to plan, the pattern
+/// to plan them on, and what applies above it, outermost first. The same rows: a test that
+/// does not read a `BIND`'s variable passes the same rows before the `BIND` as after it.
+///
+/// A `BIND` that no test reads goes above all of them. One that a test reads, such as the
+/// measure in `FILTER(sfIntersects(?a, ?b)) BIND(area(intersection(?a, ?b)) AS ?m)
+/// FILTER(?m > 1)`, goes above the spatial tests that do not read it: under it, they are
+/// planned on the join of the group's triples, as they are without the `BIND`.
+fn tests_below_binds(
+    expr: Expression,
+    inner: GraphPattern,
+) -> (Expression, GraphPattern, Vec<Above>) {
+    let mut above = Vec::new();
+    let mut tests = Vec::new();
+    split_and(expr, &mut tests);
+    // The variables of the tests between two geometries.
+    let mut joined = HashSet::new();
+    for test in &tests {
+        if joins_two(test) {
+            expression_variables(test, &mut joined);
+        }
+    }
+    let mut inner = if joined.is_empty() {
+        inner
+    } else {
+        binds_last(inner, &joined)
+    };
+    while let GraphPattern::Extend {
+        inner: under,
+        variable,
+        expression,
+    } = inner
+    {
+        let (reading, free): (Vec<_>, Vec<_>) = tests.iter().cloned().partition(|t| {
+            let mut read = HashSet::new();
+            !expression_variables(t, &mut read) || read.contains(&variable)
+        });
+        // A spatial test of what the BIND computes is planned together with the others,
+        // unless one of those is a join by itself.
+        let sinks = free.iter().any(joins_two)
+            || (free.iter().any(is_spatial_test) && !reading.iter().any(is_spatial_test));
+        if !reading.is_empty() && !sinks {
+            inner = GraphPattern::Extend {
+                inner: under,
+                variable,
+                expression,
+            };
+            break;
+        }
+        if let Some(test) = all_of(reading) {
+            above.push(Above::Test(test));
+        }
+        tests = free;
+        above.push(Above::Bind(variable, expression));
+        inner = *under;
+    }
+    let expr = all_of(tests).unwrap_or_else(|| Literal::from(true).into());
+    (expr, inner, above)
+}
+
+/// Whether `e` gives the same value each time for the same row: no `RAND()`, `UUID()`,
+/// `STRUUID()` or `BNODE()`, no `EXISTS`, and of the functions with an IRI only the geometry
+/// functions and casts (a user-defined function may call any of those).
+fn same_each_time(e: &Expression) -> bool {
+    use Expression as E;
+    match e {
+        E::Variable(_) | E::Bound(_) | E::NamedNode(_) | E::Literal(_) => true,
+        E::Exists(_)
+        | E::FunctionCall(
+            Function::Rand | Function::Uuid | Function::StrUuid | Function::BNode,
+            _,
+        ) => false,
+        E::FunctionCall(f, args) => {
+            custom(f).is_none_or(|iri| [GEOF, ST, XSD].iter().any(|ns| iri.starts_with(ns)))
+                && args.iter().all(same_each_time)
+        }
+        E::Coalesce(args) => args.iter().all(same_each_time),
+        E::In(a, list) => same_each_time(a) && list.iter().all(same_each_time),
+        E::Or(a, b)
+        | E::And(a, b)
+        | E::Equal(a, b)
+        | E::SameTerm(a, b)
+        | E::Greater(a, b)
+        | E::GreaterOrEqual(a, b)
+        | E::Less(a, b)
+        | E::LessOrEqual(a, b)
+        | E::Add(a, b)
+        | E::Subtract(a, b)
+        | E::Multiply(a, b)
+        | E::Divide(a, b) => same_each_time(a) && same_each_time(b),
+        E::UnaryPlus(a) | E::UnaryMinus(a) | E::Not(a) => same_each_time(a),
+        E::If(a, b, c) => [a, b, c].into_iter().all(|e| same_each_time(e)),
+    }
+}
+
+/// The conjunction of `tests`, if there are any.
+fn all_of(tests: Vec<Expression>) -> Option<Expression> {
+    tests
+        .into_iter()
+        .reduce(|a, b| Expression::And(Box::new(a), Box::new(b)))
+}
+
+/// Whether the index can answer `test`.
+fn is_spatial_test(test: &Expression) -> bool {
+    let mut found = Vec::new();
+    plans(test, &mut found);
+    !found.is_empty()
+}
+
+/// Whether `test` is one the index can answer between the geometries of two variables.
+fn joins_two(test: &Expression) -> bool {
+    let mut found = Vec::new();
+    plans(test, &mut found);
+    found
+        .iter()
+        .any(|p| matches!(p.shape(), Some(Shape::Join { .. })))
+}
+
+/// `p` with the `BIND`s among its join operands applied after the join, where that gives the
+/// same rows: `{ ?a … ?b … BIND(f(?a, ?b) AS ?m) ?a ex:name ?n }` binds `?m` last. A `BIND` of
+/// one of `used` stays where it is, and so does one that gives a new value each time, such as
+/// `BIND(STRUUID() AS ?id)`: after the join it would give one per joined row.
+fn binds_last(p: GraphPattern, used: &HashSet<Variable>) -> GraphPattern {
+    use GraphPattern as G;
+    /// Takes the `BIND`s that can go above a join with `other` off `p`, innermost first.
+    fn taken_off(
+        p: G,
+        other: &HashSet<Variable>,
+        used: &HashSet<Variable>,
+        out: &mut Vec<(Variable, Expression)>,
+    ) -> G {
+        let G::Extend {
+            inner,
+            variable,
+            expression,
+        } = p
+        else {
+            return p;
+        };
+        let mut read = HashSet::new();
+        // What it reads must be bound by its own side, whatever the other one binds.
+        let movable = !used.contains(&variable)
+            && !other.contains(&variable)
+            && same_each_time(&expression)
+            && expression_variables(&expression, &mut read)
+            && {
+                let bound = certain(&inner);
+                read.iter().all(|v| bound.contains(v) || !other.contains(v))
+            };
+        if !movable {
+            return G::Extend {
+                inner,
+                variable,
+                expression,
+            };
+        }
+        let inner = taken_off(*inner, other, used, out);
+        out.push((variable, expression));
+        inner
+    }
+    let G::Join { left, right } = p else {
+        return p;
+    };
+    let left = binds_last(*left, used);
+    let right = binds_last(*right, used);
+    let (in_left, in_right) = (in_scope(&left), in_scope(&right));
+    let mut binds = Vec::new();
+    let left = taken_off(left, &in_right, used, &mut binds);
+    let right = taken_off(right, &in_left, used, &mut binds);
+    let joined = G::Join {
+        left: Box::new(left),
+        right: Box::new(right),
+    };
+    binds
+        .into_iter()
+        .fold(joined, |inner, (variable, expression)| G::Extend {
+            inner: Box::new(inner),
+            variable,
+            expression,
+        })
 }
 
 /// The bytes a join on ids holds for `side` (#811): its rows, its geometries' boxes and the
@@ -2179,7 +2400,10 @@ fn sweep_lazy(
         let (own, in_frame) = home(g);
         for (key, (_, side)) in spaces.iter_mut() {
             let bbox = if *key == own {
-                Some(Margin::None.around(&Crs::Crs84, in_frame.unwrap_or(g.bbox)))
+                Some(match in_frame {
+                    Some(f) => Margin::None.around(&Crs::Crs84, f),
+                    None => margin.other_side().around(&g.crs, g.bbox),
+                })
             } else if crosses_crs {
                 let to = key
                     .as_ref()
@@ -2494,12 +2718,14 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
                 Some((envelope.lower(), envelope.upper()))
             };
             for (l, g) in items {
-                let Some(bbox) = boxed(g, Margin::None) else {
+                let (Some(bbox), Some(own)) =
+                    (boxed(g, Margin::None), boxed(g, margin.other_side()))
+                else {
                     continue;
                 };
                 for (crs, _, side) in spaces.values_mut() {
                     let bbox = if same_space(&g.crs, crs) {
-                        Some(bbox)
+                        Some(own)
                     } else {
                         across(&g.crs, bbox, crs)
                     };
@@ -2586,7 +2812,15 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
                         continue;
                     };
                     side.0.push((key, index.geom(e)));
-                    side.1.push(e.bbox());
+                    let (lo, hi) = e.bbox();
+                    side.1.push(match place {
+                        Place::Own(_) => (lo, hi),
+                        _ => corners(
+                            margin
+                                .other_side()
+                                .around(&Crs::Crs84, [lo[0], lo[1], hi[0], hi[1]]),
+                        ),
+                    });
                 }
             }
         }
@@ -4807,14 +5041,17 @@ impl<'a> Rewriter<'a> {
                 inner,
                 variable,
                 expression,
-            } if !used.contains(&variable) && below_optional(&inner, used) => {
-                GraphPattern::Extend {
-                    inner: Box::new(self.push_below_optionals(test, *inner, used)),
-                    variable,
-                    expression,
+            } if !used.contains(&variable) => GraphPattern::Extend {
+                inner: Box::new(self.push_below_optionals(test, *inner, used)),
+                variable,
+                expression,
+            },
+            p => match binds_last(p, used) {
+                p @ GraphPattern::Extend { .. } if !binds_one_of(&p, used) => {
+                    self.push_below_optionals(test, p, used)
                 }
-            }
-            p => self.filter(test, p),
+                p => self.filter(test, p),
+            },
         }
     }
 
@@ -4893,36 +5130,17 @@ impl<'a> Rewriter<'a> {
                     }
                 }
                 let inner = self.walk(*inner);
-                // A FILTER applies to its whole group, BINDs included: the BINDs it does not
-                // read are applied after it, so the tests see the group's join itself (and its
-                // two sides apart) rather than an opaque BIND over it.
-                let mut used = HashSet::new();
-                let (mut inner, mut binds) = (inner, Vec::new());
-                if expression_variables(&expr, &mut used) {
-                    while let G::Extend {
-                        inner: i,
-                        variable,
-                        expression,
-                    } = inner
-                    {
-                        if used.contains(&variable) {
-                            inner = G::Extend {
-                                inner: i,
-                                variable,
-                                expression,
-                            };
-                            break;
-                        }
-                        binds.push((variable, expression));
-                        inner = *i;
-                    }
-                }
+                // A FILTER applies to its whole group, BINDs included. The tests that do not
+                // read a BIND are applied before it, so that the spatial ones see the group's
+                // join itself (and its two sides apart) rather than an opaque BIND over it.
+                let (expr, inner, above) = tests_below_binds(expr, inner);
                 // A distance BIND among them whose call a join on term ids compares: the join
                 // binds its variable to the distances it measured, and the BIND is dropped
                 // rather than computing them again (#1016).
-                let distance_binds = binds
+                let distance_binds = above
                     .iter()
-                    .filter_map(|(v, e)| {
+                    .filter_map(|step| {
+                        let Above::Bind(v, e) = step else { return None };
                         let call = fixed.distances.get(v).filter(|c| *c == e)?;
                         Some((v.clone(), fixed.substitute(call)))
                     })
@@ -4934,14 +5152,15 @@ impl<'a> Rewriter<'a> {
                 let mut out = self.filter_below_optionals(expr, inner);
                 let bound = std::mem::replace(&mut self.distance_bound, outer.1);
                 self.distance_binds = outer.0;
-                for (variable, expression) in binds.into_iter().rev() {
-                    if bound.as_ref() == Some(&variable) {
-                        continue;
-                    }
-                    out = G::Extend {
-                        inner: b(out),
-                        variable,
-                        expression,
+                for step in above.into_iter().rev() {
+                    out = match step {
+                        Above::Bind(variable, _) if bound.as_ref() == Some(&variable) => out,
+                        Above::Bind(variable, expression) => G::Extend {
+                            inner: b(out),
+                            variable,
+                            expression,
+                        },
+                        Above::Test(expr) => self.filter(expr, out),
                     };
                 }
                 out

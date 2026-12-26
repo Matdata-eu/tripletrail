@@ -16,7 +16,7 @@ pub(crate) fn warning(query: &Query) -> Option<String> {
     | Query::Describe { pattern, .. }
     | Query::Construct { pattern, .. }) = query;
     let mut missing = Names::new();
-    look(pattern, &Names::new(), &mut missing);
+    look(pattern, &Outer::default(), &mut missing);
     if missing.is_empty() {
         return None;
     }
@@ -47,74 +47,134 @@ fn ascii(name: &str) -> String {
     out
 }
 
-/// Looks for `LATERAL` in `p`; `outer` are the variables a `LATERAL` around `p` gives it.
-fn look<'a>(p: &'a GraphPattern, outer: &Names<'a>, missing: &mut Names<'a>) {
+/// The variables that the `LATERAL`s around a pattern give it, from the innermost out.
+#[derive(Clone, Copy, Default)]
+struct Outer<'b, 'a> {
+    names: Option<&'b Names<'a>>,
+    around: Option<&'b Outer<'b, 'a>>,
+}
+
+impl Outer<'_, '_> {
+    fn has(&self, name: &str) -> bool {
+        self.names.is_some_and(|names| names.contains(name))
+            || self.around.is_some_and(|around| around.has(name))
+    }
+}
+
+/// Looks for `LATERAL` in `p`; `outer` are the variables a `LATERAL` around `p` gives it. Gives
+/// the variables in scope in `p`: looked up for each `LATERAL`, a chain of many took ever longer.
+fn look<'a>(p: &'a GraphPattern, outer: &Outer<'_, 'a>, missing: &mut Names<'a>) -> Names<'a> {
     use GraphPattern as G;
     match p {
         G::Lateral { left, right } => {
-            look(left, outer, missing);
-            let mut visible = outer.clone();
-            left.on_in_scope_variable(|v| {
-                visible.insert(v.as_str());
-            });
+            let names = look(left, outer, missing);
+            let visible = Outer {
+                names: Some(&names),
+                around: Some(outer),
+            };
             if let Some((inner, projected)) = sub_select(right) {
                 let mut uses = Uses::default();
                 uses.pattern(inner);
                 missing.extend(
                     uses.read
                         .into_iter()
-                        .filter(|v| visible.contains(v) && !uses.bound.contains(v))
+                        .filter(|v| visible.has(v) && !uses.bound.contains(v))
                         .filter(|v| !projected.iter().any(|p| p.as_str() == *v)),
                 );
             }
-            look(right, &visible, missing);
+            let right = look(right, &visible, missing);
+            both(names, right)
         }
         G::Project { inner, variables } => {
-            let seen = variables
-                .iter()
-                .map(Variable::as_str)
-                .filter(|v| outer.contains(v))
-                .collect();
+            let names: Names<'a> = variables.iter().map(Variable::as_str).collect();
+            let seen = names.iter().copied().filter(|v| outer.has(v)).collect();
+            let seen = Outer {
+                names: Some(&seen),
+                around: None,
+            };
             look(inner, &seen, missing);
+            names
         }
-        G::Bgp { .. } | G::Path { .. } | G::Values { .. } | G::Service { .. } => {}
-        G::Join { left, right } | G::Union { left, right } | G::Minus { left, right } => {
-            look(left, outer, missing);
+        G::Bgp { .. } | G::Path { .. } | G::Values { .. } | G::Service { .. } => {
+            let mut names = Names::new();
+            p.on_in_scope_variable(|v| {
+                names.insert(v.as_str());
+            });
+            names
+        }
+        G::Join { left, right } | G::Union { left, right } => {
+            let left = look(left, outer, missing);
+            both(left, look(right, outer, missing))
+        }
+        G::Minus { left, right } => {
             look(right, outer, missing);
+            look(left, outer, missing)
         }
         G::LeftJoin {
             left,
             right,
             expression,
         } => {
-            look(left, outer, missing);
-            look(right, outer, missing);
+            let left = look(left, outer, missing);
+            let right = look(right, outer, missing);
             if let Some(e) = expression {
                 look_exists(e, missing);
             }
+            both(left, right)
         }
         G::Filter { expr, inner } => {
-            look(inner, outer, missing);
             look_exists(expr, missing);
+            look(inner, outer, missing)
         }
         G::Extend {
-            inner, expression, ..
+            inner,
+            expression,
+            variable,
+        } => {
+            look_exists(expression, missing);
+            let mut names = look(inner, outer, missing);
+            names.insert(variable.as_str());
+            names
+        }
+        G::Group {
+            inner,
+            variables,
+            aggregates,
         } => {
             look(inner, outer, missing);
-            look_exists(expression, missing);
+            let aggregates = aggregates.iter().map(|(v, _)| v);
+            variables
+                .iter()
+                .chain(aggregates)
+                .map(Variable::as_str)
+                .collect()
         }
-        G::Graph { inner, .. }
-        | G::OrderBy { inner, .. }
-        | G::Group { inner, .. }
+        G::Graph { inner, name } => {
+            let mut names = look(inner, outer, missing);
+            if let NamedNodePattern::Variable(v) = name {
+                names.insert(v.as_str());
+            }
+            names
+        }
+        G::OrderBy { inner, .. }
         | G::Distinct { inner }
         | G::Reduced { inner }
         | G::Slice { inner, .. } => look(inner, outer, missing),
     }
 }
 
+/// The names of `a` and `b`: those of the smaller are added to the larger.
+fn both<'a>(mut a: Names<'a>, mut b: Names<'a>) -> Names<'a> {
+    if a.len() < b.len() {
+        std::mem::swap(&mut a, &mut b);
+    }
+    a.extend(b);
+    a
+}
+
 fn look_exists<'a>(e: &'a Expression, missing: &mut Names<'a>) {
     if let Expression::Exists(p) = e {
-        look(p, &Names::new(), missing);
+        look(p, &Outer::default(), missing);
     }
     crate::udf::expression_children_ref(e, &mut |c| look_exists(c, missing));
 }
