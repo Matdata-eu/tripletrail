@@ -4811,7 +4811,7 @@ URLs, never HTML.
 | `--site-link "LABEL\|URL"` | `TRIPLETRAIL_SITE_LINKS` (one per line) | A link in the footer of the web UI and of the OGC API and describe pages, such as Privacy, Terms, Imprint or Contact. Repeatable. The label is plain text of at most 40 characters. |
 | `--support-url URL` | `TRIPLETRAIL_SUPPORT_URL` | Where the About dialog's "Found a bug, missing a feature or have a question?" points, in place of TripleTrail's GitHub issues. |
 | `--docs-url URL` | `TRIPLETRAIL_DOCS_URL` | Where the web UI's documentation links point: the top bar's Documentation link, About, and the guide links of the Access, Tasks and Backups pages (#1222). An http(s) URL or a path on this server (`/docs`) of a site whose home page is the user guide, with its chapters under `guide/` (the Documentation link opens the chapter that shows the page it is on, and About the site's home); `https://docs.tripletrail.eu` by default, or this server's own copy with `--docs-dir`. |
-| `--docs-dir DIR` | `TRIPLETRAIL_DOCS_DIR` | Serves the user guide at `/$/docs/` from this folder, for a server without internet access (#2064): the pages of the documentation site, with its `index.html` at the top. The web UI's documentation links then open it, unless `--docs-url` says otherwise. The pages load nothing from another host, and need no credentials, as they hold no data: put nothing else in the folder. The server does not start when the folder has no `index.html`. |
+| `--docs-dir DIR` | `TRIPLETRAIL_DOCS_DIR` | Serves the user guide at `/$/docs/` from this folder, for a server without internet access (#2064): the folder unpacked from the release's `tripletrail-docs-VERSION.tar.gz`. The web UI's documentation links then open it, unless `--docs-url` says otherwise. The pages load nothing from another host, and need no credentials, as they hold no data: put nothing else in the folder. The server does not start when the folder has no `index.html`. |
 | `--contact-email ADDRESS` | `TRIPLETRAIL_CONTACT_EMAIL` | Shown in the About dialog, and each dataset's `dcat:contactPoint` in the DCAT catalog (a `vcard:Kind` with `vcard:hasEmail`, named by `--site-name`) when `--catalog` gives none. |
 | `--ui-home PAGE` | `TRIPLETRAIL_UI_HOME` | The page `/` and `/$/ui/` open: `datasets` (the default), `query`, `map`, `search` or `explore`. The top bar's name links there too. |
 | `--default-dataset NAME` | `TRIPLETRAIL_DEFAULT_DATASET` | The dataset the Query, Map, Search, Explore, Records and Import pages and the top search open on, in place of the first in the list, when the viewer may see it and has not picked another. |
@@ -6017,7 +6017,8 @@ contain (generated for other plain and language-tagged strings, such as names):
   what the shapes' `tts:labelStrip` matches (#260); `count`; the facet's `title` is its shape's
   `sh:name` in the same language, #1736; values with the same text, such as `160` and `"160"`, are one, as they are to the
   filters, with their counts added up), with `more` when it has others, and
-  `boolean: true` when all of them are `xsd:boolean`, which the map shows as "yes" and "no" (#1636). A facet's
+  `boolean: true` when all of them are `xsd:boolean`, which the map shows as "yes" and "no" (#1636). A range
+  of years (`xsd:gYear`) has `year: true`, so that its numbers are written as 2004 and not 2,004 (#2210). A facet's
   counts are under the filters of the other facets only, so they show what choosing another of
   its values gives. A range facet instead has `range: true` and the `min` and `max` of its
   values, with `count`, the features that have one, `withValue`, the features that have a
@@ -6339,12 +6340,16 @@ curl http://localhost:7878/kg/api/openapi.json
     out loses the values that a read of the record shows. It makes the record when it is missing (201).
   - `PATCH` (JSON Merge Patch) changes only the keys in the body; `null` removes a key's values,
     those that no read shows too, and `[]` only the values it shows.
-  - `DELETE` removes the record's type and its writable keys' values (204).
+  - `DELETE` removes the record's type and its writable keys' values (204). When only other types
+    would be left (a room that is a `bot:Space` too), they go as well, and so does the geometry
+    node when nothing else links to it (#2212). A record with values that its class's keys don't
+    show keeps them, and its other types.
   - `?dry=true` on any of them (#82) runs every check (the body, `If-Match`, the shape, the
     graphs the caller may write) and writes nothing: 200 with `{"dry": true, "id": …,
     "created": …, "violations": […]}` (the record's violations of its shape, which the write
     would flag, #624), and for `DELETE` `referencedBy`, the links to the record that would be
-    left; a refusal is the same as the write's. `inferred` lists the keys with values that only
+    left, and `stays` when part of the record would be: `{"classes": [{class, title}], "values": n}`,
+    its other classes and its number of values; a refusal is the same as the write's. `inferred` lists the keys with values that only
     the dataset's kept entailment gives, each `{"values": […], "from": [keys they follow from],
     "only": true when the key has no value of its own}`.
   - Values that a kept RDFS or OWL 2 RL entailment infers (`--rdfs`, `--owl-rl`) are not the
@@ -6365,7 +6370,7 @@ curl http://localhost:7878/kg/api/openapi.json
     operation `{index, status, message, errors}`, the others `424`. Written, it answers 200
     with `{"written": true, "results": [{index, status (201, 200 or 204), id, etag, record,
     violations}]}` and the violations' total in `TripleTrail-Violations`; `?dry=true` checks it
-    and writes nothing (`created`, `referencedBy` for a DELETE). More operations are a 413. On
+    and writes nothing (`created`, `referencedBy` and `stays` for a DELETE). More operations are a 413. On
     the tripletrail store the batch is one transaction of exactly its quads, elsewhere one
     SPARQL update. The records' shape results (`violations`) are of the data as the whole
     batch leaves it, so records of one batch may refer to each other. Two operations on

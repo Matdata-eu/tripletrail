@@ -3573,6 +3573,9 @@ fn read_facet(
             if let Some(unit) = &facet.unit {
                 out["unit"] = unit.clone().into();
             }
+            if facet.is_year() {
+                out["year"] = true.into();
+            }
             if let Some(n) = facet.color_by {
                 out["colorBy"] = n.into();
             }
@@ -4619,6 +4622,9 @@ fn counted_facets(
             {
                 out["classes"] = classes_json(&classes, Some(&vec![0; classes.len()]));
             }
+            if facet.is_year() {
+                out["year"] = true.into();
+            }
             if let Some(n) = facet.color_by {
                 out["colorBy"] = n.into();
             }
@@ -4769,6 +4775,9 @@ fn counted_facets(
             });
             if let Some(unit) = &facet.unit {
                 out["unit"] = unit.clone().into();
+            }
+            if facet.is_year() {
+                out["year"] = true.into();
             }
             if let Some(n) = facet.color_by {
                 out["colorBy"] = n.into();
