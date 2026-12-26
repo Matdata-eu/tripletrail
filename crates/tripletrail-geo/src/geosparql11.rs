@@ -889,7 +889,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             };
             let g = geom(a)?;
             let to = crs::crs_arg(target)?;
-            Some(crate::literal::geom_literal(&crs::transform_geom(&g, &to)?))
+            Some(crate::literal::geom_literal(&crs::transform_for_query(
+                &g, &to, None,
+            )?))
         }),
     );
     add(
@@ -967,7 +969,10 @@ impl AggregateFunctionAccumulator for Accumulator {
         match &self.crs {
             None => self.crs = Some(g.crs.clone()),
             Some(c) if *c == g.crs || (c.is_geographic() && g.crs.is_geographic()) => {}
-            Some(_) => self.failed = true,
+            Some(c) => {
+                crate::mixed::grouped(c, &g.crs);
+                self.failed = true;
+            }
         }
         self.geometries.push(g.geometry.clone());
         if g.zm.is_some() {
