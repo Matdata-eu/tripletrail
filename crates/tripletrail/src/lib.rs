@@ -143,6 +143,8 @@ pub fn set_lookup_joins(on: bool) {
     spareval::set_lookup_joins(on);
 }
 pub use oxigraph;
+#[doc(hidden)]
+pub use row_rules::set_background_row_rules_limit;
 pub use row_rules::{
     ANONYMOUS, NEEDS_ENTERPRISE, REQUESTING_AGENT, ResourceExplained, RowCompiler, RowRule,
     RowRules, RowShapes, check_row_shapes, depends_on_agent, install_row_compiler,
@@ -1907,6 +1909,12 @@ impl Engine {
 
     pub fn networks(&self) -> &NetworkCache {
         &self.networks
+    }
+
+    /// Counts what a result keeps besides the query's own rows, against the limit of this
+    /// engine's queries.
+    pub fn held_rows(&self) -> pgr::held::HeldRows {
+        pgr::held::HeldRows::new(self.cancellation.as_ref())
     }
 
     /// Timings of the most recent routing call.
