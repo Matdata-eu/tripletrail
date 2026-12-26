@@ -770,6 +770,9 @@ version by name. No change to the store format is planned between this candidate
 - The sub-selects of a routing call (`SERVICE <http://w3id.org/tripletrail/pgr>`) stop at the
   query's timeout and when its client leaves, and keep to the query's memory limit, as those of
   the other built-in services do.
+- Long texts that a query computes count against `--query-memory`, and one computed value has a
+  longest size: a quarter of that limit, at least 16 MiB and at most 256 MiB. A query past it
+  ends with an error that says so. See [operations](docs/server.md#operations).
 
 ## 0.7.0 - 2026-12-23
 

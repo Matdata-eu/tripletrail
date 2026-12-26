@@ -15,6 +15,7 @@ use geo::{
 };
 use oxigraph::model::NamedNode;
 use oxigraph::model::{Literal, Term};
+use spareval::custom_function_value_fits;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -871,7 +872,10 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let g = geom(a)?;
             let d = num(d)?;
             // Not for a length that is not a number either.
-            (d > 0.0 && edges_length(&edges(&g.geometry)) / d <= SEGMENTIZE_POINTS).then_some(())?;
+            let added = edges_length(&edges(&g.geometry)) / d;
+            (d > 0.0 && added <= SEGMENTIZE_POINTS).then_some(())?;
+            // A point takes 16 bytes or more, here and in the text.
+            custom_function_value_fits(added as usize * 16).then_some(())?;
             out(densify(&g.geometry, d), &g.crs)
         }),
     );
