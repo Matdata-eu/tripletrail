@@ -5846,9 +5846,9 @@ fn a_dataset_pattern_admin_keeps_its_own_datasets() {
         names.sort();
         names
     };
-    // The dataset list shows what the key may read: net-kept too, which has no policies
-    // (and net-x: an alias is read under its own name, as everywhere).
-    assert_eq!(names("net"), ["/net", "/net-2", "/net-kept", "/net-x"]);
+    // The dataset list shows what the key may read: net-kept too, which has no policies, but not
+    // net-x, whose dataset is outside the pattern.
+    assert_eq!(names("net"), ["/net", "/net-2", "/net-kept"]);
     assert_eq!(
         names("root"),
         ["/geo-1", "/net", "/net-2", "/net-kept", "/net-x"]
@@ -5910,6 +5910,178 @@ fn a_dataset_pattern_admin_keeps_its_own_datasets() {
         }
         refused(call("GET", "/$/limits", key, &[]));
         refused(call("PUT", "/$/limits/net-2", key, &[]));
+    }
+}
+
+/// A `prefix*` pattern counts for an alias by the dataset it points to: every route answers
+/// through the alias what it answers on the dataset itself.
+#[test]
+fn an_alias_in_a_pattern_gives_the_rights_on_its_dataset() {
+    let key = |k: &str, groups: &str, datasets: &str| {
+        format!(
+            r#"{{"sha256": "{}", "agent": "https://example.org/apps/{k}", "groups": [{groups}]{datasets}}}"#,
+            hash(k)
+        )
+    };
+    let policy = |dir: &Path, name: &str, group: &str| {
+        std::fs::write(
+            dir.join(name),
+            format!(
+                "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\
+                 <urn:policy:{group}> a sg:Policy ; sg:group \"{group}\" ; sg:writeAllGraphs true .\n"
+            ),
+        )
+        .unwrap();
+    };
+    for policies in [false, true] {
+        let dir = tripletrail_testdir::tempdir("auth-alias-pattern");
+        policy(&dir, "net.ttl", "net-writers");
+        policy(&dir, "geo.ttl", "geo-writers");
+        let of = |file: &str| {
+            if policies {
+                format!(r#", "policies": ["{file}"]"#)
+            } else {
+                String::new()
+            }
+        };
+        std::fs::write(
+            dir.join("auth.json"),
+            format!(
+                r#"{{"auth": {{"apiKeys": [{}]}}, "datasets": {{
+                    "net*": {{"admins": ["builders"]{}}},
+                    "geo-1": {{"admins": ["geo-builders"]{}}},
+                    "live": {{"admins": ["builders", "geo-builders"]}}
+                }}}}"#,
+                [
+                    key("limited", r#""builders""#, r#", "datasets": ["net*"]"#),
+                    key("free", r#""builders""#, ""),
+                    key("both", r#""builders", "geo-builders""#, ""),
+                    key("policy", r#""net-writers""#, ""),
+                    key("geo", r#""geo-writers""#, ""),
+                    key(
+                        "admin-of-net",
+                        r#""tripletrail:admin""#,
+                        r#", "datasets": ["net*"]"#
+                    ),
+                    key(
+                        "writer-of-net",
+                        r#""tripletrail:writer""#,
+                        r#", "datasets": ["net*"]"#
+                    ),
+                    key(
+                        "admin-of-alias",
+                        r#""tripletrail:admin""#,
+                        r#", "datasets": ["net"]"#
+                    ),
+                ]
+                .join(", "),
+                of("net.ttl"),
+                of("geo.ttl"),
+            ),
+        )
+        .unwrap();
+        let engine = || {
+            let e = Engine::new_tripletrail();
+            e.load(
+                RdfFormat::Turtle,
+                &br#"@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+                    <urn:f> a <urn:Road> ; geo:hasGeometry [ geo:asWKT "POINT(4.4 50.8)"^^geo:wktLiteral ] ."#[..],
+            )
+            .unwrap();
+            e
+        };
+        let server = Server::bind(
+            "127.0.0.1:0",
+            [
+                ("net-1".to_owned(), engine()),
+                ("geo-1".to_owned(), engine()),
+            ],
+            Options {
+                threads: 2,
+                auth_config: Some(dir.join("auth.json")),
+                admin_token: Some("root".to_owned()),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let root = |path: &str| {
+            ureq::post(&format!("{base}{path}"))
+                .set("Authorization", "Bearer root")
+                .call()
+                .unwrap();
+        };
+        root("/$/datasets?name=net&alias-of=geo-1");
+        root("/$/datasets?name=net-same&alias-of=net-1");
+        root("/$/datasets?name=live&alias-of=geo-1");
+        // Each answers without a change to the data, whatever the rights.
+        let requests: [(&str, &str, &str, &str); 9] = [
+            ("GET", "query?query=ASK%7B%7D", "", ""),
+            (
+                "POST",
+                "update",
+                "application/sparql-update",
+                "INSERT DATA {}",
+            ),
+            ("GET", "data?default", "", ""),
+            ("POST", "data?default", "text/turtle", ""),
+            ("GET", "ogc/collections?f=json", "", ""),
+            ("GET", "tiles/feature/0/0/0.mvt", "", ""),
+            ("GET", "search/classes", "", ""),
+            ("GET", "api/openapi.json", "", ""),
+            ("GET", "describe?iri=urn%3Af", "", ""),
+        ];
+        let answers = |ds: &str, key: &str| -> Vec<u16> {
+            requests
+                .iter()
+                .map(|(method, path, mime, body)| {
+                    let mut r =
+                        ureq::request(method, &format!("{base}/{ds}/{path}")).set("X-API-Key", key);
+                    if !mime.is_empty() {
+                        r = r.set("Content-Type", mime);
+                    }
+                    match if mime.is_empty() {
+                        r.call()
+                    } else {
+                        r.send_string(body)
+                    } {
+                        Ok(r) => r.status(),
+                        Err(ureq::Error::Status(code, _)) => code,
+                        Err(e) => panic!("{e}"),
+                    }
+                })
+                .collect()
+        };
+        const ALL: [&str; 7] = [
+            "limited",
+            "free",
+            "both",
+            "policy",
+            "geo",
+            "admin-of-net",
+            "writer-of-net",
+        ];
+        for key in ALL {
+            let what = format!("{key}, policies: {policies}");
+            assert_eq!(answers("net", key), answers("geo-1", key), "{what}");
+            assert_eq!(answers("net-same", key), answers("net-1", key), "{what}");
+        }
+        let writes = |ds: &str, key: &str| answers(ds, key)[1] < 300;
+        for key in ["limited", "admin-of-net", "writer-of-net"] {
+            assert_eq!(answers("net", key), [403; 9], "{key}");
+            assert!(writes("net-same", key), "{key}");
+        }
+        assert!(!writes("net", "free") && writes("net-same", "free"));
+        // An alias with an entry of its own: its admins administer the dataset as well.
+        assert!(!writes("live", "free") && writes("live", "both"));
+        assert!(writes("net", "both"));
+        // A key that names the alias itself is let in by it, but is no admin of the dataset.
+        assert!(!writes("net", "admin-of-alias"));
+        if policies {
+            assert!(writes("net", "geo") && !writes("net", "policy"));
+            assert!(writes("net-same", "policy"));
+        }
     }
 }
 

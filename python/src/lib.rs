@@ -12,7 +12,8 @@ use ox::model::{
 };
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{
-    PyIOError, PyRuntimeError, PySyntaxError, PyTypeError, PyUserWarning, PyValueError,
+    PyFileNotFoundError, PyIOError, PyOSError, PyRuntimeError, PySyntaxError, PyTypeError,
+    PyUserWarning, PyValueError,
 };
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use tripletrail::oxigraph::model::{
@@ -43,6 +44,63 @@ fn query_detached(
     py.detach(move || query().map(Results))
         .map(|r| r.0)
         .map_err(to_py_err)
+}
+
+/// The error of a file: of Python's class for it (`FileNotFoundError`, say), with the file's
+/// name, as `open` raises it (#2429).
+fn file_err(e: &std::io::Error, path: &std::path::Path) -> PyErr {
+    let text = e.to_string();
+    let path = path.as_os_str().to_owned();
+    match e.raw_os_error() {
+        Some(code) => {
+            let text = text
+                .strip_suffix(&format!(" (os error {code})"))
+                .unwrap_or(&text)
+                .to_owned();
+            // The class comes from the number: `OSError` makes the right one of its own. On
+            // Windows the number is not an `errno`, and has a place of its own.
+            if cfg!(windows) {
+                PyOSError::new_err((0, text, path, code))
+            } else {
+                PyOSError::new_err((code, text, path))
+            }
+        }
+        // 2: `ENOENT`, on every platform.
+        None if e.kind() == std::io::ErrorKind::NotFound => {
+            PyFileNotFoundError::new_err((2, text, path))
+        }
+        None => PyOSError::new_err(text),
+    }
+}
+
+/// Why the store in `path` does not open, as `OSError` or a class of it.
+fn open_err(e: tripletrail::Error, path: &std::path::Path) -> PyErr {
+    use tripletrail::store::{DatasetError, StoreError};
+    match e {
+        tripletrail::Error::Dataset(DatasetError::Store(StoreError::Io(e))) => file_err(&e, path),
+        e @ tripletrail::Error::Dataset(DatasetError::Store(StoreError::OxigraphStore(_))) => {
+            io_err(if cfg!(feature = "rocksdb") {
+                format!("{e}. Engine(path, store=\"oxigraph\") opens it as it is")
+            } else {
+                e.to_string()
+            })
+        }
+        e => io_err(e),
+    }
+}
+
+/// [`to_py_err`] of loading the file `path`: a `SyntaxError` names it, and says where in it.
+fn load_err(e: tripletrail::Error, path: Option<PathBuf>) -> PyErr {
+    use tripletrail::oxigraph::store::LoaderError;
+    use tripletrail::store::{DatasetError, StoreError};
+    match e {
+        tripletrail::Error::Dataset(
+            DatasetError::Store(StoreError::Parse(e))
+            | DatasetError::Loader(LoaderError::Parsing(e)),
+        )
+        | tripletrail::Error::Loader(LoaderError::Parsing(e)) => ox::io::map_parse_error(e, path),
+        e => to_py_err(e),
+    }
 }
 
 fn to_py_err(e: tripletrail::Error) -> PyErr {
@@ -269,11 +327,17 @@ fn quad_from_py(o: &Bound<'_, PyAny>) -> PyResult<Quad> {
     if let Ok(q) = o.cast::<PyQuad>() {
         return Ok(q.get().clone().into());
     }
+    let part = |name: &str| {
+        o.getattr(name).map_err(|_| {
+            let class = class_name(o).unwrap_or_default();
+            PyTypeError::new_err(format!("Expected a Quad, not {class}"))
+        })
+    };
     let graph = o.getattr("graph_name").ok();
     Ok(Quad::new(
-        subject_from_py(&o.getattr("subject")?)?,
-        predicate_from_py(&o.getattr("predicate")?)?,
-        term_from_py(&o.getattr("object")?)?,
+        subject_from_py(&part("subject")?)?,
+        predicate_from_py(&part("predicate")?)?,
+        term_from_py(&part("object")?)?,
         match graph {
             Some(g) => graph_from_py(&g)?,
             None => GraphName::DefaultGraph,
@@ -297,10 +361,14 @@ fn rdf_format(o: Option<&Bound<'_, PyAny>>, path: Option<&PathBuf>) -> PyResult<
             .or_else(|| RdfFormat::from_extension(&name))
             .ok_or_else(|| PyValueError::new_err(format!("Unsupported RDF format {name}")));
     }
-    let extension = path
-        .and_then(|p| p.extension())
-        .and_then(|e| e.to_str())
+    let path = path
         .ok_or_else(|| PyValueError::new_err("The format is needed when there is no file path"))?;
+    let extension = path.extension().and_then(|e| e.to_str()).ok_or_else(|| {
+        PyValueError::new_err(format!(
+            "The file name {} has no extension to take the format from: give the format",
+            path.display()
+        ))
+    })?;
     RdfFormat::from_extension(extension)
         .ok_or_else(|| PyValueError::new_err(format!("Unknown RDF file extension {extension}")))
 }
@@ -318,9 +386,9 @@ fn write_output<'py>(
         None => Ok(Some(PyBytes::new(py, &buffer))),
         Some(o) => {
             if let Ok(path) = o.extract::<PathBuf>() {
-                std::fs::File::create(path)
+                std::fs::File::create(&path)
                     .and_then(|mut f| f.write_all(&buffer))
-                    .map_err(io_err)?;
+                    .map_err(|e| file_err(&e, &path))?;
             } else {
                 o.call_method1("write", (PyBytes::new(py, &buffer),))?;
             }
@@ -405,7 +473,9 @@ impl PyEngine {
             "tripletrail" => {
                 let inner = match path {
                     None => tripletrail::Engine::new_tripletrail(),
-                    Some(p) => tripletrail::Engine::open_tripletrail(p).map_err(io_err)?,
+                    Some(p) => {
+                        tripletrail::Engine::open_tripletrail(&p).map_err(|e| open_err(e, &p))?
+                    }
                 };
                 return Ok(Self { inner });
             }
@@ -609,7 +679,7 @@ impl PyEngine {
         let engine = self.inner.clone();
         match (input, path) {
             (None, Some(path)) => {
-                let file = std::fs::File::open(&path).map_err(io_err)?;
+                let file = std::fs::File::open(&path).map_err(|e| file_err(&e, &path))?;
                 py.detach(move || {
                     engine.load_with_blank_nodes(
                         parser,
@@ -617,7 +687,7 @@ impl PyEngine {
                         blank_nodes,
                     )
                 })
-                .map_err(to_py_err)
+                .map_err(|e| load_err(e, Some(path)))
             }
             (Some(input), None) => {
                 let data: Vec<u8> = if let Ok(b) = input.cast::<PyBytes>() {
@@ -635,7 +705,7 @@ impl PyEngine {
                 py.detach(move || {
                     engine.load_with_blank_nodes(parser, data.as_slice(), blank_nodes)
                 })
-                .map_err(to_py_err)
+                .map_err(|e| load_err(e, None))
             }
             _ => Err(PyValueError::new_err("Give either input or path")),
         }
@@ -859,7 +929,7 @@ impl PyEngine {
                 (text, Some(format!("file://{}/", dir.display())), yarrrml)
             }
             (None, Some(path)) => {
-                let text = std::fs::read_to_string(&path).map_err(io_err)?;
+                let text = std::fs::read_to_string(&path).map_err(|e| file_err(&e, &path))?;
                 let name = path.to_string_lossy().to_ascii_lowercase();
                 let yaml = yarrrml
                     || [".yarrrml", ".yml", ".yaml"]
@@ -959,7 +1029,7 @@ impl PyEngine {
     ) -> PyResult<Self> {
         let format = rdf_format(format, path.as_ref())?;
         let data: Vec<u8> = match (input, &path) {
-            (None, Some(path)) => std::fs::read(path).map_err(io_err)?,
+            (None, Some(path)) => std::fs::read(path).map_err(|e| file_err(&e, path))?,
             (Some(input), None) => {
                 if let Ok(b) = input.cast::<PyBytes>() {
                     b.as_bytes().to_vec()
@@ -990,8 +1060,8 @@ impl PyEngine {
     }
 
     /// Writes the store (`from_graph`: only that graph, as triples) to `output` (a path or a
-    /// binary file object), or returns it as bytes. `format` defaults to N-Quads, or
-    /// N-Triples with `from_graph`. A format of triples (Turtle, N-Triples, RDF/XML) without
+    /// binary file object), or returns it as bytes. `format` defaults to that of the path's
+    /// extension (#2426), and without a path to N-Quads, or N-Triples with `from_graph`. A format of triples (Turtle, N-Triples, RDF/XML) without
     /// `from_graph` writes the default graph when the store has no named graph, and is an
     /// error otherwise.
     #[pyo3(signature = (output = None, format = None, *, from_graph = None, base_iri = None, prefixes = None))]
@@ -1007,6 +1077,9 @@ impl PyEngine {
         let mut graph = from_graph.map(graph_from_py).transpose()?;
         let format = match format {
             Some(f) => rdf_format(Some(f), None)?,
+            None if let Some(path) = output.and_then(|o| o.extract::<PathBuf>().ok()) => {
+                rdf_format(None, Some(&path))?
+            }
             None if graph.is_some() => RdfFormat::NTriples,
             None => RdfFormat::NQuads,
         };
@@ -1393,7 +1466,7 @@ impl PyEngine {
     #[staticmethod]
     fn open_read_only(path: PathBuf) -> PyResult<Self> {
         Ok(Self {
-            inner: tripletrail::Engine::open_read_only(path).map_err(to_py_err)?,
+            inner: tripletrail::Engine::open_read_only(&path).map_err(|e| open_err(e, &path))?,
         })
     }
 

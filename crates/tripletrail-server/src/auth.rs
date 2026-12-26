@@ -92,12 +92,28 @@ impl Caller {
         self.in_group(ADMIN) && self.datasets.is_none()
     }
 
-    /// Whether the caller may use the dataset (by its name, or an alias's): one its key or
-    /// user names, or one whose name starts with a `prefix*` pattern there (#1535).
+    /// Whether the caller may use the dataset, by the name it was asked for and its own: one
+    /// its key or user names, by either, or one whose own name starts with a `prefix*` pattern
+    /// there (#1535). An alias in the pattern leads only to a dataset in the pattern.
     pub fn may_use(&self, names: &[&str]) -> bool {
-        self.datasets
-            .as_ref()
-            .is_none_or(|allowed| allowed.iter().any(|a| names.iter().any(|n| covers(a, n))))
+        self.datasets.as_ref().is_none_or(|allowed| {
+            allowed.iter().any(|a| {
+                names.contains(&a.as_str()) || names.last().is_some_and(|own| covers(a, own))
+            })
+        })
+    }
+
+    /// Whether the caller is in the group `tripletrail:admin` for the dataset: its key or user
+    /// has no `datasets`, or they cover each of `names`, an alias and the dataset behind it.
+    fn is_admin_of(&self, names: &[&str]) -> bool {
+        self.in_group(ADMIN) && names.iter().all(|n| self.may_use(&[n]))
+    }
+
+    /// Whether one of `listed`, agents (IRIs) or groups, is this caller.
+    fn is_among(&self, listed: &[String]) -> bool {
+        listed
+            .iter()
+            .any(|a| self.agent.as_deref() == Some(a.as_str()) || self.groups.contains(a))
     }
 }
 
@@ -152,6 +168,50 @@ impl Config {
             .filter(|(key, _)| key.ends_with('*') && covers(key, name))
             .max_by_key(|(key, _)| key.len())
             .map(|(key, d)| (key.as_str(), d))
+    }
+
+    /// The access entries that decide for a dataset by `names`, the name it was asked for and
+    /// its own: that of the alias, when the configuration names it exactly, then that of the
+    /// dataset. A `prefix*` pattern counts for an alias by the dataset it points to, as the
+    /// alias may be pointed out of the pattern.
+    fn entries(&self, names: &[&str]) -> Vec<(&str, &DatasetAccess)> {
+        let Some((own, asked)) = names.split_last() else {
+            return Vec::new();
+        };
+        asked
+            .iter()
+            .filter(|n| *n != own)
+            .filter_map(|n| self.datasets.get_key_value(*n))
+            .map(|(key, d)| (key.as_str(), d))
+            .chain(self.dataset_entry(own))
+            .collect()
+    }
+
+    /// The policies that apply to a dataset by `names`: the first of its entries that has any,
+    /// else the file's.
+    fn policies(&self, names: &[&str]) -> &[Policy] {
+        self.entries(names)
+            .into_iter()
+            .find_map(|(_, d)| d.policies.as_ref())
+            .unwrap_or(&self.default_policies)
+    }
+
+    /// Whether `list` of the entries for `names` has the caller: that of the dataset, and that
+    /// of an alias with an entry of its own too.
+    fn lists(
+        &self,
+        names: &[&str],
+        caller: &Caller,
+        list: fn(&DatasetAccess) -> &Vec<String>,
+    ) -> bool {
+        names
+            .last()
+            .and_then(|own| self.dataset(own))
+            .is_some_and(|d| caller.is_among(list(d)))
+            && self
+                .entries(names)
+                .iter()
+                .all(|(_, d)| caller.is_among(list(d)))
     }
 }
 
@@ -445,10 +505,7 @@ impl Auth {
     pub(crate) fn shared_callers(&self, names: &[&str]) -> Vec<Caller> {
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
         let config = &loaded.config;
-        let policies = names
-            .iter()
-            .find_map(|n| config.dataset(n)?.policies.as_ref())
-            .unwrap_or(&config.default_policies);
+        let policies = config.policies(names);
         let caller = |agent: Option<&str>, groups: Vec<String>, method| Caller {
             agent: agent.map(str::to_owned),
             groups,
@@ -643,10 +700,11 @@ impl Auth {
     /// the file's defaults apply.
     pub(crate) fn deciding_entry(&self, names: &[&str]) -> Option<String> {
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
-        names
-            .iter()
-            .find_map(|n| loaded.config.dataset_entry(n))
-            .map(|(key, _)| key.to_owned())
+        loaded
+            .config
+            .entries(names)
+            .first()
+            .map(|(key, _)| (*key).to_owned())
     }
 
     pub(crate) fn configures(&self, name: &str) -> bool {
@@ -1471,26 +1529,19 @@ impl Auth {
             return false;
         }
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
-        let config = &loaded.config;
-        names
-            .iter()
-            .find_map(|n| config.dataset(n))
-            .is_some_and(|d| {
-                d.shape_editors.iter().any(|a| {
-                    caller.agent.as_deref() == Some(a.as_str()) || caller.groups.contains(a)
-                })
-            })
+        loaded.config.lists(names, caller, |d| &d.shape_editors)
     }
 
     /// What `caller` may do with a dataset, by the names it was asked for: the name in the
     /// URL (perhaps an alias, whose policies then apply, so a swap does not change who can
-    /// read) and the dataset's own.
+    /// read) and the dataset's own. An alias's admins need both, and a `prefix*` pattern counts
+    /// by the dataset's own name.
     pub(crate) fn access(&self, caller: &Caller, names: &[&str]) -> Access {
         if !caller.may_use(names) {
             return Access::default();
         }
-        // Also one limited to datasets: this is one of them.
-        if caller.in_group(ADMIN) {
+        // Also one limited to datasets: this is one of them, by each of its names.
+        if caller.is_admin_of(names) {
             return Access {
                 read: true,
                 write: true,
@@ -1503,13 +1554,7 @@ impl Auth {
         }
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
         let config = &loaded.config;
-        let dataset = names.iter().find_map(|n| config.dataset(n));
-        let admin = dataset.is_some_and(|d| {
-            d.admins
-                .iter()
-                .any(|a| caller.agent.as_deref() == Some(a.as_str()) || caller.groups.contains(a))
-        });
-        if admin {
+        if config.lists(names, caller, |d| &d.admins) {
             return Access {
                 read: true,
                 write: true,
@@ -1532,10 +1577,7 @@ impl Auth {
                 partial_append: false,
             };
         }
-        let policies = names
-            .iter()
-            .find_map(|n| config.dataset(n)?.policies.as_ref())
-            .unwrap_or(&config.default_policies);
+        let policies = config.policies(names);
         let mut access = Access {
             read: writer,
             write: writer,
@@ -1622,10 +1664,7 @@ impl Auth {
         if !config.policies_on {
             return None;
         }
-        let policies = names
-            .iter()
-            .find_map(|n| config.dataset(n)?.policies.as_ref())
-            .unwrap_or(&config.default_policies);
+        let policies = config.policies(names);
         let mut shapes = None;
         let mut rules: Vec<tripletrail::RowRule> = Vec::new();
         for p in policies {
@@ -1650,10 +1689,7 @@ impl Auth {
         if !config.policies_on {
             return Vec::new();
         }
-        let policies = names
-            .iter()
-            .find_map(|n| config.dataset(n)?.policies.as_ref())
-            .unwrap_or(&config.default_policies);
+        let policies = config.policies(names);
         policies
             .iter()
             .filter(|p| p.applies_to(caller.agent.as_deref(), &caller.groups))
@@ -1689,10 +1725,7 @@ impl Auth {
     ) -> ReadableGraphs {
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
         let config = &loaded.config;
-        let policies = names
-            .iter()
-            .find_map(|n| config.dataset(n)?.policies.as_ref())
-            .unwrap_or(&config.default_policies);
+        let policies = config.policies(names);
         let mut readable = ReadableGraphs::default();
         for p in policies {
             if !p.applies_to(caller.agent.as_deref(), &caller.groups) {
