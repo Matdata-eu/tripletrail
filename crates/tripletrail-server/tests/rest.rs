@@ -3485,6 +3485,20 @@ fn a_csv_import_reads_decimal_commas() {
     assert_eq!(send(&import, commas, "comma").0, 200);
     assert_eq!(send(&import, "code;km\nB5;1,5\nB6;1.234\n", "comma").0, 422);
     assert_eq!(send(&import, commas, "dot").0, 400);
+    // Points between thousands are left out (#2279), in each of a cell's values.
+    let (status, report) = send(
+        &import,
+        "code;km;height\nB5;1.234,5;2,5|1.000,5\nB6;2.000;\n",
+        "",
+    );
+    assert_eq!((status, &report["rejected"]), (200, &json!(0)), "{report}");
+    assert_eq!(
+        report["warnings"],
+        json!([
+            "Numbers with a decimal comma in km and height: they are read as numbers, 1.234,5 as 1234.5."
+        ]),
+        "{report}"
+    );
     let (status, report) = send(&import.replace("?dry=true", ""), csv, "");
     assert_eq!(status, 200, "{report}");
     let csv = csv.replace(',', ".");

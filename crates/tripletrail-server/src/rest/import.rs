@@ -418,7 +418,7 @@ fn read_commas(
             ))
         })
         .collect();
-    let comma = asked.unwrap_or(found.iter().any(|(_, number, _)| *number));
+    let comma = asked.unwrap_or(delimiter != b',' && found.iter().any(|(_, number, _)| *number));
     let mut read = Vec::new();
     let mut example = None;
     if comma {
@@ -427,23 +427,38 @@ fn read_commas(
                 continue;
             };
             let kind = field.schema.get("type").and_then(Value::as_str);
-            if !matches!(kind, Some("number" | "integer"))
-                || rows.iter().any(|r| r[c].contains('.'))
-            {
+            if !matches!(kind, Some("number" | "integer")) {
+                continue;
+            }
+            // Points between thousands are left out; others may be decimal ones.
+            let groups = crate::decimal_comma::points_group(
+                rows.iter().flat_map(|r| cells(Some(field), r[c].trim())),
+            );
+            if !groups && rows.iter().any(|r| r[c].contains('.')) {
                 continue;
             }
             let mut any = false;
             for row in rows.iter_mut() {
                 let values = cells(Some(field), row[c].trim());
-                if let Some(first) = values
+                let first = values
                     .iter()
-                    .find(|v| crate::decimal_comma::pointed(v).is_some())
-                {
+                    .find(|v| crate::decimal_comma::pointed(v).is_some());
+                if let Some(first) = first {
                     example.get_or_insert_with(|| (*first).to_owned());
                     any = true;
+                }
+                if first.is_some() || (groups && row[c].contains('.')) {
                     row[c] = values
                         .iter()
-                        .map(|v| crate::decimal_comma::pointed(v).unwrap_or((*v).to_owned()))
+                        .map(|v| {
+                            crate::decimal_comma::pointed(v).unwrap_or_else(|| {
+                                if groups {
+                                    v.replace('.', "")
+                                } else {
+                                    (*v).to_owned()
+                                }
+                            })
+                        })
                         .collect::<Vec<_>>()
                         .join("|");
                 }
@@ -473,7 +488,7 @@ fn read_commas(
                 "Numbers with a decimal comma in {}: they {what}. Write them with a point in the \
                  file ({} for {example}).",
                 crate::decimal_comma::listed(&names(&mut left.iter().map(|(c, ..)| *c))),
-                example.replace(',', "."),
+                crate::decimal_comma::pointed(example).unwrap_or_default(),
             ));
         }
     }

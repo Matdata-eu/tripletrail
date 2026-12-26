@@ -4674,8 +4674,9 @@ dataset answers 405.
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
   a tab, or `%2C` for commas in a `.tsv`, #1733, and `charset=windows-1252` when the file is not
   in UTF-8, #2051;
-  `spreadsheet.headers=true,spreadsheet.align-headers=true` for `.xlsx`, `.xlsm`, `.xlsb`, `.xls`
-  and `.ods`: the first row of each sheet names its columns, #2028;
+  `spreadsheet.headers=true,spreadsheet.align-headers=true,spreadsheet.typed-dates=true` for
+  `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods`: the first row of each sheet names its columns,
+  #2028, and dates and times keep their type, without a time zone, #2216;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`, `geo=true` for
   `.geojson` and for a `.json` that is GeoJSON, #1761); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
@@ -4685,9 +4686,12 @@ dataset answers 405.
   `options`, `geometry=guess` does the same if they name no `geo.` option.
   `decimal` is the decimal sign of a CSV file's numbers (#2100). Without it, that is the comma when
   the cells are separated by `;` or tabs and a column has numbers such as `23,689` and no other
-  text; between commas `1,234` may be a thousand, so the comma has to be asked for. The drafted
+  text; between commas `1,234` may be a thousand, so the comma has to be asked for, and `warnings`
+  names the columns with numbers that are no thousand (`1,5`). The drafted
   lift then casts such columns to numbers (`xsd:decimal(REPLACE(STR(…), ",", "."))`), except a
-  column that also has numbers with a point, which stays text.
+  column that also has numbers with a point, which stays text. When one of its numbers has both
+  (`1.234,56`) and every point is between groups of three digits, the points are left out and
+  the column is read too (#2279).
   Of an archive, `file` names the file in it to read. Without it, a zip or tar with Shapefiles
   is read as its first `.shp`, and another archive gives the names of its files (as one with
   Shapefiles does with the option `archive.matches`, `media-type` or `triplifier`). A `.shp`,
@@ -6363,7 +6367,8 @@ curl http://localhost:7878/kg/api/openapi.json
     `"decimal": "comma"` or `"point"` in the body is the decimal sign of the numbers (#2100).
     Without it, that is the comma when the cells are separated by `;` and a column of a key of
     numbers has values such as `23,689` and no other text. A key of numbers then takes `23,689`
-    as 23.689, unless its column also has numbers with a point; a key of text keeps the text. The
+    as 23.689, unless its column also has numbers with a point (other than between thousands, as
+    in `1.234,56`, #2279); a key of text keeps the text. The
     answer's `decimal` is the sign that was used, the columns read so have `"decimal": "comma"`,
     and `warnings` names them, and those whose decimal commas are refused or stay text (#2014).
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
