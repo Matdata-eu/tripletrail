@@ -14,7 +14,7 @@ use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geode
 use geo::{
     BooleanOps, BoundingRect, ChaikinSmoothing, Closest, ClosestPoint, Coord, CoordsIter, Geometry,
     GeometryCollection, InteriorPoint, Line, LineString, LinesIter, MultiLineString, MultiPoint,
-    MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw, Validation, orient::Direction,
+    MultiPolygon, Orient, Point, Polygon, Rect, orient::Direction,
 };
 use oxigraph::model::NamedNode;
 use oxigraph::model::{Literal, Term};
@@ -236,12 +236,26 @@ fn shortest_line(a: &Geometry<f64>, b: &Geometry<f64>) -> Option<Line<f64>> {
     best.map(|(_, l)| l)
 }
 
+/// PostGIS `ST_SimplifyVW`: a polygon keeps an outer ring of four points, and loses the holes
+/// that have fewer left.
 fn simplify_vw(g: &Geometry<f64>, tol: f64) -> Geometry<f64> {
+    use crate::postgis_zm::simplify_vw as thinned;
+    let line = |l: &LineString<f64>| LineString(thinned(&l.0, tol, 2));
+    let polygon = |p: &Polygon<f64>| {
+        let holes = p.interiors().iter().map(line).filter(|h| h.0.len() >= 4);
+        Polygon::new(
+            LineString(thinned(&p.exterior().0, tol, 4)),
+            holes.collect(),
+        )
+    };
     match g {
-        Geometry::LineString(l) => Geometry::LineString(l.simplify_vw(tol)),
-        Geometry::MultiLineString(l) => Geometry::MultiLineString(l.simplify_vw(tol)),
-        Geometry::Polygon(p) => Geometry::Polygon(p.simplify_vw(tol)),
-        Geometry::MultiPolygon(p) => Geometry::MultiPolygon(p.simplify_vw(tol)),
+        Geometry::LineString(l) => Geometry::LineString(line(l)),
+        Geometry::MultiLineString(m) => Geometry::MultiLineString(m.iter().map(line).collect()),
+        Geometry::Polygon(p) => Geometry::Polygon(polygon(p)),
+        Geometry::MultiPolygon(m) => Geometry::MultiPolygon(m.iter().map(polygon).collect()),
+        Geometry::GeometryCollection(c) => {
+            Geometry::GeometryCollection(c.iter().map(|g| simplify_vw(g, tol)).collect())
+        }
         other => other.clone(),
     }
 }
@@ -487,7 +501,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_IsValid",
         func(|args| {
             let [a] = args else { return None };
-            boolean(geom(a)?.geometry.is_valid())
+            boolean(crate::sets::validity(&geom(a)?.geometry).is_none())
         }),
     );
     add(
@@ -495,11 +509,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_IsValidReason",
         func(|args| {
             let [a] = args else { return None };
-            let errors = geom(a)?.geometry.validation_errors();
-            string(match errors.first() {
-                None => "Valid Geometry".to_owned(),
-                Some(e) => e.to_string(),
-            })
+            let fault = crate::sets::validity(&geom(a)?.geometry);
+            string(fault.map_or_else(|| "Valid Geometry".to_owned(), |(why, _)| why))
         }),
     );
     add(
@@ -1116,14 +1127,13 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 [a, b, Term::Literal(p)] => {
                     let (a, b) = (geom(a)?, geom(b)?);
                     one_space(&a, &b).then_some(())?;
-                    use geo::Relate;
-                    return boolean(a.geometry.relate(&b.geometry).matches(p.value()).ok()?);
+                    let m = crate::fast::matrix_of(&a.geometry, &b.geometry);
+                    return boolean(m.matches(p.value()).ok()?);
                 }
                 _ => return None,
             };
             one_space(&a, &b).then_some(())?;
-            use geo::Relate;
-            let m = a.geometry.relate(&b.geometry);
+            let m = crate::fast::matrix_of(&a.geometry, &b.geometry);
             // The DE-9IM string, row by row (Interior, Boundary, Exterior of a).
             let mut s = String::with_capacity(9);
             use geo::coordinate_position::CoordPos::{Inside, OnBoundary, Outside};

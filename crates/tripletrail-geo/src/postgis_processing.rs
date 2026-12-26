@@ -1192,6 +1192,9 @@ fn snap(g: &Geometry<f64>, to: &Geometry<f64>, tol: f64) -> Geometry<f64> {
 }
 
 fn snap_to(g: &Geometry<f64>, targets: &[Coord<f64>], tol: f64) -> Geometry<f64> {
+    if g.is_empty() {
+        return g.clone();
+    }
     let point = |p: &Point<f64>| {
         let mut c = vec![p.0];
         snap_line(&mut c, targets, tol, false);
@@ -1218,6 +1221,9 @@ fn snap_to(g: &Geometry<f64>, targets: &[Coord<f64>], tol: f64) -> Geometry<f64>
 /// the tolerance. Then each target that is no vertex yet becomes one, in the nearest segment
 /// within the tolerance. `closed` lines stay closed.
 fn snap_line(line: &mut Vec<Coord<f64>>, targets: &[Coord<f64>], tol: f64, closed: bool) {
+    if line.is_empty() {
+        return;
+    }
     let nearest = |distances: &mut dyn Iterator<Item = f64>| {
         distances
             .enumerate()

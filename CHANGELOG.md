@@ -1028,6 +1028,16 @@ version by name. No change to the store format is planned between this candidate
   `st:ST_Polygonize` writes such a hole as a ring of its own (#2356).
 - `st:ST_SharedPaths` and `st:ST_WrapX` count a part of a line that runs back over itself once, as
   PostGIS does. `st:ST_Node` and `st:ST_UnaryUnion` already do since #2347 (#2358).
+- The convex and concave hull of points on one line is that line, and of one point that point, as in
+  PostGIS. They were polygons with a ring of two or three points, which other programs refuse. This
+  covers `geof:convexHull`, `geof:concaveHull`, their `st:` functions and the aggregates.
+  `st:ST_SimplifyVW` keeps four points in an outer ring, leaves out holes that have fewer left, and
+  now also simplifies the members of a collection (#2353).
+- `st:ST_IsSimple` and `geof:isSimple` are false for lines where one ends in the middle of another,
+  and no longer false for polygons that share an edge. `st:ST_IsValid` is false for a polygon whose
+  ring is flat. `st:ST_Relate` and `geof:relate` give no boundary to lines that close a ring together
+  (#2357).
+- `st:ST_Snap` of an empty geometry gives that geometry instead of an error (#2359).
 
 ## 0.7.0 - 2026-12-23
 

@@ -2,12 +2,12 @@
 //! constructors, CRS transformation, serialisation to GeoJSON/GML/KML, and the aggregates.
 
 use crate::crs;
-use crate::functions::{Func, GEOF};
+use crate::functions::{Func, GEOF, hull_geometry};
 use crate::heights::Write as Heights;
 use crate::literal::{Crs, GEOJSON_LITERAL, Geom, parse_wkt_literal, wkt_literal};
 use geo::{
     BoundingRect, Centroid, ConcaveHull, ConvexHull, Coord, CoordsIter, Geometry, HasDimensions,
-    Line, LineString, MultiLineString, MultiPoint, Point, Polygon, Relate, Validation,
+    LineString, MultiLineString, MultiPoint, Point, Polygon, Relate,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, NamedNodeRef, Term};
@@ -336,14 +336,14 @@ pub(crate) fn coords_of(g: &Geometry<f64>) -> Vec<Coord<f64>> {
 /// PostGIS-style target percent (1 = convex hull) to the concavity of `geo`'s concave hull.
 fn concave_hull(g: &Geometry<f64>, target: f64) -> Option<Geometry<f64>> {
     if target >= 1.0 {
-        return Some(Geometry::Polygon(g.convex_hull()));
+        return Some(hull_geometry(g.convex_hull()));
     }
     let points = MultiPoint(coords_of(g).into_iter().map(Point).collect());
     if points.0.len() < 3 {
-        return Some(Geometry::Polygon(g.convex_hull()));
+        return Some(hull_geometry(g.convex_hull()));
     }
     let concavity = 1.0 + 4.0 * target.max(0.0);
-    Some(Geometry::Polygon(points.concave_hull_with_options(
+    Some(hull_geometry(points.concave_hull_with_options(
         geo::algorithm::concave_hull::ConcaveHullOptions {
             concavity,
             length_threshold: 0.0,
@@ -353,35 +353,13 @@ fn concave_hull(g: &Geometry<f64>, target: f64) -> Option<Geometry<f64>> {
 
 /// OGC simplicity: no self-intersection other than at boundary points.
 pub(crate) fn is_simple(g: &Geometry<f64>) -> bool {
-    fn line_simple(l: &LineString<f64>) -> bool {
-        let segs: Vec<Line<f64>> = l.lines().filter(|s| s.start != s.end).collect();
-        let closed = l.is_closed();
-        for i in 0..segs.len() {
-            for j in i + 1..segs.len() {
-                let Some(hit) =
-                    geo::algorithm::line_intersection::line_intersection(segs[i], segs[j])
-                else {
-                    continue;
-                };
-                use geo::algorithm::line_intersection::LineIntersection::*;
-                let adjacent = j == i + 1 || (closed && i == 0 && j == segs.len() - 1);
-                match hit {
-                    Collinear { .. } => return false,
-                    SinglePoint { intersection, .. } => {
-                        let shared = if j == i + 1 {
-                            segs[i].end
-                        } else {
-                            segs[i].start
-                        };
-                        if !(adjacent && intersection == shared) {
-                            return false;
-                        }
-                    }
-                }
-            }
-        }
-        true
-    }
+    let line_simple = |l: &LineString<f64>| !crate::segments::meets_itself(l);
+    // Areas may touch or overlap: only their rings count, as in PostGIS.
+    let rings_simple = |p: &Polygon<f64>| {
+        std::iter::once(p.exterior())
+            .chain(p.interiors())
+            .all(line_simple)
+    };
     match g {
         Geometry::Point(_) | Geometry::Line(_) => true,
         Geometry::LineString(l) => line_simple(l),
@@ -390,8 +368,8 @@ pub(crate) fn is_simple(g: &Geometry<f64>) -> bool {
                 && m.0.iter().enumerate().all(|(i, a)| {
                     m.0[i + 1..].iter().all(|b| {
                         let im = a.relate(b);
-                        // Curves may only meet at boundary points.
-                        im.matches("F**F*****").unwrap_or(false)
+                        // Curves may only meet at boundary points of both.
+                        im.matches("FF*F*****").unwrap_or(false)
                     })
                 })
         }
@@ -400,10 +378,10 @@ pub(crate) fn is_simple(g: &Geometry<f64>) -> bool {
                 .enumerate()
                 .all(|(i, p)| m.0[i + 1..].iter().all(|q| p != q))
         }
-        Geometry::Polygon(_)
-        | Geometry::MultiPolygon(_)
-        | Geometry::Rect(_)
-        | Geometry::Triangle(_) => g.is_valid(),
+        Geometry::Polygon(p) => rings_simple(p),
+        Geometry::MultiPolygon(m) => m.0.iter().all(rings_simple),
+        Geometry::Rect(r) => rings_simple(&r.to_polygon()),
+        Geometry::Triangle(t) => rings_simple(&t.to_polygon()),
         Geometry::GeometryCollection(c) => c.iter().all(is_simple),
     }
 }
@@ -1073,9 +1051,7 @@ impl AggregateFunctionAccumulator for Accumulator {
             Aggregate::BoundingCircle => bounding_circle(&coords_of(&all))?,
             Aggregate::Centroid => Geometry::Point(all.centroid()?),
             Aggregate::ConcaveHull => concave_hull(&all, 0.0)?,
-            Aggregate::ConvexHull => {
-                Geometry::Polygon(crate::functions::hull_ring_order(all.convex_hull()))
-            }
+            Aggregate::ConvexHull => crate::functions::convex_hull(&all),
             Aggregate::Union => crate::setops::unary_union(&all),
             Aggregate::Collect => {
                 let Geometry::GeometryCollection(c) = all else {
