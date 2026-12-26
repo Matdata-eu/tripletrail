@@ -77,6 +77,7 @@ async function open(name, text) {
 }
 
 const add = async (page) => {
+  await page.selectOption("#imp-into", "graph");
   await page.click("#imp-run");
   await page.locator("#imp-out h2", { hasText: "Added to" }).waitFor();
 };
