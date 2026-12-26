@@ -612,6 +612,74 @@ fn a_declared_datatype_wins_over_wrong_values() {
     }
 }
 
+/// A written node shape that only says a word about its class leaves the class its own
+/// properties, and none of the other classes under the same superclass (#2252).
+#[test]
+fn a_word_about_a_class_keeps_its_keys() {
+    let single = "ex:f1 a ex:Feeder ; ex:name \"Feeder 1\" .\n\
+                  ex:t1 a ex:Terminal ; ex:name \"Terminal 1\" ; ex:number 1 ; ex:feeder ex:f1 .\n";
+    let both = "ex:f1 a ex:Feeder, ex:Named ; ex:name \"Feeder 1\" .\n\
+                ex:t1 a ex:Terminal, ex:Named ; ex:name \"Terminal 1\" ; ex:number 1 ; ex:feeder ex:f1 .\n";
+    let name = "sh:property [ sh:path ex:name ; sh:maxCount 1 ]";
+    for data in [single, both] {
+        let dir = tripletrail_testdir::tempdir("rest-word");
+        let engine = Engine::new_tripletrail();
+        let prefixes = "@prefix ex: <http://example.com/> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n";
+        let ttl = format!(
+            "{prefixes} ex:Feeder rdfs:subClassOf ex:Named . \
+             ex:Terminal rdfs:subClassOf ex:Named .\n{data}"
+        );
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options {
+                threads: 8,
+                admin_token: Some(TOKEN.to_owned()),
+                location: Some(dir.join("data")),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let keys = || {
+            let (_, _, record) = get(&format!(
+                "{base}/kg/api/v1/Feeder/http%3A%2F%2Fexample.com%2Ff1"
+            ));
+            let (_, _, api) = get(&format!("{base}/kg/search/classes"));
+            let class = api["classes"].as_array().unwrap().iter();
+            let class = class.clone().find(|c| c["id"] == "Feeder").unwrap().clone();
+            let keys = class["properties"].as_array().unwrap().iter();
+            let keys: Vec<String> = keys
+                .map(|p| p["key"].as_str().unwrap().to_owned())
+                .collect();
+            (keys, record["name"].clone())
+        };
+        let before = (vec!["name".to_owned()], json!("Feeder 1"));
+        assert_eq!(keys(), before);
+        for word in [
+            "tts:labelPath ex:name",
+            "tts:color \"#ff0000\"",
+            "sh:name \"Feeder\"",
+            "tts:labelPath ex:name ; sh:name \"Feeder\"",
+            // One that lists its properties has those alone.
+            &format!("tts:labelPath ex:name ; {name}"),
+        ] {
+            let shape =
+                format!("{prefixes} ex:S a sh:NodeShape ; sh:targetClass ex:Feeder ; {word} .");
+            ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Feeder.ttl"))
+                .set("Authorization", &format!("Bearer {TOKEN}"))
+                .send_string(&shape)
+                .unwrap();
+            assert_eq!(keys(), before, "{word} on {data}");
+        }
+    }
+}
+
 #[test]
 fn records_are_written_and_checked_against_the_shapes() {
     let dir = tripletrail_testdir::tempdir("rest-write");
