@@ -136,7 +136,11 @@ impl Segments {
     }
 
     /// Calls `f` with each segment that shares a point with `s`, its number and what they share.
-    fn meeting(&self, s: Line<f64>, f: impl FnMut(usize, Line<f64>, LineIntersection<f64>)) {
+    pub(crate) fn meeting(
+        &self,
+        s: Line<f64>,
+        f: impl FnMut(usize, Line<f64>, LineIntersection<f64>),
+    ) {
         self.meeting_some(s, |_| true, f);
     }
 
