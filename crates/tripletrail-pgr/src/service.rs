@@ -1,5 +1,6 @@
 use crate::network::{
-    BuildStats, Constrained, Network, NetworkCache, Renewed, edge_key, number, predicates_read,
+    BuildStats, Constrained, Grades, Network, NetworkCache, Renewed, edge_key, number,
+    predicates_read,
 };
 use crate::request::{EdgeSource, PgrFunction, Request, written};
 use crate::tables::{self, Row, Rows, View, go_on};
@@ -147,6 +148,9 @@ pub struct QueryStats {
     /// validating the focus nodes, filtering the graph (and customizing the hierarchy for
     /// it); zero when cached.
     pub constraint: Duration,
+    /// How many compatibility rules were checked one by one for it: those whose results the
+    /// network did not have yet (#944).
+    pub rules_checked: usize,
     /// Shortest-path search time.
     pub search: Duration,
     pub result_rows: usize,
@@ -891,10 +895,10 @@ impl PgrService {
     ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
         let (network, cache_hit) = self.network(request)?;
         let filtered = self.filtered(&network, request)?;
-        let disabled = filtered.as_ref().map(|(c, _)| c.disabled.as_slice());
+        let filter = filtered.as_ref().map(|(c, _)| &**c);
         let names: Vec<String> = request.outputs.iter().map(|(n, _)| n.clone()).collect();
         let start = Instant::now();
-        let table = crate::pareto::pareto_table(request, &network, disabled, &names)?;
+        let table = crate::pareto::pareto_table(request, &network, filter, &names)?;
         *self.stats.lock_unpoisoned() = QueryStats {
             cache_hit,
             build: network.stats,
@@ -984,6 +988,10 @@ impl PgrService {
             None => (None, false),
         };
         let disabled = constrained.as_ref().map(|c| c.disabled.as_slice());
+        let rules_checked = match &constrained {
+            Some(c) if built => c.rules_checked,
+            _ => 0,
+        };
         let mut constraint = match &constrained {
             Some(c) if built => c.build,
             _ => Duration::ZERO,
@@ -1002,7 +1010,11 @@ impl PgrService {
         let graph: &Graph = match (&constrained, &request.points) {
             (Some(c), None) => &c.graph,
             (Some(c), Some(_)) => {
-                masked = g.graph.without_edges(&c.disabled);
+                let left = g.graph.without_edges(&c.disabled);
+                masked = match c.grades.as_ref().and_then(|g| g.penalties.as_ref()) {
+                    Some(penalties) => left.with_penalties(penalties),
+                    None => left,
+                };
                 &masked
             }
             (None, _) => &g.graph,
@@ -1053,6 +1065,7 @@ impl PgrService {
             .collect();
 
         let mut w = Writer::new(&network, g, columns, &point_list);
+        w.grades = constrained.as_ref().and_then(|c| c.grades.as_ref());
         let search_start = Instant::now();
         let mut rows = Rows::default();
         let none = Extra::default();
@@ -1080,7 +1093,7 @@ impl PgrService {
                             .flatten()
                         {
                             if p.start_vid != p.end_vid {
-                                w.path(&mut rows, &p, 1, 0.0, &none);
+                                w.path(&mut rows, &w.own_costs(p), 1, 0.0, &none);
                             }
                         }
                     }
@@ -1158,10 +1171,10 @@ impl PgrService {
                         for &(t, _) in &ends {
                             go_on()?;
                             for (i, p) in ksp(graph, a, s, t, request.k, request.heap_paths)
-                                .iter()
+                                .into_iter()
                                 .enumerate()
                             {
-                                w.path(&mut rows, p, i as i64 + 1, 0.0, &none);
+                                w.path(&mut rows, &w.own_costs(p), i as i64 + 1, 0.0, &none);
                             }
                         }
                     }
@@ -1183,10 +1196,10 @@ impl PgrService {
                         for &(t, _) in &ends {
                             go_on()?;
                             for (i, p) in alternative_routes(graph, a, s, t, &wanted)
-                                .iter()
+                                .into_iter()
                                 .enumerate()
                             {
-                                w.path(&mut rows, p, i as i64 + 1, 0.0, &none);
+                                w.path(&mut rows, &w.own_costs(p), i as i64 + 1, 0.0, &none);
                             }
                         }
                     }
@@ -1247,8 +1260,9 @@ impl PgrService {
                         legs.extend(leg);
                     }
                     let mut route = 0.0;
-                    for (i, p) in legs.iter().enumerate() {
-                        w.path(&mut rows, p, i as i64 + 1, route, &none);
+                    for (i, p) in legs.into_iter().enumerate() {
+                        let p = w.own_costs(p);
+                        w.path(&mut rows, &p, i as i64 + 1, route, &none);
                         route += p.total_cost();
                     }
                 }
@@ -1697,6 +1711,7 @@ impl PgrService {
             build: network.stats,
             contraction,
             constraint,
+            rules_checked,
             search,
             result_rows: rows.len(),
         };
@@ -1947,6 +1962,8 @@ struct Writer<'a> {
     /// One row per path (only path-level columns were asked for) instead of one per step.
     per_path: bool,
     seq: i64,
+    /// What the rules say of the edges, and add to their costs (#944).
+    grades: Option<&'a Grades>,
 }
 
 impl<'a> Writer<'a> {
@@ -1989,7 +2006,34 @@ impl<'a> Writer<'a> {
             points,
             per_path,
             seq: 0,
+            grades: None,
         }
+    }
+
+    /// `p`, found on costs with penalties, with the costs of the edge set itself.
+    fn own_costs(&self, mut p: Path) -> Path {
+        let Some(penalties) = self.grades.and_then(|g| g.penalties.as_ref()) else {
+            return p;
+        };
+        let mut agg = 0.0;
+        for i in 0..p.steps.len() {
+            let next = p.steps.get(i + 1).map(|s| s.node);
+            let step = &mut p.steps[i];
+            step.agg_cost = agg;
+            if let (Some(edge), Some(next)) = (step.edge, next) {
+                // The penalty raises all arcs of an edge alike: the cheapest is still the one.
+                step.cost = self
+                    .g
+                    .graph
+                    .arcs(step.node)
+                    .filter(|&(head, _, e)| head == next && e == edge)
+                    .map(|(_, cost, _)| cost)
+                    .min_by(f64::total_cmp)
+                    .unwrap_or(step.cost / (1.0 + penalties[edge as usize]));
+                agg += step.cost;
+            }
+        }
+        p
     }
 
     /// The geometry of edge `edge` from vertex `from` to vertex `to` (either end, or a point
@@ -2095,6 +2139,15 @@ impl<'a> Writer<'a> {
                     Column::Time => x.time.map(|(t, dt)| time::literal(t + step.agg_cost, dt)),
                     Column::CoarseEdge => x.coarse?.get(&step.edge?).cloned(),
                     Column::Corridor => x.corridor.map(|b| Literal::from(b).into()),
+                    Column::Penalty => {
+                        let sums = self.grades.and_then(|g| g.penalties.as_ref());
+                        let penalty = step.edge.zip(sums).map_or(0.0, |(e, s)| s[e as usize]);
+                        Some(Literal::from(step.cost * penalty).into())
+                    }
+                    Column::Result => {
+                        let result = self.grades?.results[step.edge? as usize];
+                        Some(Literal::from(result.name()).into())
+                    }
                     Column::Pred | Column::Component | Column::Size => None,
                 }
             };
@@ -2176,10 +2229,14 @@ enum Column {
     CoarseEdge,
     /// Whether the fine route stayed in the corridor.
     Corridor,
+    /// What the rules add to the step's cost (#944).
+    Penalty,
+    /// The worst that a rule says of the step's edge.
+    Result,
 }
 
 /// The names of the result columns ([`Column::parse`]), for suggestions.
-const COLUMNS: [&str; 25] = [
+const COLUMNS: [&str; 27] = [
     "seq",
     "path_seq",
     "start_vid",
@@ -2205,6 +2262,8 @@ const COLUMNS: [&str; 25] = [
     "time",
     "coarse_edge",
     "corridor",
+    "penalty",
+    "result",
 ];
 
 impl Column {
@@ -2229,6 +2288,8 @@ impl Column {
             "time" => Self::Time,
             "coarse_edge" => Self::CoarseEdge,
             "corridor" => Self::Corridor,
+            "penalty" => Self::Penalty,
+            "result" => Self::Result,
             _ => {
                 // The nearest column, or a parameter given a variable by mistake (#467).
                 let near = tripletrail_store::names::nearest(name, COLUMNS).or_else(|| {
@@ -2252,6 +2313,16 @@ impl Column {
         if matches!(c, Self::Size) && !components {
             return Err(PgrError::Request(format!(
                 "{} is a result column of the component functions only",
+                written(name)
+            )));
+        }
+        if matches!(c, Self::Penalty | Self::Result) {
+            if function.takes_penalties() {
+                return Ok(c);
+            }
+            return Err(PgrError::Request(format!(
+                "{} is a result column of tt:route, pgr_dijkstra, pgr_dijkstraVia, pgr_KSP and \
+                 tt:alternativeRoutes only",
                 written(name)
             )));
         }

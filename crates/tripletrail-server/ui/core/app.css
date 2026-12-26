@@ -30,8 +30,9 @@
 /* WCAG 2.1 AA contrast (#46), where MatGUI's default colours fall short; a --site-color's
    <style> comes after and sets its own. Muted text: 5:1 on the surfaces (was 4.35:1). */
 [data-theme=light] { --yasgui-text-muted: #5f6874; }
-/* Text on a filled button in the dark theme: white on #1a73cf, 4.8:1 (dark ink was 3.8:1). */
-[data-theme=dark] { --yasgui-on-brand: #ffffff; --yasgui-brand-fill-strong: #155fae; }
+/* Filled buttons and tabs in the dark theme: white on #1a73cf, 4.8:1 (on MatGUI's own #2c83dc,
+   from 6.19, which has dark text, white would be 3.9:1). */
+[data-theme=dark] { --yasgui-on-brand: #ffffff; --yasgui-brand-fill: #1a73cf; --yasgui-brand-fill-strong: #155fae; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; }
@@ -406,7 +407,6 @@ progress { width: 100%; height: 6px; accent-color: var(--brand-fill); margin-top
 #yasgui > .yasgui { min-height: 460px; }
 #yasgui .loading { padding: 24px; }
 #yasgui .query-warning { margin: 8px 0; padding: 8px 12px; border-left: 3px solid var(--warn); }
-#yasgui .update-result { margin: 12px 0; padding: 8px 12px; border-left: 3px solid var(--ok); }
 
 /* map page (#139) */
 .page-map { gap: 8px; }
@@ -444,6 +444,12 @@ progress { width: 100%; height: 6px; accent-color: var(--brand-fill); margin-top
 .map-ctrl-btn { display: flex !important; align-items: center; justify-content: center; color: #333; }
 .map-ctrl-btn .map-icon { width: 18px; height: 18px; }
 .map-basemap-wrap { position: relative; }
+/* When the map's data is from, and its refresh (map-refresh.js, #2070). */
+.map-asof { padding: 1px 6px; border-radius: 4px; background: rgba(255, 255, 255, 0.85); color: #333; font: 11px var(--font); font-variant-numeric: tabular-nums; }
+.map-asof.bad { background: #b3261e; color: #fff; }
+#map-refresh.busy .map-icon { animation: map-refresh 0.9s linear infinite; }
+@keyframes map-refresh { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #map-refresh.busy .map-icon { animation: none; opacity: 0.5; } }
 .map-basemaps { position: absolute; top: 0; right: calc(100% + 6px); z-index: 5; min-width: 200px; padding: 4px; display: flex; flex-direction: column; color: var(--text); box-shadow: var(--shadow); }
 .map-basemaps-head { padding: 4px 8px; }
 .map-basemaps .map-basemap { display: block; width: 100%; height: auto; padding: 6px 8px 6px 26px; border: 0; border-radius: 6px; background: none; font: 13px var(--font); color: inherit; text-align: left; cursor: pointer; position: relative; }
@@ -1806,3 +1812,5 @@ main:focus { outline: none; }
 .yasqe .cm-s-default span.cm-bracket-level-3 { color: #2e7a2e; }
 .yasgui .tabsList .yasgui-commandSearch__text { color: var(--muted); }
 .yasgui .yasgui-runButton__shortcut { background: none; box-shadow: inset 0 0 0 1px currentColor; }
+/* The "…" of folded prefixes, dark brown in both themes (1.5:1 on the dark editor). */
+[data-theme=dark] .yasqe .cm-foldPlaceholder { color: var(--yasgui-highlight-ink, #f5c242); text-shadow: none; }
