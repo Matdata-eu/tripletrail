@@ -95,9 +95,10 @@
   geof:relate st:ST_3DDFullyWithin st:ST_3DDWithin st:ST_AddMeasure st:ST_CPAWithin
   st:ST_DFullyWithin st:ST_DWithin st:ST_DWithinSphere st:ST_LineSubstring
   st:ST_LocateBetweenElevations st:ST_MakePointM st:ST_Project st:ST_RemoveSmallParts
-  st:ST_Scale st:ST_SetPoint st:ST_Snap st:ST_TileEnvelope st:ST_Translate st:ST_WrapX
+  st:ST_SetPoint st:ST_Snap st:ST_TileEnvelope st:ST_WrapX
 3-4:
-  st:ST_Hexagon st:ST_LocateBetween st:ST_PointM st:ST_PointZ st:ST_Square tt:geomBetweenKm
+  st:ST_Hexagon st:ST_LocateBetween st:ST_PointM st:ST_PointZ st:ST_Scale st:ST_Square
+  st:ST_Translate tt:geomBetweenKm
 4:
   st:ST_Extrude st:ST_PointInsideCircle tt:offsetGeom
 4-5:

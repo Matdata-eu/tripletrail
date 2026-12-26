@@ -969,6 +969,9 @@ version by name. No change to the store format is planned between this candidate
 - Heights (Z) are no longer lost when a geometry is read from or written to GeoJSON, GML or KML,
   or written by `ST_AsText` or `ST_AsEWKT`. The OGC API and the REST API give and take them too
   (#2281).
+- `ST_Translate`, `ST_Scale`, `ST_Rotate`, `ST_Affine`, `ST_FlipCoordinates`, `ST_TransScale`,
+  `ST_ShiftLongitude` and `ST_LineExtend` keep Z and M, as in PostGIS. `ST_Translate` and
+  `ST_Scale` take a fourth argument for Z (#2281).
 
 ## 0.7.0 - 2026-12-23
 

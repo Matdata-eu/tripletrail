@@ -2,7 +2,8 @@
 //! (#2281). A geometry's own coordinates are 2-D, with Z and M beside them ([`Zm`]).
 
 use crate::literal::{Crs, Geom, Zm};
-use geo::{Coord, CoordsIter, Geometry};
+use geo::{Coord, CoordsIter, Geometry, MapCoords};
+use oxigraph::model::Term;
 use std::cell::{Cell, RefCell};
 
 /// The heights a reader finds, position by position.
@@ -101,4 +102,29 @@ impl Write {
         self.next.set(i + 1);
         self.z.get(i).copied()
     }
+}
+
+/// `g` with every vertex moved by `f`, which gets and gives X, Y and Z (0 in 2-D, where the
+/// result has no Z either). M stays as it is.
+pub(crate) fn moved(g: &Geom, f: impl Fn([f64; 3]) -> [f64; 3]) -> Term {
+    if let Some(s) = &g.surface {
+        let s = s.map(&f);
+        return crate::literal::geom_literal(&Geom::from_surface(s, g.crs.clone()));
+    }
+    let zm = g.zm.as_deref();
+    let ordinates = |c: Coord<f64>| zm.and_then(|zm| zm.at(c)).unwrap_or((f64::NAN, f64::NAN));
+    let has_z = zm.is_some_and(|zm| zm.has_z);
+    let at = |c: Coord<f64>| f([c.x, c.y, if has_z { ordinates(c).0 } else { 0.0 }]);
+    let geometry = g.geometry.map_coords(|c| {
+        let [x, y, _] = at(c);
+        Coord { x, y }
+    });
+    let zm = zm.map(|zm| {
+        let values = g.geometry.coords_iter().map(|c| (at(c)[2], ordinates(c).1));
+        Zm::from_coords(&geometry, zm.has_z, zm.has_m, values).into()
+    });
+    crate::literal::geom_literal(&Geom {
+        zm,
+        ..Geom::new(geometry, g.crs.clone())
+    })
 }
