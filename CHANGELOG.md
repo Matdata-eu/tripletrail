@@ -66,6 +66,11 @@ Writes that could be lost, and queries that could hold up or stop the server. Up
 - The sub-selects of a routing call (`SERVICE <http://w3id.org/tripletrail/pgr>`) stop at the
   query's timeout and when its client leaves, and keep to the query's memory limit, as those of
   the other built-in services do.
+- Long texts that a query computes count against `--query-memory`, and one computed value has a
+  longest size: a quarter of that limit, at least 16 MiB and at most 256 MiB. A query past it
+  ends with an error that says so. See [operations](docs/server.md#operations).
+- A relation triple such as `?b geo:sfWithin ?zone` now takes about as much memory and time as the
+  same query with a `FILTER`, also when the zone has many vertices.
 
 ## 0.7.1 - 2026-12-24
 

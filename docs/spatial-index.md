@@ -429,7 +429,10 @@ halves. Within `--query-memory` the join
 holds the side estimated smaller whole, in at most half of it, and sweeps the other against it
 in parts of a quarter of it, the pairs' rows added to one table; when the held side, a part and
 the table would pass the memory, the join stops (`past the query memory`) and the query fails
-with the memory error (#811). The
+with the memory error (#811). A join that is not on term ids writes its pairs as a block of values.
+The size of the block is known before it is written: a geometry in many pairs, such as a large zone
+with everything inside it, is written once rather than for each pair when that saves much, and a
+block past the query memory is not written. The
 steps are reading each side, the constant tests, each sweep (with its candidates, or
 "more than" the cap when the probes are split), the tests of the candidates and the table of
 rows.
