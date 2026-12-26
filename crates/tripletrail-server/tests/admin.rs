@@ -2662,7 +2662,7 @@ fn the_web_ui_and_its_embedded_matgui() {
         "127.0.0.1:0",
         Vec::new(),
         Options {
-            matgui_url: Some("https://cdn.example/matgui@6.15.0/build".to_owned()),
+            matgui_url: Some("https://cdn.example/matgui@6.19.0/build".to_owned()),
             ..Options::default()
         },
     )
@@ -2670,7 +2670,7 @@ fn the_web_ui_and_its_embedded_matgui() {
     let cdn = format!("http://{}", server.address());
     server.spawn();
     let page = get(&cdn, "/$/ui/").unwrap().into_string().unwrap();
-    assert!(page.contains("https://cdn.example/matgui@6.15.0/build/yasgui.min.css"));
+    assert!(page.contains("https://cdn.example/matgui@6.19.0/build/yasgui.min.css"));
 
     let server = Server::bind(
         "127.0.0.1:0",

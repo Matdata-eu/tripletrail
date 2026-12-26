@@ -4017,8 +4017,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   timings and the spatial and range decisions. MatGUI's own **Explain** tab of the results asks
   `/{ds}/explain` too, as it recognises the server by its `Server` header (its Engine list
   reads "Detect (TripleTrail)"), and draws the plan as a tree of steps with their rows and times.
-  An update that succeeds shows one line, "Update succeeded.", as a status, in place of the
-  server's HTML answer (which other clients still get, as from Fuseki); one that fails shows the
+  An update that succeeds shows "Update done" with the time it took and the server's message, as
+  text and not as the HTML that other clients get, as from Fuseki; one that fails shows the
   server's error.
 - **Map** (`/$/ui/map/{ds}`): the dataset's features on a map, a layer per collection (see
   [Vector tiles](#vector-tiles); without `{ds}` it opens the dataset shown last, else
@@ -4303,8 +4303,8 @@ that opens shows what the caller may read (#1806): the **Datasets** page lists t
 `/$/datasets` and leaves out the figures of `/$/stats` and `/$/server` to a caller they are
 refused to, such as the admins of some datasets only, and the **Server** page says which key it
 needs.
-MatGUI 6.15.0 (MIT) is built into the binary, so the UI works without internet access;
-`--matgui-url https://cdn.jsdelivr.net/npm/@matdata/yasgui@6.15.0/build/` loads it from a CDN
+MatGUI 6.19.0 (MIT) is built into the binary, so the UI works without internet access;
+`--matgui-url https://cdn.jsdelivr.net/npm/@matdata/yasgui@6.19.0/build/` loads it from a CDN
 instead. `--ui` chooses the web UIs (below); `--ui none`, or `--no-ui`, turns them off.
 
 ### The tools app at `/~/`
