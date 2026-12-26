@@ -99,6 +99,10 @@ fn every_function_of_two_geometries_refuses_two_systems() {
                 let word = argument_lists(&first, &Literal::from("none").into());
                 for (form, ((same, mixed), word)) in same.iter().zip(&mixed).zip(&word).enumerate()
                 {
+                    // The second point of ST_Scale(geometry, point) holds factors, not a place.
+                    if local == "ST_Scale" && form == 0 {
+                        continue;
+                    }
                     let done = values.entry(form).or_default();
                     if *done >= 3 {
                         continue;
@@ -127,6 +131,7 @@ fn every_function_of_two_geometries_refuses_two_systems() {
         "ST_SetPoint",
         "ST_LargestEmptyCircle",
         "ST_Rotate",
+        "ST_Scale",
     ] {
         assert!(found.contains(name), "{name} is not in {found:?}");
     }

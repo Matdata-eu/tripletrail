@@ -13,7 +13,7 @@ use crate::solid::{
     P3, Patch, Ring3, add, area_vector, is_closed, norm, reversed, signed_volume, triangle_patch,
     triangulate,
 };
-use geo::{BooleanOps, Coord, Geometry, GeometryCollection, LineString, MultiPolygon, Orient};
+use geo::{Coord, Geometry, GeometryCollection, LineString, MultiPolygon, Orient};
 use oxigraph::model::Term;
 
 fn z_at(g: &Geom, c: Coord<f64>) -> f64 {
@@ -286,9 +286,13 @@ fn boolean3d(a: &Geom, b: &Geom, op: Op) -> Option<Term> {
             );
             (!pa.0.is_empty() && !pb.0.is_empty()).then_some(())?;
             let r = match op {
-                Op::Intersection => pa.intersection(&pb),
-                Op::Union => pa.union(&pb),
-                Op::Difference => pa.difference(&pb),
+                Op::Intersection => {
+                    crate::overlay::overlay(crate::overlay::Overlay::Intersection, &pa, &pb)
+                }
+                Op::Union => crate::overlay::overlay(crate::overlay::Overlay::Union, &pa, &pb),
+                Op::Difference => {
+                    crate::overlay::overlay(crate::overlay::Overlay::Difference, &pa, &pb)
+                }
             };
             out(Geometry::MultiPolygon(r), &a.crs)
         }

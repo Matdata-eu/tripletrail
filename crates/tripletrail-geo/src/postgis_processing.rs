@@ -3,15 +3,18 @@
 //! planar, in the units of the CRS.
 
 use crate::functions::{Func, ST, boolean, double, func, geom, integer, num, one_space};
+use crate::heights::moved;
 use crate::literal::{Crs, Geom, Zm, geom_literal};
 use crate::postgis::{collect, crs_of_srid, envelope, int, line, out, parts, srid, string};
+use crate::simplify::Simplify;
+use crate::ticking::{grows, is_valid, plain, tick, ticking_coord};
+use crate::vertical::Part;
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::line_measures::{Distance, Euclidean, InterpolateLine, Length};
 use geo::{
-    BooleanOps, BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection,
-    HasDimensions, Line, LineString, MakeValid, MinimumRotatedRect, MultiLineString, MultiPoint,
-    MultiPolygon, Point, Polygon, Rect, Relate, Simplify, TriangulateDelaunayUnconstrained,
-    Validation, Voronoi, Winding,
+    BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection, HasDimensions, Line,
+    LineString, MakeValid, MapCoords, MinimumRotatedRect, MultiLineString, MultiPoint,
+    MultiPolygon, Point, Polygon, Rect, Winding,
 };
 use oxigraph::model::{Literal, Term};
 use std::f64::consts::PI;
@@ -119,6 +122,28 @@ pub(crate) fn remove_repeated(c: &[Coord<f64>], tol: f64, ring: bool) -> Vec<Coo
     out
 }
 
+/// PostGIS `ST_RemoveRepeatedPoints` for a line or ring: without the points that are `close` to
+/// the one before. The first and the last point stay, and at least `least` points.
+fn thinned<T: Copy>(points: &[T], least: usize, close: impl Fn(T, T) -> bool) -> Vec<T> {
+    let mut out: Vec<T> = Vec::with_capacity(points.len());
+    for (i, &p) in points.iter().enumerate() {
+        if let Some(&before) = out.last()
+            && points.len() - i + out.len() > least
+            && close(before, p)
+        {
+            if i + 1 < points.len() {
+                continue;
+            }
+            // The last point takes the place of the one before it.
+            if out.len() > 1 {
+                out.pop();
+            }
+        }
+        out.push(p);
+    }
+    out
+}
+
 /// `g` with every coordinate moved by `f`, the points of a collection too, and consecutive
 /// repeated points removed. Each moved coordinate keeps the Z and M of the coordinate it came
 /// from (the first one, where several land on one position), as PostGIS keeps them when it
@@ -167,25 +192,29 @@ fn snap_coord(c: Coord<f64>, origin: Coord<f64>, size: Coord<f64>) -> Coord<f64>
 /// Segments of every line and ring of a geometry.
 pub(crate) fn segments(g: &Geometry<f64>) -> Vec<Line<f64>> {
     let mut out = Vec::new();
-    let mut add = |l: &LineString<f64>| out.extend(l.lines());
+    each_line(g, &mut |l| out.extend(l.lines()));
+    out
+}
+
+/// Every line and ring of a geometry.
+pub(crate) fn each_line(g: &Geometry<f64>, out: &mut dyn FnMut(&LineString<f64>)) {
     match g {
-        Geometry::Line(l) => out.push(*l),
-        Geometry::LineString(l) => add(l),
-        Geometry::MultiLineString(m) => m.0.iter().for_each(&mut add),
+        Geometry::Line(l) => out(&(*l).into()),
+        Geometry::LineString(l) => out(l),
+        Geometry::MultiLineString(m) => m.0.iter().for_each(out),
         Geometry::Polygon(p) => {
-            add(p.exterior());
-            p.interiors().iter().for_each(&mut add);
+            out(p.exterior());
+            p.interiors().iter().for_each(out);
         }
         Geometry::MultiPolygon(m) => m.0.iter().for_each(|p| {
-            add(p.exterior());
-            p.interiors().iter().for_each(&mut add);
+            out(p.exterior());
+            p.interiors().iter().for_each(&mut *out);
         }),
-        Geometry::Rect(r) => out.extend(r.to_polygon().exterior().lines()),
-        Geometry::Triangle(t) => out.extend(t.to_polygon().exterior().lines()),
-        Geometry::GeometryCollection(c) => c.0.iter().for_each(|g| out.extend(segments(g))),
+        Geometry::Rect(r) => out(r.to_polygon().exterior()),
+        Geometry::Triangle(t) => out(t.to_polygon().exterior()),
+        Geometry::GeometryCollection(c) => c.0.iter().for_each(|g| each_line(g, out)),
         Geometry::Point(_) | Geometry::MultiPoint(_) => {}
     }
-    out
 }
 
 pub(crate) fn lines_of(g: &Geometry<f64>) -> Vec<LineString<f64>> {
@@ -237,7 +266,10 @@ fn split_line(l: &LineString<f64>, cuts: &[Coord<f64>], eps: f64) -> Vec<LineStr
         let len = Euclidean.length(&seg);
         let mut on: Vec<(f64, Coord<f64>)> = cuts
             .iter()
-            .filter(|&&c| Euclidean.distance(&seg, &Point(c)) <= eps)
+            .filter(|&&c| {
+                tick();
+                Euclidean.distance(&seg, &Point(c)) <= eps
+            })
             .map(|&c| {
                 let t = if len == 0.0 {
                     0.0
@@ -256,6 +288,7 @@ fn split_line(l: &LineString<f64>, cuts: &[Coord<f64>], eps: f64) -> Vec<LineStr
             }
             if current.len() >= 2 {
                 pieces.push(LineString::new(std::mem::take(&mut current)));
+                grows(&pieces);
             }
             current = vec![c];
         }
@@ -274,7 +307,9 @@ fn crossings(a: &[Line<f64>], b: &[Line<f64>]) -> Vec<Coord<f64>> {
     let mut out = Vec::new();
     for sa in a {
         let ra = sa.bounding_rect();
+        grows(&out);
         for sb in b {
+            tick();
             let rb = sb.bounding_rect();
             if ra.max().x < rb.min().x
                 || rb.max().x < ra.min().x
@@ -290,27 +325,6 @@ fn crossings(a: &[Line<f64>], b: &[Line<f64>]) -> Vec<Coord<f64>> {
                     out.push(intersection.end);
                 }
                 None => {}
-            }
-        }
-    }
-    out
-}
-
-/// PostGIS ST_Node: the lines cut wherever they cross or touch, duplicates removed.
-pub(crate) fn node(lines: &[LineString<f64>]) -> Vec<LineString<f64>> {
-    let segs: Vec<Vec<Line<f64>>> = lines.iter().map(|l| l.lines().collect()).collect();
-    let all: Vec<Line<f64>> = segs.iter().flatten().copied().collect();
-    let mut out: Vec<LineString<f64>> = Vec::new();
-    for (l, own) in lines.iter().zip(&segs) {
-        let mut cuts = crossings(own, &all);
-        // A line's own vertices are not cuts unless another line meets them.
-        cuts.retain(|c| {
-            !l.0.contains(c) || all.iter().filter(|s| s.start == *c || s.end == *c).count() > 2
-        });
-        for piece in split_line(l, &cuts, 1e-9) {
-            let reversed: Vec<Coord<f64>> = piece.0.iter().rev().copied().collect();
-            if !out.iter().any(|o| o.0 == piece.0 || o.0 == reversed) {
-                out.push(piece);
             }
         }
     }
@@ -372,12 +386,20 @@ fn clip_to(g: &Geometry<f64>, r: Rect<f64>, first: bool) -> Vec<Geometry<f64>> {
     let mut out = Vec::new();
     let polys = polygons_of(g);
     if !polys.is_empty() {
-        let m = MultiPolygon(polys).intersection(&rp);
+        let m = crate::overlay::overlay(
+            crate::overlay::Overlay::Intersection,
+            &MultiPolygon(polys),
+            &MultiPolygon(vec![rp.clone()]),
+        );
         out.extend(m.0.into_iter().map(Geometry::Polygon));
     }
     let lines = lines_of(g);
     if !lines.is_empty() {
-        let m = rp.clip(&MultiLineString(lines), false);
+        let m = crate::overlay::clip_lines(
+            &MultiPolygon(vec![rp.clone()]),
+            &MultiLineString(lines),
+            false,
+        );
         out.extend(m.0.into_iter().map(Geometry::LineString));
     }
     // A point on the line between the halves goes to the second half.
@@ -1066,14 +1088,16 @@ fn is_oriented(g: &Geometry<f64>, cw_shell: bool) -> bool {
 }
 
 pub(crate) fn make_valid(g: &Geometry<f64>) -> Option<Geometry<f64>> {
-    if g.is_valid() {
+    if is_valid(g) {
         return Some(g.clone());
     }
     Some(match g {
-        Geometry::Polygon(p) => polygons(in_order(p.make_valid().ok()?.0)),
-        Geometry::MultiPolygon(m) => polygons(in_order(m.make_valid().ok()?.0)),
-        Geometry::Rect(_) | Geometry::Triangle(_) => {
-            polygons(in_order(MultiPolygon(polygons_of(g)).make_valid().ok()?.0))
+        Geometry::Polygon(_)
+        | Geometry::MultiPolygon(_)
+        | Geometry::Rect(_)
+        | Geometry::Triangle(_) => {
+            let areas = MultiPolygon(polygons_of(g)).map_coords(ticking_coord);
+            polygons(in_order(areas.make_valid().ok()?.map_coords(plain).0))
         }
         Geometry::LineString(l) => {
             let c = remove_repeated(&l.0, 0.0, false);
@@ -1150,24 +1174,23 @@ fn in_order(polys: Vec<Polygon<f64>>) -> Vec<Polygon<f64>> {
 /// invalid or collapse it.
 fn simplify_preserve(g: &Geometry<f64>, tol: f64) -> Geometry<f64> {
     let poly = |p: &Polygon<f64>| {
-        let s = p.simplify(tol);
-        if s.exterior().0.len() >= 4 && s.is_valid() && s.interiors().len() == p.interiors().len() {
+        let s = p.simplified(tol);
+        if s.exterior().0.len() >= 4
+            && s.interiors().len() == p.interiors().len()
+            && is_valid(&Geometry::Polygon(s.clone()))
+        {
             s
         } else {
             p.clone()
         }
     };
     match g {
-        Geometry::LineString(l) => Geometry::LineString(l.simplify(tol)),
-        Geometry::MultiLineString(m) => Geometry::MultiLineString(m.simplify(tol)),
+        Geometry::LineString(l) => Geometry::LineString(l.simplified(tol)),
+        Geometry::MultiLineString(m) => Geometry::MultiLineString(m.simplified(tol)),
         Geometry::Polygon(p) => Geometry::Polygon(poly(p)),
         Geometry::MultiPolygon(m) => {
-            let s = MultiPolygon(m.0.iter().map(poly).collect());
-            if s.is_valid() {
-                Geometry::MultiPolygon(s)
-            } else {
-                g.clone()
-            }
+            let s = Geometry::MultiPolygon(MultiPolygon(m.0.iter().map(poly).collect()));
+            if is_valid(&s) { s } else { g.clone() }
         }
         Geometry::GeometryCollection(c) => Geometry::GeometryCollection(GeometryCollection(
             c.0.iter().map(|g| simplify_preserve(g, tol)).collect(),
@@ -1189,6 +1212,9 @@ fn snap(g: &Geometry<f64>, to: &Geometry<f64>, tol: f64) -> Geometry<f64> {
 }
 
 fn snap_to(g: &Geometry<f64>, targets: &[Coord<f64>], tol: f64) -> Geometry<f64> {
+    if g.is_empty() {
+        return g.clone();
+    }
     let point = |p: &Point<f64>| {
         let mut c = vec![p.0];
         snap_line(&mut c, targets, tol, false);
@@ -1215,6 +1241,9 @@ fn snap_to(g: &Geometry<f64>, targets: &[Coord<f64>], tol: f64) -> Geometry<f64>
 /// the tolerance. Then each target that is no vertex yet becomes one, in the nearest segment
 /// within the tolerance. `closed` lines stay closed.
 fn snap_line(line: &mut Vec<Coord<f64>>, targets: &[Coord<f64>], tol: f64, closed: bool) {
+    if line.is_empty() {
+        return;
+    }
     let nearest = |distances: &mut dyn Iterator<Item = f64>| {
         distances
             .enumerate()
@@ -1223,6 +1252,7 @@ fn snap_line(line: &mut Vec<Coord<f64>>, targets: &[Coord<f64>], tol: f64, close
             .map(|(i, _)| i)
     };
     for &t in targets {
+        tick();
         let open = line.len() - usize::from(closed);
         let mut distances = line[..open].iter().map(|&c| Euclidean.distance(c, t));
         if let Some(i) = nearest(&mut distances) {
@@ -1233,6 +1263,7 @@ fn snap_line(line: &mut Vec<Coord<f64>>, targets: &[Coord<f64>], tol: f64, close
         }
     }
     for &t in targets {
+        tick();
         if line.contains(&t) {
             continue;
         }
@@ -1325,6 +1356,7 @@ fn geometric_median(pts: &[Coord<f64>], tol: f64, max_iter: usize) -> Option<Coo
 /// The geometry of a WKT text, of one of the types `expected` (any for none), in the CRS of
 /// `srid_arg`. SRID 0 is PostGIS's "not given": the text's own CRS, or CRS84.
 pub(crate) fn typed_text(text: &str, expected: &[&str], srid_arg: Option<&Term>) -> Option<Term> {
+    let text = crate::literal::with_dimension(text);
     let t: Term = Literal::new_typed_literal(text, crate::literal::WKT_LITERAL).into();
     let g = geom(&t)?;
     let kind = crate::postgis::postgis_type(&g.geometry);
@@ -1388,10 +1420,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a] = args else { return None };
             let g = geom(a)?;
-            let body = match &g.surface {
-                Some(s) => crate::literal::surface_wkt(s, &g.crs, true),
-                None => crate::wkt_out::string(&g.geometry),
-            };
+            let body = crate::literal::postgis_text(&g, true);
             string(match srid(&g.crs) {
                 0 => body,
                 s => format!("SRID={s};{body}"),
@@ -1711,7 +1740,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            boolean(a.geometry.relate(&b.geometry).matches("T**FF*FF*").ok()?)
+            boolean(crate::fast::relate(&a, &b).matches("T**FF*FF*").ok()?)
         }),
     );
     add(
@@ -1788,6 +1817,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let mut best: Option<(f64, Coord<f64>, Coord<f64>)> = None;
             for p in a.geometry.coords_iter() {
                 for q in b.geometry.coords_iter() {
+                    tick();
                     let d = Euclidean.distance(p, q);
                     if best.is_none_or(|(bd, _, _)| d > bd) {
                         best = Some((d, p, q));
@@ -1823,10 +1853,27 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             };
             (tol >= 0.0).then_some(())?;
             let g = geom(a)?;
-            out(
-                map_lines(&g.geometry, &|c, ring| remove_repeated(c, tol, ring)),
-                &g.crs,
-            )
+            let least = |ring| if ring { 4 } else { 2 };
+            let vertical = crate::vertical::rewritten(&g, |points, part| {
+                let least = if part == Part::Points {
+                    1
+                } else {
+                    least(part == Part::Ring)
+                };
+                thinned(points, least, |a, b| {
+                    a == b || (tol > 0.0 && (a[0] - b[0]).hypot(a[1] - b[1]) <= tol)
+                })
+            });
+            if vertical.is_some() {
+                return vertical;
+            }
+            if let Geometry::MultiPoint(_) = &g.geometry {
+                let points = map_lines(&g.geometry, &|c, _| remove_repeated(c, tol, false));
+                return out(points, &g.crs);
+            }
+            let close = |a, b| a == b || Euclidean.distance(a, b) <= tol;
+            let thinner = map_lines(&g.geometry, &|c, ring| thinned(c, least(ring), close));
+            out(thinner, &g.crs)
         }),
     );
     add(
@@ -1864,7 +1911,11 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 _ => return None,
             };
             let g = geom(a)?;
-            let (snapped, zm) = move_keeping_zm(&g, |c| snap_coord(c, origin, size));
+            let snap = |c| snap_coord(c, origin, size);
+            if let Some(vertical) = crate::vertical::moved(&g, snap) {
+                return Some(vertical);
+            }
+            let (snapped, zm) = move_keeping_zm(&g, snap);
             out_zm(snapped, g.crs.clone(), zm)
         }),
     );
@@ -1883,20 +1934,19 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_Affine",
         func(|args| {
             let v: Vec<f64> = args.get(1..)?.iter().map(num).collect::<Option<_>>()?;
-            // 2-D form (a, b, d, e, xoff, yoff) or the 3-D one, whose Z terms are dropped.
-            let (a, b, d, e, xo, yo) = match v.as_slice() {
-                [a, b, d, e, xo, yo] => (*a, *b, *d, *e, *xo, *yo),
-                [a, b, _c, d, e, _f, _g, _h, _i, xo, yo, _zo] => (*a, *b, *d, *e, *xo, *yo),
+            // The 2-D form (a, b, d, e, xoff, yoff), which leaves Z as it is, or the 3-D one.
+            let [a, b, c, d, e, f, g, h, i, xo, yo, zo] = match *v.as_slice() {
+                [a, b, d, e, xo, yo] => [a, b, 0.0, d, e, 0.0, 0.0, 0.0, 1.0, xo, yo, 0.0],
+                [a, b, c, d, e, f, g, h, i, xo, yo, zo] => [a, b, c, d, e, f, g, h, i, xo, yo, zo],
                 _ => return None,
             };
-            let g = geom(args.first()?)?;
-            out(
-                geo::MapCoords::map_coords(&g.geometry, |c| Coord {
-                    x: a * c.x + b * c.y + xo,
-                    y: d * c.x + e * c.y + yo,
-                }),
-                &g.crs,
-            )
+            Some(moved(&*geom(args.first()?)?, |[x, y, z]| {
+                [
+                    a * x + b * y + c * z + xo,
+                    d * x + e * y + f * z + yo,
+                    g * x + h * y + i * z + zo,
+                ]
+            }))
         }),
     );
     add(
@@ -1907,14 +1957,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 return None;
             };
             let (dx, dy, sx, sy) = (num(dx)?, num(dy)?, num(sx)?, num(sy)?);
-            let g = geom(a)?;
-            out(
-                geo::MapCoords::map_coords(&g.geometry, |c| Coord {
-                    x: (c.x + dx) * sx,
-                    y: (c.y + dy) * sy,
-                }),
-                &g.crs,
-            )
+            Some(moved(&*geom(a)?, |[x, y, z]| {
+                [(x + dx) * sx, (y + dy) * sy, z]
+            }))
         }),
     );
     add(
@@ -1922,20 +1967,16 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_ShiftLongitude",
         func(|args| {
             let [a] = args else { return None };
-            let g = geom(a)?;
-            out(
-                geo::MapCoords::map_coords(&g.geometry, |c| Coord {
-                    x: if c.x < 0.0 {
-                        c.x + 360.0
-                    } else if c.x > 180.0 {
-                        c.x - 360.0
-                    } else {
-                        c.x
-                    },
-                    y: c.y,
-                }),
-                &g.crs,
-            )
+            Some(moved(&*geom(a)?, |[x, y, z]| {
+                let x = if x < 0.0 {
+                    x + 360.0
+                } else if x > 180.0 {
+                    x - 360.0
+                } else {
+                    x
+                };
+                [x, y, z]
+            }))
         }),
     );
     // --- Validation ----------------------------------------------------------------------
@@ -2015,8 +2056,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             }
             pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
             pts.dedup();
-            let mp = MultiPoint(pts.into_iter().map(Point).collect());
-            let tris = mp.unconstrained_triangulation().ok()?;
+            let tris = crate::triangles::delaunay(pts)?;
             match flags {
                 0 => out(
                     Geometry::GeometryCollection(GeometryCollection(
@@ -2027,6 +2067,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                     &g.crs,
                 ),
                 1 => {
+                    let bits = |c: Coord<f64>| (c.x.to_bits(), c.y.to_bits());
+                    let mut seen = std::collections::HashSet::new();
                     let mut edges: Vec<(Coord<f64>, Coord<f64>)> = Vec::new();
                     for t in &tris {
                         for (p, q) in [(t.v1(), t.v2()), (t.v2(), t.v3()), (t.v3(), t.v1())] {
@@ -2035,7 +2077,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                             } else {
                                 (q, p)
                             };
-                            if !edges.contains(&(p, q)) {
+                            tick();
+                            if seen.insert((bits(p), bits(q))) {
                                 edges.push((p, q));
                             }
                         }
@@ -2066,48 +2109,22 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                     _ => return None,
                 };
                 let g = geom(a)?;
-                let mut pts: Vec<Coord<f64>> = g.geometry.coords_iter().collect();
-                pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-                pts.dedup();
-                (pts.len() >= 2).then_some(())?;
-                let mp = MultiPoint(pts.into_iter().map(Point).collect());
-                let clip_poly;
-                let mut params = geo::VoronoiParams::new().tolerance(tol);
-                if let Some(e) = &extend {
-                    let r = g.geometry.bounding_rect()?;
-                    let er = e.geometry.bounding_rect()?;
-                    let u = Rect::new(
-                        Coord {
-                            x: r.min().x.min(er.min().x),
-                            y: r.min().y.min(er.min().y),
-                        },
-                        Coord {
-                            x: r.max().x.max(er.max().x),
-                            y: r.max().y.max(er.max().y),
-                        },
-                    );
-                    clip_poly = u.to_polygon();
-                    params = params.clip(geo::VoronoiClip::Polygon(&clip_poly));
-                }
-                if cells {
-                    let c = mp.voronoi_cells_with_params(params).ok()?;
-                    out(
-                        Geometry::GeometryCollection(GeometryCollection(
-                            c.into_iter().map(Geometry::Polygon).collect(),
-                        )),
-                        &g.crs,
-                    )
+                let points = g.geometry.coords_iter().collect();
+                let extend = extend.and_then(|e| e.geometry.bounding_rect());
+                let answer = if cells {
+                    let c = crate::voronoi::polygons(points, tol, extend)?;
+                    Geometry::GeometryCollection(GeometryCollection(
+                        c.into_iter().map(Geometry::Polygon).collect(),
+                    ))
                 } else {
-                    let e = mp.voronoi_edges_with_params(params).ok()?;
-                    out(
-                        Geometry::MultiLineString(MultiLineString(
-                            e.into_iter()
-                                .map(|l| LineString::new(vec![l.start, l.end]))
-                                .collect(),
-                        )),
-                        &g.crs,
-                    )
-                }
+                    let l = crate::voronoi::lines(points, tol, extend)?;
+                    Geometry::MultiLineString(MultiLineString(
+                        l.into_iter()
+                            .map(|l| LineString::new(vec![l.start, l.end]))
+                            .collect(),
+                    ))
+                };
+                out(answer, &g.crs)
             }),
         );
     }
@@ -2217,7 +2234,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let lines = lines_of(&g.geometry);
             (!lines.is_empty()).then_some(())?;
             out(
-                Geometry::MultiLineString(MultiLineString(node(&lines))),
+                Geometry::MultiLineString(MultiLineString(crate::segments::node(&lines))),
                 &g.crs,
             )
         }),
@@ -2231,42 +2248,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 _ => return None,
             };
             let g = geom(a)?;
-            let polys = polygons_of(&g.geometry);
-            let area: MultiPolygon<f64> = crate::setops::dissolve(&polys);
-            let mut out_parts: Vec<Geometry<f64>> =
-                area.0.iter().cloned().map(Geometry::Polygon).collect();
-            let lines = lines_of(&g.geometry);
-            if !lines.is_empty() {
-                let noded = node(&lines);
-                let kept = if area.0.is_empty() {
-                    noded
-                } else {
-                    MultiPolygon(area.0.clone())
-                        .clip(&MultiLineString(noded), true)
-                        .0
-                };
-                out_parts.extend(kept.into_iter().map(Geometry::LineString));
-            }
-            let mut seen: Vec<Coord<f64>> = Vec::new();
-            for p in points_of(&g.geometry) {
-                let covered = area
-                    .0
-                    .iter()
-                    .any(|a| a.contains(&p) || a.relate(&p).is_covers())
-                    || out_parts
-                        .iter()
-                        .any(|g| matches!(g, Geometry::LineString(l) if l.relate(&p).is_covers()));
-                if !covered && !seen.contains(&p.0) {
-                    seen.push(p.0);
-                    out_parts.push(Geometry::Point(p));
-                }
-            }
-            let result = match out_parts.len() {
-                0 => empty_collection(),
-                1 => out_parts.remove(0),
-                _ => collect(out_parts),
-            };
-            out(result, &g.crs)
+            out(crate::setops::unary_union(&g.geometry), &g.crs)
         }),
     );
     add(

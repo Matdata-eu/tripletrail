@@ -11,6 +11,7 @@ use oxsdatatypes::{Date, DateTime, Decimal, Time};
 use spareval::custom_function_value_fits as value_fits;
 use spargebra::algebra::{Expression, Function};
 use spargebra::term::Literal as AlgebraLiteral;
+use std::ops::Range;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -909,12 +910,21 @@ fn months_between(a: &Parts, b: &Parts) -> Option<i64> {
 // Strings
 // ---------------------------------------------------------------------------------------------
 
-fn levenshtein(a: &str, b: &str) -> usize {
+/// Whether the query that calls the function has run out of time.
+fn stopped() -> bool {
+    spareval::custom_function_call_cancelled()
+}
+
+/// `None` when it is [`stopped`], as those below.
+fn levenshtein(a: &str, b: &str) -> Option<usize> {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     let mut cur = vec![0; b.len() + 1];
     for (i, ca) in a.iter().enumerate() {
+        if stopped() {
+            return None;
+        }
         cur[0] = i + 1;
         for (j, cb) in b.iter().enumerate() {
             let cost = usize::from(ca != cb);
@@ -922,20 +932,23 @@ fn levenshtein(a: &str, b: &str) -> usize {
         }
         std::mem::swap(&mut prev, &mut cur);
     }
-    prev[b.len()]
+    Some(prev[b.len()])
 }
 
-fn jaro(a: &[char], b: &[char]) -> f64 {
+fn jaro(a: &[char], b: &[char]) -> Option<f64> {
     if a.is_empty() && b.is_empty() {
-        return 1.0;
+        return Some(1.0);
     }
     if a.is_empty() || b.is_empty() {
-        return 0.0;
+        return Some(0.0);
     }
     let window = (a.len().max(b.len()) / 2).saturating_sub(1);
     let mut b_used = vec![false; b.len()];
     let mut a_matches = Vec::new();
     for (i, ca) in a.iter().enumerate() {
+        if stopped() {
+            return None;
+        }
         let lo = i.saturating_sub(window);
         let hi = (i + window + 1).min(b.len());
         for j in lo..hi {
@@ -948,7 +961,7 @@ fn jaro(a: &[char], b: &[char]) -> f64 {
     }
     let m = a_matches.len();
     if m == 0 {
-        return 0.0;
+        return Some(0.0);
     }
     let b_matches: Vec<char> = b
         .iter()
@@ -963,32 +976,46 @@ fn jaro(a: &[char], b: &[char]) -> f64 {
         .count()
         / 2;
     let m = m as f64;
-    (m / a.len() as f64 + m / b.len() as f64 + (m - transpositions as f64) / m) / 3.0
+    Some((m / a.len() as f64 + m / b.len() as f64 + (m - transpositions as f64) / m) / 3.0)
 }
 
-fn jaro_winkler(a: &str, b: &str) -> f64 {
+fn jaro_winkler(a: &str, b: &str) -> Option<f64> {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
-    let j = jaro(&a, &b);
+    let j = jaro(&a, &b)?;
     let prefix = a.iter().zip(&b).take(4).take_while(|(x, y)| x == y).count();
-    j + prefix as f64 * 0.1 * (1.0 - j)
+    Some(j + prefix as f64 * 0.1 * (1.0 - j))
 }
 
 /// Jaccard similarity of the sets of character `n`-grams.
-fn ngram_similarity(a: &str, b: &str, n: usize) -> f64 {
+fn ngram_similarity(a: &str, b: &str, n: usize) -> Option<f64> {
     use std::collections::HashSet;
-    let grams = |s: &str| -> HashSet<Vec<char>> {
-        let c: Vec<char> = s.chars().collect();
-        if c.len() < n {
-            return std::iter::once(c).filter(|c| !c.is_empty()).collect();
+    fn grams(c: &[char], n: usize) -> Option<HashSet<&[char]>> {
+        let mut grams = HashSet::new();
+        if !c.is_empty() {
+            for (i, gram) in c.windows(n.min(c.len())).enumerate() {
+                // Long ones take long to compare.
+                if (n > 256 || i.is_multiple_of(1024)) && stopped() {
+                    return None;
+                }
+                grams.insert(gram);
+            }
         }
-        c.windows(n).map(<[char]>::to_vec).collect()
-    };
-    let (x, y) = (grams(a), grams(b));
-    if x.is_empty() && y.is_empty() {
-        return 1.0;
+        Some(grams)
     }
-    x.intersection(&y).count() as f64 / x.union(&y).count() as f64
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let (x, y) = (grams(&a, n)?, grams(&b, n)?);
+    if x.is_empty() && y.is_empty() {
+        return Some(1.0);
+    }
+    let mut both = 0_usize;
+    for (i, gram) in x.iter().enumerate() {
+        if (n > 256 || i.is_multiple_of(1024)) && stopped() {
+            return None;
+        }
+        both += usize::from(y.contains(gram));
+    }
+    Some(both as f64 / (x.len() + y.len() - both) as f64)
 }
 
 /// Kölner Phonetik, as Apache Commons Codec's `ColognePhonetic`.
@@ -1114,12 +1141,49 @@ fn pad_string(s: &str, width: i64, fill: &str, left: bool) -> Option<String> {
     })
 }
 
-fn split_parts(s: &str) -> Vec<&str> {
-    let mut parts: Vec<&str> = s.split('\u{1}').collect();
-    while parts.len() > 1 && parts.last() == Some(&"") {
+fn split_parts(s: &str) -> Vec<Range<usize>> {
+    let mut start = 0;
+    let mut parts: Vec<Range<usize>> = s
+        .split('\u{1}')
+        .map(|part| {
+            let range = start..start + part.len();
+            start = range.end + 1;
+            range
+        })
+        .collect();
+    while parts.len() > 1 && parts.last().is_some_and(Range::is_empty) {
         parts.pop();
     }
     parts
+}
+
+/// Part `i` of `s`. A query takes the parts of a string one by one, so where they are is kept
+/// for the last strings of each thread: they stay there after the query, so only strings that
+/// take up to [`MOST`] bytes each with their parts are kept. A longer one is split on each call.
+fn split_part(s: &str, i: usize) -> Option<&str> {
+    const KEPT: usize = 4;
+    const MOST: usize = 256 << 10;
+    type Split = (String, Vec<Range<usize>>);
+    thread_local! {
+        static LAST: std::cell::RefCell<Vec<Split>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let range = LAST.with_borrow_mut(|last| {
+        if let Some((_, parts)) = last.iter().find(|(kept, _)| kept == s) {
+            return parts.get(i).cloned();
+        }
+        let parts = split_parts(s);
+        let range = parts.get(i).cloned();
+        if s.len() + size_of_val(parts.as_slice()) <= MOST {
+            if last.len() == KEPT {
+                last.remove(0);
+            }
+            let mut parts = parts;
+            parts.shrink_to_fit();
+            last.push((s.to_owned(), parts));
+        }
+        range
+    })?;
+    s.get(range)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1197,9 +1261,7 @@ pub fn functions() -> Vec<(NamedNode, Func)> {
     add(
         &["http://w3id.org/tripletrail/fn#splitPart".to_owned()],
         func(|a| match a {
-            [s, i] => {
-                string_term(*split_parts(string(s)?).get(usize::try_from(int_arg(i)?).ok()?)?)
-            }
+            [s, i] => string_term(split_part(string(s)?, usize::try_from(int_arg(i)?).ok()?)?),
             _ => None,
         }),
     );
@@ -1261,14 +1323,14 @@ pub fn functions() -> Vec<(NamedNode, Func)> {
     add(
         &[mg("levenshtein")],
         func(|a| match a {
-            [x, y] => Some(Literal::from(levenshtein(string(x)?, string(y)?) as i64).into()),
+            [x, y] => Some(Literal::from(levenshtein(string(x)?, string(y)?)? as i64).into()),
             _ => None,
         }),
     );
     add(
         &[mg("jaroWinkler")],
         func(|a| match a {
-            [x, y] => double(jaro_winkler(string(x)?, string(y)?)),
+            [x, y] => double(jaro_winkler(string(x)?, string(y)?)?),
             _ => None,
         }),
     );
@@ -1280,7 +1342,7 @@ pub fn functions() -> Vec<(NamedNode, Func)> {
                 [x, y, n] => (x, y, usize::try_from(int_arg(n)?).ok().filter(|n| *n > 0)?),
                 _ => return None,
             };
-            double(ngram_similarity(string(x)?, string(y)?, n))
+            double(ngram_similarity(string(x)?, string(y)?, n)?)
         }),
     );
     add(&[mg("colognePhonetic")], string1(cologne));
@@ -1457,12 +1519,12 @@ mod tests {
 
     #[test]
     fn measures_similarity() {
-        assert_eq!(levenshtein("kitten", "sitting"), 3);
-        assert_eq!(levenshtein("", "abc"), 3);
-        assert!((jaro_winkler("MARTHA", "MARHTA") - 0.9611).abs() < 1e-3);
-        assert!((jaro_winkler("DIXON", "DICKSONX") - 0.8133).abs() < 1e-3);
-        assert_eq!(jaro_winkler("abc", "abc"), 1.0);
-        assert!((ngram_similarity("night", "nacht", 2) - 1.0 / 7.0).abs() < 1e-9);
+        assert_eq!(levenshtein("kitten", "sitting"), Some(3));
+        assert_eq!(levenshtein("", "abc"), Some(3));
+        assert!((jaro_winkler("MARTHA", "MARHTA").unwrap() - 0.9611).abs() < 1e-3);
+        assert!((jaro_winkler("DIXON", "DICKSONX").unwrap() - 0.8133).abs() < 1e-3);
+        assert_eq!(jaro_winkler("abc", "abc"), Some(1.0));
+        assert!((ngram_similarity("night", "nacht", 2).unwrap() - 1.0 / 7.0).abs() < 1e-9);
     }
 
     #[test]

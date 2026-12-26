@@ -21,10 +21,10 @@
 use crate::functions::{Func, double, func, geom, num, same_space};
 use crate::literal::{Crs, Geom, WKT_LITERAL, geom_literal, wkt_literal};
 use crate::postgis_processing::{lines_of, offset_curve, polygons};
-use geo::line_measures::{Distance, Euclidean, FrechetDistance, Geodesic, Length};
+use geo::line_measures::{Distance, Euclidean, Geodesic, Length};
 use geo::{
-    BoundingRect, Coord, CoordsIter, Geometry, HausdorffDistance, LineString, MapCoords,
-    MultiLineString, MultiPoint, Point, Polygon, TriangulateDelaunayUnconstrained,
+    BoundingRect, Coord, CoordsIter, Geometry, LineString, MapCoords, MultiLineString, Point,
+    Polygon,
 };
 use oxigraph::model::Term;
 use std::sync::Arc;
@@ -581,9 +581,7 @@ pub(crate) fn alpha_shape(g: &Geometry<f64>, alpha: f64) -> Option<Geometry<f64>
     pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     pts.dedup();
     (pts.len() >= 3).then_some(())?;
-    let tris = MultiPoint(pts.into_iter().map(Point).collect())
-        .unconstrained_triangulation()
-        .ok()?;
+    let tris = crate::triangles::delaunay(pts)?;
     let kept: Vec<Polygon<f64>> = tris
         .into_iter()
         .filter(|t| {
@@ -770,8 +768,8 @@ pub fn conflate(
                 continue;
             }
             let distance = match method {
-                ConflateMethod::Frechet => Euclidean.frechet_distance(&a, &b),
-                ConflateMethod::Hausdorff => a.hausdorff_distance(&b),
+                ConflateMethod::Frechet => crate::segments::frechet(&a, &b),
+                ConflateMethod::Hausdorff => crate::segments::hausdorff(&a, &b),
             };
             out.push(ConflateMatch {
                 source: si,
