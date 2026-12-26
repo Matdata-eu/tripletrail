@@ -13,6 +13,8 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
 
 - A routing function answers `400` for a `tt:` parameter that it would ignore, such as
   `tt:constraint` on `pgr_breadthFirstSearch` or `tt:departure` on `tt:route` (#2477).
+- **Rust programs** that build a `PropertyProfile` themselves must give its new field
+  `distinct_values_all`: whether `distinct_values` are those of the whole class (#2421).
 
 ### Fixed
 
