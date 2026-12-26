@@ -2,10 +2,25 @@
 //! CONSTRUCT, its preview, and running it into a named graph; writers only.
 
 use serde_json::Value;
+use std::cell::RefCell;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use tripletrail::Engine;
 use tripletrail_server::{Options, Server};
 
+/// The server keeps the 16 uploads used last, in one list for the process. Tests side by side
+/// would push each other's out (#2341), so one runs at a time, until its thread ends.
+fn take_turns() {
+    static TURN: Mutex<()> = Mutex::new(());
+    thread_local! {
+        static MINE: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+    }
+    MINE.with_borrow_mut(|mine| {
+        mine.get_or_insert_with(|| TURN.lock().unwrap_or_else(PoisonError::into_inner));
+    });
+}
+
 fn start() -> String {
+    take_turns();
     let server = Server::bind(
         "127.0.0.1:0",
         vec![("kg".to_owned(), Engine::new_tripletrail())],
@@ -221,6 +236,7 @@ fn callers_limited_to_some_graphs_cannot_import() {
             &b"<urn:secret> { <urn:a> <urn:p> \"secret\" }\n<urn:release> { <urn:a> <urn:p> \"release\" }"[..],
         )
         .unwrap();
+    take_turns();
     let server = Server::bind(
         "127.0.0.1:0",
         [("kg".to_owned(), engine)],
@@ -689,6 +705,7 @@ fn the_store_refuses_an_import_past_the_grants_at_commit() {
             &b"<urn:release> { <urn:a> <urn:p> \"release\" }"[..],
         )
         .unwrap();
+    take_turns();
     let server = Server::bind(
         "127.0.0.1:0",
         [("kg".to_owned(), engine)],
