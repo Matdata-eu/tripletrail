@@ -10,7 +10,7 @@
 use crate::network::{Filter, FilterReads, Grades, Network, RuleResult, RuleResults};
 use crate::request::{PgrFunction, Request};
 use crate::service::PgrError;
-use crate::tables::Row;
+use crate::tables::{Row, Rows, go_on};
 use oxigraph::model::{Graph, GraphNameRef, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use oxigraph::sparql::SparqlEvaluator;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1261,6 +1261,17 @@ pub(crate) enum Blocked<'a> {
     Edges(Vec<Crossed>, &'a [Term]),
 }
 
+impl Blocked<'_> {
+    /// About the bytes it takes, with the two terms it is kept with.
+    pub(crate) fn bytes(&self) -> usize {
+        let crossed = match self {
+            Self::Edges(crossed, _) => size_of_val(crossed.as_slice()),
+            Self::Reason(_) => 0,
+        };
+        size_of::<(&Term, &Term, Self)>() + crossed
+    }
+}
+
 /// `tt:routeBlockers`: for each start and end without a route, one row per result that leaves
 /// out an edge of the route that crosses the fewest left-out edges, or one row with the reason.
 pub(crate) fn blockers_table(
@@ -1300,8 +1311,9 @@ pub(crate) fn blockers_table(
             why.insert(*edge, rows);
         }
     }
-    let mut out = Vec::new();
+    let mut out = Rows::default();
     for (start, end, blocked) in pairs {
+        go_on()?;
         let own = |source: Option<Term>, target: Option<Term>, reason: &str| {
             [
                 source,
@@ -1331,7 +1343,7 @@ pub(crate) fn blockers_table(
             }
         }
     }
-    Ok(out)
+    Ok(out.into_vec())
 }
 
 /// The rows of one failing or unknown result (without the edge): one per value of the edge and of the

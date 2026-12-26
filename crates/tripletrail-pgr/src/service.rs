@@ -1053,6 +1053,9 @@ impl PgrService {
                         None => Blocked::Reason("disconnected"),
                     }
                 };
+                if !cancel::hold(blocked.bytes()) {
+                    return Err(PgrError::Cancelled);
+                }
                 pairs.push((start, *term, blocked));
             }
         }

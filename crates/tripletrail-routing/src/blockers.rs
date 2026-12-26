@@ -1,6 +1,6 @@
 //! The route that crosses the fewest left-out edges: what to allow for a route to exist.
 
-use crate::cancel::stopped;
+use crate::cancel::{Tally, stopped};
 use crate::graph::Graph;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -93,6 +93,10 @@ pub fn fewest_left_out(
             .unwrap_or(0.0)
     };
     let n = graph.num_vertices();
+    let mut held = Tally::default();
+    if !held.add(n * (size_of::<Far>() + size_of::<Pred>() + 2 * size_of::<bool>())) {
+        return targets.iter().map(|_| None).collect();
+    }
     let mut far = vec![Far::NEVER; n];
     let mut pred = vec![
         Pred {
@@ -179,6 +183,7 @@ pub fn fewest_left_out(
                     }
                     agg_cost += p.cost;
                 }
+                held.add(size_of_val(crossed.as_slice()));
                 crossed
             })
         })
