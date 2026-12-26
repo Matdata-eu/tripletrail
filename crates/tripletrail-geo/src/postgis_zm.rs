@@ -1214,17 +1214,37 @@ fn wrap_x(g: &Geometry<f64>, wrap: f64, shift: f64) -> Geometry<f64> {
 
 /// Visvalingam-Whyatt effective areas of the vertices of a line (ends get infinity).
 fn effective_areas(pts: &[Coord<f64>]) -> Vec<f64> {
+    removal_order(pts).0
+}
+
+/// PostGIS `ST_SimplifyVW` of a line or ring: without the vertices of an effective area below
+/// `tolerance`, but never with fewer than `least` points.
+pub(crate) fn simplify_vw(pts: &[Coord<f64>], tolerance: f64, least: usize) -> Vec<Coord<f64>> {
+    let (area, order) = removal_order(pts);
+    let mut keep: Vec<bool> = area.iter().map(|a| *a >= tolerance).collect();
+    for &i in order.iter().rev().take(least.saturating_sub(2)) {
+        keep[i] = true;
+    }
+    pts.iter()
+        .zip(keep)
+        .filter_map(|(c, keep)| keep.then_some(*c))
+        .collect()
+}
+
+/// The effective areas of the vertices, and the order in which the inner ones go.
+fn removal_order(pts: &[Coord<f64>]) -> (Vec<f64>, Vec<usize>) {
+    use std::cmp::Reverse;
     let n = pts.len();
     let mut area = vec![f64::INFINITY; n];
+    let mut order = Vec::new();
     if n < 3 {
-        return area;
+        return (area, order);
     }
     let tri = |a: Coord<f64>, b: Coord<f64>, c: Coord<f64>| {
         ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)).abs() / 2.0
     };
     let mut prev: Vec<usize> = (0..n).map(|i| i.saturating_sub(1)).collect();
     let mut next: Vec<usize> = (0..n).map(|i| (i + 1).min(n - 1)).collect();
-    let mut alive = vec![true; n];
     let mut current: Vec<f64> = (0..n)
         .map(|i| {
             if i == 0 || i == n - 1 {
@@ -1234,28 +1254,31 @@ fn effective_areas(pts: &[Coord<f64>]) -> Vec<f64> {
             }
         })
         .collect();
+    // Areas are never negative, so their bits sort as they do.
+    let entry = |i: usize, area: f64| Reverse((area.to_bits(), i));
+    let mut smallest: std::collections::BinaryHeap<_> =
+        (1..n - 1).map(|i| entry(i, current[i])).collect();
     let mut floor = 0.0f64;
-    for _ in 0..n - 2 {
-        let Some(i) = (1..n - 1)
-            .filter(|&i| alive[i])
-            .min_by(|&a, &b| current[a].total_cmp(&current[b]))
-        else {
-            break;
-        };
+    while let Some(Reverse((bits, i))) = smallest.pop() {
+        // Gone, or its area has changed since.
+        if area[i] != f64::INFINITY || bits != current[i].to_bits() {
+            continue;
+        }
         // An area never drops below that of a vertex removed before it.
         floor = floor.max(current[i]);
         area[i] = floor;
-        alive[i] = false;
+        order.push(i);
         let (p, q) = (prev[i], next[i]);
         next[p] = q;
         prev[q] = p;
         for j in [p, q] {
             if j != 0 && j != n - 1 {
                 current[j] = tri(pts[prev[j]], pts[j], pts[next[j]]);
+                smallest.push(entry(j, current[j]));
             }
         }
     }
-    area
+    (area, order)
 }
 
 fn bbox(g: &Geom) -> Option<Rect<f64>> {

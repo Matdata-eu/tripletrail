@@ -368,6 +368,36 @@ pub(crate) fn shared_paths(
     (same, opposite)
 }
 
+/// Whether the line crosses or touches itself anywhere but where its ends meet.
+pub(crate) fn meets_itself(line: &LineString<f64>) -> bool {
+    let mut l = line.clone();
+    l.0.dedup();
+    let all = Segments::new([&l]);
+    let last = all.all.len().saturating_sub(1);
+    let closed = l.is_closed();
+    for (i, &s) in all.all.iter().enumerate() {
+        let mut wrong = false;
+        all.meeting(s, |j, _, shared| {
+            if j <= i {
+                return;
+            }
+            // Segments that follow each other share their common end, and nothing else.
+            wrong |= match shared {
+                LineIntersection::Collinear { .. } => true,
+                LineIntersection::SinglePoint { intersection, .. } => {
+                    let next = j == i + 1 && intersection == s.end;
+                    let around = closed && i == 0 && j == last && intersection == s.start;
+                    !(next || around)
+                }
+            };
+        });
+        if wrong {
+            return true;
+        }
+    }
+    false
+}
+
 /// Lines that do not run along each other, cut where they cross or touch. Both get the same
 /// point.
 pub(crate) fn cut_at_crossings(lines: &[LineString<f64>]) -> Vec<LineString<f64>> {

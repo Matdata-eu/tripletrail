@@ -6,7 +6,7 @@ use geo::algorithm::dimensions::Dimensions;
 use geo::line_measures::{Distance, Euclidean, Geodesic, InterpolateLine, Length};
 use geo::{
     Area, BoundingRect, Buffer, Centroid, Closest, ClosestPoint, ConvexHull, Coord, GeodesicArea,
-    Geometry, HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Relate, Simplify,
+    Geometry, HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Simplify,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, Term};
@@ -1142,7 +1142,11 @@ pub fn function_table() -> FunctionTable {
             };
             let (a, b) = (geom(a)?, geom(b)?);
             let b = aligned(&a, &b)?;
-            boolean(a.geometry.relate(&b.geometry).matches(p.value()).ok()?)
+            boolean(
+                crate::fast::matrix_of(&a.geometry, &b.geometry)
+                    .matches(p.value())
+                    .ok()?,
+            )
         }),
     );
 
@@ -1470,11 +1474,7 @@ pub fn function_table() -> FunctionTable {
     let hull: Func = func(|args| {
         let [a] = args else { return None };
         let g = geom(a)?;
-        Some(literal_like(
-            &Geometry::Polygon(hull_ring_order(g.geometry.convex_hull())),
-            &g.crs,
-            a,
-        ))
+        Some(literal_like(&convex_hull(&g.geometry), &g.crs, a))
     });
     add(GEOF, "convexHull", Arc::clone(&hull));
     add(ST, "ST_ConvexHull", hull);
@@ -1800,6 +1800,29 @@ pub(crate) fn geodesic_area(g: &Geometry<f64>) -> f64 {
         Geometry::Triangle(t) => polygon(&t.to_polygon()),
         Geometry::GeometryCollection(c) => c.0.iter().map(geodesic_area).sum(),
         _ => 0.0,
+    }
+}
+
+/// PostGIS `ST_ConvexHull`: a polygon, or the point or line that the geometry lies on.
+pub(crate) fn convex_hull(g: &Geometry<f64>) -> Geometry<f64> {
+    if geo::HasDimensions::is_empty(g) {
+        return g.clone();
+    }
+    hull_geometry(hull_ring_order(g.convex_hull()))
+}
+
+/// A hull that has no area as the point or line that it is: a ring needs four points.
+pub(crate) fn hull_geometry(hull: geo::Polygon<f64>) -> Geometry<f64> {
+    let mut points = hull.exterior().0.clone();
+    points.dedup();
+    if points.len() > 1 && points.first() == points.last() {
+        points.pop();
+    }
+    match points[..] {
+        [] => Geometry::Polygon(hull),
+        [p] => Geometry::Point(geo::Point(p)),
+        [_, _] => Geometry::LineString(LineString(points)),
+        _ => Geometry::Polygon(hull),
     }
 }
 

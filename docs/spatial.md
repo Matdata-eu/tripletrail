@@ -107,7 +107,8 @@ More PostGIS functions:
   `ST_BoundingDiagonal`, `ST_LineMerge`, `ST_ShortestLine`, `ST_ClipByBox2D`, `ST_Segmentize`
   (no value when it would add more than 10 million points),
   `ST_SimplifyVW`, `ST_ChaikinSmoothing`, `ST_ForcePolygonCW`, `ST_ForcePolygonCCW`,
-  `ST_Force2D`, `ST_FlipCoordinates`.
+  `ST_Force2D`, `ST_FlipCoordinates`. A hull without an area is the line or the point that it
+  is, as in PostGIS; so is `geof:convexHull`.
 - Editing and affine transforms: `ST_AddPoint`, `ST_RemovePoint`, `ST_SetPoint`, `ST_Translate`,
   `ST_Scale`, `ST_Rotate` (radians, counter-clockwise), `ST_Expand`.
 - Measures: `ST_Perimeter`, `ST_Azimuth`, `ST_Project` (metres along the geodesic on
