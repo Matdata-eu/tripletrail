@@ -4237,6 +4237,7 @@ fn route(
                 tripletrail::shapes::Reader::OgcFeatures
             };
             ogc::refresh_collections(state, &entry, reader);
+            ogc::wait_for_change(&entry, reader, service, &segments[2..]);
             // The request's end (#878): its queries stop after --map-timeout, or when its client
             // closes the connection; what they made then is not kept.
             let stop = stop::current().unwrap_or_else(|| stop::Stop::new(None).0);

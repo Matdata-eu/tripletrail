@@ -5794,7 +5794,8 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   dataset's shapes: the first write or shapes change after a tile was made gives a new one. The
   collections are kept the same way, so a cached tile is a lookup; after a write, the
   collections made before it are used while new ones are made in the background (making them
-  profiles the data), so a class a write adds shows up a moment later. Until the warm-up after a
+  profiles the data), so the lists of collections and the style wait up to a second for a class that a write
+  adds or removes (#2280); if making them takes longer, it shows up a moment later. Until the warm-up after a
   write has brought a collection's facet index up to date, its tiles are drawn from the index of
   the data before the write, with no query (#870), when the collection reads what it read then:
   the write shows in the tiles a few seconds late after a small write, rather than every layer
