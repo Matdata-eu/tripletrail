@@ -682,11 +682,7 @@ impl Checker {
             }));
             return run(&Union(vec![&old, &was]), &Union(vec![&new, &is]), &changed);
         }
-        if shapes.shapes.uses_sparql() {
-            // Its queries look terms up in the store, which takes the dictionary's lock.
-            return run(&old, &new, &changed);
-        }
-        old.read(|old| new.read(|new| run(old, new, &changed)))
+        run(&old, &new, &changed)
     }
 
     fn validator<'a>(
