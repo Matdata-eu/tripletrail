@@ -612,6 +612,12 @@ produces. Parameters keep PostGIS's names (`st:size`, `st:eps`, `st:minpoints`, 
 syntax, `{1,2}`), `st:geom`, `st:i`, `st:j` and `st:cluster_id` (unbound for DBSCAN noise). Window
 functions run over all input rows, or per value of `?partition` when the sub-select projects one
 (PostGIS's `PARTITION BY`). `ST_ClusterKMeans` starts from a fixed seed, so it is repeatable.
+With `st:max_radius` it makes more clusters than `st:k` until none is wider: one more, then twice
+as many more each time, and then as few as do between the last two.
+
+A function stops at the query's timeout, and what it makes counts against the
+[query memory](server.md#operations): `--query-memory` or the dataset's `queryMemory`, else
+1 GiB. Past that the query answers 503. A grid has at most 10,000,000 cells for each input row.
 
 `ST_IsValidDetail` gives `st:valid`, `st:reason` and `st:location` (unbound when valid).
 `ST_AsFlatGeobuf` (`st:index true` for a spatial index) and `ST_AsGeobuf` give one row,

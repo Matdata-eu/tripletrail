@@ -7,6 +7,8 @@ use crate::toolkit::{
     Lexer, Parser, ReaderIterator, RuleRecognizer, RuleRecognizerError, SliceIterator,
     TokenOrLineJump, TurtleSyntaxError,
 };
+use crate::terse::MAX_NESTING;
+use crate::written::Written;
 use crate::{MAX_BUFFER_SIZE, MIN_BUFFER_SIZE, TurtleParseError};
 use oxiri::{Iri, IriParseError};
 #[cfg(feature = "rdf-12")]
@@ -867,6 +869,8 @@ struct N3Recognizer {
 struct N3RecognizerContext {
     lexer_options: N3LexerOptions,
     prefixes: HashMap<String, Iri<String>>,
+    /// tripletrail: what the names are written out to
+    written: Written,
 }
 
 impl RuleRecognizer for N3Recognizer {
@@ -892,6 +896,18 @@ impl RuleRecognizer for N3Recognizer {
         let TokenOrLineJump::Token(token) = token else {
             return self;
         };
+        // tripletrail: resolved against the base address
+        if let N3Token::IriRef(iri) = &token {
+            context.written.name(iri);
+        }
+        // tripletrail: a limit on the nesting, as in Turtle: each level is kept until it ends,
+        // with about four of these states
+        if self.stack.len() > 4 * MAX_NESTING {
+            return self.error(
+                errors,
+                format!("Lists, blank nodes and formulas nest more than {MAX_NESTING} deep"),
+            );
+        }
         while let Some(rule) = self.stack.pop() {
             match rule {
                 // [1]  n3Doc            ::=  ( ( n3Statement ".") | sparqlDirective) *
@@ -1124,7 +1140,7 @@ impl RuleRecognizer for N3Recognizer {
                             self.terms.push(NamedNode::new_unchecked(iri).into());
                             self
                         }
-                        N3Token::PrefixedName { prefix, local, might_be_invalid_iri } => match resolve_local_name(prefix, &local, might_be_invalid_iri, &context.prefixes) {
+                        N3Token::PrefixedName { prefix, local, might_be_invalid_iri } => match resolve_local_name(prefix, &local, might_be_invalid_iri, &context.prefixes, &context.written) {
                             Ok(t) => {
                                 self.terms.push(t.into());
                                 self
@@ -1207,7 +1223,7 @@ impl RuleRecognizer for N3Recognizer {
                         self.stack.push(N3State::PredicateObjectList);
                         self
                     }
-                    N3Token::PrefixedName { prefix, local, might_be_invalid_iri } => match resolve_local_name(prefix, &local, might_be_invalid_iri, &context.prefixes) {
+                    N3Token::PrefixedName { prefix, local, might_be_invalid_iri } => match resolve_local_name(prefix, &local, might_be_invalid_iri, &context.prefixes, &context.written) {
                         Ok(t) => {
                             self.terms.push(t.into());
                             self.stack.push(N3State::PropertyListEnd);
@@ -1283,7 +1299,7 @@ impl RuleRecognizer for N3Recognizer {
                             self.terms.push(Literal::new_typed_literal(value, NamedNode::new_unchecked(datatype)).into());
                             return self;
                         }
-                        N3Token::PrefixedName { prefix, local, might_be_invalid_iri } => match resolve_local_name(prefix, &local, might_be_invalid_iri, &context.prefixes) {
+                        N3Token::PrefixedName { prefix, local, might_be_invalid_iri } => match resolve_local_name(prefix, &local, might_be_invalid_iri, &context.prefixes, &context.written) {
                             Ok(datatype) => {
                                 self.terms.push(Literal::new_typed_literal(value, datatype).into());
                                 return self;
@@ -1378,6 +1394,23 @@ impl RuleRecognizer for N3Recognizer {
         }
     }
 
+    fn written(context: &N3RecognizerContext) -> Option<&Written> {
+        Some(&context.written)
+    }
+
+    fn count(written: &Written, output: &N3Quad) {
+        for term in [&output.subject, &output.predicate, &output.object] {
+            match term {
+                N3Term::NamedNode(node) => written.name(node.as_str()),
+                N3Term::BlankNode(node) => written.name(node.as_str()),
+                N3Term::Literal(literal) => written.name(literal.datatype().as_str()),
+                #[cfg(feature = "rdf-12")]
+                N3Term::Triple(triple) => written.term(&Term::Triple(triple.clone())),
+                N3Term::Variable(variable) => written.name(variable.as_str()),
+            }
+        }
+    }
+
     fn lexer_options(context: &N3RecognizerContext) -> &N3LexerOptions {
         &context.lexer_options
     }
@@ -1409,6 +1442,7 @@ impl N3Recognizer {
             N3RecognizerContext {
                 lexer_options: N3LexerOptions { base_iri },
                 prefixes,
+                written: Written::default(),
             },
         )
     }

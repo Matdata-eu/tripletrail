@@ -943,7 +943,7 @@ or more (as do the other commands that load files, such as `serve --load`), and
 | `sort` (no parts) | sorts every permutation in memory, one after another |
 | `sort/spog`, `sort/posg`... | past `--memory-limit`: merges the runs into SPOG, then sorts each other permutation from it, four at a time |
 | `write/dict-0.bin`, `write/spog.seg`... | writes one file of the checkpoint (each on its own thread), and syncs it |
-| `entail` | brings a kept RDFS entailment up to date |
+| `entail` | brings a kept RDFS or OWL 2 RL entailment up to date, before `write` |
 
 The peak memory is the process's resident set, which counts the pages of mapped store files
 too, so past `--memory-limit` it is above the limit.

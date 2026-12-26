@@ -283,8 +283,8 @@ service finds counts against the
 1 GiB. Past it the query fails with "needs more memory than its limit" (503 over HTTP): ask for
 fewer vertices or paths, or give the edges of a part of the network. When a limit is set, the rows
 of the call's sub-selects, such as the edges of the network, count against it as well, on their
-own. All functions stop at the
-query's timeout.
+own. So do the answers joined with the values of variable starts and ends ([vertices from the
+data](#vertices-from-the-data)). All functions stop at the query's timeout.
 
 ### More shortest paths
 
@@ -576,6 +576,14 @@ rule, in the graph the profile is loaded in:
 ```sparql
 INSERT DATA { GRAPH ex:rinf { rinf:wheelSetGauge compat:whenMissing compat:Unknown } }
 ```
+
+When **no** edge of the network has a value for any of the rules, nothing was compared, and the route
+looks like that of a vehicle that may go everywhere. This is nearly always a mistake in the query: the
+values are on the tracks and `tt:focus "c_track"` is missing, say. The answer stays the same, and a
+`TripleTrail-Warning` header, which the Query page shows, names the rules graph, the paths it looked
+for and the node it looked at. This goes for every function that takes `tt:vehicle`, the report too.
+One edge with a value, at a rule's `compat:edgePath` or its `compat:fallbackPath`, is enough for no
+warning.
 
 What a failure means (a technical limit, an operating rule) is not for the engine to know: give
 the rules a property of your own, and join it on `tt:rule` from the rules graph, or choose the
@@ -1245,7 +1253,9 @@ Outputs, each bound to a variable: `path:path` (the path's number, from 1), `pat
 `path:end`, `path:length`, and per edge `path:step` (from 1), `path:from`, `path:edge` and
 `path:to`, in the direction walked. With a per-edge output there is a row for each edge (a
 path of no edges gives one row with them unbound); without one, a row for each path. A call
-returning more than a million edges in all is refused; it stops with the query's timeout.
+returning more than a million edges in all is refused. The paths and their rows count against the
+[query memory](server.md#operations) (else 1 GiB), as those of the `pgr` service do: past it the
+query fails with "need more memory than its limit" (503 over HTTP). It stops at the query's timeout.
 
 Over every predicate, a shortest path from one source to one target is searched breadth first
 from both ends at once, a whole level of the smaller side at a time, until the two meet. It

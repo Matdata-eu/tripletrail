@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 use tripletrail::Engine;
 use tripletrail::fx::FxConfig;
@@ -43,6 +43,8 @@ pub struct LiftArgs {
     /// Overwrite logical target files that exist, even without `output_dir` (a pipeline's
     /// own lift step, which reruns).
     pub overwrite_targets: bool,
+    /// The most triples each query or mapping may give.
+    pub max_triples: Option<usize>,
     /// The URLs Facade-X locations may name.
     pub remote: tripletrail::fx::remote::RemoteLocations,
     /// The database of R2RML mappings, which name none.
@@ -251,7 +253,7 @@ pub fn lift(engine: &Engine, args: LiftArgs) -> Result<LiftReport> {
                         .output_dir
                         .as_ref()
                         .map(|d| d.join(relative).with_extension("nt"));
-                    match run(
+                    match run_within_limits(
                         &engine,
                         loader,
                         file,
@@ -265,6 +267,8 @@ pub fn lift(engine: &Engine, args: LiftArgs) -> Result<LiftReport> {
                             inputs: &inputs,
                             written: &written,
                             keep_existing,
+                            max_triples: args.max_triples,
+                            given_up: std::sync::Arc::default(),
                         },
                     ) {
                         Ok(d) => {
@@ -530,6 +534,10 @@ struct Outputs<'a> {
     written: &'a Mutex<HashSet<PathBuf>>,
     /// Refuse a target file that exists and that this run did not write.
     keep_existing: bool,
+    /// Refuse more triples than this.
+    max_triples: Option<usize>,
+    /// Set once the rest of a mapping is of no use.
+    given_up: std::sync::Arc<AtomicBool>,
 }
 
 /// The error of a mapping quad in a named graph, which N-Triples cannot hold.
@@ -538,6 +546,55 @@ fn named_graph(q: &oxigraph::model::Quad) -> String {
         "the mapping makes quads in the named graph {}: lift writes N-Triples",
         q.graph_name
     )
+}
+
+/// [`run`], which ends when `engine`'s queries do: at the timeout, or when the client left. What a
+/// mapping holds counts against the engine's memory limit, if it has one.
+fn run_within_limits(
+    engine: &Engine,
+    loader: &(dyn Loader + Sync),
+    file: &Path,
+    values: &HashMap<String, String>,
+    explain: bool,
+    out: Outputs<'_>,
+) -> Result<Done> {
+    use tripletrail::geo::cancel;
+
+    // A query counts what it holds itself.
+    if !is_mapping(file) {
+        return run(engine, loader, file, values, explain, out);
+    }
+    let (_, token) = engine.with_child_cancellation();
+    let limit = [
+        Some(token.memory_limit()).filter(|&bytes| bytes > 0),
+        tripletrail::store::memory_limit(),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    let budget = limit.map(cancel::Budget::new);
+    let (stopped, given_up) = (token.clone(), std::sync::Arc::clone(&out.given_up));
+    let mut control = cancel::Control::new(std::sync::Arc::new(move || {
+        given_up.load(Ordering::Relaxed) || stopped.is_cancelled()
+    }));
+    if let Some(budget) = &budget {
+        control = control.with_budget(std::sync::Arc::clone(budget));
+    }
+    let done = cancel::scope(Some(control), || {
+        run(engine, loader, file, values, explain, out)
+    });
+    if done.is_err() && token.is_cancelled() {
+        return Err("the lift has been cancelled".into());
+    }
+    if let Some(limit) = limit
+        && budget.is_some_and(|b| b.is_over())
+    {
+        return Err(format!(
+            "the mapping holds more than the {limit} bytes of memory that a query may use here"
+        )
+        .into());
+    }
+    done
 }
 
 /// Runs one CONSTRUCT or mapping and writes its triples: to `target`, or appended to `merged`
@@ -558,6 +615,8 @@ fn run(
         inputs,
         written,
         keep_existing,
+        max_triples,
+        given_up,
     } = out;
     let started = Instant::now();
     let text = std::fs::read_to_string(file)?;
@@ -603,6 +662,11 @@ fn run(
         w.serialize_triple(t)?;
         w.finish()?;
         output.line(&line)?;
+        if let Some(max) = max_triples
+            && output.at_least() > max
+        {
+            return Err(format!("it gives more than the {max} triples it may give here").into());
+        }
         Ok(())
     };
     // The logical targets' files and contents, written once the default output is.
@@ -613,7 +677,7 @@ fn run(
             // Streamed: `output` drops duplicates in bounded memory, so the mapping's quads
             // are never all held at once.
             let mut failed: Option<Box<dyn std::error::Error + Send + Sync>> = None;
-            tripletrail_rml::run_with(&mapping, loader, &mut |q| {
+            let made = tripletrail_rml::run_with(&mapping, loader, &mut |q| {
                 if failed.is_some() {
                     return;
                 }
@@ -622,10 +686,15 @@ fn run(
                 } else if let Err(e) = add(q.as_ref().into(), &mut output) {
                     failed = Some(e);
                 }
-            })?;
+                if failed.is_some() {
+                    // The rest of the mapping is of no use.
+                    given_up.store(true, Ordering::Relaxed);
+                }
+            });
             if let Some(e) = failed {
                 return Err(e);
             }
+            made?;
             Vec::new()
         } else {
             let made = tripletrail_rml::run_targets(&mapping, loader)?;

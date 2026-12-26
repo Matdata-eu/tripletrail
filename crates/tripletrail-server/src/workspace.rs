@@ -493,10 +493,8 @@ fn parse(path: &str, bytes: &[u8], limit: usize) -> Result<Vec<Quad>, HttpError>
     } else {
         bytes
     };
-    RdfParser::from_format(format)
-        .for_slice(bytes)
-        .with_document_loader(tripletrail::store::no_remote_context)
-        .map(|q| q.map_err(|e| HttpError::bad_request(format!("{path}: {e}"))))
+    crate::rdf_body::quads(RdfParser::from_format(format), bytes)
+        .map(|q| q.map_err(|e| e.answer(|e| HttpError::bad_request(format!("{path}: {e}")))))
         .collect()
 }
 
@@ -820,7 +818,7 @@ fn check_file(path: &str, text: &str, limit: usize) -> Vec<String> {
             }
         }
         "yaml" | "yml" => {
-            if let Err(e) = yaml_rust2::YamlLoader::load_from_str(text) {
+            if let Err(e) = tripletrail_fx::load_yaml(text) {
                 errors.push(format!("{path}: {e}"));
             }
         }

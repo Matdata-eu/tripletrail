@@ -66,7 +66,10 @@ fn a_describe_page_links_under_the_base_path() {
         assert!(link.starts_with("/tt/"), "{link} in {page}");
     }
     assert!(page.contains("href=\"/tt/kg/describe?iri="), "{page}");
-    assert!(page.contains("src=\"/tt/$/ui/describe.js\""), "{page}");
+    assert!(
+        page.contains("src=\"/tt/$/ui/assets/") && page.contains("/describe.js\""),
+        "{page}"
+    );
     assert!(page.contains("href=\"/tt/$/ui/explore/kg?iri="), "{page}");
     // The `Link` header's other formats of the page.
     let reply = ureq::get(&format!(
@@ -134,7 +137,7 @@ fn without_a_base_path_nothing_changes() {
     let page = get(&format!(
         "{base}/kg/describe?iri=http%3A%2F%2Fexample.com%2FBE1"
     ));
-    assert!(page.contains("src=\"/$/ui/describe.js\""));
+    assert!(page.contains("src=\"/$/ui/assets/") && page.contains("/describe.js\""));
     assert!(!page.contains("base.js"));
     let agent = ureq::AgentBuilder::new().redirects(0).build();
     let r = agent
