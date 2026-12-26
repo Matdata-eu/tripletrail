@@ -25,7 +25,7 @@
   st:ST_NumInteriorRings st:ST_NumPatches st:ST_NumPoints st:ST_Orientation
   st:ST_OrientedEnvelope st:ST_Perimeter st:ST_Perimeter2D st:ST_PointOnSurface st:ST_Points
   st:ST_Polygonize st:ST_Reverse st:ST_ShiftLongitude st:ST_SRID st:ST_StartPoint
-  st:ST_StraightSkeleton st:ST_Summary st:ST_SwapOrdinates st:ST_Tesselate
+  st:ST_StraightSkeleton st:ST_Summary st:ST_Tesselate
   st:ST_TriangulatePolygon st:ST_Volume st:ST_X st:ST_XMax st:ST_XMin st:ST_Y st:ST_YMax
   st:ST_YMin st:ST_Z st:ST_ZMax st:ST_Zmflag st:ST_ZMin tt:camelCase tt:colognePhonetic
   tt:encodeForIri tt:isInstant tt:isOpenEnd tt:isOpenStart tt:normalizeWhitespace
@@ -36,14 +36,15 @@
   geof:area geof:concaveHull geof:length geof:perimeter geof:size st:srs st:ST_3DDifference
   st:ST_3DIntersection st:ST_3DUnion st:ST_AsEncodedPolyline st:ST_AsLatLonText st:ST_AsMARC21
   st:ST_AsTWKB st:ST_AsX3D st:ST_BdMPolyFromText st:ST_BdPolyFromText st:ST_Box2dFromGeoHash
-  st:ST_ChaikinSmoothing st:ST_ConcaveHull st:ST_Force3D st:ST_Force3DM st:ST_Force3DZ
-  st:ST_ForceSFS st:ST_GeogFromText st:ST_GeographyFromText st:ST_GeoHash
+  st:ST_ChaikinSmoothing st:ST_CollectionExtract st:ST_ConcaveHull st:ST_Force3D
+  st:ST_Force3DM st:ST_Force3DZ st:ST_ForceSFS st:ST_GeogFromText st:ST_GeographyFromText st:ST_GeoHash
   st:ST_GeomCollFromText st:ST_GeometryFromText st:ST_GeomFromEWKB st:ST_GeomFromGeoHash
   st:ST_GeomFromText st:ST_GeomFromWKB st:ST_H3Cells st:ST_IsValidDetail st:ST_Letters
   st:ST_LineFromEncodedPolyline st:ST_LineFromText st:ST_LineFromWKB st:ST_LinestringFromWKB
   st:ST_MaximumInscribedCircle st:ST_MLineFromText st:ST_MPointFromText st:ST_MPolyFromText
   st:ST_PointFromGeoHash st:ST_PointFromText st:ST_PointFromWKB st:ST_PolygonFromText
-  st:ST_RemoveRepeatedPoints st:ST_Subdivide st:ST_UnaryUnion st:ST_WKBToSQL st:ST_WKTToSQL
+  st:ST_RemoveRepeatedPoints st:ST_Subdivide st:ST_SwapOrdinates st:ST_UnaryUnion
+  st:ST_WKBToSQL st:ST_WKTToSQL
 1-3:
   st:ST_AlphaShape st:ST_AsSVG st:ST_DelaunayTriangles st:ST_Force4D st:ST_LargestEmptyCircle
   st:ST_OptimalAlphaShape st:ST_SetEffectiveArea st:ST_VoronoiLines st:ST_VoronoiPolygons
@@ -62,7 +63,7 @@
   st:cpaDistance st:distanceKnn st:geomEquals st:ST_3DClosestPoint st:ST_3DDistance
   st:ST_3DIntersects st:ST_3DLineInterpolatePoint st:ST_3DLongestLine st:ST_3DMakeBox
   st:ST_3DMaxDistance st:ST_3DShortestLine st:ST_Azimuth st:ST_Buffer st:ST_ClipByBox2D
-  st:ST_ClosestPoint st:ST_ClosestPointOfApproach st:ST_CollectionExtract st:ST_Contains
+  st:ST_ClosestPoint st:ST_ClosestPointOfApproach st:ST_Contains
   st:ST_ContainsProperly st:ST_CoveredBy st:ST_Covers st:ST_Crosses st:ST_CurveN
   st:ST_Difference st:ST_Disjoint st:ST_Distance st:ST_DistanceCPA st:ST_DistanceSphere
   st:ST_EnvelopesIntersect st:ST_Equals st:ST_Expand st:ST_FrechetDistance st:ST_GeometryN
@@ -86,7 +87,7 @@
   st:ST_RemoveIrrelevantPointsForView st:ST_SimplifyPolygonHull st:ST_TransformPipeline
   tt:intrinsicAtKm tt:kmAt tt:leftPad tt:ngramSimilarity tt:parseDate tt:rightPad
 2-4:
-  st:ST_Angle st:ST_FilterByM st:ST_MakePoint st:ST_Rotate
+  st:ST_Angle st:ST_FilterByM st:ST_MakePoint st:ST_Rotate st:ST_Scale
 2-5:
   st:ST_AsMVTGeom st:ST_QuantizeCoordinates
 2-3 5:
@@ -95,7 +96,7 @@
   geof:relate st:ST_3DDFullyWithin st:ST_3DDWithin st:ST_AddMeasure st:ST_CPAWithin
   st:ST_DFullyWithin st:ST_DWithin st:ST_DWithinSphere st:ST_LineSubstring
   st:ST_LocateBetweenElevations st:ST_MakePointM st:ST_Project st:ST_RemoveSmallParts
-  st:ST_Scale st:ST_SetPoint st:ST_Snap st:ST_TileEnvelope st:ST_Translate st:ST_WrapX
+  st:ST_SetPoint st:ST_Snap st:ST_TileEnvelope st:ST_Translate st:ST_WrapX
 3-4:
   st:ST_Hexagon st:ST_LocateBetween st:ST_PointM st:ST_PointZ st:ST_Square tt:geomBetweenKm
 4:
