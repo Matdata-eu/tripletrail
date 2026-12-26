@@ -3,6 +3,7 @@
 //!
 //! `TRIPLETRAIL_HEAVY=ST_Union,ST_3D* cargo test --release -p tripletrail-geo --test heavy_calls`
 //! makes every call of some functions (`*` for all), one at a time, and checks their memory too.
+//! Run that after a change to a function that loops: the limits of a debug build are wide.
 
 use oxigraph::model::{Literal, NamedNode, Term};
 use std::alloc::{GlobalAlloc, Layout, System};

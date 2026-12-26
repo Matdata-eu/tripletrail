@@ -16,6 +16,7 @@ use geo::{
 };
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
+use std::hash::{BuildHasher, RandomState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Overlay {
@@ -129,15 +130,16 @@ fn few_pairs(boxes: &[Rect<f64>], few: usize, near: impl Fn(usize, usize) -> boo
     }
     let tree = tree(boxes);
     // Any edge that is in many pairs is found from the other edges of those pairs too, so a part
-    // of the edges, taken without a pattern, tells enough.
-    let part = (boxes.len() / 512).clamp(1, 64).next_power_of_two();
+    // of the edges, another one each time, tells enough.
+    let part = (boxes.len() / 512).clamp(1, 64) as u64;
     let mut found = 0_usize;
-    for i in (0..boxes.len()).filter(|i| i.wrapping_mul(0x9E37_79B9) >> 7 & 63 < 64 / part) {
+    let random = RandomState::new();
+    for i in (0..boxes.len()).filter(|i| random.hash_one(i).is_multiple_of(part)) {
         for other in tree.locate_in_envelope_intersecting(envelope(&boxes[i])) {
             tick();
             if other.data != i && near(i, other.data) {
                 found += 1;
-                if found * part / 2 > few {
+                if found * part as usize / 2 > few {
                     return false;
                 }
             }
@@ -310,5 +312,40 @@ fn add_lines(g: &Geometry<f64>, out: &mut Vec<LineString<f64>>) {
         Geometry::MultiLineString(MultiLineString(m)) => out.extend(m.iter().cloned()),
         Geometry::GeometryCollection(c) => c.0.iter().for_each(|g| add_lines(g, out)),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cancel::{Budget, Control};
+    use std::sync::Arc;
+
+    /// Whether the sides of thin triangles, `n` lying and `n` standing ones that cross or, with
+    /// `apart`, are far from each other, may go on to the library with 200 MB.
+    fn may_go_on(n: usize, apart: bool) -> bool {
+        let triangle = |i: usize, standing: bool| {
+            let at = i as f64;
+            let corners = [(0.0, at), (n as f64, at), (0.0, at + 0.5)].map(|(x, y)| {
+                let x = if apart { x / 1e6 + at } else { x };
+                if standing { (y, x) } else { (x, y) }
+            });
+            Polygon::new(LineString::from(corners.to_vec()), vec![])
+        };
+        let all: Vec<_> = (0..n)
+            .flat_map(|i| [triangle(i, false), triangle(i, true)])
+            .collect();
+        let budget = Budget::new(200_000_000);
+        let control = Control::new(Arc::new(|| false)).with_budget(budget);
+        crate::limited(control, || check(&edges(all.iter()))).is_some()
+    }
+
+    #[test]
+    fn crossings_are_counted_before() {
+        assert!(may_go_on(1_500, true));
+        assert!(may_go_on(100, false));
+        for _ in 0..5 {
+            assert!(!may_go_on(1_500, false));
+        }
     }
 }

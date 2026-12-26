@@ -194,8 +194,14 @@ fn outline(spec: &str) -> MultiPolygon<f64> {
     shape
 }
 
-static FONT: LazyLock<HashMap<char, MultiPolygon<f64>>> =
-    LazyLock::new(|| GLYPHS.iter().map(|(c, s)| (*c, outline(s))).collect());
+///
+/// The first call that needs it makes it whole, also when that call should stop: a `LazyLock` that
+/// is left halfway has no value ever after.
+static FONT: LazyLock<HashMap<char, MultiPolygon<f64>>> = LazyLock::new(|| {
+    crate::cancel::scope(None, || {
+        GLYPHS.iter().map(|(c, s)| (*c, outline(s))).collect()
+    })
+});
 
 /// A glyph of a JSON font: hex WKB (as PostGIS's fonts), or WKT.
 fn font_glyph(v: &serde_json::Value) -> Option<Geometry<f64>> {
