@@ -1662,7 +1662,8 @@ In a browser, the same URLs are HTML pages you can click through, starting from
 A dataset you may write is also editable from QGIS (3.32 or later), through OGC API – Features
 Part 4. Add the layer as above and toggle editing: adding features, moving vertices, changing
 attributes and deleting features are saved to the dataset when you save the layer's edits.
-A reader who may not write gets a read-only layer. QGIS finds out by asking with `OPTIONS`,
+A reader who may not write gets a read-only layer, and the API's conformance page and OpenAPI
+definition then name no writes. QGIS finds out by asking with `OPTIONS`,
 whose `Allow` lists the methods you may use:
 
 <!-- test: run -->
