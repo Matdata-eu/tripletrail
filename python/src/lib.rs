@@ -59,6 +59,8 @@ fn to_py_err(e: tripletrail::Error) -> PyErr {
             | DatasetError::Loader(LoaderError::Parsing(RdfParseError::Syntax(_))),
         ) => PySyntaxError::new_err(message),
         tripletrail::Error::Storage(_) => PyIOError::new_err(message),
+        // Its timeout came before the index was there.
+        tripletrail::Error::IndexBuilding => pyo3::exceptions::PyTimeoutError::new_err(message),
         _ if message.contains("cancelled") => {
             pyo3::exceptions::PyTimeoutError::new_err("The operation took longer than its timeout")
         }

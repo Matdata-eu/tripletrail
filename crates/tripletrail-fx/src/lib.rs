@@ -55,6 +55,7 @@ pub use database::{
 pub use functions::{Function, functions};
 pub use options::{Options, SCHEME};
 pub use sample::{FxGraph, Sample, SampleSize};
+pub use yaml::load as load_yaml;
 
 use oxigraph::model::{NamedNode, Quad, Term, Variable};
 use oxigraph::sparql::{

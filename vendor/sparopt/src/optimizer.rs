@@ -2105,6 +2105,99 @@ fn join_cost(
         .saturating_div(1_000_usize.saturating_pow(keys.try_into().unwrap()))
 }
 
+/// tripletrail: the most rows of `lookup` that [`hash_join_is_cheaper`] lets a hash join hold.
+#[cfg(feature = "sep-0006")]
+const MAX_HASHED_ROWS: usize = 1_000_000;
+
+/// tripletrail: how many rows sharing a key a hash join compares in the time of one index read.
+#[cfg(feature = "sep-0006")]
+const COMPARED_PER_READ: usize = 10;
+
+/// tripletrail: whether joining `rows` with `lookup`, a chain of triple patterns, by a hash on
+/// `keys` costs less than evaluating `lookup` for each row with the row's values (#2231). `false`
+/// without an estimator from the data, or when `lookup` has too many rows to hold.
+///
+/// `?x :trip ?t ; :seq ?q BIND(?q+1 AS ?q2) ?y :seq ?q2 ; :trip ?t` has 20 rows per trip, and
+/// reads all the stops with one sequence number, one per trip, for each row as a lookup.
+#[cfg(feature = "sep-0006")]
+pub fn hash_join_is_cheaper(
+    rows: &GraphPattern,
+    lookup: &GraphPattern,
+    keys: &[Variable],
+) -> bool {
+    if keys.is_empty() || !crate::estimate::active() || crate::estimate::given_up() {
+        return false;
+    }
+    let none = VariableTypes::default();
+    let row_types = infer_graph_pattern_types(rows, none.clone());
+    let driving = driving_types(&row_types, &bound_by_expressions(rows), &none);
+    let row_count = estimate_graph_pattern_size(rows, &none);
+    let looked_up = row_count.saturating_mul(chain_cost(lookup, &driving).1);
+    let (hashed, build) = chain_cost(lookup, &none);
+    if hashed > MAX_HASHED_ROWS {
+        return false;
+    }
+    let mut keyed = none;
+    for key in keys {
+        keyed.set(key.clone(), row_types.get(key));
+    }
+    let per_key = smallest_keyed(lookup, keys, &keyed).unwrap_or(hashed).min(hashed);
+    let compared = row_count.saturating_mul(per_key.div_ceil(COMPARED_PER_READ));
+    build.saturating_add(compared) < looked_up
+}
+
+/// The rows of a chain of triple patterns evaluated in its order with the variables of
+/// `types` bound, and the triples it reads.
+#[cfg(feature = "sep-0006")]
+fn chain_cost(pattern: &GraphPattern, types: &VariableTypes) -> (usize, usize) {
+    match pattern {
+        GraphPattern::Lateral { left, right } => {
+            let (left_rows, left_cost) = chain_cost(left, types);
+            let bound = infer_graph_pattern_types(left, types.clone());
+            let (right_rows, right_cost) = chain_cost(right, &bound);
+            (
+                left_rows.saturating_mul(right_rows),
+                left_cost.saturating_add(left_rows.saturating_mul(right_cost)),
+            )
+        }
+        GraphPattern::Join { left, right, .. } => (
+            estimate_graph_pattern_size(pattern, types),
+            chain_cost(left, types)
+                .1
+                .saturating_add(chain_cost(right, types).1),
+        ),
+        _ => {
+            let size = estimate_graph_pattern_size(pattern, types);
+            (size, size.max(1))
+        }
+    }
+}
+
+/// The rows per value of the keys of the triple pattern of a chain with the fewest.
+#[cfg(feature = "sep-0006")]
+fn smallest_keyed(
+    pattern: &GraphPattern,
+    keys: &[Variable],
+    keyed: &VariableTypes,
+) -> Option<usize> {
+    match pattern {
+        GraphPattern::Lateral { left, right } | GraphPattern::Join { left, right, .. } => {
+            let (left, right) = (
+                smallest_keyed(left, keys, keyed),
+                smallest_keyed(right, keys, keyed),
+            );
+            left.into_iter().chain(right).min()
+        }
+        GraphPattern::QuadPattern {
+            subject, object, ..
+        } => [subject, object]
+            .into_iter()
+            .any(|t| matches!(t, GroundTermPattern::Variable(v) if keys.contains(v)))
+            .then(|| estimate_graph_pattern_size(pattern, keyed)),
+        _ => None,
+    }
+}
+
 fn estimate_lateral_cost(
     left: &GraphPattern,
     left_types: &VariableTypes,

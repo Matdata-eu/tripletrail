@@ -20,6 +20,10 @@ pub use update::*;
 /// tell these operations from an update written the same way.
 pub const COPY_VARIABLES: [&str; 3] = ["copy-s", "copy-p", "copy-o"];
 
+/// tripletrail: the XPath function that resolves its first argument, an IRI or its text, against
+/// its second. `IRI(e)` in an update takes it after a `BASE` that is not the first one (#2175).
+pub const RESOLVE_URI: &str = "http://www.w3.org/2005/xpath-functions#resolve-uri";
+
 /// tripletrail: what a copy from a named graph was written as, told by the name of its subject
 /// variable (#2077): the engine leaves the target of a `COPY` or `MOVE` alone when the source
 /// does not exist, and without `SILENT` such a copy is an error.
