@@ -64,5 +64,9 @@ workspace uses).
     has a value. A message of the grammar at the end of the text no longer starts with
     "unexpected end of the text".
 
+13. **The variables in scope are kept while a group is read** (`src/parser.rs`,
+    `GroupGraphPatternSub`, `in_scope_variables`, `build_select`): each `BIND` and `LATERAL`, and
+    each variable of a `SELECT`, was checked by going through all those before it again.
+
 To move to a newer spargebra: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test select_star --test sparql_syntax`.
