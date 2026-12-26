@@ -1399,6 +1399,67 @@ fn xml_names_in_namespaces_are_drafted() {
     );
 }
 
+/// #2209: a file goes into the default graph, where the pages and the search read it; the classes of
+/// one in a graph of its own say where their records are.
+#[test]
+fn a_file_goes_into_the_default_graph_or_one_of_its_own() {
+    let classes = |base: &str| -> Value {
+        let answer = ureq::get(&format!("{base}/kg/search/classes"))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let class = &answer["classes"][0];
+        serde_json::json!([class["title"], class["count"], class["graphs"]])
+    };
+    let file = b"id,name\nA,one\nB,two\n";
+    for (target, graph, named, found) in [
+        (
+            "graph=default",
+            "default",
+            false,
+            serde_json::json!(["Things", 2, null]),
+        ),
+        (
+            "default",
+            "default",
+            false,
+            serde_json::json!(["Things", 2, null]),
+        ),
+        (
+            "graph=urn:import:things",
+            "urn:import:things",
+            true,
+            serde_json::json!(["Things", 0, ["urn:import:things"]]),
+        ),
+    ] {
+        let base = start();
+        let mut before = 0;
+        for round in 0..2 {
+            let (code, body) = post(&base, "/kg/import?name=things.csv", file);
+            assert_eq!(code, 201, "{body}");
+            let upload: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(upload["namedGraphs"], named && round == 1, "{target}");
+            assert_eq!(upload["unionDefaultGraph"], false);
+            let id = upload["id"].as_str().unwrap();
+            let query = upload["query"].as_str().unwrap();
+            let run = format!("/kg/import/{id}/run");
+            let (code, body) = post(&base, &format!("{run}?{target}"), query.as_bytes());
+            assert_eq!(code, 200, "{body}");
+            let ran: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(ran["graph"], graph, "{ran}");
+            assert_eq!(ran["before"], before, "{ran}");
+            // The same file again adds only what says when it was read.
+            before = ran["after"].as_u64().unwrap();
+            assert!(before >= 6, "{ran}");
+            let (code, body) = post(&base, &run, query.as_bytes());
+            assert_eq!(code, 400, "{body}");
+        }
+        assert_eq!(classes(&base), found, "{target}");
+    }
+}
+
 /// #2028: a workbook's sheets are drafted with the names in their first row.
 #[test]
 fn a_workbook_is_drafted_sheet_by_sheet() {

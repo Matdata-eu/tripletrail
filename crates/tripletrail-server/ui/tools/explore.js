@@ -10,6 +10,8 @@
 // group node with its count, which opens a page of PAGE neighbours at a time. The link holds
 // the start, the opened nodes and groups and the hidden nodes, so it reopens the same view.
 
+import { elsewhere } from "../core/kit.js";
+
 const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 const SUBCLASS = "http://www.w3.org/2000/01/rdf-schema#subClassOf";
 const RDF_FIRST = "http://www.w3.org/1999/02/22-rdf-syntax-ns#first";
@@ -1501,11 +1503,13 @@ function startPage(ds) {
     }, el("span", {}, c.title), c.count != null ? el("span", { class: "ex-class-count" }, c.count.toLocaleString()) : null)));
     chips.dataset.ids = shown.slice(0, MAX_CHIPS).map((c) => c.id).join(" ");
     note.textContent = shown.length > MAX_CHIPS ? "The " + MAX_CHIPS + " largest of " + shown.length.toLocaleString() + " classes: filter to find the others."
-      : words && !shown.length ? "No class matches “" + filter.value.trim() + "”." : "";
+      : words && !shown.length ? "No class matches “" + filter.value.trim() + "”."
+        : !classes.some((c) => c.count) && elsewhere(classes, picker.value) || "";
   }
   box.onclass = (c) => {
     const ids = (chips.dataset.ids || "").split(" ");
     [...chips.children].forEach((b, i) => b.setAttribute("aria-pressed", String(!!c && ids[i] === c.id)));
+    if (c && c.graphs) note.textContent = elsewhere([c], picker.value);
   };
   filter.addEventListener("input", drawChips);
   page().replaceChildren(el("div", { class: "card ex-home" }, el("h1", {}, "Explore"),
