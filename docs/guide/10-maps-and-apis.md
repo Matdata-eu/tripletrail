@@ -573,7 +573,7 @@ The **filter panel** left of the results has a facet for each property of the cl
   written with different UTC offsets. Above the pair of a number or a year, a small bar chart shows how its values spread among the results the
   other filters leave: click a bar, or drag over several, to set the range to them (an end at
   the lowest or highest value leaves that side open). The bars of the chosen range are
-  highlighted.
+  highlighted. `22,5` is read as 22.5. Text that is no number is flagged at its box, and the results stay.
 - **Filter properties** finds a facet by its name. The first four facets are open; the others
   open with a click, and only then ask the server for their values.
 - On a narrow screen the panel folds into a **Filters (n)** button above the results.

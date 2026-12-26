@@ -184,7 +184,7 @@
     const norm = (s) => {
       const t = String(s).trim();
       if (p && p.kind === "boolean") return /^(true|1|yes)$/i.test(t) ? "true" : /^(false|0|no)$/i.test(t) ? "false" : t;
-      if (p && p.kind === "number" && t !== "" && !isNaN(Number(t))) return String(Number(t));
+      if (p && p.kind === "number" && t !== "" && !isNaN(Number(t))) return /\d(?:\.?\d){15}/.test(t) ? t : String(Number(t));
       return t;
     };
     const set = (s) => s.split("|").map(norm).filter(Boolean).sort().join("|");

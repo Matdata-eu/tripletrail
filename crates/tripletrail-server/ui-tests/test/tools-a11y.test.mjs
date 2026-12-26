@@ -69,8 +69,8 @@ after(async () => {
 });
 
 /** A page in `theme` that reaches only the test's server; errors on it fail the test. */
-async function open(t, theme = "light") {
-  const context = await browser.newContext({ viewport: { width: 1400, height: 950 }, colorScheme: theme });
+async function open(t, theme = "light", viewport = { width: 1400, height: 950 }) {
+  const context = await browser.newContext({ viewport, colorScheme: theme });
   await context.addInitScript((th) => {
     try {
       localStorage.setItem("tripletrail-theme", th);
@@ -186,10 +186,10 @@ for (const theme of ["light", "dark"]) {
 
 /** Loads `url` and runs axe on it once `ready` shows, in both themes (#1820), and again after
  *  each of `more`: what the page does then, and its name. */
-function axePasses(where, url, ready, more = []) {
+function axePasses(where, url, ready, more = [], viewport) {
   for (const theme of ["light", "dark"]) {
     test(`${where} passes axe (${theme})`, async (t) => {
-      const page = await open(t, theme);
+      const page = await open(t, theme, viewport);
       await page.goto(base + url);
       await page.locator(ready).first().waitFor();
       await passes(page, where, { axeOnly: true });
@@ -311,3 +311,14 @@ test("the check finds what it checks for", async (t) => {
   has(/^4\.1\.2: frame without a title/);
   has(/^4\.1\.1: id "twice"/);
 });
+axePasses("the Search page", "/$/ui/search/ds", ".sb-tab[aria-selected=true] .sb-tab-count");
+
+// The admin pages at phone width (#2271), where their tables scroll sideways.
+for (const [name, path, ready] of [
+  ["Datasets", "datasets", "#datasets-table tbody tr"],
+  ["Search", "search/ds", ".sb-tab[aria-selected=true] .sb-tab-count"],
+  ["Records", "records/ds/Station", "#records-table .tabulator-row .tabulator-cell"],
+  ["Workbench", "workbench", "#page-workbench .table-wrap"],
+  ["Tasks and backups", "tasks", "#page-tasks .table-wrap"],
+  ["Server", "server", "#server-stats dd"],
+]) axePasses(`the ${name} page on a phone`, "/$/ui/" + path, ready, [], { width: 390, height: 844 });
