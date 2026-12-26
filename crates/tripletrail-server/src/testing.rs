@@ -751,9 +751,15 @@ impl Test {
                     .map_err(|e| format!("{}: {e}", file_name(path)))?;
             }
         }
-        let result = match graph {
+        let load = || match graph {
             Some(g) => engine.load_into(g.clone(), format, &bytes[..]),
             None => engine.load(format, &bytes[..]),
+        };
+        // Someone else's files: what their names are written out to has a limit too.
+        let result = if left.is_some() {
+            oxttl::written::limited(load)
+        } else {
+            load()
         };
         result.map_err(|e| format!("{}: {e}", file_name(path)))
     }

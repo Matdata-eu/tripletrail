@@ -3,12 +3,14 @@
 // tripletrail: readable syntax errors (#465).
 use crate::algebra::*;
 use crate::explain::{Mistake, Unit, explain};
+use crate::limits::{MAX_CHAINED, MAX_NODES, check_nesting, check_query, check_update}; // tripletrail
 use crate::query::*;
 use crate::term::*;
 use crate::update::*;
 use oxilangtag::LanguageTag;
 use oxiri::{Iri, IriParseError};
 use oxrdf::vocab::{rdf, xsd};
+use oxttl::written::{TooLong, Written};
 use peg::parser;
 use peg::str::LineCol;
 use rand::random;
@@ -147,8 +149,13 @@ impl SparqlParser {
         );
         #[cfg(feature = "standard-unicode-escaping")]
         let query = unescape_unicode_codepoints(query);
+        state.written.set_read(query.len() as u64); // tripletrail
+        check_nesting(&query).map_err(SparqlSyntaxErrorKind::TooLarge)?; // tripletrail
         match parser::QueryUnit(&query, &mut state) {
-            Ok(query) => Ok(query),
+            Ok(query) => {
+                check_query(&query).map_err(SparqlSyntaxErrorKind::TooLarge)?; // tripletrail
+                Ok(query)
+            }
             Err(e) => Err(syntax_error(&query, Unit::Query, &state, &e)),
         }
     }
@@ -176,15 +183,19 @@ impl SparqlParser {
         );
         #[cfg(feature = "standard-unicode-escaping")]
         let update = unescape_unicode_codepoints(update);
+        state.written.set_read(update.len() as u64); // tripletrail
+        check_nesting(&update).map_err(SparqlSyntaxErrorKind::TooLarge)?; // tripletrail
         let operations = match parser::UpdateInit(&update, &mut state) {
             Ok(operations) => operations,
             Err(e) => return Err(syntax_error(&update, Unit::Update, &state, &e)),
         };
         check_if_insert_data_are_sharing_blank_nodes(&operations)?;
-        Ok(Update {
+        let update = Update {
             operations,
             base_iri: state.first_base.unwrap_or(state.base_iri),
-        })
+        };
+        check_update(&update).map_err(SparqlSyntaxErrorKind::TooLarge)?; // tripletrail
+        Ok(update)
     }
 }
 
@@ -203,11 +214,27 @@ fn syntax_error(
     state: &ParserState,
     error: &peg::error::ParseError<LineCol>,
 ) -> SparqlSyntaxError {
+    if state.written.too_much() {
+        return SparqlSyntaxErrorKind::TooLong(TooLong).into();
+    }
+    if state.chained > MAX_CHAINED {
+        return SparqlSyntaxErrorKind::TooLarge(format!(
+            "the query is too large: more than {MAX_CHAINED} patterns and expressions, at most \
+             {MAX_NODES} are allowed"
+        ))
+        .into();
+    }
     let (location, message) = explain(text, unit, &state.prefixes, state.mistake.as_ref(), error);
     SparqlSyntaxErrorKind::Syntax { location, message }.into()
 }
 
 impl SparqlSyntaxError {
+    /// tripletrail: true when the text is refused for its size, whatever it says: another parser
+    /// refuses it too.
+    pub fn is_too_large(&self) -> bool {
+        matches!(self.kind, SparqlSyntaxErrorKind::TooLarge(_))
+    }
+
     pub(crate) fn from_bad_base_iri(e: IriParseError) -> Self {
         SparqlSyntaxErrorKind::InvalidBaseIri(e).into()
     }
@@ -222,6 +249,12 @@ enum SparqlSyntaxErrorKind {
     Syntax { location: LineCol, message: String },
     #[error("The blank node {0} cannot be shared by multiple blocks")]
     SharedBlankNode(BlankNode),
+    // tripletrail
+    #[error("{0}")]
+    TooLong(TooLong),
+    // tripletrail: past one of the limits of `limits.rs`.
+    #[error("{0}")]
+    TooLarge(String),
 }
 
 #[cfg(feature = "standard-unicode-escaping")]
@@ -490,7 +523,10 @@ fn add_triple_to_triple_or_path_patterns(
     Ok(())
 }
 
-fn build_bgp(patterns: Vec<TripleOrPathPattern>) -> GraphPattern {
+fn build_bgp(
+    patterns: Vec<TripleOrPathPattern>,
+    state: &mut ParserState,
+) -> Result<GraphPattern, &'static str> {
     let mut bgp = Vec::new();
     let mut elements = Vec::with_capacity(patterns.len());
     for pattern in patterns {
@@ -517,7 +553,8 @@ fn build_bgp(patterns: Vec<TripleOrPathPattern>) -> GraphPattern {
     if !bgp.is_empty() {
         elements.push(GraphPattern::Bgp { patterns: bgp });
     }
-    elements.into_iter().reduce(new_join).unwrap_or_default()
+    state.chain(elements.len())?;
+    Ok(elements.into_iter().reduce(new_join).unwrap_or_default())
 }
 
 #[derive(Debug)]
@@ -686,6 +723,7 @@ fn build_select(
     }
 
     if let Some((clauses, binds)) = group {
+        state.chain(binds.len())?; // tripletrail
         for (expression, variable) in binds {
             p = GraphPattern::Extend {
                 inner: Box::new(p),
@@ -723,6 +761,7 @@ fn build_select(
                 visible.insert(v.clone());
             });
             let mut selected = HashSet::new(); // tripletrail
+            state.chain(sel_items.len())?; // tripletrail
             for sel_item in sel_items {
                 let v = match sel_item {
                     SelectionMember::Variable(at, v) => {
@@ -1040,8 +1079,71 @@ pub struct ParserState {
     aggregates: Vec<Vec<(Variable, AggregateExpression)>>,
     // tripletrail: the last mistake found in a query that is well formed (#2059).
     mistake: Option<Mistake>,
+    // tripletrail: what the names are written out to.
+    written: Written,
     // tripletrail: in an update past its first prologue, the base IRI of that one (#2175).
     first_base: Option<Option<Iri<String>>>,
+    // tripletrail: the members of chains read so far.
+    chained: usize,
+}
+
+// tripletrail: shorter terms are not counted, see `oxttl::written`.
+const LONG: usize = 256;
+
+// tripletrail: the length of the names in a part of the query, which copies of it take again.
+trait Names {
+    fn names(&self) -> usize;
+}
+
+impl Names for NamedNodePattern {
+    fn names(&self) -> usize {
+        match self {
+            Self::NamedNode(node) => node.as_str().len(),
+            Self::Variable(variable) => variable.as_str().len(),
+        }
+    }
+}
+
+impl Names for TermPattern {
+    fn names(&self) -> usize {
+        match self {
+            Self::NamedNode(node) => node.as_str().len(),
+            Self::BlankNode(node) => node.as_str().len(),
+            Self::Literal(literal) => literal.value().len() + literal.datatype().as_str().len(),
+            #[cfg(feature = "sparql-12")]
+            Self::Triple(triple) => {
+                triple.subject.names() + triple.predicate.names() + triple.object.names()
+            }
+            Self::Variable(variable) => variable.as_str().len(),
+        }
+    }
+}
+
+impl Names for VariableOrPropertyPath {
+    fn names(&self) -> usize {
+        match self {
+            Self::Variable(variable) => variable.as_str().len(),
+            Self::PropertyPath(path) => path.names(),
+        }
+    }
+}
+
+impl Names for PropertyPathExpression {
+    fn names(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Self::NamedNode(node) => node.as_str().len(),
+                Self::Sequence(a, b) | Self::Alternative(a, b) => a.names() + b.names(),
+                Self::Reverse(path)
+                | Self::ZeroOrMore(path)
+                | Self::OneOrMore(path)
+                | Self::ZeroOrOne(path)
+                | Self::Bounded { path, .. } => path.names(),
+                Self::NegatedPropertySet(nodes) => {
+                    nodes.iter().map(|node| node.as_str().len()).sum()
+                }
+            }
+    }
 }
 
 impl ParserState {
@@ -1060,8 +1162,52 @@ impl ParserState {
             currently_used_bnodes: HashSet::new(),
             aggregates: Vec::new(),
             mistake: None,
+            written: Written::default(),
             first_base: None,
+            chained: 0,
         }
+    }
+
+    // tripletrail: counts the members of a chain before a tree is made of them, which is as deep
+    // as the chain is long.
+    fn chain(&mut self, members: usize) -> Result<(), &'static str> {
+        if members > 1 {
+            self.chained = self.chained.saturating_add(members);
+        }
+        if self.chained > MAX_CHAINED {
+            Err("a smaller query")
+        } else {
+            Ok(())
+        }
+    }
+
+    // tripletrail: an error once the names are written out to too much.
+    fn within_limit(&self) -> Result<(), &'static str> {
+        if self.written.too_much() {
+            Err("names shorter than these")
+        } else {
+            Ok(())
+        }
+    }
+
+    // tripletrail: counts the terms of a triple or path before they are copied into it. Its
+    // subject and predicate may be in the text once for many objects.
+    fn count_triple(
+        &self,
+        subject: &TermPattern,
+        predicate: &impl Names,
+        object: &ReifiedTerm,
+    ) -> Result<(), &'static str> {
+        let triple = subject.names() + predicate.names() + object.term.names();
+        self.count_copies(triple, 1 + object.reifiers.len())
+    }
+
+    // tripletrail: counts `copies` of `bytes` before they are made.
+    fn count_copies(&self, bytes: usize, copies: usize) -> Result<(), &'static str> {
+        if bytes > LONG {
+            self.written.bytes(bytes.saturating_mul(copies));
+        }
+        self.within_limit()
     }
 
     // tripletrail: keeps what is wrong with `variable` in the SELECT member that starts at
@@ -1107,9 +1253,11 @@ impl ParserState {
 
     // tripletrail: `IRI(e)`. An update has one base IRI for the evaluation, that of its first
     // prologue. After another `BASE` the call is resolved by a function that takes it (#2175).
-    fn iri_call(&self, e: Expression) -> Expression {
+    fn iri_call(&self, e: Expression) -> Result<Expression, &'static str> {
         let e = match (&self.first_base, &self.base_iri) {
             (Some(first), Some(base)) if first.as_ref() != Some(base) => {
+                self.written.name(base);
+                self.within_limit()?;
                 Expression::FunctionCall(
                     Function::Custom(NamedNode::new_unchecked(crate::RESOLVE_URI)),
                     vec![e, Literal::new_simple_literal(base.as_str()).into()],
@@ -1117,7 +1265,7 @@ impl ParserState {
             }
             _ => e,
         };
-        Expression::FunctionCall(Function::Iri, vec![e])
+        Ok(Expression::FunctionCall(Function::Iri, vec![e]))
     }
 
     fn parse_iri(&self, iri: String) -> Result<Iri<String>, IriParseError> {
@@ -1394,6 +1542,7 @@ parser! {
         rule GroupCondition_as() -> Variable = i("AS") _ v:Var() _ { v }
 
         rule HavingClause() -> Expression = i("HAVING") _ e:HavingCondition()+ {?
+            state.chain(e.len())?;
             not_empty_fold(e.into_iter(), |a, b| Expression::And(Box::new(a), Box::new(b)))
         }
 
@@ -1493,6 +1642,7 @@ parser! {
         }
 
         rule DeleteWhere() -> Vec<GraphUpdateOperation> = i("DELETE") _ i("WHERE") _ d:QuadPattern() {?
+            state.chain(d.len())?; // tripletrail
             let pattern = d.iter().map(|q| {
                 let bgp = GraphPattern::Bgp { patterns: vec![TriplePattern::new(q.subject.clone(), q.predicate.clone(), q.object.clone())] };
                 match &q.graph_name {
@@ -1510,7 +1660,7 @@ parser! {
             }])
         }
 
-        rule Modify() -> Vec<GraphUpdateOperation> = with:Modify_with()? _ c:Modify_clauses() _ u:(UsingClause() ** (_)) _ i("WHERE") _ pattern:GroupGraphPattern() {
+        rule Modify() -> Vec<GraphUpdateOperation> = with:Modify_with()? _ c:Modify_clauses() _ u:(UsingClause() ** (_)) _ i("WHERE") _ pattern:GroupGraphPattern() {?
             let (delete, insert) = c;
             let mut delete = delete.unwrap_or_default();
             let mut insert = insert.unwrap_or_default();
@@ -1535,6 +1685,7 @@ parser! {
 
             if let Some(with) = with {
                 // We inject WITH everywhere
+                state.count_copies(with.as_str().len(), delete.len() + insert.len())?; // tripletrail
                 delete = delete.into_iter().map(|q| if q.graph_name == GraphNamePattern::DefaultGraph {
                     GroundQuadPattern {
                         subject: q.subject,
@@ -1560,12 +1711,12 @@ parser! {
                 }
             }
 
-            vec![GraphUpdateOperation::DeleteInsert {
+            Ok(vec![GraphUpdateOperation::DeleteInsert {
                 delete,
                 insert,
                 using,
                 pattern: Box::new(pattern)
-            }]
+            }])
         }
         rule Modify_with() -> NamedNode = i("WITH") _ i:iri() _ { i }
         rule Modify_clauses() -> (Option<Vec<GroundQuadPattern>>, Option<Vec<QuadPattern>>) = d:DeleteClause() Modify_clear() _ i:InsertClause()? Modify_clear() {
@@ -1621,8 +1772,11 @@ parser! {
         } //TODO: return iter?
         rule Quads_QuadsNotTriples() -> Vec<QuadPattern> = q:QuadsNotTriples() _ "."? { q }
 
-        rule QuadsNotTriples() -> Vec<QuadPattern> = i("GRAPH") _ g:VarOrIri() _ "{" _ t:TriplesTemplate()? _ "}" {
-            t.unwrap_or_default().into_iter().map(|t| QuadPattern::new(t.subject, t.predicate, t.object, g.clone())).collect()
+        rule QuadsNotTriples() -> Vec<QuadPattern> = i("GRAPH") _ g:VarOrIri() _ "{" _ t:TriplesTemplate()? _ "}" {?
+            // tripletrail: the graph's name is copied into each quad
+            let t = t.unwrap_or_default();
+            state.count_copies(g.names(), t.len())?;
+            Ok(t.into_iter().map(|t| QuadPattern::new(t.subject, t.predicate, t.object, g.clone())).collect())
         }
 
         rule TriplesTemplate() -> Vec<TriplePattern> = ts:TriplesTemplate_inner() ++ (".") ("." _)? {
@@ -1650,7 +1804,11 @@ parser! {
 
         rule GroupGraphPatternSub() -> (GraphPattern, Option<Expression>) = a:TriplesBlock()? _ b:GroupGraphPatternSub_item()* {?
             let mut filter: Option<Expression> = None;
-            let mut g = a.map_or_else(GraphPattern::default, build_bgp);
+            state.chain(b.iter().map(Vec::len).sum())?; // tripletrail
+            let mut g = match a {
+                Some(a) => build_bgp(a, state)?,
+                None => GraphPattern::default(),
+            };
             // tripletrail: the variables in scope so far, kept from the first element that is
             // checked against them: looked up again for each, many elements took ever longer.
             let mut scope: Option<HashSet<Variable>> = None;
@@ -1704,12 +1862,12 @@ parser! {
 
             Ok((g, filter))
         }
-        rule GroupGraphPatternSub_item() -> Vec<PartialGraphPattern> = a:GraphPatternNotTriples() _ ("." _)? b:TriplesBlock()? _ {
+        rule GroupGraphPatternSub_item() -> Vec<PartialGraphPattern> = a:GraphPatternNotTriples() _ ("." _)? b:TriplesBlock()? _ {?
             let mut result = vec![a];
             if let Some(v) = b {
-                result.push(PartialGraphPattern::Other(build_bgp(v)));
+                result.push(PartialGraphPattern::Other(build_bgp(v, state)?));
             }
-            result
+            Ok(result)
         }
 
         rule TriplesBlock() -> Vec<TripleOrPathPattern> = hs:TriplesBlock_inner() ++ (".") ("." _)? {
@@ -1722,6 +1880,7 @@ parser! {
             patterns.extend(s.patterns);
             for (p, os) in po.focus {
                 for o in os {
+                    state.count_triple(&s.focus, &p, &o)?;
                     add_to_triple_patterns(s.focus.clone(), p.clone(), o, &mut patterns)?;
                 }
             }
@@ -1733,6 +1892,7 @@ parser! {
             patterns.extend(s.patterns.into_iter().map(Into::into));
             for (p, os) in po.focus {
                 for o in os {
+                    state.count_triple(&s.focus, &p, &o)?;
                     add_to_triple_or_path_patterns(s.focus.clone(), p.clone(), o, &mut patterns)?;
                 }
             }
@@ -1809,6 +1969,7 @@ parser! {
         }
 
         rule GroupOrUnionGraphPattern() -> PartialGraphPattern = p:GroupOrUnionGraphPattern_item() **<1,> (i("UNION") _) {?
+            state.chain(p.len())?;
             not_empty_fold(p.into_iter(), |a, b| {
                 GraphPattern::Union { left: Box::new(a), right: Box::new(b) }
             }).map(PartialGraphPattern::Other)
@@ -1852,6 +2013,7 @@ parser! {
                 let mut patterns = po.patterns;
                 for (p, os) in po.focus {
                     for o in os {
+                        state.count_triple(&s, &p, &o)?;
                         add_to_triple_patterns(s.clone(), p.clone(), o, &mut patterns)?
                     }
                 }
@@ -1862,6 +2024,7 @@ parser! {
                 patterns.extend(po.patterns);
                 for (p, os) in po.focus {
                     for o in os {
+                        state.count_triple(&s.focus, &p, &o)?;
                         add_to_triple_patterns(s.focus.clone(), p.clone(), o, &mut patterns)?
                     }
                 }
@@ -1921,6 +2084,7 @@ parser! {
                 let mut patterns = po.patterns;
                 for (p, os) in po.focus {
                     for o in os {
+                        state.count_triple(&s, &p, &o)?;
                         add_to_triple_or_path_patterns(s.clone(), p.clone(), o, &mut patterns)?;
                     }
                 }
@@ -1931,6 +2095,7 @@ parser! {
                 patterns.extend(po.patterns);
                 for (p, os) in po.focus {
                     for o in os {
+                        state.count_triple(&s.focus, &p, &o)?;
                         add_to_triple_or_path_patterns(s.focus.clone(), p.clone(), o, &mut patterns)?;
                     }
                 }
@@ -1993,6 +2158,7 @@ parser! {
         rule Path() -> PropertyPathExpression = PathAlternative()
 
         rule PathAlternative() -> PropertyPathExpression = p:PathAlternative_item() **<1,> ("|" _) {?
+            state.chain(p.len())?;
             not_empty_fold(p.into_iter(), |a, b| {
                 PropertyPathExpression::Alternative(Box::new(a), Box::new(b))
             })
@@ -2000,6 +2166,7 @@ parser! {
         rule PathAlternative_item() -> PropertyPathExpression = p:PathSequence() _ { p }
 
         rule PathSequence() -> PropertyPathExpression = p:PathSequence_item() **<1,> ("/" _) {?
+            state.chain(p.len())?;
             not_empty_fold(p.into_iter(), |a, b| {
                 PropertyPathExpression::Sequence(Box::new(a), Box::new(b))
             })
@@ -2093,6 +2260,7 @@ parser! {
             let mut bnode = TermPattern::from(BlankNode::default());
             for (p, os) in po.focus {
                 for o in os {
+                    state.count_triple(&bnode, &p, &o)?;
                     add_to_triple_patterns(bnode.clone(), p.clone(), o, &mut patterns)?;
                 }
             }
@@ -2109,6 +2277,7 @@ parser! {
             let mut bnode = TermPattern::from(BlankNode::default());
             for (p, os) in po.focus {
                 for o in os {
+                    state.count_triple(&bnode, &p, &o)?;
                     add_to_triple_or_path_patterns(bnode.clone(), p.clone(), o, &mut patterns)?;
                 }
             }
@@ -2179,6 +2348,7 @@ parser! {
                 if let Some(annotations) = a {
                     for (p, os) in annotations.focus {
                         for o in os {
+                            state.count_triple(&output.focus, &p, &o)?;
                             add_to_triple_or_path_patterns(output.focus.clone(), p.clone(), o, &mut output.patterns)?;
                         }
                     }
@@ -2190,6 +2360,7 @@ parser! {
                 let mut output: FocusedTripleOrPathPattern<TermPattern> = FocusedTripleOrPathPattern::new(BlankNode::default());
                 for (p, os) in a.focus {
                     for o in os {
+                        state.count_triple(&output.focus, &p, &o)?;
                         add_to_triple_or_path_patterns(output.focus.clone(), p.clone(), o, &mut output.patterns)?;
                     }
                 }
@@ -2213,6 +2384,7 @@ parser! {
                 if let Some(annotations) = a {
                     for (p, os) in annotations.focus {
                         for o in os {
+                            state.count_triple(&output.focus, &p, &o)?;
                             add_to_triple_patterns(output.focus.clone(), p.clone(), o, &mut output.patterns)?;
                         }
                     }
@@ -2224,6 +2396,7 @@ parser! {
                 let mut output: FocusedTriplePattern<TermPattern> = FocusedTriplePattern::new(BlankNode::default());
                 for (p, os) in a.focus {
                     for o in os {
+                        state.count_triple(&output.focus, &p, &o)?;
                         add_to_triple_patterns(output.focus.clone(), p.clone(), o, &mut output.patterns)?;
                     }
                 }
@@ -2334,11 +2507,13 @@ parser! {
         rule Expression() -> Expression = e:ConditionalOrExpression() {e}
 
         rule ConditionalOrExpression() -> Expression = e:ConditionalOrExpression_item() **<1,> ("||" _) {?
+            state.chain(e.len())?;
             not_empty_fold(e.into_iter(), |a, b| Expression::Or(Box::new(a), Box::new(b)))
         }
         rule ConditionalOrExpression_item() -> Expression = e:ConditionalAndExpression() _ { e }
 
         rule ConditionalAndExpression() -> Expression = e:ConditionalAndExpression_item() **<1,> ("&&" _) {?
+            state.chain(e.len())?;
             not_empty_fold(e.into_iter(), |a, b| Expression::And(Box::new(a), Box::new(b)))
         }
         rule ConditionalAndExpression_item() -> Expression = e:ValueLogical() _ { e }
@@ -2365,23 +2540,25 @@ parser! {
 
         rule NumericExpression() -> Expression = AdditiveExpression()
 
-        rule AdditiveExpression() -> Expression = a:MultiplicativeExpression() _ o:AdditiveExpression_inner()* {
-            o.into_iter().fold(a, |a, (operator, b)| match operator {
+        rule AdditiveExpression() -> Expression = a:MultiplicativeExpression() _ o:AdditiveExpression_inner()* {?
+            state.chain(o.len())?; // tripletrail
+            Ok(o.into_iter().fold(a, |a, (operator, b)| match operator {
                 "+" => Expression::Add(Box::new(a), Box::new(b)),
                 "-" => Expression::Subtract(Box::new(a), Box::new(b)),
                 _ => unreachable!(),
-            })
+            }))
         }
         rule AdditiveExpression_inner() -> (&'input str, Expression) = s: $("+" / "-") _ e:MultiplicativeExpression() _ {
             (s, e)
         }
 
-        rule MultiplicativeExpression() -> Expression = a:UnaryExpression() _ o:MultiplicativeExpression_inner()* {
-            o.into_iter().fold(a, |a, (operator, b)| match operator {
+        rule MultiplicativeExpression() -> Expression = a:UnaryExpression() _ o:MultiplicativeExpression_inner()* {?
+            state.chain(o.len())?; // tripletrail
+            Ok(o.into_iter().fold(a, |a, (operator, b)| match operator {
                 "*" => Expression::Multiply(Box::new(a), Box::new(b)),
                 "/" => Expression::Divide(Box::new(a), Box::new(b)),
                 _ => unreachable!(),
-            })
+            }))
         }
         rule MultiplicativeExpression_inner() -> (&'input str, Expression) = s: $("*" / "/") _ e:UnaryExpression() _ {
             (s, e)
@@ -2440,7 +2617,7 @@ parser! {
             } /
             i("DATATYPE") _ "(" _ e:Expression() _ ")" { Expression::FunctionCall(Function::Datatype, vec![e]) } /
             i("BOUND") _ "(" _ v:Var() _ ")" { Expression::Bound(v) } /
-            (i("IRI") / i("URI")) _ "(" _ e:Expression() _ ")" { state.iri_call(e) } /
+            (i("IRI") / i("URI")) _ "(" _ e:Expression() _ ")" {? state.iri_call(e) } /
             i("BNODE") _ "(" _ e:Expression() _ ")" { Expression::FunctionCall(Function::BNode, vec![e]) } /
             i("BNODE") NIL() { Expression::FunctionCall(Function::BNode, vec![]) }  /
             i("RAND") _ NIL() { Expression::FunctionCall(Function::Rand, vec![]) } /
@@ -2643,7 +2820,8 @@ parser! {
         }
 
         rule PrefixedName() -> Iri<String> = PNAME_LN() /
-            ns:PNAME_NS() {? if let Some(iri) = state.prefixes.get(ns).cloned() {
+            ns:PNAME_NS() {? state.within_limit()?; if let Some(iri) = state.prefixes.get(ns).cloned() {
+                state.written.name(&iri); // tripletrail
                 Iri::parse(iri).map_err(|_| "prefix IRI parsing failed")
             } else {
                 Err("Prefix not found")
@@ -2662,7 +2840,13 @@ parser! {
         rule IRIREF_token() = "<" [^ '<' | '>' | '"' | '{' | '}' | '|' | '^' | '`' | '\\' | '\u{0}'..='\u{20}']* ">"
 
         rule IRIREF() -> Iri<String> = "<" i:$((!['>'] [_])*) ">" {?
-            state.parse_iri(unescape_iriref(i)?).map_err(|_| "IRI parsing failed")
+            // tripletrail: a limit on what the base address is written out to
+            state.within_limit()?;
+            let iri = state.parse_iri(unescape_iriref(i)?).map_err(|_| "IRI parsing failed")?;
+            if iri.len() > i.len() {
+                state.written.name(&iri);
+            }
+            Ok(iri)
         }
 
         rule PNAME_NS() -> &'input str = ns:$(PN_PREFIX()?) ":" {
@@ -2670,12 +2854,14 @@ parser! {
         }
 
         rule PNAME_LN() -> Iri<String> = ns:PNAME_NS() local:$(PN_LOCAL()) {?
+            state.within_limit()?; // tripletrail
             if let Some(base) = state.prefixes.get(ns) {
                 let mut iri = String::with_capacity(base.len() + local.len());
                 iri.push_str(base);
                 for chunk in local.split('\\') { // We remove \
                     iri.push_str(chunk);
                 }
+                state.written.name(&iri); // tripletrail
                 Iri::parse(iri).map_err(|_| "IRI parsing failed")
             } else {
                 Err("Prefix not found")

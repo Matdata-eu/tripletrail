@@ -1,0 +1,1 @@
+- N3 whose lists, blank nodes or formulas nest more than 65,536 deep is refused, as Turtle is.

@@ -906,7 +906,6 @@ fn special_dataset(
     let (mut default, mut named) = (None, None);
     if in_query || (from && options.dataset.is_none()) {
         let malformed = |e: String| HttpError::bad_request(format!("MALFORMED QUERY: {e}"));
-        tripletrail::complexity::check_nesting(query).map_err(|e| malformed(e.to_string()))?;
         let defined = tripletrail::without_defines(query).map_err(malformed)?;
         let query = defined.as_ref().map_or(query, |(rest, _)| rest.as_str());
         if in_query {
@@ -1178,8 +1177,6 @@ fn prepare_update(
         }
     }
     let update = with_prologue(state, entry, params, update);
-    tripletrail::complexity::check_nesting(&update)
-        .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
     // Also a LOAD, which the commit would refuse (#2284).
     let mut values = bindings(params)?;
     tripletrail::Engine::check_bound_update(&update, &mut values, true)

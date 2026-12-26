@@ -19,6 +19,11 @@ in bounds:
    converted in one step, once it is read, so the reader of the quads could not stop it. It asks
    every 1,024 events and after each `@context`, and then ends with an error.
 
+4. **Names may not be written out to too much** (`Written` in `src/context.rs`,
+   `src/expansion.rs` and `src/to_rdf.rs`): a vocabulary, base address, prefix, type or language of
+   the context counts each time it is written out, as in Turtle (`oxttl::written`, a dependency for
+   this alone).
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxjsonld: copy it over `src/`, apply the `tripletrail:` changes again, and run

@@ -1153,7 +1153,7 @@ impl Run<'_> {
             Kind::Load { files } => {
                 for file in self.files(files, RDF)? {
                     let begun = Instant::now();
-                    let result = load(self.engine, &file, &target);
+                    let result = self.load_file(&file, &target);
                     self.report.files.push(FileReport {
                         file: self.show(&file),
                         seconds: begun.elapsed().as_secs_f64(),
@@ -1798,13 +1798,23 @@ impl Run<'_> {
         result
     }
 
+    /// Loads a file of the pipeline. In a workspace someone else gave it, so that what its names
+    /// are written out to has a limit, as in a request's body.
+    fn load_file(&self, file: &Path, graph: &GraphName) -> Result<(), String> {
+        if self.options.root.is_some() {
+            oxttl::written::limited(|| load(self.engine, file, graph))
+        } else {
+            load(self.engine, file, graph)
+        }
+    }
+
     /// Loads the shapes files of a step into [`SHAPES`].
     fn load_shapes(&mut self, files: &[String]) -> Result<NamedNode, String> {
         let shapes = NamedNode::new_unchecked(SHAPES);
         self.drop_shapes()?;
         for file in self.files(files, RDF)? {
             let begun = Instant::now();
-            let result = load(self.engine, &file, &GraphName::NamedNode(shapes.clone()));
+            let result = self.load_file(&file, &GraphName::NamedNode(shapes.clone()));
             self.report.files.push(FileReport {
                 file: self.show(&file),
                 seconds: begun.elapsed().as_secs_f64(),

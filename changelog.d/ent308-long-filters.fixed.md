@@ -1,0 +1,1 @@
+- `/{ds}/why-empty` takes a query with a long chain of `||`, `&&` or `UNION`, as `/{ds}/query` does.

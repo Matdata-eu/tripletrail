@@ -139,6 +139,12 @@ for Fuseki or oxigraph-server work unchanged:
   levels deep is such an error, in every format (in Thrift and Protobuf, more than 64), and so
   are other values nested deeper than the parser of the format goes: 128 levels in JSON-LD,
   1,024 elements in RDF/XML, and 65,536 lists or blank nodes in Turtle and TriG.
+  A name longer than 256 bytes counts each time it is written out in full, from a prefix, a base
+  address, a JSON-LD context or a subject given once: past 32 MiB and 16 times the size of the
+  body, the body is refused with 400 too. The same holds for the text of a query or an update.
+  Files that you load yourself (`tripletrail load`, `query --data`, `serve --load`, a restore) have
+  no such limit, except RDF/JSON and TriX files, which are read whole: write one that is refused as
+  Turtle or N-Triples.
   A request that runs longer than its timeout, or whose client leaves, stops while its body is
   parsed too. `--max-upload` (bytes) caps its size.
   It may be gzipped, sent with `Content-Encoding: gzip` (see **Body limits** below).
@@ -3850,6 +3856,8 @@ version.
   values over 1,000 subjects (#476): 2.4 GB at the timeout by default, and a 503 after
   0.26 s at 245 MB with `256M`. The limit counts the rows' allocations, so actual memory is
   close to it.
+  A query may take more than the limit for a moment before it is refused: leave the server some
+  hundreds of MB to spare.
   A dataset's `queryMemory` limit (below) applies to its queries only, to both kinds of
   join, and a SPARQL query may ask for less with `query-memory=` (e.g. `16MB`) in its URL or
   form body, never for more; `query-memory=0` (or any size under one byte) answers 400. Each

@@ -34,8 +34,16 @@ PR 2019) before an oxttl release has it (0.2.6 does not).
    `src/ntriples.rs`.
 
 5. **Lists and blank nodes nest at most 65,536 levels deep** in Turtle and TriG
-   (`src/terse.rs`, `MAX_NESTING`): the parser keeps each level until it ends, so a small
+   (`src/terse.rs`, `MAX_NESTING`), and about so many in N3, formulas too (`src/n3.rs`): the parser keeps each level until it ends, so a small
    document of brackets took a hundred times its size. A long list is not deep.
+
+6. **Names may not be written out to too much** (`src/written.rs`; `src/toolkit/parser.rs`,
+   `src/lexer.rs`, `src/terse.rs`, `src/n3.rs`): a prefix or base address is in a document once and
+   in each term made from it again, so a small document could take all the memory. Names of more
+   than 256 bytes are counted as they are written out, and past 32 MiB and 16 times what is read
+   of the document the parse ends with an error. A document parsed from a reader has no such limit,
+   unless the parser is made in `written::limited`. The module is public: the other vendored parsers
+   and TripleTrail's own readers count with it.
 
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 

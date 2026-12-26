@@ -6,6 +6,7 @@
 
 pub mod algebra;
 mod explain;
+pub mod limits;
 mod parser;
 mod query;
 pub mod term;
