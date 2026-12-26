@@ -35,7 +35,8 @@
   }
 
   /** The numbers of a cell with a point for a decimal comma, as the server reads them (#2100). */
-  const pointed = (cell) => cell.split("|").map((v) => (/^\s*[-+]?\d+,\d+\s*$/.test(v) ? v.replace(",", ".") : v)).join("|");
+  const pointed = (cell) => cell.split("|").map((v) => (COMMA.test(v) || THOUSANDS.test(v) ? v.replace(/\./g, "").replace(",", ".") : v)).join("|");
+  const COMMA = /^\s*[-+]?(\d+|\d{1,3}(\.\d{3})+),\d+\s*$/, THOUSANDS = /^\s*[-+]?\d{1,3}(\.\d{3})+\s*$/;
 
   /** A CSV text as the server reads it: the separator, the header (cells trimmed) and the rows,
    *  each with the line it starts on, its cells (padded to the header) and its text as written.
@@ -123,7 +124,7 @@
     decimal: "number", double: "number", float: "number", boolean: "yes / no", date: "date",
     dateTime: "date and time", gYear: "year", gYearMonth: "month", string: "text", langString: "text", anyURI: "address",
   };
-  const local = (iri) => String(iri || "").replace(/^.*[#/]/, "");
+  const local = (iri) => { const n = String(iri || "").replace(/^.*[#/]/, ""); try { return decodeURIComponent(n); } catch (e) { return n; } };
 
   /** What a key takes, in words: "whole number · km/h · required". */
   function kindText(p) {
@@ -145,7 +146,7 @@
     if (dt) {
       const k = KINDS[dt[1]];
       // #2014: a spreadsheet's `23,689`.
-      why = k === "number" && /^[-+]?\d+,\d+$/.test(e.value) ? `${v} has a decimal comma. Write it with a point: ${e.value.replace(",", ".")}, or choose the comma as the decimal sign.`
+      why = k === "number" && COMMA.test(e.value) ? `${v} has a decimal comma. Write it with a point: ${pointed(e.value)}, or choose the comma as the decimal sign.`
         : k === "whole number" ? `${v} is not a whole number${p && p.unit ? " of " + p.unit : ""}. It takes one such as 120.`
         : k === "number" ? `${v} is not a number. It takes one such as 12.5.`
           : k === "yes / no" ? `${v} is not yes or no. Write true or false.`
@@ -194,7 +195,7 @@
     const norm = (s) => {
       const t = String(s).trim();
       if (p && p.kind === "boolean") return /^(true|1|yes)$/i.test(t) ? "true" : /^(false|0|no)$/i.test(t) ? "false" : t;
-      if (p && p.kind === "number" && t !== "" && !isNaN(Number(t))) return String(Number(t));
+      if (p && p.kind === "number" && t !== "" && !isNaN(Number(t))) return /\d(?:\.?\d){15}/.test(t) ? t : String(Number(t));
       return t;
     };
     const set = (s) => s.split("|").map(norm).filter(Boolean).sort().join("|");

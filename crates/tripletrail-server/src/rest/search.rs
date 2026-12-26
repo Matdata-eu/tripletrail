@@ -5,7 +5,7 @@
 //! - `GET /{ds}/search/classes`: the classes to search, with the properties to search them
 //!   by: what the builder offers, and the SPARQL path it writes for each.
 
-use super::{ApiSet, Field, labels_at, reference, sets_for};
+use super::{ApiSet, Field, by_time, label_path, labels_at, reference, sets_for};
 use crate::admin::Entry;
 use crate::area::{Area, AreaSpec};
 use crate::{HttpError, Params, Reply, State, View};
@@ -196,15 +196,10 @@ pub(crate) fn classes(
                 .iter()
                 .map(|f| {
                     let (mut kind, target) = kind(&sets, f);
-                    // The geometry way's first step: what the map draws. A link to another
-                    // class on the way (a mast's section, whose geometry the mast is drawn
-                    // with) stays a reference: a column, a filter and a facet (#1378).
-                    if target.is_none()
-                        && s.geometry
-                            .as_ref()
-                            .and_then(|g| g.path())
-                            .is_some_and(|g| g.starts_with(&f.path))
-                    {
+                    // The geometry way's first step: what the map draws. A link to other
+                    // records on the way (a mast's section, whose geometry the mast is drawn
+                    // with) stays a link: a column, a filter and a facet (#1378, #2208).
+                    if target.is_none() && is_geometry(entry, s, f, view) {
                         kind = "geometry";
                     }
                     let mut p = json!({
@@ -273,11 +268,15 @@ pub(crate) fn classes(
             if let Term::NamedNode(n) = &s.node {
                 c["shape"] = n.as_str().into();
             }
-            if let Some((n, blank)) = count {
-                c["count"] = (*n).into();
+            if let Some(m) = count {
+                c["count"] = m.records.into();
                 // Members, but no records to list: they are all blank nodes (#1382).
-                if *blank {
+                if m.blank {
                     c["blankNodes"] = true.into();
+                }
+                // Or they are in graphs that the pages don't read (#2209).
+                if !m.graphs.is_empty() {
+                    c["graphs"] = json!(m.graphs);
                 }
             }
             if let Some((_, id)) = served.iter().find(|(class, _)| *class == s.class) {
@@ -372,23 +371,45 @@ fn first_rank(c: &Value) -> u8 {
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 
+/// What a class has.
+#[derive(Clone, Default)]
+struct Members {
+    records: u64,
+    /// It has no records, and members that are all blank nodes (#1382).
+    blank: bool,
+    /// It has no records in the default graph: some of the named graphs that have them, at most
+    /// [`GRAPHS_NAMED`] (#2209).
+    graphs: Vec<String>,
+}
+
+impl Members {
+    fn counted(records: u64) -> Self {
+        Self {
+            records,
+            ..Self::default()
+        }
+    }
+}
+
+/// How many graphs a class without records in the default graph names.
+const GRAPHS_NAMED: usize = 3;
+
 /// A fill of the counts for one data version: each class's count once it is made.
 #[derive(Default)]
 pub(crate) struct Counting {
-    /// Each class's records, and whether its members are all blank nodes (#1382).
-    by_class: std::sync::Mutex<HashMap<NamedNode, (u64, bool)>>,
+    by_class: std::sync::Mutex<HashMap<NamedNode, Members>>,
     done: AtomicBool,
     /// Set when a newer data version starts its own fill: this one stops.
     stale: AtomicBool,
 }
 
 impl Counting {
-    fn get(&self, class: &NamedNode) -> Option<(u64, bool)> {
+    fn get(&self, class: &NamedNode) -> Option<Members> {
         self.by_class
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(class)
-            .copied()
+            .cloned()
     }
 }
 
@@ -454,11 +475,11 @@ fn counts(
     sets: &[ApiSet],
     reader: Reader,
     wait: Duration,
-) -> Vec<Option<(u64, bool)>> {
+) -> Vec<Option<Members>> {
     let Some(version) = crate::ogc::data_version(state, entry) else {
         return sets
             .iter()
-            .map(|s| s.instances.map(|n| (n, false)))
+            .map(|s| s.instances.map(Members::counted))
             .collect();
     };
     let profiles = crate::shapes::asked_profiles(reader)
@@ -528,11 +549,32 @@ fn counts(
                             &view,
                         )
                         .is_ok_and(|rows| !rows.is_empty());
+                    let graphs = if n == 0 && !blank && !engine.union_default_graph() {
+                        let query = format!(
+                            "SELECT DISTINCT ?g WHERE {{ GRAPH ?g {{ {members} FILTER(isIRI(?s)) }} }} \
+                             LIMIT {GRAPHS_NAMED}"
+                        );
+                        crate::ogc::rows_of(&engine, &query, &view)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|row| match row.into_iter().next().flatten() {
+                                Some(Term::NamedNode(g)) => Some(g.into_string()),
+                                _ => None,
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let found = Members {
+                        records: n,
+                        blank,
+                        graphs,
+                    };
                     filling
                         .by_class
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(class, (n, blank));
+                        .insert(class, found);
                 }
             }
             filling.done.store(true, Ordering::Release);
@@ -547,7 +589,7 @@ fn counts(
             counting
                 .get(&s.class)
                 .or_else(|| previous.as_ref().and_then(|p| p.get(&s.class)))
-                .or(s.instances.map(|n| (n, false)))
+                .or(s.instances.map(Members::counted))
         })
         .collect()
 }
@@ -576,11 +618,11 @@ pub(super) fn rest_counts(
                 .filter(|&i| search[i].excludes == s.excludes)
         })
         .collect();
-    let number = |count: Option<(u64, bool)>| count.map(|(n, _)| n);
+    let number = |count: Option<Members>| count.map(|m| m.records);
     Ok(match shared {
         Some(at) => {
             let counts = counts(state, entry, view, &search, Reader::Search, COUNT_WAIT);
-            at.into_iter().map(|i| number(counts[i])).collect()
+            at.into_iter().map(|i| number(counts[i].clone())).collect()
         }
         None => counts(state, entry, view, sets, Reader::RestApi, COUNT_WAIT)
             .into_iter()
@@ -596,6 +638,43 @@ pub(crate) fn count_classes(state: &State, entry: &Entry, timeout: Duration) -> 
     let sets = sets_for(state, entry, &view, Reader::Search).map_err(|e| e.1)?;
     counts(state, entry, &view, &sets, Reader::Search, timeout);
     Ok(())
+}
+
+/// Whether the values of `f` are the geometries of the records of `set`: it is the first step of
+/// the way to them, and leads to a geometry node or literal, not to records that have one (#2208).
+fn is_geometry(entry: &Entry, set: &ApiSet, f: &Field, view: &View) -> bool {
+    let Some(rest) = set
+        .geometry
+        .as_ref()
+        .and_then(|g| g.path())
+        .and_then(|g| g.strip_prefix(f.path.as_str()))
+    else {
+        return false;
+    };
+    let of_geosparql = matches!(&f.predicate, Some((p, false)) if matches!(
+        p.as_str().strip_prefix(GEO), Some("hasGeometry" | "hasDefaultGeometry")
+    ));
+    // The steps after it: `/<…>`, which no IRI can hold.
+    match rest.matches("/<").count() {
+        _ if of_geosparql => true,
+        0 => true,
+        // The value holds the literal: a geometry node, or a record without such a node. The
+        // classes of a few values tell; without any it is taken for a geometry, as before.
+        1 => {
+            let query = format!(
+                "SELECT ?c WHERE {{ {{ SELECT DISTINCT ?v WHERE {{ {} ?s {} ?v }} LIMIT 20 }} ?v a ?c }}",
+                set.members("?s"),
+                f.path
+            );
+            crate::ogc::run(entry, &query, Some(SETS_WAIT), view).map_or(true, |rows| {
+                rows.iter().all(|r| {
+                    matches!(&r[0], Some(Term::NamedNode(c))
+                        if c.as_str().starts_with(GEO) || c.as_str().starts_with(SF))
+                })
+            })
+        }
+        _ => false,
+    }
 }
 
 /// How the builder offers a property, and the class id a reference points to.
@@ -1115,6 +1194,8 @@ fn of_geometry(
 
 /// GeoSPARQL's functions.
 const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
+const GEO: &str = "http://www.opengis.net/ont/geosparql#";
+const SF: &str = "http://www.opengis.net/ont/sf#";
 
 /// The pattern of one condition on `?s`, with `v` for its value, and the property it shows
 /// (none for `exists`, `missing` and a geometry's type or measure). `i` numbers its other
@@ -1170,7 +1251,7 @@ fn condition<'a>(
     // A reference or an IRI contains a text in its label or its IRI (#1217): what the grid's
     // filter box of that column finds.
     if w.op == "contains" && matches!(kind, "reference" | "iri") {
-        let label = f.and_then(|f| reference(sets, f)?.label.clone());
+        let label = f.and_then(|f| label_path(sets, f));
         let text = match label {
             Some(label) => {
                 return Ok((
@@ -1185,6 +1266,7 @@ fn condition<'a>(
         };
         return Ok((format!("{binds} FILTER({text})"), f));
     }
+    let measured = f.and_then(|f| by_time::measured(f.datatype.as_ref()));
     // A comparison with a number that no value can meet would find nothing without a word
     // (#1777). A key without a datatype holds values of several, maybe numbers.
     if matches!(
@@ -1193,9 +1275,9 @@ fn condition<'a>(
     ) {
         let instead = match kind {
             "number" | "year" => None,
-            "text" if f.is_some_and(|f| f.datatype.is_none()) => None,
+            "text" if measured.is_some() || f.is_some_and(|f| f.datatype.is_none()) => None,
             "text" => Some("holds text: use contains, starts or is"),
-            "date" => Some("holds dates: use before, after or on"),
+            "date" => Some("holds dates: use before, after, from, until or on"),
             "boolean" => Some("holds yes or no: use true or false"),
             _ => Some("holds no numbers"),
         };
@@ -1206,6 +1288,10 @@ fn condition<'a>(
             )));
         }
     }
+    let operand = |value: &str| match measured {
+        Some(datatype) => by_time::measure(value, datatype),
+        None => number(value).ok_or("a number"),
+    };
     let filter = match w.op.as_str() {
         "exists" => {
             return Ok((format!("FILTER EXISTS {{ {binds_any} }}"), None));
@@ -1226,9 +1312,7 @@ fn condition<'a>(
             format!("REGEX(STR({v}), {})", literal(&w.value))
         }
         "true" | "false" => format!("{v} = {}", w.op),
-        "before" => format!("STR({v}) < {}", literal(value)),
-        "after" => format!("STR({v}) > {}", literal(value)),
-        "on" => format!("STRSTARTS(STR({v}), {})", literal(value)),
+        op if by_time::OPERATORS.contains(&op) => by_time::filter(op, v, value),
         "is" if matches!(kind, "reference" | "iri") => {
             let iri = NamedNode::new(value)
                 .map_err(|_| bad(format!("{} is not an IRI: pick one from the list", value)))?;
@@ -1238,8 +1322,17 @@ fn condition<'a>(
         "between" => {
             let (a, b) = value
                 .split_once("..")
-                .and_then(|(a, b)| Some((number(a)?, number(b)?)))
-                .ok_or_else(|| bad(format!("Give {} as two numbers, like 10..20", w.key)))?;
+                .ok_or(())
+                .and_then(|(a, b)| Ok((operand(a).map_err(drop)?, operand(b).map_err(drop)?)))
+                .map_err(|()| {
+                    bad(match measured {
+                        Some(xsd::TIME) => {
+                            format!("Give {} as two times, like 07:30..09:00", w.key)
+                        }
+                        Some(_) => format!("Give {} as two durations, like PT1H..PT2H", w.key),
+                        None => format!("Give {} as two numbers, like 10..20", w.key),
+                    })
+                })?;
             format!("{n} >= {a} && {n} <= {b}")
         }
         op => {
@@ -1252,7 +1345,7 @@ fn condition<'a>(
                 "ge" => ">=",
                 _ => return Err(bad(format!("Unknown operator {op}"))),
             };
-            let to = number(value).ok_or_else(|| bad(format!("{} needs a number", w.key)))?;
+            let to = operand(value).map_err(|what| bad(format!("{} needs {what}", w.key)))?;
             format!("{n} {sign} {to}")
         }
     };
@@ -1482,9 +1575,7 @@ fn sparql<'a>(
     // A reference's label path, to show a label instead of its IRI; `results` reads the
     // labels afterwards, so that each label belongs to the IRI shown.
     for c in &mut columns {
-        if let Some(target) = reference(sets, c.field) {
-            c.label = target.label.clone();
-        }
+        c.label = label_path(sets, c.field);
     }
     if let Some(label) = &set.label {
         pattern.push(format!("OPTIONAL {{ ?s {label} ?label }}"));
@@ -1552,10 +1643,18 @@ fn sparql<'a>(
                     "Sort by {key}: it may have several values (no sh:maxCount 1)"
                 )));
             }
-            // Numbers as numbers, other values by their text; rows without one last.
+            // Numbers as numbers, dates by when they start (#2214), durations and clock
+            // times as SPARQL does (#2266), other values by their text;
+            // rows without one last.
             let v = format!("{}_", c.var);
-            let order = format!("COALESCE(xsd:double({v}), LCASE(STR({v})))");
-            let order = order.replace("xsd:double", "<http://www.w3.org/2001/XMLSchema#double>");
+            let by_value = match kind(sets, c.field).0 {
+                "date" => by_time::start(&v),
+                _ => format!("<http://www.w3.org/2001/XMLSchema#double>({v})"),
+            };
+            let order = match by_time::measured(c.field.datatype.as_ref()) {
+                Some(_) => v.clone(),
+                None => format!("COALESCE({by_value}, LCASE(STR({v})))"),
+            };
             if *desc {
                 format!("(!BOUND({v})) DESC({order}) ")
             } else {
@@ -1586,7 +1685,7 @@ fn sparql<'a>(
     ))
 }
 
-fn literal(s: &str) -> String {
+pub(super) fn literal(s: &str) -> String {
     tripletrail::oxigraph::model::Literal::new_simple_literal(s).to_string()
 }
 
@@ -1747,17 +1846,14 @@ pub(crate) fn values(
             body.to_string().into_bytes(),
         ));
     }
-    let geometry = set
-        .geometry
-        .as_ref()
-        .and_then(|g| g.path())
-        .is_some_and(|g| field.is_some_and(|f| g.starts_with(&f.path)));
-    // A link to another class on the geometry way lists its values like any reference (#1378).
-    if (geometry && kind != "reference") || kind == "object" {
+    // A link to other records on the geometry way lists its values like any link (#1378, #2208).
+    if kind == "object"
+        || (kind != "reference" && field.is_some_and(|f| is_geometry(entry, set, f, view)))
+    {
         return Err(HttpError(422, format!("{key} has no values to list")));
     }
     pattern.push(binds);
-    let label = field.and_then(|f| reference(&sets, f)?.label.clone());
+    let label = field.and_then(|f| label_path(&sets, f));
     if let Some(q) = params.get("q").map(|q| q.trim()).filter(|q| !q.is_empty()) {
         let text = if let Some(label) = &label {
             pattern.push(format!("OPTIONAL {{ ?v {label} ?vl }}"));
@@ -2142,25 +2238,15 @@ pub(crate) fn results(
             }
             v
         }
-        Some(Term::Literal(l)) => {
+        Some(term @ Term::Literal(l)) => {
             let dt = l.datatype().as_str();
             let number = matches!(
                 dt.strip_prefix("http://www.w3.org/2001/XMLSchema#"),
                 Some("integer" | "decimal" | "double" | "float" | "int" | "long" | "short")
             );
-            if number
-                && let Some(n) = l
-                    .value()
-                    .parse::<f64>()
-                    .ok()
-                    .and_then(serde_json::Number::from_f64)
-            {
-                if dt.ends_with("#integer")
-                    && let Ok(i) = l.value().parse::<i64>()
-                {
-                    return i.into();
-                }
-                return serde_json::Value::Number(n);
+            // With all its digits, as the REST API gives it (#2270).
+            if number && let Some(n @ serde_json::Value::Number(_)) = crate::ogc::value(term) {
+                return n;
             }
             if dt.ends_with("#boolean") {
                 return (l.value() == "true" || l.value() == "1").into();
@@ -2267,6 +2353,9 @@ fn csv_reply(class: &str, columns: &[Value], rows: &[Value], distance: bool) -> 
                 .and_then(|i| i.as_str())
                 .unwrap_or_default()
                 .to_owned(),
+            serde_json::Value::Number(n) => {
+                crate::json_number::plain(n.as_str()).unwrap_or_else(|| n.to_string())
+            }
             other => other.to_string(),
         }
     }

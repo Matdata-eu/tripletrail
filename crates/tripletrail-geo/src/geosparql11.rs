@@ -1138,7 +1138,7 @@ fn union_all(all: &Geometry<f64>) -> Geometry<f64> {
         }
     }
     c.iter().for_each(|g| split(g, &mut polygons, &mut others));
-    let area: MultiPolygon<f64> = geo::algorithm::unary_union(&polygons);
+    let area: MultiPolygon<f64> = crate::setops::dissolve(&polygons);
     let others: Vec<Geometry<f64>> = others
         .into_iter()
         .filter(|g| area.0.is_empty() || !area.relate(g).is_covers())

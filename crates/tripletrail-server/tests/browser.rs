@@ -131,6 +131,47 @@ fn with_cors_for_every_origin_only_forms_are_refused() {
         .set("Origin", "https://app.example.org")
         .send_form(&[("update", "INSERT DATA { <urn:a> <urn:b> <urn:c> }")]);
     assert_eq!(code(form), 403);
+
+    // A query sent as a form, as SPARQL editors do, changes nothing (#2223).
+    let form = |path: &str, fields: &[(&str, &str)]| {
+        code(
+            ureq::post(&format!("{base}/kg/{path}"))
+                .set("Origin", "https://editor.example.org")
+                .set("Sec-Fetch-Site", "cross-site")
+                .send_form(fields),
+        )
+    };
+    let query = ("query", "ASK { <urn:x> ?p ?o }");
+    let update = ("update", "INSERT DATA { <urn:x> <urn:b> <urn:c> }");
+    assert_eq!(form("sparql", &[query]), 200);
+    assert_eq!(form("query", &[query]), 200);
+    for path in ["sparql", "query", "update"] {
+        assert_eq!(form(path, &[update]), 403, "{path}");
+        assert_eq!(form(path, &[query, update]), 403, "{path}");
+    }
+    assert_eq!(form("update", &[query]), 403);
+    assert_eq!(form("data", &[query]), 403);
+    let in_address = "sparql?update=INSERT%20DATA%20%7B%20%3Curn%3Ax%3E%20a%20%3Curn%3Ac%3E%20%7D";
+    assert_eq!(form(in_address, &[("a", "b")]), 403);
+    let plain = ureq::post(&format!("{base}/kg/sparql?query=ASK%7B%7D"))
+        .set("Origin", "https://editor.example.org")
+        .set("Content-Type", "text/plain")
+        .send_string("x");
+    assert_eq!(code(plain), 403);
+    let kept = ureq::get(&format!("{base}/kg/query"))
+        .query("query", "ASK { <urn:x> ?p ?o }")
+        .call()
+        .unwrap();
+    assert!(kept.into_string().unwrap().contains("false"));
+}
+
+#[test]
+fn a_form_query_of_another_site_needs_cors() {
+    let base = start(Options::default());
+    let form = ureq::post(&format!("{base}/kg/sparql"))
+        .set("Origin", "https://editor.example.org")
+        .send_form(&[("query", "ASK {}")]);
+    assert_eq!(code(form), 403);
 }
 
 #[test]

@@ -17,7 +17,7 @@ test("a file that is not UTF-8 is read as Windows-1252", () => {
 });
 
 test("numbers with a decimal comma show as the server reads them (#2100)", () => {
-  assert.deepStrictEqual(["23,689", " -0,5", "4,0|4,5", "1,234,567", "a,b", "7", ""].map(r.pointed), ["23.689", " -0.5", "4.0|4.5", "1,234,567", "a,b", "7", ""]);
+  assert.deepStrictEqual(["23,689", " -0,5", "4,0|4,5", "1.234,56|2.000", "1,234,567", "a,b", "7", ""].map(r.pointed), ["23.689", " -0.5", "4.0|4.5", "1234.56|2000", "1,234,567", "a,b", "7", ""]);
 });
 
 test("rows keep the line they start on and their text, and empty rows are left out as the server leaves them", () => {
