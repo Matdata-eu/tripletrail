@@ -5049,20 +5049,26 @@ fn why_empty(
     options: &tripletrail::QueryOptions,
 ) -> Result<Reply, HttpError> {
     let (engine, _deadline) = with_deadline(engine, timeout);
+    // Why a probe failed: the query's own answer would have the same status.
+    let mut failed = None;
     let mut run =
         |text: &str| -> Result<Vec<Vec<Option<tripletrail::oxigraph::model::Term>>>, String> {
-            match engine
-                .query_with_options(text, options.clone())
-                .map_err(|e| e.to_string())?
-            {
-                QueryResults::Solutions(rows) => rows
-                    .map(|r| r.map(|r| r.values().to_vec()).map_err(|e| e.to_string()))
-                    .collect(),
-                _ => Err("a probe is a SELECT query".to_owned()),
-            }
+            let rows = match engine.query_with_options(text, options.clone()) {
+                Ok(QueryResults::Solutions(rows)) => rows
+                    .map(|r| r.map(|r| r.values().to_vec()))
+                    .collect::<Result<_, _>>()
+                    .map_err(tripletrail::Error::from),
+                Ok(_) => return Err("a probe is a SELECT query".to_owned()),
+                Err(e) => Err(e),
+            };
+            rows.map_err(|e| {
+                let message = e.to_string();
+                failed = Some(HttpError::from(e));
+                message
+            })
         };
-    let found = tripletrail::why_empty::explain(query, options.base_iri.as_deref(), &mut run)
-        .map_err(HttpError::bad_request)?;
+    let found = tripletrail::why_empty::explain(query, options.base_iri.as_deref(), &mut run);
+    let found = found.map_err(|e| failed.unwrap_or_else(|| HttpError::bad_request(e)))?;
     let hints: Vec<serde_json::Value> = found
         .hints
         .iter()
