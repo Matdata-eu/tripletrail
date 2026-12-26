@@ -1144,12 +1144,12 @@ browser's, and you can pick UTC or no zone. The form is headed by the record's n
 (*Edit Brussels-Central*). A reference shows the record it holds by name, `S05` for a section
 without a label, with its IRI when you hover the box. A reference to another record is found by
 its name: type a few letters and pick it from the list. A name typed in full is taken when you
-leave the box, if exactly one record has it (whatever its case); when several do, pick one. A key the dataset's own shapes require
+leave the box, if exactly one record has it (whatever its case); when several do, pick one.
+A link to records of several classes, such as a work order's equipment, finds them by name in any
+class. A key the dataset's own shapes require
 (`sh:minCount`) is marked with `*`. The generated shapes require nothing: that every record has
 a key now does not stop you from removing it (see [The REST API](#the-rest-api) below).
 
-  A link to records of several classes, such as a work order's equipment, finds them by name in
-  any class.
 - Each change is checked by the server as you make it, against the record's shape. What breaks
   the shape (a required key left empty, a value out of range) shows under its field as a
   warning, and **Save** saves the record all the same: the shapes flag what is wrong, they do
