@@ -20,7 +20,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
-use yaml_rust2::{Yaml, YamlLoader};
+use yaml_rust2::Yaml;
 
 /// One long option of `serve`: its name, whether it takes a value, its environment variable.
 #[derive(Clone, Debug)]
@@ -60,7 +60,7 @@ pub fn file_of(argv: &[OsString]) -> Option<PathBuf> {
 /// leaving out those the command line or the environment already sets. `options` are the
 /// long options `serve` takes.
 pub fn expand(argv: &[OsString], text: &str, options: &[Opt]) -> Result<Vec<OsString>, String> {
-    let docs = YamlLoader::load_from_str(text).map_err(|e| e.to_string())?;
+    let docs = tripletrail_fx::load_yaml(text)?;
     let mut out: Vec<OsString> = argv.to_vec();
     let Some(doc) = docs.into_iter().next() else {
         return Ok(out);

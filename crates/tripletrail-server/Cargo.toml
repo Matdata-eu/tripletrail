@@ -15,6 +15,7 @@ path = "src/main.rs"
 mimalloc = { version = "0.1.43", default-features = false, optional = true }
 libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"], optional = true }
 tripletrail.workspace = true
+tripletrail-fx.workspace = true
 tripletrail-rml.workspace = true
 oxigraph.workspace = true
 geo.workspace = true
