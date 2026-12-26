@@ -58,6 +58,10 @@ Writes that could be lost, and queries that could hold up or stop the server. Up
 - A GeoSPARQL function of two geometries in different coordinate systems does a bounded amount of work
   for every geometry. `st:ST_Segmentize` gives no value when it would add more than 10 million points
   (#1966).
+- A request body that the server leaves unread is dropped in small pieces.
+- The sub-selects of a routing call (`SERVICE <http://w3id.org/tripletrail/pgr>`) stop at the
+  query's timeout and when its client leaves, and keep to the query's memory limit, as those of
+  the other built-in services do.
 
 ## 0.7.1 - 2026-12-24
 

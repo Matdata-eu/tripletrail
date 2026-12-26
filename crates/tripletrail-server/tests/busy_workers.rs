@@ -248,3 +248,56 @@ fn the_request_after_an_unread_body_is_answered() {
     assert!(text.starts_with("HTTP/1.1 4"), "{text}");
     assert!(text.contains("HTTP/1.1 200 OK"), "{text}");
 }
+
+/// The sub-selects of the built-in services stop at the timeout, so that more of them than
+/// there are workers hold up other queries no longer than that.
+#[test]
+fn slow_sub_selects_of_services_free_their_workers_at_the_timeout() {
+    let base = server();
+    let rows = "?a ?p ?b . ?c ?q ?d . ?e ?r ?f . ?g ?s ?h . ?i ?t ?j . \
+                FILTER(CONCAT(STR(?a), STR(?d), STR(?e), STR(?h), STR(?i)) = \"\")";
+    let ns = "http://w3id.org/tripletrail";
+    let services = [
+        format!(
+            "[] <{ns}/pgr#function> <{ns}/pgr#pgr_dijkstra> ; <{ns}/pgr#start_vid> <urn:a> ; \
+             <{ns}/pgr#end_vid> <urn:b> ; <{ns}/pgr#seq> ?x . \
+             {{ SELECT (?a AS ?id) (?a AS ?source) (?c AS ?target) {{ {rows} }} }}"
+        ),
+        format!(
+            "[] <{ns}/st#function> <{ns}/st#ST_Dump> ; <{ns}/st#geom> ?x . \
+             {{ SELECT ?a (STR(?b) AS ?geom) {{ {rows} }} }}"
+        ),
+        format!("[] <{ns}/window#rowNumber> ?x . {{ SELECT ?a ?b {{ {rows} }} }}"),
+        format!(
+            "[] <{ns}/path#source> <urn:a> ; <{ns}/path#end> ?x . \
+             {{ SELECT ?a ?c {{ {rows} }} }}"
+        ),
+    ];
+    for (name, body) in ["pgr", "st", "window", "path"].iter().zip(services) {
+        let query = format!("SELECT ?x {{ SERVICE <{ns}/{name}> {{ {body} }} }}");
+        let started = Instant::now();
+        let mut clients: Vec<_> = (0..THREADS)
+            .map(|_| {
+                send(
+                    &base,
+                    &format!(
+                        "POST /kg/query?timeout=2 HTTP/1.1\r\nHost: localhost\r\n\
+                         Connection: close\r\nContent-Type: application/sparql-query\r\n\
+                         Content-Length: {}\r\n\r\n{query}",
+                        query.len()
+                    ),
+                )
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let read = ureq::get(&format!("{base}/kg/query?query=ASK%7B%7D")).call();
+        assert_eq!(read.unwrap().status(), 200, "{name}");
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(6), "{name}: {took:?}");
+        for client in &mut clients {
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 503 "), "{name}: {answer}");
+        }
+    }
+}

@@ -110,7 +110,20 @@ fn a_query_stops_when_its_client_goes_away() {
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": "sparql_query", "arguments": { "query": slow } }
     });
+    // Its time goes to the edge sub-select of a routing call.
+    let route = format!(
+        "PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+         SELECT ?seq {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+           [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid <http://example.com/s1> ;
+              pgr:end_vid <http://example.com/s2> ; pgr:seq ?seq .
+           {{ SELECT (?a AS ?id) (?a AS ?source) (?c AS ?target) {{ {JOINS} }} }} }} }}"
+    );
     let cases: Vec<(&str, String, String)> = vec![
+        (
+            "routing",
+            "POST /kg/query HTTP/1.1\r\nContent-Type: application/sparql-query".to_owned(),
+            route,
+        ),
         (
             "GET query",
             format!("GET /kg/query?query={} HTTP/1.1", encoded(&slow)),
