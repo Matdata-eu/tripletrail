@@ -7,7 +7,8 @@
 //!   What a read of the record does not show stays, or the write is refused ([`super::shown`]).
 //! - `PATCH /{ds}/api/v1/{dataset}/{id}`: only the keys in the body (JSON Merge Patch:
 //!   `null` removes a key's values).
-//! - `DELETE /{ds}/api/v1/{dataset}/{id}`: the record's type and writable keys (204).
+//! - `DELETE /{ds}/api/v1/{dataset}/{id}`: the record's type and writable keys, its other types
+//!   when it has nothing else left, and the geometry node that only it had (204).
 //!
 //! `If-Match` with the `ETag` a read gave makes `PUT`, `PATCH` and `DELETE` refuse (412) a
 //! record that changed since.
@@ -250,6 +251,9 @@ pub(crate) fn flagged_write(
         });
         if request.method == Method::Delete {
             answer["referencedBy"] = referenced_by(entry, &named, timeout, view)?.into();
+            if let Some(stays) = &plan.stays {
+                answer["stays"] = stays.clone();
+            }
         } else {
             let inferred = inferred_values(entry, set, &named, view)?;
             if !inferred.is_empty() {
@@ -338,6 +342,8 @@ pub(crate) struct Plan {
     target: GraphName,
     /// The shape results of the record as it would be (none for a delete).
     pub(crate) violations: Vec<Value>,
+    /// What a delete leaves of the record: the classes it stays in and its number of values.
+    pub(crate) stays: Option<Value>,
 }
 
 impl Plan {
@@ -731,7 +737,10 @@ pub(crate) fn plan(
             if !goes.contains(&held_value(&q, *inverse)) {
                 continue;
             }
-            if let (Term::BlankNode(b), false, Some(_)) = (&q.object, inverse, &field.embed) {
+            if let (Term::BlankNode(b), false) = (&q.object, inverse)
+                && (field.embed.is_some()
+                    || (op.method == Method::Delete && is_geometry(store, b.as_ref().into())?))
+            {
                 blanks.push(b.clone());
             }
             removed.push((q.graph_name, Triple::new(q.subject, q.predicate, q.object)));
@@ -765,18 +774,29 @@ pub(crate) fn plan(
     // An embedded blank node goes with its link when nothing else links to it: its triples,
     // and those of the blank nodes below it that go too.
     let writable = |g: GraphNameRef<'_>| options.writable.as_ref().is_none_or(|w| w.contains(g));
-    let dropped = if blanks.is_empty() {
+    let mut dropped = if blanks.is_empty() {
         Vec::new()
     } else {
         orphans(store, &named, &removed, blanks, &|g| {
             readable(g) && writable(g)
         })?
     };
+    let mut stays = None;
     match op.method {
         Method::Delete => {
             for g in type_quads(Some(class_term.as_ref()))? {
                 removed.push((g, Triple::new(named.clone(), rdf::TYPE, set.class.clone())));
             }
+            let may = |g: GraphNameRef<'_>| {
+                readable(g)
+                    && writable(g)
+                    && options.deletable.as_ref().is_none_or(|d| d.contains(g))
+            };
+            let ignored = |g: &GraphName| inferred.as_ref() == Some(g);
+            dropped.extend(own_geometries(store, &named, &removed, &may, &ignored)?);
+            stays = rest_of(store, sets, &named, &mut removed, &may, &|g| {
+                readable(g.as_ref()) && !ignored(g)
+            })?;
         }
         _ if !exists => added.push(Triple::new(named.clone(), rdf::TYPE, set.class.clone())),
         _ => {}
@@ -803,7 +823,138 @@ pub(crate) fn plan(
         added,
         target,
         violations,
+        stays,
     })
+}
+
+/// What a delete leaves of the record `named` beside the quads `removed`: the classes it stays in
+/// and how many values it keeps. When only types are left, in graphs that the caller may write,
+/// they go too (#2212): a record of two classes is one thing, and without values nobody could
+/// tell what it was.
+fn rest_of(
+    store: &tripletrail::store::Dataset,
+    sets: &[ApiSet],
+    named: &NamedNode,
+    removed: &mut Vec<(GraphName, Triple)>,
+    may: &dyn Fn(GraphNameRef<'_>) -> bool,
+    seen: &dyn Fn(&GraphName) -> bool,
+) -> Result<Option<Value>, HttpError> {
+    let gone: HashSet<(&GraphName, &Triple)> = removed.iter().map(|(g, t)| (g, t)).collect();
+    let mut left: Vec<(GraphName, Triple)> = Vec::new();
+    for q in store.quads_for_pattern(Some(named.into()), None, None, None) {
+        let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
+        let t = Triple::new(q.subject, q.predicate, q.object);
+        if seen(&q.graph_name) && !gone.contains(&(&q.graph_name, &t)) {
+            left.push((q.graph_name, t));
+        }
+    }
+    if left
+        .iter()
+        .all(|(g, t)| t.predicate == rdf::TYPE && may(g.as_ref()))
+    {
+        removed.append(&mut left);
+        return Ok(None);
+    }
+    let (types, values): (HashSet<&Triple>, HashSet<&Triple>) = left
+        .iter()
+        .map(|(_, t)| t)
+        .partition(|t| t.predicate == rdf::TYPE);
+    let mut classes: Vec<(String, &str)> = types
+        .iter()
+        .filter_map(|t| match &t.object {
+            Term::NamedNode(c) => Some(c),
+            _ => None,
+        })
+        .map(|c| {
+            let title = sets.iter().find(|s| s.class == *c).map_or_else(
+                || crate::ogc::local_name(c.as_str()).to_owned(),
+                |s| s.title.clone(),
+            );
+            (title, c.as_str())
+        })
+        .collect();
+    classes.sort_unstable();
+    let classes: Vec<Value> = classes
+        .into_iter()
+        .map(|(title, class)| json!({ "class": class, "title": title }))
+        .collect();
+    Ok(Some(json!({ "classes": classes, "values": values.len() })))
+}
+
+const GEO: &str = "http://www.opengis.net/ont/geosparql#";
+const SF: &str = "http://www.opengis.net/ont/sf#";
+
+/// Whether a node is a geometry and nothing else: it has a GeoSPARQL serialization, and no class
+/// of another vocabulary, which would make it a record that a link leads to.
+fn is_geometry(
+    store: &tripletrail::store::Dataset,
+    n: NamedOrBlankNodeRef<'_>,
+) -> Result<bool, HttpError> {
+    let mut written = false;
+    for q in store.quads_for_pattern(Some(n), None, None, None) {
+        let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
+        if q.predicate == rdf::TYPE {
+            let geometry = matches!(&q.object, Term::NamedNode(c)
+                if c.as_str().starts_with(GEO) || c.as_str().starts_with(SF));
+            if !geometry {
+                return Ok(false);
+            }
+        }
+        written |= q
+            .predicate
+            .as_str()
+            .strip_prefix(GEO)
+            .is_some_and(|p| p.starts_with("as") || p == "hasSerialization");
+    }
+    Ok(written)
+}
+
+/// The quads of the geometry nodes with an IRI that only the links `removed` of the record lead
+/// to (#2212), when the caller `may` change all of them. A blank one goes as other embedded
+/// objects do ([`orphans`]).
+fn own_geometries(
+    store: &tripletrail::store::Dataset,
+    record: &NamedNode,
+    removed: &[(GraphName, Triple)],
+    may: &dyn Fn(GraphNameRef<'_>) -> bool,
+    ignored: &dyn Fn(&GraphName) -> bool,
+) -> Result<Vec<(GraphName, Triple)>, HttpError> {
+    let quads = |s: Option<NamedOrBlankNodeRef<'_>>, o: Option<TermRef<'_>>| {
+        let mut out = Vec::new();
+        for q in store.quads_for_pattern(s, None, o, None) {
+            let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
+            if !ignored(&q.graph_name) {
+                out.push((q.graph_name, Triple::new(q.subject, q.predicate, q.object)));
+            }
+        }
+        Ok::<_, HttpError>(out)
+    };
+    let gone: HashSet<(&GraphName, &Triple)> = removed.iter().map(|(g, t)| (g, t)).collect();
+    let mut nodes: Vec<&NamedNode> = removed
+        .iter()
+        .filter(|(_, t)| t.subject == NamedOrBlankNode::from(record.clone()))
+        .filter_map(|(_, t)| match &t.object {
+            Term::NamedNode(n) if t.predicate != rdf::TYPE && n != record => Some(n),
+            _ => None,
+        })
+        .collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    let mut out = Vec::new();
+    for n in nodes {
+        if !is_geometry(store, n.into())?
+            || quads(None, Some(n.into()))?
+                .iter()
+                .any(|(g, t)| !gone.contains(&(g, t)))
+        {
+            continue;
+        }
+        let own = quads(Some(n.into()), None)?;
+        if own.iter().all(|(g, _)| may(g.as_ref())) {
+            out.extend(own);
+        }
+    }
+    Ok(out)
 }
 
 /// The values of one key of a record.

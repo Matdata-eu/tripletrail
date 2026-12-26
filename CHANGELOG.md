@@ -911,6 +911,9 @@ version by name. No change to the store format is planned between this candidate
   As in PostGIS, a distance to it now has no value and `st:ST_DWithin`, `ST_DWithinSphere` and
   `ST_DFullyWithin` are false; `geof:distance` has no value either. `st:ST_Length` of a polygon is 0
   (it was the perimeter), and `st:ST_Perimeter` counts the polygons in a collection (#2276).
+- Deleting a record of two classes, in Records or over the APIs, no longer leaves a record without a
+  name in the other class, or its geometry as a record of its own. When the record has values that
+  the form does not show, they stay, and the dialog and the dry run (`stays`) say so (#2212).
 
 ## 0.7.0 - 2026-12-23
 
