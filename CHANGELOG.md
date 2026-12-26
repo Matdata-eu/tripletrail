@@ -1240,6 +1240,10 @@ version by name. No change to the store format is planned between this candidate
 - The Import page's endpoint (`POST /{ds}/import`) reads a long CSV file faster and in much less
   memory. The reading ends at `--timeout` and when the client leaves, and keeps to
   `--query-memory`. Two files are read at once; another one gets a 503 with `Retry-After`.
+- **REST API, Records:** deleting a record, or setting a key to `null`, also removes the triples of
+  a nested blank node without a type or node shape (`ex:contact [ ex:phone … ]`), which stayed in the
+  dataset with nothing linking to them. A nested node that something else links to stays, and
+  `?dry=true` and the delete dialog say so (`stays.nested`) (#2412).
 
 ## 0.7.0 - 2026-12-23
 
