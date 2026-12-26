@@ -185,6 +185,25 @@ impl Prepared {
         })
     }
 
+    /// Calls `f` with the edges in the bands of `s`: every edge that meets `s` is among them,
+    /// some more than once.
+    pub(crate) fn edges_near(&self, s: Line<f64>, mut f: impl FnMut(Line<f64>)) {
+        let (lo, hi) = (s.start.y.min(s.end.y), s.start.y.max(s.end.y));
+        if hi < self.min.y
+            || lo > self.max.y
+            || s.start.x.max(s.end.x) < self.min.x
+            || s.start.x.min(s.end.x) > self.max.x
+        {
+            return;
+        }
+        let (b0, b1) = self.bands_of(lo, hi);
+        for band in b0..=b1 {
+            for [a, b] in self.edges_in(band) {
+                f(Line::new(*a, *b));
+            }
+        }
+    }
+
     /// Whether some edge of the polygon meets some edge of `other`.
     fn edges_meet(&self, other: &Prepared) -> bool {
         let (small, large) = if self.edges.len() <= other.edges.len() {
