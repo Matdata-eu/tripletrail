@@ -120,6 +120,8 @@ for Fuseki or oxigraph-server work unchanged:
   RDF Thrift (`application/rdf+thrift`) and RDF Protobuf (`application/rdf+protobuf`), the
   last three for a graph or the dataset, by `Content-Type`, `Accept` or
   `?format=rdfjson|trix|thrift|protobuf`. Such a document is read whole before it is loaded.
+  Relative IRIs in a body are resolved against `?base=<iri>` (#2254), else against the IRI of
+  the graph it goes to; without either a body that has them is answered `400`.
   A JSON-LD document must hold its `@context`: one that names a remote context (`"@context":
   "https://schema.org/"`) is answered `400` with the context's address, as TripleTrail does not
   fetch it (#1768). Put the context in the document, or convert it to Turtle or N-Triples first.
@@ -6844,7 +6846,8 @@ node already stored, give it an IRI, or load its triples in one file.
   geometry, which stays current with any grid, #1033).
 - `tripletrail convert files…` reads RDF files as a stream and writes them as N-Quads, in `--to`,
   or in the format of `--output`. `--syntax` names the input format when the extensions
-  don't, and `--base` the base IRI. `--validate` only checks each file and prints its first
+  don't, and `--base` the base IRI (as for `load`, `query`, `update`, `validate`, `infer`,
+  `entail` and `diff`, #2254). `--validate` only checks each file and prints its first
   error; `--count` prints how many triples each holds. Either exits with status 1 when a file
   is not valid.
 
