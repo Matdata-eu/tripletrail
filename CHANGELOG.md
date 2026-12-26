@@ -1234,6 +1234,9 @@ version by name. No change to the store format is planned between this candidate
   may read only the class's graph did not see it, and someone who may write only that graph could
   not create one. `POST /{ds}/api/import` takes `graph`, `GET /{ds}/search/graphs?class=` lists the
   graphs, and the refusal now says "You may not write to the default graph" (#2417).
+- The Import page's endpoint (`POST /{ds}/import`) reads a long CSV file faster and in much less
+  memory. The reading ends at `--timeout` and when the client leaves, and keeps to
+  `--query-memory`. Two files are read at once; another one gets a 503 with `Retry-After`.
 
 ## 0.7.0 - 2026-12-23
 

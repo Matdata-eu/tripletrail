@@ -20,13 +20,17 @@ fn take_turns() {
 }
 
 fn start() -> String {
+    start_with(Options::default())
+}
+
+fn start_with(options: Options) -> String {
     take_turns();
     let server = Server::bind(
         "127.0.0.1:0",
         vec![("kg".to_owned(), Engine::new_tripletrail())],
         Options {
             update_token: Some("w".to_owned()),
-            ..Options::default()
+            ..options
         },
     )
     .unwrap();
@@ -1349,4 +1353,111 @@ fn a_csv_file_with_decimal_commas_gives_a_warning() {
         let upload: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(upload["warnings"], serde_json::json!([]), "{file}");
     }
+}
+
+/// `rows` rows of `id,x`, the numbers from 0, with `last` as the row after them.
+fn numbered(rows: usize, last: &str) -> Vec<u8> {
+    let rows: String = (0..rows).map(|i| format!("{i},{i}\n")).collect();
+    format!("id,x\n{rows}{last}\n").into_bytes()
+}
+
+/// A long CSV file is read some rows at a time. What only its last row says counts too.
+#[test]
+fn the_last_row_of_a_long_file_counts() {
+    let base = start();
+    let draft = |last: &str| {
+        let (code, body) = post(&base, "/kg/import?name=long.csv", &numbered(70_000, last));
+        assert_eq!(code, 201, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let text = |v: &Value| v.to_string();
+
+    let good = draft("70000,70000");
+    assert_eq!(good["whole"], false);
+    assert_eq!(good["kinds"][0]["key"], "id");
+    assert!(!text(&good["warnings"]).contains("long"), "{good}");
+    let query = good["query"].as_str().unwrap();
+    assert!(query.contains("xsd:integer(STR(?__long_x))"), "{query}");
+
+    // An identifier that comes twice is no key, and a decimal makes the column one of decimals.
+    let shared = draft("5,2.5");
+    assert!(shared["kinds"][0]["key"].is_null(), "{shared}");
+    let query = shared["query"].as_str().unwrap();
+    assert!(query.contains("xsd:decimal(STR(?__long_x))"), "{query}");
+
+    // So is one that a row leaves out.
+    let left_out = draft(",7");
+    assert!(left_out["kinds"][0]["key"].is_null(), "{left_out}");
+
+    // The key that the caller chooses stays, with a warning about the rows that share a value.
+    let id = shared["id"].as_str().unwrap();
+    let (code, body) = post(
+        &base,
+        &format!("/kg/import/{id}/draft"),
+        br#"{"keys": {"long": "id"}}"#,
+    );
+    assert_eq!(code, 200, "{body}");
+    let chosen: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(chosen["kinds"][0]["key"], "id");
+    assert!(
+        text(&chosen["warnings"]).contains("become one record"),
+        "{chosen}"
+    );
+}
+
+/// The reading of a file ends at the timeout, and keeps to the memory of a query.
+#[test]
+fn reading_a_file_keeps_to_the_limits() {
+    let csv = numbered(400_000, "1,1");
+    let base = start_with(Options {
+        timeout: Some(std::time::Duration::from_millis(500)),
+        ..Options::default()
+    });
+    let (code, body) = post(&base, "/kg/import?name=long.csv", &csv);
+    assert_eq!(code, 503, "{body}");
+    // A small file is read as before.
+    assert_eq!(post(&base, "/kg/import?name=sections.csv", CSV).0, 201);
+
+    let dir = tripletrail_testdir::tempdir("import-memory");
+    let limits = dir.join("limits.json");
+    std::fs::write(&limits, r#"{"default": {"queryMemory": "20MiB"}}"#).unwrap();
+    let base = start_with(Options {
+        limits: Some(limits),
+        ..Options::default()
+    });
+    let items: Vec<String> = (0..100_000).map(|i| format!("{{\"a\":{i}}}")).collect();
+    let json = format!("[{}]", items.join(","));
+    let (code, body) = post(&base, "/kg/import?name=long.json", json.as_bytes());
+    assert_eq!(code, 503, "{body}");
+    assert!(body.contains("memory"), "{body}");
+    assert_eq!(post(&base, "/kg/import?name=sections.csv", CSV).0, 201);
+}
+
+/// Two files are read at once. The others are told to come back.
+#[test]
+fn a_few_files_are_read_at_once() {
+    let base = start();
+    let csv = numbered(150_000, "1,1");
+    let answers: Vec<(u16, Option<String>)> = std::thread::scope(|scope| {
+        let send = || {
+            let answer = ureq::post(&format!("{base}/kg/import?name=long.csv"))
+                .set("Authorization", "Bearer w")
+                .send_bytes(&csv);
+            match answer {
+                Ok(r) | Err(ureq::Error::Status(_, r)) => {
+                    (r.status(), r.header("Retry-After").map(str::to_owned))
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        let all: Vec<_> = (0..6).map(|_| scope.spawn(send)).collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let count = |status| answers.iter().filter(|a| a.0 == status).count();
+    assert!(count(201) >= 2 && count(503) >= 1, "{answers:?}");
+    assert_eq!(count(201) + count(503), 6, "{answers:?}");
+    let told = |a: &&(u16, Option<String>)| a.0 == 503 && a.1.is_none();
+    assert!(!answers.iter().any(|a| told(&a)), "{answers:?}");
+    // Their turns are given back.
+    assert_eq!(post(&base, "/kg/import?name=sections.csv", CSV).0, 201);
 }

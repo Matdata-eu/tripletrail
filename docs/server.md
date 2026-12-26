@@ -4619,6 +4619,10 @@ dataset answers 405.
   of an array or elements of one name, fewer when they are large (`sampled` in each of the
   `kinds`). `whole` is false when the file has more. A comment in the query then says so: a key
   that only a later record has is not in the draft.
+  The types of the values and the key columns come from the whole file. Reading it ends at
+  `--timeout`, when the client leaves, or past the memory of a query (`--query-memory`), and
+  answers 503. The server reads two files at once for this. A third waits a moment for its turn,
+  and then gets a 503 with `Retry-After`. The same holds for `/draft` below.
 - `POST /{ds}/import/{id}/draft`: `{"namespace": IRI, "keys": {KIND: COLUMN or null}}` as the
   body; the lift drafted again (`{"namespace", "whole", "kinds", "warnings", "query"}`), in another namespace or
   with other key columns (`null`: none). A kind left out of `keys` gets the one found.

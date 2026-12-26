@@ -1751,13 +1751,25 @@ impl Engine {
         })
     }
 
-    /// The Facade-X graph that `SERVICE <iri>` reads, without a query.
-    pub fn fx_graph(&self, iri: &str) -> Result<tripletrail_fx::FxGraph, Error> {
+    /// Gives the Facade-X graph that `SERVICE <iri>` reads to `each`, without a query: a CSV
+    /// source in parts of some rows, another at once (see [`FxService::parts`]). It ends with
+    /// this engine's queries: once its cancellation token fires, or past the query memory.
+    pub fn fx_parts(
+        &self,
+        iri: &str,
+        each: &mut dyn FnMut(&tripletrail_fx::FxGraph),
+    ) -> Result<(), Error> {
         let fx = self
             .fx
             .as_ref()
             .ok_or_else(|| Error::Request("This engine reads no Facade-X sources".to_owned()))?;
-        fx.graph(iri).map_err(|e| Error::Request(e.to_string()))
+        self.within_limits(|| {
+            fx.parts(iri, &mut |graph| {
+                each(graph);
+                Ok(())
+            })
+        })?
+        .map_err(|e| Error::Request(e.to_string()))
     }
 
     /// What was found in the Facade-X sources read since the last call that their reader should
