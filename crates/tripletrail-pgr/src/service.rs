@@ -2499,7 +2499,8 @@ impl PgrService {
         if let Some((_, v)) = bound_one(&["vehicle"]) {
             let mut variables = None;
             let mut all = Vec::new();
-            for (vehicle, rows) in bound::groups(&table, v) {
+            let bound = table.variables.clone();
+            for (vehicle, rows) in bound::groups(table, v) {
                 let mut pattern = bound::substitute(&rest, v, &vehicle);
                 if let Some(values) = bound::values_without(&rows, v) {
                     pattern = GraphPattern::Join {
@@ -2512,7 +2513,7 @@ impl PgrService {
                 variables = Some(vars);
                 all.extend(answers);
             }
-            let variables = variables.unwrap_or_else(|| table.variables.clone().into());
+            let variables = variables.unwrap_or_else(|| bound.into());
             return Ok((variables, all));
         }
         // A start and an end variable bound together are pairs: one search per start, for its
@@ -2520,12 +2521,18 @@ impl PgrService {
         if let (Some((sp, sv)), Some((ep, ev))) = (
             bound_one(&["start_vid", "root_vid", "root_vertex"]),
             bound_one(&["end_vid"]),
-        ) && let Some(pairs) = bound::pairs(&table, sv, ev)
+        ) && bound::are_pairs(&table, sv, ev)
         {
+            let bound = table.variables.clone();
             let mut variables = None;
             let mut all = Vec::new();
             let mut searched = 0;
-            for (start, ends) in pairs {
+            for pairs in bound::pairs(table, sv, ev) {
+                let bound::Pairs {
+                    start,
+                    ends,
+                    rows: values,
+                } = pairs;
                 let mut constants = vec![bound::triple(sp, start)];
                 constants.extend(ends.into_iter().map(|e| bound::triple(ep, e)));
                 let (vars, rows) = self.answer(&GraphPattern::Join {
@@ -2535,13 +2542,14 @@ impl PgrService {
                     }),
                 })?;
                 searched += rows.len();
-                let (vars, rows) = bound::join(&vars, rows, &table);
+                // With its own rows only: all of them once per start took ever longer (#2205).
+                let (vars, rows) = bound::join(&vars, rows, &values);
                 variables = Some(vars);
                 all.extend(rows);
             }
             // The rows the searches made, over all starts.
             self.stats.lock_unpoisoned().result_rows = searched;
-            let variables = variables.unwrap_or_else(|| table.variables.clone().into());
+            let variables = variables.unwrap_or_else(|| bound.into());
             return Ok((variables, all));
         }
         // Each parameter variable's values as constants of the same parameter; the variable
