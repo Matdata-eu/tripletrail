@@ -16,4 +16,13 @@ Issue ent#317: the union of some borders.
 - `src/core/extract.rs`: `check_closed` looks whether every outline is closed before it is walked
   along, and panics when one is not. The functions of `tripletrail-geo` turn that into an error.
 
-Tests: `cargo test --manifest-path vendor/i_overlay/Cargo.toml --lib`.
+Issue ent#321: an overlay stops with its caller.
+
+- `src/watch.rs` (new): the caller sets a watch, which the long loops ask, with the memory that the
+  overlay holds. Without one nothing changes. The calls are in `src/split/`, `src/build/sweep.rs`
+  and `src/core/extract.rs`.
+- `src/split/solver_fragment.rs`: edges that pass many columns of the grid are split with the tree,
+  since their parts in all columns take far more memory than the edges.
+- `src/split/grid_layout.rs`: how high an edge is in a column is divided, not counted up to.
+
+Tests: `crates/tripletrail-geo/tests/buffers_in_limits.rs`, and here `cargo test --manifest-path vendor/i_overlay/Cargo.toml --lib`.
