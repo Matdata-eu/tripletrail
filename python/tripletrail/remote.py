@@ -140,7 +140,9 @@ class _Http:
         data: bytes | str | None = None,
         headers: Mapping[str, str] | None = None,
         form: Mapping[str, str] | list[tuple[str, str]] | None = None,
+        answered: Callable[[Mapping[str, str]], None] | None = None,
     ) -> tuple[bytes, str]:
+        """The answer's body and content type; `answered` also gets its headers."""
         url = self.url + path
         if params:
             url += "?" + urllib.parse.urlencode(
@@ -162,6 +164,8 @@ class _Http:
         started = time.monotonic()
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                if answered is not None:
+                    answered(response.headers)
                 try:
                     body = response.read()
                 except (http.client.HTTPException, ConnectionError) as e:
@@ -395,13 +399,16 @@ class _Client:
         named_graphs: _AnyGraph | Iterable[_AnyGraph] | None = None,
         step: int | None = None,
         substitutions: _Substitutions | None = None,
+        min_version: str | None = None,
     ) -> QuerySolutions | QueryBoolean | QueryTriples:
         """Runs a SPARQL query on the server: `QuerySolutions`, `QueryBoolean` or
         `QueryTriples` (a list of `Triple`), as `Engine.query`. Past `timeout` seconds,
         `TimeoutError`. `default_graph` and `named_graphs` (IRIs) set the dataset of the query
         as the protocol's `default-graph-uri` and `named-graph-uri`. `substitutions` (a dict of
         `Variable` or name to `NamedNode` or `Literal`) binds variables of the query, as in
-        `Engine.query`: sent as `$name` parameters, never written into the query."""
+        `Engine.query`: sent as `$name` parameters, never written into the query. `min_version`
+        (of a dataset: the `last_version` after a write) makes a replica answer once it holds that
+        write; when it doesn't in time, a `RemoteError` with status 503."""
         form = [("query", query)] + _substitutions(substitutions)
         if timeout is not None:
             form.append(("timeout", str(timeout)))
@@ -413,7 +420,10 @@ class _Client:
             "POST",
             self._sparql_path(step),
             form=form,
-            headers={"Accept": "application/sparql-results+json, application/n-triples;q=0.9"},
+            headers={
+                "Accept": "application/sparql-results+json, application/n-triples;q=0.9",
+                **_at_least(min_version),
+            },
         )
         if content_type.startswith("application/n-triples") or content_type.startswith("text/plain"):
             return QueryTriples(q.triple for q in parse(body, RdfFormat.N_TRIPLES))
@@ -443,6 +453,19 @@ def _substitutions(substitutions: Mapping[Any, Any] | None) -> list[tuple[str, s
     return form
 
 
+def _at_least(min_version: str | None) -> dict[str, str]:
+    """The header for a read that must see the write of `min_version`."""
+    return {"TripleTrail-Min-Version": min_version} if min_version else {}
+
+
+def _is_later(a: str | None, b: str) -> bool:
+    """Whether version `a` (`timeline:generation:length`) is past `b`, on the same timeline."""
+    if a is None:
+        return False
+    (s, *x), (t, *y) = a.split(":"), b.split(":")
+    return s == t and [int(n) for n in x] > [int(n) for n in y]
+
+
 def _as_list(value: Any) -> list[Any]:
     if value is None:
         return []
@@ -453,12 +476,24 @@ def _as_list(value: Any) -> list[Any]:
 
 class RemoteDataset(_Client):
     """A dataset of a TripleTrail (or Fuseki-compatible) server: the SPARQL Protocol and the
-    Graph Store Protocol."""
+    Graph Store Protocol.
+
+    After a write to a dataset on disk, `last_version` is the version of the newest one: give it
+    as `min_version` to a read from a replica to see that write there. `last_replicas` is how many
+    replicas held it when it was answered, on a server with `--sync-replicas`."""
 
     def __init__(self, http: _Http, name: str) -> None:
         super().__init__(http)
         self.name = name
         self._base = "/" + urllib.parse.quote(name)
+        self.last_version: str | None = None
+        self.last_replicas: int | None = None
+
+    def _written(self, headers: Mapping[str, str]) -> None:
+        version, replicas = headers.get("TripleTrail-Version"), headers.get("TripleTrail-Replicas")
+        if version is not None and not _is_later(self.last_version, version):
+            self.last_version = version
+        self.last_replicas = None if replicas is None else int(replicas)
 
     def _sparql_path(self, step: int | None = None) -> str:
         if step is not None:
@@ -483,7 +518,8 @@ class RemoteDataset(_Client):
         if timeout is not None:
             form.append(("timeout", str(timeout)))
         body, content_type = self._http.request(
-            "POST", self._base + "/update", form=form, headers={"Accept": "application/json"}
+            "POST", self._base + "/update", form=form, headers={"Accept": "application/json"},
+            answered=self._written,
         )
         if not content_type.startswith("application/json"):
             return None
@@ -517,7 +553,7 @@ class RemoteDataset(_Client):
                 data = serialize((q.triple for q in quads), None, format)
         self._http.request(
             "POST", self._base + "/data", params=params, data=data,
-            headers={"Content-Type": format.media_type},
+            headers={"Content-Type": format.media_type}, answered=self._written,
         )
 
     @overload
@@ -527,6 +563,7 @@ class RemoteDataset(_Client):
         format: _AnyFormat | None = None,
         *,
         from_graph: _AnyGraph | None = None,
+        min_version: str | None = None,
     ) -> bytes: ...
 
     @overload
@@ -536,6 +573,7 @@ class RemoteDataset(_Client):
         format: _AnyFormat | None = None,
         *,
         from_graph: _AnyGraph | None = None,
+        min_version: str | None = None,
     ) -> bytes | None: ...
 
     def dump(
@@ -544,10 +582,11 @@ class RemoteDataset(_Client):
         format: _AnyFormat | None = None,
         *,
         from_graph: _AnyGraph | None = None,
+        min_version: str | None = None,
     ) -> bytes | None:
         """Writes a graph (`from_graph`, or the default graph with `DefaultGraph()`) or the whole
         dataset to `output`, or returns it as bytes. `format`: N-Triples for a graph and N-Quads
-        for the dataset by default."""
+        for the dataset by default. `min_version` as in `query`."""
         params: dict[str, str]
         if from_graph is None:
             params, default = {}, RdfFormat.N_QUADS
@@ -557,7 +596,8 @@ class RemoteDataset(_Client):
             params, default = {"graph": str(_graph_param(from_graph))}, RdfFormat.N_TRIPLES
         format = _rdf_format(format) if format is not None else default
         body, _ = self._http.request(
-            "GET", self._base + "/data", params=params, headers={"Accept": format.media_type}
+            "GET", self._base + "/data", params=params,
+            headers={"Accept": format.media_type, **_at_least(min_version)},
         )
         return _write_output(body, output)
 

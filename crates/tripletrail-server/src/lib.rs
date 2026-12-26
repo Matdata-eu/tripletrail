@@ -2893,8 +2893,8 @@ fn send_reply(
             "Access-Control-Expose-Headers",
             "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations, \
              TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, \
-             TripleTrail-Ignored, TripleTrail-Warning, ETag, Location, \
-             Content-Crs",
+             TripleTrail-Ignored, TripleTrail-Warning, TripleTrail-Version, \
+             TripleTrail-Replicas, ETag, Location, Content-Crs",
         ));
         if *request.method() == Method::Options {
             headers.extend(header(
@@ -2903,8 +2903,8 @@ fn send_reply(
             ));
             headers.extend(header(
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type, Content-Encoding, Accept, X-API-Key, If-Match, Content-Crs, \
-                 X-TripleTrail-Client",
+                "Authorization, Content-Type, Content-Encoding, Accept, X-API-Key, If-Match, \
+                 Content-Crs, X-TripleTrail-Client, TripleTrail-Min-Version",
             ));
         }
     }
