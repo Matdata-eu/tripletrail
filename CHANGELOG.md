@@ -180,6 +180,12 @@ version by name. No change to the store format is planned between this candidate
   tabs and all views work with the keyboard and a screen reader. An update says "Update done" with
   its time. See [MatGUI's release notes](https://github.com/Matdata-eu/MatGUI/releases). If you load
   your own MatGUI with `--matgui-url`, use 6.19.0 there too.
+- **Change in behaviour:** `--keep-alive-timeout` (60 seconds by default) also ends a request whose
+  client is stuck: a body that brings less than 240 bytes a second over that time is answered
+  408, and a connection whose client takes nothing of its answer for that long is closed. Uploads
+  and downloads that keep moving are not cut off. `0` bounds neither, as before.
+- **Change in behaviour:** a request line and its headers may be 1 MiB together. A longer one is
+  answered 431.
 
 ### Deprecated
 
@@ -758,6 +764,8 @@ version by name. No change to the store format is planned between this candidate
   does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
   place that a replica takes its leader's shapes; it now says how to put them on the new leader.
 - A request body that the server leaves unread is dropped in small pieces.
+- Requests whose clients send their body or take their answer slowly no longer hold up others: a
+  thread that waits for its client gets a stand-in.
 
 ## 0.7.0 - 2026-12-23
 
