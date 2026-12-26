@@ -5,13 +5,15 @@
 //! [`ox`], so code written against `pyoxigraph.Store` switches by changing the import, and
 //! the store builds its terms natively without pyoxigraph installed.
 
-use tripletrail::language::WriteFormatted as _;
 use ox::model::{
     PyBlankNode, PyDefaultGraph, PyGraphName, PyLiteral, PyNamedNode, PyNamedOrBlankNode, PyQuad,
     PyTerm, PyTriple,
 };
 use pyo3::IntoPyObjectExt;
-use pyo3::exceptions::{PyIOError, PyRuntimeError, PySyntaxError, PyTypeError, PyValueError};
+use pyo3::exceptions::{
+    PyIOError, PyRuntimeError, PySyntaxError, PyTypeError, PyUserWarning, PyValueError,
+};
+use tripletrail::language::WriteFormatted as _;
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
 use tripletrail::oxigraph::model::{
     BaseDirection, BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Term, Triple,
@@ -1219,14 +1221,18 @@ impl PyEngine {
             epoch,
             ..Default::default()
         };
-        let file = py
+        let (file, stats) = py
             .detach(move || {
                 let mut file = Vec::new();
                 engine
                     .export_geoparquet(&query, &mut file, &options)
-                    .map(|_| file)
+                    .map(|stats| (file, stats))
             })
             .map_err(to_py_err)?;
+        for warning in stats.warnings {
+            let text = std::ffi::CString::new(warning)?;
+            PyErr::warn(py, &py.get_type::<PyUserWarning>(), &text, 1)?;
+        }
         write_output(py, output, |buffer| {
             buffer.extend(file);
             Ok(())
