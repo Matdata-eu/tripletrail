@@ -1148,6 +1148,8 @@ leave the box, if exactly one record has it (whatever its case); when several do
 (`sh:minCount`) is marked with `*`. The generated shapes require nothing: that every record has
 a key now does not stop you from removing it (see [The REST API](#the-rest-api) below).
 
+  A link to records of several classes, such as a work order's equipment, finds them by name in
+  any class.
 - Each change is checked by the server as you make it, against the record's shape. What breaks
   the shape (a required key left empty, a value out of range) shows under its field as a
   warning, and **Save** saves the record all the same: the shapes flag what is wrong, they do
