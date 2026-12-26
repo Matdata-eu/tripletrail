@@ -5362,14 +5362,16 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   2,000,000 features together takes their place; the kept orders count in the dataset's `mapCaches` and go first under memory
   pressure, after the tiles and feature lists (`ogcItemOrders` in the log).
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
-  `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
+  `/{ds}/ogc/conformance` lists the conformance classes, with the two of Part 4 only for a
+  caller who may do every write (#2199). The definition lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
   `timeout`, `f`, and `area`, `rel` and `dist` for the items, #367) and their `400`; the
   `{id}.{key}` filters of an `area=layer:{id}` are the other collection's and are not listed. For a
   caller who may write a collection (the writes `OPTIONS` allows them, see Writes below), it
   also lists that collection's Part 4 operations (#1429): `POST` on the items, `PUT`, `PATCH`
   and `DELETE` on a feature, with their GeoJSON (or merge patch) bodies, `dry`, `timeout`,
-  `If-Match`, `Content-Crs` and answers; a reader's definition has the reads only. Queries run
+  `If-Match`, `Content-Crs` and answers; a reader's definition has the reads only, and that of
+  a caller who may only add has `POST` and `PATCH`. Queries run
   under the dataset's limits and timeout, like any other read.
 - **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457): `type` (`about:blank`),
   `title` (the status's name), `status` and `detail`, such as `No collection Nope` or
@@ -5391,7 +5393,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   feature's) and `DELETE` removes it (204). `OPTIONS` on the items or a feature answers `Allow`
   with the methods the caller may use: the writes only when the caller may write the dataset
   (`--update-token`, or a policy that lets them write a graph), the dataset is not read-only,
-  no row rules apply to the caller and the class is in the REST API; an `OPTIONS` that cannot be
+  no row rules apply to the caller and the class is in the REST API. A caller who may only add
+  (`sg:appendAllGraphs`, `sg:appendGraph`) gets `POST` and `PATCH`, which can add a value, and
+  neither `PUT` nor `DELETE` (#2199). An `OPTIONS` that cannot be
   answered for the caller (a CORS preflight, without credentials) offers the reads. A write is
   a write of the [REST API](#rest-api-json-ld) on the record of the same class: each property is
   the REST key of the same path (one whose path is not one predicate, or its inverse, is
