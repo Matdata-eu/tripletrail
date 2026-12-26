@@ -108,7 +108,8 @@ for Fuseki or oxigraph-server work unchanged:
   returns it; a sub-select that does not select it has its own `?name`. In an update the
   value goes into the `DELETE`/`INSERT` templates and the `WHERE`, before graph access is
   checked, so `GRAPH ?g` in a template with `$g=<…>` writes that graph only if the caller may.
-  RDF4J and GraphDB take the same parameters. A `400` names the parameter when its variable
+  RDF4J and GraphDB take the same parameters; on the [RDF4J API](#rdf4j-rest-api) the value also
+  reaches such a sub-select, as it does there. A `400` names the parameter when its variable
   is not in the query or update (a sub-select's own does not count), when the query binds it
   itself (`BIND … AS ?name`), when it is given twice, or when its value is not one IRI or
   literal (a blank node is refused: its label means nothing to the server). `/{ds}/explain`,
@@ -6407,15 +6408,24 @@ Queries and updates are read as RDF4J's server reads them:
 - **Inferred statements.** In a dataset that keeps its entailment (`--rdfs`, `--owl-rl`),
   queries and `statements` include the inferred statements. `infer=false` leaves them out: the
   graph they are kept in (`urn:tripletrail:inferred`) is then not read, not even when the
-  request names it. `FROM <http://www.ontotext.com/explicit>` and
-  `FROM <http://www.ontotext.com/implicit>`, GraphDB's names, read only the asserted or only
-  the inferred statements. `size` and `contexts` count and list both.
+  request names it. `size` counts the asserted statements only, as RDF4J does (#2263), unless
+  `context` names that graph; `contexts` lists it.
+- **Special graphs.** In `FROM` and `default-graph-uri`, GraphDB's
+  `http://www.ontotext.com/explicit` and `http://www.ontotext.com/implicit` read only the asserted
+  or only the inferred statements: of the other graphs that the query names, or of every graph
+  when it names none. `http://www.openrdf.org/schema/sesame#nil` and
+  `http://rdf4j.org/schema/rdf4j#nil` are the default graph alone, without the named graphs. The
+  inferred statements are in none of the graphs you name. GraphDB's other special graphs
+  (`onto:disable-sameAs`, `onto:count` and the like), and any of them in `GRAPH` or `FROM NAMED`,
+  are refused with a `400` that names the graph (#2289).
 - **Prefixes.** `rdf`, `rdfs`, `owl`, `xsd`, `fn`, `sesame` and the repository's namespaces
   may be used without a `PREFIX` declaration.
 - **Requests.** `baseURI`, `$name` bindings, `default-graph-uri` and `named-graph-uri` are
   read. A bound variable keeps GeoSPARQL's relations (`?f geo:sfWithin $area`) and computed
   properties (`geo:hasMetricLength`), as an unbound one does. Updates take `$name` bindings
-  too, alone and in a transaction, where each update has its own; one whose value can't be bound
+  too, alone and in a transaction, where each update has its own. The value goes wherever the
+  query or update names the variable, also in a sub-select that does not select it (#2285); one
+  that binds the variable itself keeps its own. A value that can't be bound
   (a blank node) is refused. A value of a variable that the query or update does not have is
   ignored. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
   refused; write `USING`, `WITH` or `GRAPH` in the update instead.

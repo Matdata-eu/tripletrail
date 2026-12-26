@@ -2308,6 +2308,7 @@ fn ogc_write(
         deletable: context.deletable.clone(),
         row_rules: context.row_rules.clone(),
         substitutions: Vec::new(),
+        substitute_in_sub_selects: false,
     };
     ogc::write(
         state,
@@ -3915,6 +3916,7 @@ fn route(
                     deletable: context.deletable.clone(),
                     row_rules: context.row_rules.clone(),
                     substitutions: Vec::new(),
+                    substitute_in_sub_selects: false,
                 };
                 let write = if csv { rest::import } else { rest::batch };
                 return write(
@@ -3947,6 +3949,7 @@ fn route(
                     deletable: context.deletable.clone(),
                     row_rules: context.row_rules.clone(),
                     substitutions: Vec::new(),
+                    substitute_in_sub_selects: false,
                 };
                 return rest::write(
                     state,
@@ -4092,6 +4095,7 @@ fn route(
                             deletable: context.deletable.clone(),
                             row_rules: context.row_rules.clone(),
                             substitutions: Vec::new(),
+                            substitute_in_sub_selects: false,
                         },
                     })
                 }
@@ -4534,6 +4538,7 @@ pub(crate) fn protocol(
         deletable: context.deletable.clone(),
         row_rules: context.row_rules.clone(),
         substitutions: substitutions.clone(),
+        substitute_in_sub_selects: false,
     };
     query_options.substitutions = substitutions;
     // A request may ask for another timeout, up to the dataset's cap: with `?timeout=`, or

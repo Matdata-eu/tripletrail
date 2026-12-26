@@ -21,6 +21,7 @@ pub use cache::{CacheStatus, ResultCacheStats};
 pub use direct::IdSolutions;
 #[doc(hidden)]
 pub use direct::with_answer_cells;
+pub use graph_use::graphs_named;
 pub use hints::{Hints, without_defines};
 pub mod bind_join;
 mod count;
@@ -188,6 +189,9 @@ pub struct QueryOptions {
     /// replaced by its value wherever the query reads it, and a selected one returns it. A
     /// variable the query does not use, or binds itself, is an error (#1522).
     pub substitutions: Vec<(Variable, Term)>,
+    /// Whether `substitutions` also reach a sub-select that does not select the variable, as
+    /// on RDF4J (#2285). Without it such a sub-select has a variable of its own by that name.
+    pub substitute_in_sub_selects: bool,
     /// The base IRI relative IRIs in the query resolve against (the query's own `BASE` still
     /// wins).
     pub base_iri: Option<String>,
@@ -476,6 +480,8 @@ pub struct UpdateOptions {
     /// literals), as [`QueryOptions::substitutions`], in their templates too (#1522). The
     /// checks of `readable`, `writable` and `deletable` see the values.
     pub substitutions: Vec<(Variable, Term)>,
+    /// As [`QueryOptions::substitute_in_sub_selects`], for [`Engine::update_all`]'s values too.
+    pub substitute_in_sub_selects: bool,
 }
 
 /// Why a caller with access to only some graphs may not call a user-defined function whose
@@ -2155,13 +2161,15 @@ impl Engine {
 
     /// As [`Engine::check_update`], with values for its variables
     /// ([`UpdateOptions::substitutions`]). Those of variables the update does not have are
-    /// taken out of `substitutions`, for a protocol that ignores them.
+    /// taken out of `substitutions`, for a protocol that ignores them. `in_sub_selects` is
+    /// [`UpdateOptions::substitute_in_sub_selects`].
     pub fn check_bound_update(
         update: &str,
         substitutions: &mut Vec<(Variable, Term)>,
+        in_sub_selects: bool,
     ) -> Result<(), Error> {
         let update = Self::parse_update(update)?;
-        bindings::keep_used(&update, substitutions)
+        bindings::keep_used(&update, substitutions, in_sub_selects)
     }
 
     /// Whether every operation of `update` only removes data: `DELETE DATA`, `DELETE WHERE`,
@@ -2394,7 +2402,8 @@ impl Engine {
     ) -> Result<(QueryResults<'static>, CacheStatus), Error> {
         // The caller's values in place of their variables (#1522), before the checks and
         // rewrites below read the query: they see the values, and the shortcuts apply.
-        bindings::bind_query(&mut query, &std::mem::take(&mut options.substitutions))?;
+        let values = std::mem::take(&mut options.substitutions);
+        bindings::bind_query(&mut query, &values, options.substitute_in_sub_selects)?;
         // A misspelt TripleTrail function or property function is refused, naming the
         // nearest one (#723), rather than matching nothing or failing as unsupported.
         misspelt::check(
@@ -4227,7 +4236,11 @@ impl Engine {
                     let mut update =
                         Self::parse_update_with_base(text, options.base_iri.as_deref())?;
                     if !substitutions.is_empty() {
-                        bindings::bind_update(&mut update, substitutions)?;
+                        bindings::bind_update(
+                            &mut update,
+                            substitutions,
+                            options.substitute_in_sub_selects,
+                        )?;
                     }
                     all.base_iri = update.base_iri.or(all.base_iri);
                     all.operations.append(&mut update.operations);
@@ -4278,7 +4291,11 @@ impl Engine {
         // The caller's values in place of their variables (#1522), before the access
         // checks and rewrites see the update.
         if !options.substitutions.is_empty() {
-            bindings::bind_update(&mut update, &options.substitutions)?;
+            bindings::bind_update(
+                &mut update,
+                &options.substitutions,
+                options.substitute_in_sub_selects,
+            )?;
         }
         // A misspelt TripleTrail property function in a WHERE matched nothing, so the update
         // wrote nothing; it is refused as in a query (#723).
