@@ -1,0 +1,181 @@
+//! Clients that are slow to send their request or to take their answer hold up nobody else, and
+//! are cut off once nothing useful comes of them.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+use tripletrail::Engine;
+use tripletrail::oxigraph::io::RdfFormat;
+use tripletrail_server::{Options, Server};
+
+/// The workers of these servers.
+const THREADS: usize = 2;
+
+fn server(idle: Duration) -> String {
+    let engine = Engine::new_tripletrail();
+    let data: String = (0..3000)
+        .map(|i| format!("<http://example.com/s{i}> <http://example.com/p> {i} .\n"))
+        .collect();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let options = Options {
+        threads: THREADS,
+        keep_alive_timeout: Some(idle),
+        ..Options::default()
+    };
+    let server = Server::bind("127.0.0.1:0", vec![("kg".to_owned(), engine)], options).unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    base
+}
+
+fn send(base: &str, request: &str) -> TcpStream {
+    let mut client = TcpStream::connect(base.strip_prefix("http://").unwrap()).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    client.write_all(request.as_bytes()).unwrap();
+    client
+}
+
+fn post(service: &str, length: usize) -> String {
+    format!(
+        "POST /kg/{service} HTTP/1.1\r\nHost: localhost\r\n\
+         Content-Type: application/sparql-{service}\r\nContent-Length: {length}\r\n\r\n"
+    )
+}
+
+/// The requests of the dataset running now.
+fn running(base: &str) -> u64 {
+    let stats = ureq::get(&format!("{base}/$/stats/kg"))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    let stats: serde_json::Value = serde_json::from_str(&stats).unwrap();
+    stats["datasets"]["/kg"]["running"].as_u64().unwrap()
+}
+
+/// A read and a write are answered soon.
+fn others_are_answered(base: &str) {
+    let started = Instant::now();
+    for (service, text) in [
+        ("query", "ASK {}"),
+        ("update", "INSERT DATA { <urn:a> <urn:b> 1 }"),
+    ] {
+        let answer = ureq::post(&format!("{base}/kg/{service}"))
+            .timeout(Duration::from_secs(10))
+            .set("Content-Type", &format!("application/sparql-{service}"))
+            .send_string(text)
+            .unwrap();
+        assert!(answer.status() < 300, "{service}");
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+/// Sends a space now and then on each of `clients`, until all are cut off; how long that took.
+fn drip(clients: &mut Vec<TcpStream>) -> Duration {
+    let started = Instant::now();
+    while !clients.is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(20), "not cut off");
+        std::thread::sleep(Duration::from_millis(100));
+        clients.retain_mut(|c| c.write_all(b" ").is_ok());
+    }
+    started.elapsed()
+}
+
+#[test]
+fn slow_bodies_hold_up_nobody_and_are_given_up() {
+    let base = server(Duration::from_secs(3));
+    let mut clients: Vec<_> = ["query", "update"]
+        .iter()
+        .flat_map(|service| (0..THREADS + 2).map(move |_| service))
+        .map(|service| send(&base, &post(service, 100_000)))
+        .collect();
+    let mut one = clients[0].try_clone().unwrap();
+    let dripping = std::thread::spawn(move || drip(&mut clients));
+    std::thread::sleep(Duration::from_millis(500));
+    others_are_answered(&base);
+    let took = dripping.join().unwrap();
+    assert!(took > Duration::from_secs(2), "{took:?}");
+    let mut answer = String::new();
+    // The connection may be reset after the answer, with bytes of the body on their way.
+    let _ = one.read_to_string(&mut answer);
+    assert!(
+        answer.is_empty() || answer.starts_with("HTTP/1.1 408 "),
+        "{answer}"
+    );
+    others_are_answered(&base);
+}
+
+/// A body that takes much longer than the limit is read whole, as long as it keeps coming.
+#[test]
+fn a_steady_body_is_read_whole() {
+    let base = server(Duration::from_secs(1));
+    let query = format!("ASK {{}}{}", " ".repeat(30_000));
+    let mut client = send(&base, &post("query", query.len()));
+    for part in query.as_bytes().chunks(1000) {
+        client.write_all(part).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut answer = [0; 15];
+    client.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 200 OK");
+}
+
+/// Nine million rows, far more than the buffers of a connection hold.
+const LARGE: &str = "GET /kg/query?query=SELECT%20*%20%7B%3Fa%20%3Chttp%3A%2F%2Fexample.com%2Fp%3E%20%3Fx\
+                     %20.%20%3Fb%20%3Chttp%3A%2F%2Fexample.com%2Fp%3E%20%3Fy%7D HTTP/1.1\r\n\
+                     Host: localhost\r\n\r\n";
+
+#[test]
+fn unread_answers_hold_up_nobody_and_are_cut_off() {
+    let base = server(Duration::from_secs(3));
+    let mut clients: Vec<_> = (0..THREADS + 2).map(|_| send(&base, LARGE)).collect();
+    std::thread::sleep(Duration::from_millis(500));
+    others_are_answered(&base);
+    assert!(running(&base) >= clients.len() as u64);
+    // The buffers of the connections fill, then nothing is taken for longer than the limit.
+    let started = Instant::now();
+    while running(&base) > 0 {
+        assert!(started.elapsed() < Duration::from_secs(60), "not cut off");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // What was sent ends without the last piece of a whole answer.
+    let mut answer = Vec::new();
+    let _ = clients[0].read_to_end(&mut answer);
+    assert!(answer.starts_with(b"HTTP/1.1 200 OK"));
+    assert!(!answer.ends_with(b"0\r\n\r\n"));
+}
+
+/// A client that keeps reading, slowly, gets on for longer than the limit, and holds up nobody.
+#[test]
+fn a_steady_reader_is_not_cut_off() {
+    let base = server(Duration::from_secs(1));
+    let mut clients: Vec<_> = (0..THREADS + 2).map(|_| send(&base, LARGE)).collect();
+    let mut buffer = vec![0; 1 << 17];
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(4) {
+        for client in &mut clients {
+            client.read_exact(&mut buffer).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    others_are_answered(&base);
+}
+
+/// A request line or header without an end is refused.
+#[test]
+fn endless_headers_are_refused() {
+    let base = server(Duration::from_secs(5));
+    for start in ["GET /", "GET / HTTP/1.1\r\nX: "] {
+        let mut client = send(&base, start);
+        let part = [b'a'; 1 << 16];
+        let mut sent = 0;
+        while client.write_all(&part).is_ok() {
+            sent += part.len();
+            assert!(sent < 64 << 20, "{start}: not refused");
+        }
+    }
+    others_are_answered(&base);
+}
