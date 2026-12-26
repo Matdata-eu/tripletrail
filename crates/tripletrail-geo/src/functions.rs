@@ -1394,8 +1394,11 @@ pub fn function_table() -> FunctionTable {
             func(move |args| {
                 let [a] = args else { return None };
                 let g = geom(a)?;
-                let l = as_linestring(&g.geometry)?;
-                let n = if last { l.0.len().checked_sub(1)? } else { 0 };
+                if !last {
+                    // The first point of any geometry, as in PostGIS; only a line has a last.
+                    return crate::vertical::vertex(&g, 0);
+                }
+                let n = as_linestring(&g.geometry)?.0.len().checked_sub(1)?;
                 crate::vertical::vertex(&g, n)
             }),
         );
@@ -1600,14 +1603,14 @@ pub fn function_table() -> FunctionTable {
         func(|args| {
             let [a] = args else { return None };
             let g = geom(a)?;
-            let mut l = as_linestring(&g.geometry)?.clone();
-            let reversed =
-                crate::vertical::rewritten(&g, |line, _| line.iter().rev().copied().collect());
-            if reversed.is_some() {
-                return reversed;
+            let vertical = crate::vertical::rewritten(&g, |points, part| match part {
+                Part::Points => points.to_vec(),
+                _ => points.iter().rev().copied().collect(),
+            });
+            if vertical.is_some() {
+                return vertical;
             }
-            l.0.reverse();
-            Some(wkt_literal(&Geometry::LineString(l), &g.crs))
+            Some(wkt_literal(&crate::postgis::reversed(&g.geometry), &g.crs))
         }),
     );
     add(
@@ -1617,15 +1620,9 @@ pub fn function_table() -> FunctionTable {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            let Geometry::Point(p) = b.geometry else {
-                return None;
-            };
-            match a.geometry.closest_point(&p) {
-                Closest::Intersection(c) | Closest::SinglePoint(c) => {
-                    Some(wkt_literal(&Geometry::Point(c), &a.crs))
-                }
-                Closest::Indeterminate => None,
-            }
+            let line = crate::postgis::shortest_line(&a.geometry, &b.geometry)?;
+            let closest = Geometry::Point(Point(line.start));
+            Some(wkt_literal(&closest, &a.crs))
         }),
     );
 

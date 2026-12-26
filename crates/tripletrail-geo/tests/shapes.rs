@@ -22,7 +22,8 @@ fn arguments(args: &[&str]) -> Vec<Term> {
     args.iter().map(one).collect()
 }
 
-/// The text of `st:NAME(args)`: arguments that are numbers are numbers, and the others WKT.
+/// The text of `st:NAME(args)`: arguments that are numbers are numbers, those of two letters
+/// text, and the others WKT.
 fn st(name: &str, args: &[&str]) -> String {
     let (_, f) = function_table()
         .into_iter()
@@ -292,5 +293,205 @@ fn an_empty_geometry_snaps_to_itself() {
     let to = "LINESTRING(0 0,1 1)";
     for empty in ["POLYGON EMPTY", "LINESTRING EMPTY"] {
         assert_eq!(st("ST_Snap", &[empty, to, "1"]), empty);
+    }
+}
+
+/// The functions of one geometry that give nothing for some types: they ask for something that
+/// only the other types have. `docs/spatial.md` says so too.
+const ONLY_SOME_TYPES: &str = "
+    ST_X ST_Y ST_AsLatLonText
+    ST_EndPoint ST_IsRing ST_LineExtend ST_PointN ST_RemovePoint ST_AsEncodedPolyline ST_NumCurves
+    ST_OffsetCurve ST_Node
+    ST_ExteriorRing ST_NumInteriorRing ST_NumInteriorRings ST_Orientation
+    ST_ApproximateMedialAxis ST_StraightSkeleton ST_GeneratePoints
+    ST_LineFromMultiPoint ST_GeometryN ST_H3Cells ST_MinimumClearance
+    ST_VoronoiLines ST_VoronoiPolygons
+    ST_PointFromText ST_LineFromText ST_PolygonFromText ST_MPointFromText ST_MLineFromText
+    ST_MPolyFromText ST_GeomCollFromText
+    ST_Box2dFromGeoHash ST_GeomFromGeoHash ST_PointFromGeoHash";
+
+#[test]
+fn functions_of_one_geometry_take_every_type() {
+    let shapes = [
+        "POINT(1 1)",
+        "LINESTRING(0 0,4 0,4 4)",
+        "POLYGON((0 0,4 0,4 4,0 0),(2 1,3 1,3 2,2 1))",
+        "MULTIPOINT((1 1),(2 5))",
+        "MULTILINESTRING((0 0,1 1),(2 2,3 5))",
+        "MULTIPOLYGON(((0 0,4 0,4 4,0 0)),((9 9,10 9,10 10,9 9)))",
+        "GEOMETRYCOLLECTION(LINESTRING(0 0,1 1,2 0),POINT(1 2),POLYGON((0 0,4 0,4 4,0 0)))",
+    ];
+    let known: BTreeSet<&str> = ONLY_SOME_TYPES.split_whitespace().collect();
+    let mut wrong = BTreeSet::new();
+    for (name, f) in function_table() {
+        let Some(name) = name.as_str().strip_prefix(ST) else {
+            continue;
+        };
+        for beside in [None, Some(2)] {
+            let value = |shape: &str| {
+                let number = beside.map(|n: i64| Literal::from(n).into());
+                f(&std::iter::once(wkt(shape))
+                    .chain(number)
+                    .collect::<Vec<_>>())
+            };
+            let without: Vec<&str> = shapes.into_iter().filter(|s| value(s).is_none()).collect();
+            if !without.is_empty() && without.len() < shapes.len() && !known.contains(name) {
+                wrong.insert(format!("{name} (second argument: {beside:?}) {without:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "no value for some types: {wrong:#?}");
+}
+
+#[test]
+fn the_types_that_postgis_takes() {
+    let polygon = "POLYGON((0 0,4 0,4 4,0 0),(2 1,3 1,3 2,2 1))";
+    let mixed = "GEOMETRYCOLLECTION(LINESTRING(0 0,1 1,2 0),POINT(1 2),POLYGON((0 0,4 0,4 4,0 0)))";
+    let line = "LINESTRING(0 1,2 3)";
+    let measured = "LINESTRING ZM(0 1 5 7,2 3 6 8)";
+    let high = "LINESTRING Z(1 1 5,2 3 6)";
+    for (name, args, expected) in [
+        ("ST_Reverse", &["POINT(1 1)"][..], "POINT(1 1)"),
+        (
+            "ST_Reverse",
+            &[polygon],
+            "POLYGON((0 0,4 4,4 0,0 0),(2 1,3 2,3 1,2 1))",
+        ),
+        (
+            "ST_Reverse",
+            &[mixed],
+            "GEOMETRYCOLLECTION(LINESTRING(2 0,1 1,0 0),POINT(1 2),POLYGON((0 0,4 4,4 0,0 0)))",
+        ),
+        (
+            "ST_ClosestPoint",
+            &["LINESTRING(5 0,5 5)", polygon],
+            "POINT(5 0)",
+        ),
+        (
+            "ST_ClosestPoint",
+            &["LINESTRING(0 0,5 5)", "LINESTRING(0 5,5 0)"],
+            "POINT(2.5 2.5)",
+        ),
+        (
+            "ST_ShortestLine",
+            &["LINESTRING(0 0,5 5)", "LINESTRING(0 5,5 0)"],
+            "LINESTRING(2.5 2.5,2.5 2.5)",
+        ),
+        ("ST_FrechetDistance", &["POINT(1 1)", "POINT(4 5)"], "5"),
+        (
+            "ST_FrechetDistance",
+            &["POINT(0 5)", "MULTILINESTRING((0 0,1 1),(2 2,3 3))"],
+            "5",
+        ),
+        ("ST_FrechetDistance", &["POINT EMPTY", line], "None"),
+        (
+            "ST_ClipByBox2D",
+            &["POINT(1 1)", "LINESTRING(0 0,1 2)"],
+            "POINT(1 1)",
+        ),
+        (
+            "ST_ClipByBox2D",
+            &["POINT(5 5)", "LINESTRING(0 0,1 2)"],
+            "MULTIPOINT EMPTY",
+        ),
+        (
+            "ST_ClipByBox2D",
+            &["MULTIPOINT((1 1),(5 5))", "LINESTRING(0 0,2 2)"],
+            "MULTIPOINT((1 1))",
+        ),
+        (
+            "ST_CollectionExtract",
+            &[mixed],
+            "MULTIPOLYGON(((0 0,4 0,4 4,0 0)))",
+        ),
+        (
+            "ST_CollectionExtract",
+            &["GEOMETRYCOLLECTION(POINT(1 2))"],
+            "MULTIPOINT((1 2))",
+        ),
+        ("ST_CollectionExtract", &[line], line),
+        ("ST_SwapOrdinates", &[line], "LINESTRING(1 0,3 2)"),
+        ("ST_SwapOrdinates", &[line, "xy"], "LINESTRING(1 0,3 2)"),
+        ("ST_SwapOrdinates", &[line, "xz"], "None"),
+        (
+            "ST_SwapOrdinates",
+            &[measured, "xy"],
+            "LINESTRING ZM(1 0 5 7,3 2 6 8)",
+        ),
+        (
+            "ST_SwapOrdinates",
+            &[measured, "xm"],
+            "LINESTRING ZM(7 1 5 0,8 3 6 2)",
+        ),
+        (
+            "ST_SwapOrdinates",
+            &[measured, "yz"],
+            "LINESTRING ZM(0 5 1 7,2 6 3 8)",
+        ),
+        ("ST_Scale", &[high, "2", "3"], "LINESTRING Z(2 3 5,4 9 6)"),
+        (
+            "ST_Scale",
+            &[high, "2", "3", "4"],
+            "LINESTRING Z(2 3 20,4 9 24)",
+        ),
+        (
+            "ST_Scale",
+            &[high, "POINT(2 3)"],
+            "LINESTRING Z(2 3 5,4 9 6)",
+        ),
+        (
+            "ST_Scale",
+            &[high, "POINT(2 3)", "POINT(1 1)"],
+            "LINESTRING Z(1 1 5,3 7 6)",
+        ),
+        (
+            "ST_Scale",
+            &[high, "POINT Z(2 3 4)", "POINT Z(1 1 1)"],
+            "LINESTRING Z(1 1 17,3 7 21)",
+        ),
+        (
+            "ST_Translate",
+            &[high, "1", "2"],
+            "LINESTRING Z(2 3 5,3 5 6)",
+        ),
+        (
+            "ST_Translate",
+            &[high, "1", "2", "3"],
+            "LINESTRING Z(2 3 8,3 5 9)",
+        ),
+        ("ST_FilterByM", &[polygon, "2"], polygon),
+        (
+            "ST_MaximumInscribedCircle",
+            &["LINESTRING(0 0,2 0,2 2,0 2)"],
+            "POINT(1 1)",
+        ),
+        (
+            "ST_LargestEmptyCircle",
+            &["POLYGON((0 0,4 0,4 4,0 4,0 0))"],
+            "POINT(2 2)",
+        ),
+        ("ST_StartPoint", &[polygon], "POINT(0 0)"),
+        ("ST_IsValid", &["POINT(nan 1)"], "false"),
+        ("ST_IsValid", &["LINESTRING(0 0,1 nan)"], "false"),
+        ("ST_IsValid", &["POINT Z(0 0 nan)"], "true"),
+        ("ST_IsValid", &["no geometry"], "None"),
+        ("ST_IsValidReason", &["POINT(nan 1)"], "Invalid Coordinate"),
+        (
+            "ST_ChaikinSmoothing",
+            &["GEOMETRYCOLLECTION(LINESTRING(0 0,4 4,8 0),POINT(1 2))"],
+            "GEOMETRYCOLLECTION(LINESTRING(0 0,3 3,5 3,8 0),POINT(1 2))",
+        ),
+        (
+            "ST_ChaikinSmoothing",
+            &["LINESTRING(0 0,4 4,8 0)", "2"],
+            "LINESTRING(0 0,2.25 2.25,3.5 3,4.5 3,5.75 2.25,8 0)",
+        ),
+        (
+            "ST_ChaikinSmoothing",
+            &["POLYGON((0 0,8 0,8 8,0 8,0 0))"],
+            "POLYGON((2 0,6 0,8 2,8 6,6 8,2 8,0 6,0 2,2 0))",
+        ),
+    ] {
+        assert_eq!(st(name, args), expected, "{name} {args:?}");
     }
 }

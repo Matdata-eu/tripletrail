@@ -110,7 +110,8 @@ More PostGIS functions:
   `ST_Force2D`, `ST_FlipCoordinates`. A hull without an area is the line or the point that it
   is, as in PostGIS; so is `geof:convexHull`.
 - Editing and affine transforms: `ST_AddPoint`, `ST_RemovePoint`, `ST_SetPoint`, `ST_Translate`,
-  `ST_Scale`, `ST_Rotate` (radians, counter-clockwise), `ST_Expand`.
+  `ST_Scale` (by two or three factors, or by a point, about the origin or a second point),
+  `ST_Rotate` (radians, counter-clockwise), `ST_Expand`.
 - Measures: `ST_Perimeter`, `ST_Azimuth`, `ST_Project` (metres along the geodesic on
   geographic data), `ST_HausdorffDistance`, `ST_FrechetDistance`, `ST_MaxDistance`,
   `ST_DFullyWithin`, `ST_DistanceSpheroid`, `ST_Relate` (the DE-9IM string, or a pattern test).
@@ -126,7 +127,8 @@ More PostGIS functions:
 - More accessors and relations: `ST_Z`, `ST_M`, `ST_Zmflag`, `ST_HasArc`, `ST_NRings`,
   `ST_IsPolygonCW`, `ST_IsPolygonCCW`, `ST_ContainsProperly`, `ST_RelateMatch`,
   `ST_PointInsideCircle`, `ST_Angle`, `ST_LongestLine`, `ST_Length2D`, `ST_Perimeter2D`.
-- More editors: `ST_ForceCollection`, `ST_ForceRHR`, `ST_SwapOrdinates` (x and y),
+- More editors: `ST_ForceCollection`, `ST_ForceRHR`, `ST_SwapOrdinates` (x and y, or
+  the two that a second argument names, such as `"xz"`),
   `ST_RemoveRepeatedPoints` (a line keeps its first and last point), `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
   collection), `ST_Snap` (vertices, then segments, which get a
   vertex, to the vertices of the other geometry, as GEOS),
@@ -289,7 +291,23 @@ on, so `geof:transform`/`ST_Transform`, `ST_LineSubstring`, `ST_LineInterpolateP
 vertices at the same position share them. A result with a
 vertex found on no input (a buffer, for example) is 2-D, as are `ST_Centroid`, `ST_Envelope` and
 `ST_Force2D`, as in PostGIS. `nan` ordinates are read (GeoPackage writes an unknown M that way); a
-geometry with a NaN X or Y (`nan`, `+nan` or `-nan`) is invalid.
+geometry with a NaN X or Y (`nan`, `+nan` or `-nan`) is invalid: `ST_IsValid` is false for it, and
+other functions have no value.
+
+### Geometry types
+
+A function of one geometry has a value for every type, except where it asks for something that
+only some types have. Then it is unbound for the others:
+
+- of points: `ST_X`, `ST_Y`, `ST_AsLatLonText`;
+- of lines: `ST_EndPoint`, `ST_PointN`, `ST_IsRing`, `ST_LineExtend`, `ST_RemovePoint`,
+  `ST_AsEncodedPolyline`, `ST_NumCurves`, and of lines and multi-lines `ST_OffsetCurve`; `ST_Node` also
+  takes collections;
+- of polygons: `ST_ExteriorRing`, `ST_NumInteriorRing(s)`, `ST_Orientation`; of geometries with an
+  area: `ST_ApproximateMedialAxis`, `ST_StraightSkeleton` (PostGIS: empty), `ST_GeneratePoints`;
+- `ST_LineFromMultiPoint` of multi-points, `ST_MinimumClearance` and the Voronoi functions of more
+  than one point, `ST_GeometryN` where there is such a member, and the typed constructors
+  (`ST_PointFromText`, `ST_MPolyFromText` and the like) of their type.
 
 ## Jena (`spatialf:`)
 
