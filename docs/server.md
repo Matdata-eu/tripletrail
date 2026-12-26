@@ -6481,7 +6481,9 @@ Queries and updates are read as RDF4J's server reads them:
   (a blank node) is refused. A value of a variable that the query or update does not have is
   ignored. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
   refused; write `USING`, `WITH` or `GRAPH` in the update instead.
-- **Uploads.** Uploads may be gzip or zip files. Their blank nodes are new ones unless the
+- **Uploads.** Uploads may be gzip or zip files. What they unpack to, all files of a zip
+  together, is held to `--max-upload`; without it, to 256 MiB, or to 100 times the upload's size
+  if that is more. Past that the answer is 413. Their blank nodes are new ones unless the
   client sends `preserveNodeId=true`.
 - **Errors.** Errors carry RDF4J's types (`MALFORMED QUERY`, `MALFORMED DATA`, `QUERY
   EVALUATION ERROR`), which the client turns into its exceptions.

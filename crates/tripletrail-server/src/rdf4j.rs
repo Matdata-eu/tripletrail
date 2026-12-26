@@ -21,6 +21,7 @@
 //! GraphDB, unless a dataset has that name.
 
 use crate::admin::{Entry, Mode, Operation};
+use crate::archive::UnpackError;
 use crate::limits::Limits;
 use crate::{Context, HttpError, Params, Reply, State};
 use std::collections::{BTreeMap, HashMap};
@@ -1552,6 +1553,13 @@ fn statements(
     })
 }
 
+/// The bytes that a gzip or zip file may unpack to when no limit is set, or [`UNPACKED_RATIO`]
+/// times its own size if that is more.
+const UNPACKED_MAX: usize = 256 << 20;
+
+/// RDF text packs to between a tenth and a fiftieth.
+const UNPACKED_RATIO: usize = 100;
+
 /// The statements of an RDF request body, in the graphs of the `context` parameters (each of
 /// them) or their own. Blank node labels get the prefix `b{n}_`, so the bodies of one
 /// transaction do not share blank nodes.
@@ -1581,7 +1589,17 @@ fn read_statements(
     let malformed = |e: String| HttpError(400, format!("MALFORMED DATA: {e}"));
     // RDF4J's client sends gzip and zip files as they are; a zip entry's extension, if it
     // names a format, wins over the Content-Type.
-    let documents = crate::archive::unpack(body, limits.max_upload).map_err(malformed)?;
+    // A small one must not fill the memory (enterprise #289).
+    let limit = limits
+        .max_upload
+        .unwrap_or_else(|| UNPACKED_MAX.max(body.len().saturating_mul(UNPACKED_RATIO)));
+    let documents = crate::archive::unpack(body, limit).map_err(|e| match e {
+        UnpackError::TooLarge(limit) => HttpError(
+            413,
+            format!("The upload unpacks to more than the limit of {limit} bytes"),
+        ),
+        UnpackError::Damaged(e) => malformed(e),
+    })?;
     let mut parsed = Vec::new();
     for (name, document) in documents {
         let format = name
