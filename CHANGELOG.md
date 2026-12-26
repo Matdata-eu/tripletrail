@@ -766,6 +766,8 @@ version by name. No change to the store format is planned between this candidate
 - A request body that the server leaves unread is dropped in small pieces.
 - Requests whose clients send their body or take their answer slowly no longer hold up others: a
   thread that waits for its client gets a stand-in.
+- Request bodies sent in chunks are read more strictly: the lines between the chunks have a limit, a body
+  that is cut or not valid is refused with `400`, and the rest of a body that is not read is dropped.
 
 ## 0.7.0 - 2026-12-23
 
