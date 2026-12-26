@@ -1496,6 +1496,7 @@ impl Server {
                 let _ = w.join();
             }
         }
+        state.workspaces.remove_temporary();
     }
 }
 
