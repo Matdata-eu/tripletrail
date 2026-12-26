@@ -51,7 +51,8 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
   object or a path. `format` is an `RdfFormat`, media type or extension. Blank node labels are
   kept, as pyoxigraph's `Store.load` keeps them; `rename_blank_nodes=True` gives the document
   its own blank nodes, as `tripletrail load`, the server's uploads and Jena do. `lenient=True`
-  skips some validation (of IRIs, among others), as in pyoxigraph. A document that does not
+  skips some validation (of IRIs, among others), as in pyoxigraph; the store keeps such IRIs as
+  they are. A document that does not
   parse raises `SyntaxError`.
 - `flush()` does nothing: each write is already in the store's log on disk when it returns.
   `optimize()` folds that log into a new checkpoint of a store on disk.
@@ -128,7 +129,8 @@ e.load_geoparquet("changed.parquet", subject="https://example.org/rail/{code}",
   column with its coordinate system. A column has one system: `crs` (`"EPSG:31370"`, `"CRS84"` or
   an IRI) transforms every geometry to it, and `split_crs=True` writes a column per system.
   `projjson` is the PROJJSON of a system other than CRS84 and EPSG:4326, and `epoch` the
-  coordinate epoch, as a decimal year.
+  coordinate epoch, as a decimal year. A geometry that GeoPandas cannot open (a line of one point,
+  a ring of fewer than four) is left empty, with a `UserWarning` that names its row.
 - `load_geoparquet(input, *, subject=None, predicate_prefix=None, class_=None, to_graph=None,
   bbox=None)` loads a path, bytes or a binary file object. `subject` is the template of each row's
   IRI: `{column}` is percent-encoded, `{+column}` is taken as it is, and without a template a row is

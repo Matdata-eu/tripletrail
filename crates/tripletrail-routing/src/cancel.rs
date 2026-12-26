@@ -66,7 +66,8 @@ impl Control {
         }
     }
 
-    fn says_stop(&self) -> bool {
+    /// Whether the work should stop: for work that takes the control itself to other threads.
+    pub fn says_stop(&self) -> bool {
         (self.check)() || self.budget.as_ref().is_some_and(|b| b.is_over())
     }
 }

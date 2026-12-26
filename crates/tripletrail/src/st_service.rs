@@ -34,6 +34,7 @@ use std::sync::Arc;
 use tripletrail_geo::formats;
 use tripletrail_geo::sets::{self, DumpKind};
 use tripletrail_geo::{mvt, rail, srs};
+use tripletrail_pgr::held::HeldRows;
 use tripletrail_store::Dataset;
 
 pub const ST_SERVICE: &str = "http://w3id.org/tripletrail/st";
@@ -129,8 +130,12 @@ impl StService {
         }
     }
 
-    /// Rows of a sub-select: its variables and their values.
-    fn rows(&self, pattern: &GraphPattern) -> Result<(Vec<Variable>, Vec<Row>), StError> {
+    /// Rows of a sub-select: its variables and their values. `held` counts their memory.
+    fn rows(
+        &self,
+        pattern: &GraphPattern,
+        held: &HeldRows,
+    ) -> Result<(Vec<Variable>, Vec<Row>), StError> {
         let query = spargebra::Query::Select {
             dataset: None,
             pattern: pattern.clone(),
@@ -147,7 +152,10 @@ impl StService {
         let mut rows = Vec::new();
         for s in solutions {
             let s = s.map_err(|e| StError::Input(Box::new(e)))?;
-            rows.push(variables.iter().map(|v| s.get(v).cloned()).collect());
+            let row: Row = variables.iter().map(|v| s.get(v).cloned()).collect();
+            held.add_row(&row)
+                .map_err(|e| StError::Input(Box::new(e)))?;
+            rows.push(row);
         }
         Ok((variables, rows))
     }
@@ -280,11 +288,12 @@ impl ServiceHandler for StService {
         }
 
         // Input rows: (passthrough values, geometry).
+        let held = HeldRows::new(self.cancellation.as_ref());
         let (input_vars, input_rows) = match subselects.first() {
-            Some(p) => self.rows(p)?,
+            Some(p) => self.rows(p, &held)?,
             None => (Vec::new(), Vec::new()),
         };
-        let second = subselects.get(1).map(|p| self.rows(p)).transpose()?;
+        let second = subselects.get(1).map(|p| self.rows(p, &held)).transpose()?;
         let early_text = |name: &str| -> Result<Option<String>, StError> {
             match params.get(name) {
                 None => Ok(None),

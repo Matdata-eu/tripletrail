@@ -248,7 +248,7 @@ pub(crate) fn build_area(g: &Geometry<f64>) -> Geometry<f64> {
         })
         .map(|(_, f)| f.clone())
         .collect();
-    let merged: MultiPolygon<f64> = geo::algorithm::unary_union(&kept);
+    let merged: MultiPolygon<f64> = crate::setops::dissolve(&kept);
     match merged.0.len() {
         0 => Geometry::GeometryCollection(GeometryCollection(Vec::new())),
         1 => merged.0.into_iter().next().map_or_else(

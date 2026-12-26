@@ -488,6 +488,25 @@ pub struct UpdateOptions {
     pub substitute_in_sub_selects: bool,
 }
 
+/// Refuses an update with a `LOAD`: the request's fault, told before anything is written
+/// (#2067). With `SILENT` it goes on, as SPARQL has it.
+fn refuse_load(update: &spargebra::Update) -> Result<(), Error> {
+    if update.operations.iter().any(|o| {
+        matches!(
+            o,
+            spargebra::GraphUpdateOperation::Load { silent: false, .. }
+        )
+    }) {
+        return Err(Error::Request(
+            "LOAD is not supported: nothing is fetched from an address. Fetch the file and \
+             send it to the Graph Store (POST /{dataset}/data?graph=IRI), or use the Import \
+             page or tripletrail load"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Why a caller with access to only some graphs may not call a user-defined function whose
 /// body reads the store.
 const FUNCTIONS_REFUSED: &str = "User-defined functions that read the data are not available \
@@ -1539,7 +1558,8 @@ impl Engine {
         Self::from_store(tripletrail_store::Store::new())
     }
 
-    /// An engine on the tripletrail store kept in directory `dir` (created if needed).
+    /// An engine on the tripletrail store kept in directory `dir` (created if needed). `dir`
+    /// is the directory of one dataset: for a server's `--location`, `<location>/<name>`.
     pub fn open_tripletrail(dir: impl AsRef<std::path::Path>) -> Result<Self, Error> {
         let store = tripletrail_store::Store::open(dir).map_err(DatasetError::from)?;
         Ok(Self::from_store(store))
@@ -1548,7 +1568,8 @@ impl Engine {
     /// An engine on the tripletrail store in directory `dir`, opened for reading only: the
     /// checkpoint files are memory-mapped, nothing in `dir` changes, and updates and loads
     /// fail with [`tripletrail_store::StoreError::ReadOnly`]. For datasets that are published once
-    /// and only queried, e.g. a directory written by [`Engine::save`].
+    /// and only queried, e.g. a directory written by [`Engine::save`]. `dir` is the directory of
+    /// one dataset, as for [`Engine::open_tripletrail`]; any other is an error.
     pub fn open_read_only(dir: impl AsRef<std::path::Path>) -> Result<Self, Error> {
         let store = tripletrail_store::Store::open_read_only(dir).map_err(DatasetError::from)?;
         Ok(Self::from_store(store))
@@ -2189,7 +2210,8 @@ impl Engine {
 
     /// As [`Engine::check_update`], with values for its variables
     /// ([`UpdateOptions::substitutions`]). Those of variables the update does not have are
-    /// taken out of `substitutions`, for a protocol that ignores them. `in_sub_selects` is
+    /// taken out of `substitutions`, for a protocol that ignores them. A `LOAD`, which running
+    /// the update would refuse, is an error here too. `in_sub_selects` is
     /// [`UpdateOptions::substitute_in_sub_selects`].
     pub fn check_bound_update(
         update: &str,
@@ -2197,6 +2219,7 @@ impl Engine {
         in_sub_selects: bool,
     ) -> Result<(), Error> {
         let update = Self::parse_update(update)?;
+        refuse_load(&update)?;
         bindings::keep_used(&update, substitutions, in_sub_selects)
     }
 
@@ -4319,21 +4342,7 @@ impl Engine {
         mut update: spargebra::Update,
         options: &UpdateOptions,
     ) -> Result<Option<UpdateCounts>, Error> {
-        // The request's fault, before anything is written (#2067). With SILENT it goes on, as
-        // SPARQL has it.
-        if update.operations.iter().any(|o| {
-            matches!(
-                o,
-                spargebra::GraphUpdateOperation::Load { silent: false, .. }
-            )
-        }) {
-            return Err(Error::Request(
-                "LOAD is not supported: nothing is fetched from an address. Fetch the file and \
-                 send it to the Graph Store (POST /{dataset}/data?graph=IRI), or use the Import \
-                 page or tripletrail load"
-                    .into(),
-            ));
-        }
+        refuse_load(&update)?;
         if let Some((default, named)) = &options.using {
             for operation in &mut update.operations {
                 if let spargebra::GraphUpdateOperation::DeleteInsert { using, .. } = operation {

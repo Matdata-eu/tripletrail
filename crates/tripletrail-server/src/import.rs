@@ -354,7 +354,9 @@ pub(crate) fn route(
                     .iter()
                     .any(|e| name.to_ascii_lowercase().ends_with(e)) =>
                 {
-                    "spreadsheet.headers=true,spreadsheet.align-headers=true".to_owned()
+                    "spreadsheet.headers=true,spreadsheet.align-headers=true,\
+                     spreadsheet.typed-dates=true"
+                        .to_owned()
                 }
                 None if is_geojson(name, &bytes) => "geo=true".to_owned(),
                 None => String::new(),
@@ -372,7 +374,8 @@ pub(crate) fn route(
             let commas =
                 text.and_then(|(text, d)| crate::import_coordinates::decimal_commas(text, *d));
             let asked = crate::decimal_comma::asked(params.get("decimal"))?;
-            let comma = asked.unwrap_or(commas.is_some());
+            // Between commas, a cell such as `1,5` may also be a list: only a note.
+            let comma = asked.unwrap_or(commas.is_some() && delimiter != Some(b','));
             let guess = params.get("options").is_none() || params.get("geometry") == Some("guess");
             if let Some(c) = &coordinates
                 && guess
