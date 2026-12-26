@@ -574,6 +574,9 @@ fn paths() -> Vec<String> {
             "/ds/search/labels?q=secret",
             "/ds/search/labels?q=geheim",
             "/ds/search/labels?q=label&class=Feature",
+            // Where a new record of a class can go (#2417).
+            "/ds/search/graphs?class=Feature",
+            "/ds/search/graphs?class=Secret",
             "/ds/ogc/collections?f=html",
             // Map facets (#139, #92): counts per key, of one collection or several, and
             // filtered by map area, graph and text.
