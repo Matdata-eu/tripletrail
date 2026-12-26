@@ -1146,6 +1146,14 @@ version by name. No change to the store format is planned between this candidate
 - Whole numbers in an Excel or ODS workbook are `xsd:integer` on the Import page, and others
   `xsd:decimal`, as from a CSV file, so asset 10000001 no longer becomes `…/1.0000001E7`. In a query
   of your own, the Facade-X option `spreadsheet.typed-numbers=true` does this (#2415).
+- **Download CSV** on the Records and Search pages has every value of a record. It left out those
+  past the tenth, and under a filter on a property all but one, and importing the file again
+  deleted them (#2419).
+- **Import CSV…** leaves a record as it is where the file says what it has already, also for
+  texts in several languages, and its review shows every value that a changed cell replaces
+  (#2419).
+- The Records grid says *+2 more* on a cell that does not show all values of a record, and does
+  not edit it. Under a filter on a property with several values it shows them all (#2419).
 
 ## 0.7.0 - 2026-12-23
 
