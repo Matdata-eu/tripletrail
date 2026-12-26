@@ -1683,7 +1683,9 @@ fn years_and_months_beside_dates_are_dates() {
     let (code, _, refused) = search("gt", "1500");
     assert_eq!(code, 422, "{refused}");
     assert!(
-        refused.to_string().contains("use before, after or on"),
+        refused
+            .to_string()
+            .contains("use before, after, from, until or on"),
         "{refused}"
     );
 

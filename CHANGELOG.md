@@ -186,6 +186,9 @@ version by name. No change to the store format is planned between this candidate
   and downloads that keep moving are not cut off. `0` bounds neither, as before.
 - **Change in behaviour:** a request line and its headers may be 1 MiB together. A longer one is
   answered 431.
+- **Change in behaviour:** `before` and `after` a day, month or year in `/{ds}/search/results` and on
+  the Records page leave that whole day, month or year out. `after 2026-12-27` had records of the
+  27th. Use the new `from` and `until` to take it in (#2215).
 
 ### Deprecated
 
@@ -804,6 +807,15 @@ version by name. No change to the store format is planned between this candidate
 - Validating or inferring on a named graph runs the routing of a rule or constraint
   (`SERVICE <http://w3id.org/tripletrail/pgr>` and the other built-in services) on that graph, as
   the rest of the shapes. It ran on the default graph, so the report could be wrong (#2306).
+- Search and Records filter and sort dates and times by when they are, whatever UTC offset each is
+  written with; one without an offset follows `--time-offset`. They compared the text, so times
+  with different offsets were found, left out or ordered wrongly (#2214).
+- The date boxes of a Search filter read *from* and *until*, and take in both days: the same day in
+  both finds that day, where it found nothing. For a property with times, each has a box for a
+  time of day (#2215).
+- Durations and times of day (`xsd:duration` and its kinds, `xsd:time`) sort by value in Search and
+  Records, and Search filters them from and to, also with `lt`, `le`, `gt`, `ge` and `between` in
+  the API (#2266).
 
 ## 0.7.0 - 2026-12-23
 

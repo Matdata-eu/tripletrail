@@ -1571,3 +1571,184 @@ ex:s1 a ex:Signal ; ex:title \"Signal 1\" ; ex:operator ex:anna .
         assert!(answer.to_string().contains("Anna Peeters"), "{answer}");
     }
 }
+
+/// #2214, #2215: dates compare and sort by when they are, whatever UTC offset each is written
+/// with, and a day is its whole span: `before` and `after` leave it out, `from` and `until` take
+/// it in.
+#[test]
+fn dates_compare_by_when_they_are() {
+    let ttl = r#"@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        ex:a a ex:Call ; ex:eta "2026-12-26T20:00:00-05:00"^^xsd:dateTime ; ex:day "2026-12-26"^^xsd:date .
+        ex:b a ex:Call ; ex:eta "2026-12-27T00:30:00Z"^^xsd:dateTime ; ex:day "2026-12-27"^^xsd:date .
+        ex:c a ex:Call ; ex:eta "2026-12-27T00:30:00+01:00"^^xsd:dateTime ; ex:day "2026-12-28"^^xsd:date .
+        ex:d a ex:Call ; ex:eta "2026-12-27T23:59:59.5"^^xsd:dateTime ; ex:day "2027-01-01"^^xsd:date .
+        ex:e a ex:Call ; ex:eta "soon"^^xsd:dateTime .
+        "#;
+    let engine = || {
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        engine
+    };
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("utc".to_owned(), engine()), ("local".to_owned(), engine())],
+        Options {
+            time_offsets: vec![("local".to_owned(), 60)],
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let rows = |ds: &str, m: Value| -> String {
+        let answer = ureq::get(&format!("{base}/{ds}/search/results"))
+            .query("m", &m.to_string())
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        answer["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["iri"].as_str().unwrap().rsplit('/').next().unwrap())
+            .collect()
+    };
+    let of = |ds: &str, key: &str, op: &str, value: &str| {
+        rows(
+            ds,
+            json!({ "class": "Call", "where": [{ "key": key, "op": op, "value": value }] }),
+        )
+    };
+    for (op, value, found) in [
+        ("before", "2026-12-27T00:00:00Z", "c"),
+        ("after", "2026-12-27T00:00:00Z", "abde"),
+        ("before", "2026-12-27T00:30:00Z", "c"),
+        ("until", "2026-12-27T00:30:00Z", "bc"),
+        ("after", "2026-12-27T00:30:00Z", "ade"),
+        ("from", "2026-12-27T00:30:00Z", "abde"),
+        // A day: from its start, until its end.
+        ("before", "2026-12-27", "c"),
+        ("after", "2026-12-26", "abde"),
+        ("after", "2026-12-27", "e"),
+        ("from", "2026-12-27", "abde"),
+        ("until", "2026-12-26", "c"),
+        ("until", "2026-12-27", "abcd"),
+        ("on", "2026-12-26", "c"),
+        ("on", "2026-12-27", "abd"),
+        ("on", "2026-12", "abcd"),
+        ("on", "2026", "abcd"),
+        // A time to the hour, minute or second, with or without an offset.
+        ("on", "2026-12-27T01", "a"),
+        ("on", "2026-12-27 00:30", "b"),
+        ("on", "2026-12-27T00:30+01:00", "c"),
+        ("on", "2026-12-27T00:30+0100", "c"),
+        ("on", "2026-12-27T23:59:59", "d"),
+        ("from", "2026-12-27T00:30", "abde"),
+        ("until", "2026-12-27T00:30", "bc"),
+        // A value that is no date is compared as text.
+        ("on", "soon", "e"),
+    ] {
+        assert_eq!(of("utc", "eta", op, value), found, "{op} {value}");
+    }
+    for (op, found) in [
+        ("before", "a"),
+        ("after", "cd"),
+        ("from", "bcd"),
+        ("until", "ab"),
+        ("on", "b"),
+    ] {
+        assert_eq!(of("utc", "day", op, "2026-12-27"), found, "{op}");
+    }
+    // At +01:00, the day starts an hour earlier: c is on it, and d is read there too.
+    assert_eq!(of("local", "eta", "on", "2026-12-27"), "abcd");
+    assert_eq!(of("local", "eta", "before", "2026-12-27"), "");
+    assert_eq!(of("local", "eta", "before", "2026-12-27T00:30:00Z"), "c");
+    // A pair of the same day, and the order.
+    let pair = json!({ "class": "Call", "where": [
+        { "key": "eta", "op": "from", "value": "2026-12-27" },
+        { "key": "eta", "op": "until", "value": "2026-12-27" },
+    ] });
+    assert_eq!(rows("utc", pair), "abd");
+    for (desc, order) in [(false, "cbad"), (true, "dabc")] {
+        let m = json!({ "class": "Call", "show": ["eta"], "sort": { "key": "eta", "desc": desc } });
+        assert_eq!(rows("utc", m).replace('e', ""), order);
+    }
+}
+
+/// #2266: durations and clock times compare and sort by value, as in SPARQL.
+#[test]
+fn durations_and_clock_times_compare_by_value() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            ex:a a ex:Dep ; ex:at "PT9H"^^xsd:dayTimeDuration ; ex:opens "07:30:00"^^xsd:time .
+            ex:b a ex:Dep ; ex:at "PT10H"^^xsd:dayTimeDuration ; ex:opens "10:00:00"^^xsd:time .
+            ex:c a ex:Dep ; ex:at "PT90M"^^xsd:dayTimeDuration ; ex:opens "09:15:00"^^xsd:time .
+            ex:d a ex:Dep ; ex:at "PT25H10M"^^xsd:dayTimeDuration ; ex:opens "23:00:00"^^xsd:time .
+            ex:e a ex:Dep ; ex:at "P1D"^^xsd:dayTimeDuration .
+            "#
+            .as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let names = |m: Value| -> String {
+        let (code, answer, body) = find(&base, &m, None);
+        assert_eq!(code, 200, "{m}: {body}");
+        answer["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["iri"].as_str().unwrap().rsplit('/').next().unwrap())
+            .collect()
+    };
+    for (key, desc, order) in [
+        ("at", false, "cabed"),
+        ("at", true, "debac"),
+        ("opens", false, "acbde"),
+    ] {
+        let sort = json!({ "key": key, "desc": desc });
+        assert_eq!(
+            names(json!({ "class": "Dep", "show": [key], "sort": sort })),
+            order
+        );
+    }
+    for (key, op, value, found) in [
+        ("at", "gt", "PT10H", "de"),
+        ("at", "ge", "PT600M", "bde"),
+        ("at", "lt", "PT9H", "c"),
+        ("at", "eq", "PT24H", "e"),
+        ("at", "between", "PT9H..P1D", "abe"),
+        ("opens", "ge", "09:15", "bcd"),
+        ("opens", "le", "09:15:00", "ac"),
+        ("opens", "between", "07:30..10:00", "abc"),
+    ] {
+        let m = json!({ "class": "Dep", "where": [{ "key": key, "op": op, "value": value }] });
+        assert_eq!(names(m), found, "{key} {op} {value}");
+    }
+    for (key, op, value, says) in [
+        ("at", "gt", "10", "at needs a duration, such as PT1H30M"),
+        (
+            "opens",
+            "lt",
+            "soon",
+            "opens needs a time of day, such as 07:30",
+        ),
+        ("opens", "between", "7..8", "two times, like 07:30..09:00"),
+    ] {
+        let m = json!({ "class": "Dep", "where": [{ "key": key, "op": op, "value": value }] });
+        let (code, _, body) = find(&base, &m, None);
+        assert_eq!(code, 422, "{body}");
+        assert!(body.contains(says), "{body}");
+    }
+}
