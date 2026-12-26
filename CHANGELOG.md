@@ -1206,6 +1206,8 @@ version by name. No change to the store format is planned between this candidate
 - `st:ST_IsValid`, `st:ST_IsValidReason` and `st:ST_IsValidDetail` are fast for detailed borders,
   and with them `st:ST_MakeValid` and `st:ST_SimplifyPreserveTopology` of valid areas (#2443). A
   ring that goes back along itself is invalid, as in PostGIS.
+- A page of the web UI whose address names a dataset that isn't there says so and opens no other
+  one, so a file or an edit no longer goes into the wrong dataset from an old link (#2425).
 
 ## 0.7.0 - 2026-12-23
 

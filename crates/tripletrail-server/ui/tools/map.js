@@ -266,6 +266,7 @@ async function render(shared, args) {
     datasets = (await ui.api("GET", ui.ctx.datasets)).datasets.map((d) => d.name);
   } catch (e) { ui.fail(e); }
   let name = args[0] ? decodeURIComponent(args[0]) : null;
+  if (ui.unknownDataset?.(name, datasets)) return;
   datasetNames = datasets;
   // No dataset named: the one shown last, else one with something to map (#1115).
   if (!name || !datasets.includes(name)) name = datasets.includes(shown) ? shown : datasets.length ? await firstWithLayers(datasets) : null;
