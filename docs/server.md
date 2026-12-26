@@ -3172,8 +3172,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   Protocol; writers read too.
 - A top-level `policies` (as in a sparql-guard configuration) applies to every dataset without
   its own. Once any policies are configured, a dataset without policies is closed: only admins
-  reach it. Policies named under an alias apply to the alias whatever it points to, so a swap
-  does not change who may read.
+  reach it. Policies named under an alias (its own name, not a pattern that covers it) apply to
+  the alias whatever it points to, so a swap does not change who may read.
 - The groups `tripletrail:writer` (write everywhere) and `tripletrail:admin` (everything) still apply.
   `datasets.<name>.admins` lists agents or groups that may detach, back up, compact, upgrade
   and swap that dataset, and create a dataset of that name; snapshots to a server path,
@@ -3184,13 +3184,16 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   running a request as someone else ("view as") and everything else server-wide need an admin
   without `datasets`.
 - A key of `datasets` that ends in `*` is a name pattern (#1535): `net*` covers every dataset
-  (and alias) whose name starts with `net`. A dataset's own entry wins, then the longest
+  whose name starts with `net`, and an alias that points to one of them. A dataset's own entry wins, then the longest
   pattern that covers it, then the top-level `policies`; a `*` anywhere else stops the server
   from starting. A pattern's `policies`, `admins` and `shapeEditors` apply to every dataset it
   covers. A pattern is a plain prefix: `net*` also covers `network-of-someone-else`, so
   prefer `net-*` and give the alias `net` an exact entry with the same admins when other
-  names on the server start with `net`. An alias counts by its own name and by the dataset it
-  points to: its admins need both. So an application on a shared server can build into a
+  names on the server start with `net`. A pattern, here and in the `datasets` of a key or user,
+  counts for an alias by the dataset it points to: an alias `net` of `geo-1` gives the rights
+  that the caller has on `geo-1`. An alias with an entry of its own counts by that entry and by
+  the dataset: its admins need both, and a key or user in `tripletrail:admin` whose `datasets`
+  names only the alias reads through it, but does not write or administer. So an application on a shared server can build into a
   fresh dataset, swap its alias and drop the old one, and nothing of anyone else's:
 
   ```json
@@ -4233,6 +4236,10 @@ The top bar has a tab per page. Tabs that don't fit the window go, last first, i
 menu at the end of the row, whose button carries the current page's name when that page is in
 it (#549). At 760 px wide and less the tabs take a row of their own that scrolls sideways.
 
+The query editor, the map and the other libraries of the pages are at
+`/$/ui/assets/{version}-{digest}/vendor/…`, which a browser keeps for a year: a new version has new
+addresses, so it is asked for at once after an upgrade (#2430).
+
 - **Datasets**: totals, every dataset and alias with its mode and readiness, and per dataset
   its statistics, back up, snapshot, detach, **Add data** and, for an alias, swap and roll
   back. **Add data** takes any files (#275): RDF loads through the Graph Store Protocol, with
@@ -4994,7 +5001,7 @@ the dataset's DASH shapes when it has them (#140).
   `sh:maxCount`, with the classes whose shapes point at them; each property on the most
   specific class; also as a table and as a Mermaid `classDiagram`) and `rdf` (the
   description as Turtle in the page when it has at most 5,000 triples and 1 MiB, the other
-  formats fetched on a click). With the web UI, `/$/ui/describe.js` makes the sections tabs
+  formats fetched on a click). With the web UI, its script `describe.js` makes the sections tabs
   and the buttons work; without it (`--ui none`), or without script, the sections follow each
   other and only the links work.
 
@@ -5167,8 +5174,8 @@ the dataset's DASH shapes when it has them (#140).
   longitude/latitude coordinates. Geometries of many points are thinned to about 50,000
   points, keeping their shape; a short ring or line keeps 4 points at least, so it stays
   visible next to a long one. With a web UI on (not `--ui none`), the page also loads
-  `/$/ui/describe-map.js`, which shows the geometries on an interactive map with MapLibre
-  GL JS 6.16.0 (served by the server at `/$/ui/vendor/maplibre/`, BSD-3-Clause) and hides
+  its script `describe-map.js`, which shows the geometries on an interactive map with MapLibre
+  GL JS 6.16.0 (served by the server, BSD-3-Clause) and hides
   the drawing. The map gets every geometry put in longitude/latitude (a CRS that cannot be
   leaves the drawing only), thinned to about 20,000 points. Its base map, and the Map
   page's, is OpenStreetMap's standard tiles by default, with their credit. `--map-tiles`
