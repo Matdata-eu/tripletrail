@@ -6,13 +6,13 @@ use crate::functions::{
     Func, FunctionTable, GEOF, ST, boolean, double, func, geom, integer, nothing_near, num,
     one_space,
 };
+use crate::heights::moved;
 use crate::literal::{Crs, crs_from_iri, wkt_literal};
 use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geodesic};
 use geo::{
     BooleanOps, BoundingRect, ChaikinSmoothing, Closest, ClosestPoint, Coord, CoordsIter, Geometry,
-    GeometryCollection, InteriorPoint, Line, LineString, LinesIter, MapCoords, MultiLineString,
-    MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw, Validation,
-    orient::Direction,
+    GeometryCollection, InteriorPoint, Line, LineString, LinesIter, MultiLineString, MultiPoint,
+    MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw, Validation, orient::Direction,
 };
 use oxigraph::model::NamedNode;
 use oxigraph::model::{Literal, Term};
@@ -283,10 +283,6 @@ fn orient(g: &Geometry<f64>, dir: Direction) -> Geometry<f64> {
         Geometry::MultiPolygon(p) => Geometry::MultiPolygon(p.orient(dir)),
         other => other.clone(),
     }
-}
-
-fn affine(g: &Geometry<f64>, f: impl Fn(Coord<f64>) -> Coord<f64> + Copy) -> Geometry<f64> {
-    g.map_coords(f)
 }
 
 fn edit_line(
@@ -833,8 +829,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_FlipCoordinates",
         func(|args| {
             let [a] = args else { return None };
-            let g = geom(a)?;
-            out(affine(&g.geometry, |c| Coord { x: c.y, y: c.x }), &g.crs)
+            Some(moved(&*geom(a)?, |[x, y, z]| [y, x, z]))
         }),
     );
     add(
@@ -908,32 +903,24 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         ST,
         "ST_Translate",
         func(|args| {
-            let [a, dx, dy] = args else { return None };
-            let g = geom(a)?;
-            let (dx, dy) = (num(dx)?, num(dy)?);
-            out(
-                affine(&g.geometry, move |c| Coord {
-                    x: c.x + dx,
-                    y: c.y + dy,
-                }),
-                &g.crs,
-            )
+            let (a, dx, dy, dz) = match args {
+                [a, dx, dy] => (a, num(dx)?, num(dy)?, 0.0),
+                [a, dx, dy, dz] => (a, num(dx)?, num(dy)?, num(dz)?),
+                _ => return None,
+            };
+            Some(moved(&*geom(a)?, |[x, y, z]| [x + dx, y + dy, z + dz]))
         }),
     );
     add(
         ST,
         "ST_Scale",
         func(|args| {
-            let [a, sx, sy] = args else { return None };
-            let g = geom(a)?;
-            let (sx, sy) = (num(sx)?, num(sy)?);
-            out(
-                affine(&g.geometry, move |c| Coord {
-                    x: c.x * sx,
-                    y: c.y * sy,
-                }),
-                &g.crs,
-            )
+            let (a, sx, sy, sz) = match args {
+                [a, sx, sy] => (a, num(sx)?, num(sy)?, 1.0),
+                [a, sx, sy, sz] => (a, num(sx)?, num(sy)?, num(sz)?),
+                _ => return None,
+            };
+            Some(moved(&*geom(a)?, |[x, y, z]| [x * sx, y * sy, z * sz]))
         }),
     );
     add(
@@ -955,16 +942,14 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             };
             let g = geom(a)?;
             let (sin, cos) = angle.sin_cos();
-            out(
-                affine(&g.geometry, move |c| {
-                    let (x, y) = (c.x - origin.x, c.y - origin.y);
-                    Coord {
-                        x: origin.x + x * cos - y * sin,
-                        y: origin.y + x * sin + y * cos,
-                    }
-                }),
-                &g.crs,
-            )
+            Some(moved(&g, |[x, y, z]| {
+                let (x, y) = (x - origin.x, y - origin.y);
+                [
+                    origin.x + x * cos - y * sin,
+                    origin.y + x * sin + y * cos,
+                    z,
+                ]
+            }))
         }),
     );
     add(
