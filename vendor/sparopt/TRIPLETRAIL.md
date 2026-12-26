@@ -203,3 +203,6 @@ again, and check the tests.
 27. **`+` keeps its operands in order** (#1340, from sparopt 0.3.10, in `src/algebra.rs`): the
     normalizer ordered them by hash, as for `*`, but `+` is not commutative on every pair of
     types. The rest of 0.3.10 is a comment's formatting.
+28. **The types of a pattern are not inferred once the query is over** (`src/type_inference.rs`,
+    with `given_up` of the join order's limit): they are inferred for each part of a large pattern
+    again. The evaluation that follows sees the timeout, and nothing reads the plan.

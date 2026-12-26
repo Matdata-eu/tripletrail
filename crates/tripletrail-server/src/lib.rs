@@ -6276,6 +6276,7 @@ fn run_query(
                     .iter()
                     .map(|v| v.as_str().to_owned())
                     .collect();
+                let solutions = engine.rows_to_keep(solutions);
                 let rows = match budget.max {
                     Some(max) => {
                         let (rows, over) = budget.take(max, solutions)?;
@@ -6286,7 +6287,6 @@ fn run_query(
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(tripletrail::Error::from)?,
                 };
-                let rows: Vec<_> = rows.iter().map(|s| s.values().to_vec()).collect();
                 // Written in full before answering, so an error becomes the status.
                 let mut file = Vec::new();
                 let stats = tripletrail::geoparquet::write_geoparquet(
@@ -6431,7 +6431,8 @@ fn run_query(
                     .flatten()
                     .map(|t| t.map_err(std::io::Error::other));
                 let sink = Sink::default();
-                let serializer = rdf_formats::QuadWriter::new(format, sink.clone());
+                let serializer = rdf_formats::QuadWriter::new(format, sink.clone())
+                    .counted_by(engine.held_rows());
                 let (body, length) = Pulled::start(
                     sink,
                     head.into_iter().map(Ok).chain(rest),
