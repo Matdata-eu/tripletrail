@@ -1218,6 +1218,83 @@ fn strictness_levels_share_one_check_of_the_rules() {
     assert_eq!(ask("big", all), (direct, 3));
 }
 
+/// Rules that no edge has a value for are a mistake in the query, nearly always a missing
+/// `tt:focus`: the answer is what it was, and its user is told (#2029).
+#[test]
+fn rules_without_any_value_to_compare_are_told() {
+    use tripletrail::geo::{MixedCrs, noting_mixed_crs};
+    let e = Engine::new().unwrap();
+    // The gauge is on the tracks, the width on the station of only one of the sections.
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{
+            ex:p a ex:Section ; ex:from ex:A ; ex:to ex:B ; ex:len 1 .
+            ex:q a ex:Section ; ex:from ex:B ; ex:to ex:C ; ex:len 1 .
+            ex:p1 ex:trackOf ex:p ; ex:gauge 1000 . ex:q1 ex:trackOf ex:q ; ex:gauge 1435 .
+            ex:q ex:station [ ex:width 3 ] .
+            ex:tram ex:gauge 1000 ; ex:width 2.5 .
+            GRAPH ex:gauges {{ ex:gaugeRule a compat:Rule ; compat:constraint sh:hasValue ;
+                compat:vehiclePath ex:gauge ; compat:edgePath ex:gauge }}
+            GRAPH ex:elsewhere {{ ex:fallbackRule a compat:Rule ; compat:constraint sh:minInclusive ;
+                compat:vehiclePath ex:width ; compat:edgePath ex:width ;
+                compat:fallbackPath ( ex:station ex:width ) }}
+            GRAPH ex:strict {{ ex:strictRule a compat:Rule ; compat:constraint sh:hasValue ;
+                compat:vehiclePath ex:gauge ; compat:edgePath ex:gauge ;
+                compat:whenMissing compat:Fail }}
+        }}"
+    ))
+    .unwrap();
+    let ends = "pgr:start_vid ex:A ; pgr:end_vid ex:C ;";
+    let ask_between = |ends: &str, function: &str, rules: &str, focus: &str| {
+        let q = format!(
+            r#"SELECT ?edge {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+                [] tt:function {function} ; {ends} tt:vehicle ex:tram ; tt:rules ex:{rules} ;
+                   {focus} pgr:edge ?edge .
+                {{ SELECT ?id ?source ?target ?cost ?c_track {{
+                    ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:len ?cost .
+                    ?c_track ex:trackOf ?id }} }} }} FILTER(BOUND(?edge)) }}"#
+        );
+        let notes = std::sync::Arc::new(MixedCrs::default());
+        let found = noting_mixed_crs(Some(notes.clone()), || rows(&e, &q).unwrap());
+        (found.len(), notes.warning())
+    };
+    let ask = |function: &str, rules: &str, focus: &str| ask_between(ends, function, rules, focus);
+    let track = "tt:focus \"c_track\" ;";
+    let route = "tt:route";
+    // Without the focus, every section passes. A kept filter tells it again.
+    for _ in 0..2 {
+        let (edges, warning) = ask(route, "gauges", "");
+        let warning = warning.expect("a warning");
+        assert_eq!(edges, 2);
+        for part in [
+            "<http://example.com/gauges>",
+            "<http://example.com/gauge> of ?id",
+            "tt:focus",
+        ] {
+            assert!(warning.contains(part), "{warning}");
+        }
+    }
+    assert_eq!(ask(route, "gauges", track), (0, None));
+    // The report, with and without a route.
+    for ends in ["", ends] {
+        let report = |focus| ask_between(ends, "tt:compatibilityReport", "gauges", focus).1;
+        assert!(report("").is_some());
+        assert_eq!(report(track), None);
+    }
+    // Rules that refuse an edge without a value have compared nothing either.
+    let (edges, warning) = ask(route, "strict", "");
+    assert!(edges == 0 && warning.is_some());
+    // One section has a value, at the fallback path: enough. The tracks have none.
+    assert_eq!(ask(route, "elsewhere", ""), (2, None));
+    let (edges, warning) = ask(route, "elsewhere", track);
+    let warning = warning.expect("a warning");
+    assert_eq!(edges, 2);
+    assert!(warning.contains("?c_track (tt:focus)"), "{warning}");
+    // A write that gives a section a gauge ends it.
+    e.update(&format!("{PREFIXES} INSERT DATA {{ ex:p ex:gauge 1000 }}"))
+        .unwrap();
+    assert_eq!(ask(route, "gauges", ""), (2, None));
+}
+
 /// What a vehicle's value stands for (#980), on roads that want a toll transponder (#978) and
 /// roads that take trailers, some only with a permit.
 #[test]

@@ -8,6 +8,7 @@ use crate::core::nearest_vector::NearestVector;
 use crate::core::overlay::ContourDirection;
 use crate::geom::v_segment::VSegment;
 use crate::i_shape::flat::buffer::FlatContoursBuffer;
+use crate::watch::look;
 use alloc::vec;
 use alloc::vec::Vec;
 use i_float::int::point::IntPoint;
@@ -423,6 +424,7 @@ impl GraphUtil {
         match node {
             OverlayNode::Bridge(bridge) => Self::find_left_top_link_on_bridge(links, bridge),
             OverlayNode::Cross(indices) => {
+                look(indices.len(), 0);
                 Self::find_left_top_link_on_indices(links, top, link_index, indices, visited)
             }
         }
@@ -499,6 +501,8 @@ impl GraphUtil {
                 }
             }
             OverlayNode::Cross(indices) => {
+                // tripletrail: see `watch`.
+                look(indices.len(), 0);
                 GraphUtil::find_nearest_link_to(links, link_id, node_id, clockwise, indices, visited)
             }
         }

@@ -182,6 +182,11 @@ version the rest of the workspace uses).
    (`ConstructIterator::emitted_bytes`).
 30. **A `SERVICE` call that ended with its query did not fail** (`src/eval.rs`): the query ends as
    cancelled, also with `SILENT`, which stands for a call that failed.
+31. **What a custom function may hold** (enterprise #288, `src/eval.rs`):
+   `custom_function_call_memory` tells a function how much of its query's memory limit is left,
+   and `custom_function_call_holds_too_much` ends the query with `MemoryLimit` for it.
+   The last step of a custom aggregate is such a call too. A stopped query makes no more
+   calls, and `VALUES` asks whether to stop each time it is read.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

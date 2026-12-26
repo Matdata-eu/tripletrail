@@ -4,18 +4,21 @@
 
 use crate::functions::{Func, GEOF, ST, double, func, geom, integer, num, one_space};
 use crate::literal::Crs;
+use crate::overlay::{Boxes, tree};
 use crate::postgis::{int, out};
 use crate::postgis_processing::{
     HEX_BINARY, from_hex, from_wkb, lines_of, polygons, polygons_of, segments, text, to_hex,
     typed_text,
 };
+use crate::ticking::{fits, tick, tick_over};
 use geo::line_measures::{Distance, Euclidean};
 use geo::{
     BoundingRect, Contains, ConvexHull, Coord, CoordsIter, Geometry, GeometryCollection,
     HasDimensions, InteriorPoint, Intersects, Line, LineString, MultiLineString, MultiPoint,
-    MultiPolygon, Orient, Point, Polygon, Rect, TriangulateDelaunay, orient::Direction,
+    MultiPolygon, Orient, Point, Polygon, Rect, orient::Direction,
 };
 use oxigraph::model::{Literal, NamedNodeRef, Term};
+use rstar::AABB;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 // --- Polygonize and build area -------------------------------------------------------------
@@ -23,6 +26,10 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 fn key(c: Coord<f64>) -> (u64, u64) {
     ((c.x + 0.0).to_bits(), (c.y + 0.0).to_bits())
 }
+
+/// The memory for a point and for an edge of an [`Arrangement`], with the faces made of them.
+const POINT_BYTES: usize = 128;
+const EDGE_BYTES: usize = 256;
 
 /// The planar graph of noded linework without dangles and cut edges.
 struct Arrangement {
@@ -35,8 +42,12 @@ impl Arrangement {
         let mut ids: HashMap<(u64, u64), usize> = HashMap::new();
         let mut points = Vec::new();
         let mut set: HashSet<(usize, usize)> = HashSet::new();
-        for l in crate::segments::node(lines) {
+        for (i, l) in crate::segments::node(lines).into_iter().enumerate() {
+            if i.is_multiple_of(1 << 12) {
+                fits(ids.len() * POINT_BYTES + set.len() * EDGE_BYTES);
+            }
             for w in l.0.windows(2) {
+                tick();
                 let mut id = |c: Coord<f64>| {
                     *ids.entry(key(c)).or_insert_with(|| {
                         points.push(c);
@@ -49,6 +60,8 @@ impl Arrangement {
                 }
             }
         }
+        fits(ids.len() * POINT_BYTES + set.len() * EDGE_BYTES);
+        drop(ids);
         let mut edges: Vec<(usize, usize)> = set.into_iter().collect();
         edges.sort_unstable();
         let mut arr = Self { points, edges };
@@ -70,19 +83,39 @@ impl Arrangement {
         arr
     }
 
+    /// Takes away the edges with a loose end, and those that have one then.
     fn remove_dangles(&mut self) {
-        loop {
-            let mut degree = vec![0usize; self.points.len()];
-            for &(a, b) in &self.edges {
-                degree[a] += 1;
-                degree[b] += 1;
-            }
-            let before = self.edges.len();
-            self.edges.retain(|&(a, b)| degree[a] > 1 && degree[b] > 1);
-            if self.edges.len() == before {
-                return;
+        let mut degree = vec![0usize; self.points.len()];
+        // The numbers of the edges left at each point, XORed: the last one's own.
+        let mut left = vec![0usize; self.points.len()];
+        for (i, &(a, b)) in self.edges.iter().enumerate() {
+            tick();
+            for p in [a, b] {
+                degree[p] += 1;
+                left[p] ^= i;
             }
         }
+        let mut loose: Vec<usize> = (0..degree.len()).filter(|&p| degree[p] == 1).collect();
+        let mut gone = vec![false; self.edges.len()];
+        while let Some(p) = loose.pop() {
+            tick();
+            if degree[p] != 1 {
+                continue;
+            }
+            let edge = left[p];
+            gone[edge] = true;
+            let (a, b) = self.edges[edge];
+            for q in [a, b] {
+                degree[q] -= 1;
+                left[q] ^= edge;
+            }
+            let other = if a == p { b } else { a };
+            if degree[other] == 1 {
+                loose.push(other);
+            }
+        }
+        let mut gone = gone.into_iter();
+        self.edges.retain(|_| gone.next() != Some(true));
     }
 
     /// Face cycles as half-edge lists (half-edge `2e` runs a→b, `2e+1` b→a).
@@ -98,6 +131,7 @@ impl Arrangement {
             if h.is_multiple_of(2) { b } else { a }
         };
         for h in 0..self.edges.len() * 2 {
+            tick();
             out[from(h)].push(h);
         }
         let angle = |h: usize| {
@@ -105,11 +139,13 @@ impl Arrangement {
             (q.y - p.y).atan2(q.x - p.x)
         };
         for list in &mut out {
+            tick_over(list.len());
             list.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)));
         }
         let mut position = vec![0usize; self.edges.len() * 2];
         for list in &out {
             for (i, &h) in list.iter().enumerate() {
+                tick();
                 position[h] = i;
             }
         }
@@ -127,6 +163,7 @@ impl Arrangement {
             let mut cycle = Vec::new();
             let mut cur = h;
             while !seen[cur] {
+                tick();
                 seen[cur] = true;
                 cycle.push(cur);
                 cur = next(cur);
@@ -139,6 +176,7 @@ impl Arrangement {
     fn cut_edges(&self) -> Vec<usize> {
         let mut cut = Vec::new();
         for c in self.cycles() {
+            tick_over(c.len());
             let set: HashSet<usize> = c.iter().copied().collect();
             for &h in &c {
                 if h % 2 == 0 && set.contains(&(h + 1)) {
@@ -194,6 +232,7 @@ impl Arrangement {
         // The holes that touch the ring of their face, by the number of the shell.
         let mut touching: Vec<(usize, LineString<f64>)> = Vec::new();
         for c in self.cycles() {
+            tick_over(c.len());
             let mut own: Vec<LineString<f64>> = Vec::new();
             let mut shell = None;
             for part in self.simple_cycles(&c) {
@@ -219,14 +258,11 @@ impl Arrangement {
         for (shell, hole) in touching {
             inner[shell].push(hole);
         }
+        let around = Around::new(&shell_polys);
         for h in holes {
-            let probe = Point(h.0[0]);
-            let owner = shell_polys
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.contains(&probe))
-                .min_by(|a, b| shells[a.0].1.total_cmp(&shells[b.0].1))
-                .map(|(i, _)| i);
+            let owner = around
+                .those_with(Point(h.0[0]))
+                .min_by(|&a, &b| shells[a].1.total_cmp(&shells[b].1).then(a.cmp(&b)));
             if let Some(i) = owner {
                 inner[i].push(h);
             }
@@ -236,6 +272,35 @@ impl Arrangement {
             .zip(inner)
             .map(|((r, _), holes)| Polygon::new(r, holes))
             .collect()
+    }
+}
+
+/// Areas, found by the points in them.
+struct Around<'a> {
+    areas: &'a [Polygon<f64>],
+    tree: Boxes,
+}
+
+impl<'a> Around<'a> {
+    fn new(areas: &'a [Polygon<f64>]) -> Self {
+        let none = Rect::new(Coord::zero(), Coord::zero());
+        let boxes: Vec<Rect<f64>> = areas
+            .iter()
+            .map(|a| a.bounding_rect().unwrap_or(none))
+            .collect();
+        let tree = tree(&boxes);
+        Self { areas, tree }
+    }
+
+    /// The numbers of the areas that contain `p`, in no order.
+    fn those_with(&self, p: Point<f64>) -> impl Iterator<Item = usize> + '_ {
+        let at = AABB::from_point([p.x(), p.y()]);
+        let near = self.tree.locate_in_envelope_intersecting(at);
+        near.map(|found| found.data).filter(move |&i| {
+            let area = &self.areas[i];
+            tick_over(area.exterior().0.len());
+            area.contains(&p)
+        })
     }
 }
 
@@ -272,19 +337,14 @@ pub(crate) fn build_area(g: &Geometry<f64>) -> Geometry<f64> {
         .iter()
         .map(|f| Polygon::new(f.exterior().clone(), Vec::new()))
         .collect();
+    let around = Around::new(&shells);
     let kept: Vec<Polygon<f64>> = faces
         .iter()
         .enumerate()
         .filter(|(i, f)| {
-            f.interior_point().is_some_and(|p| {
-                shells
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, s)| j != i && s.contains(&p))
-                    .count()
-                    % 2
-                    == 0
-            })
+            tick_over(f.exterior().0.len());
+            f.interior_point()
+                .is_some_and(|p| around.those_with(p).filter(|j| j != i).count() % 2 == 0)
         })
         .map(|(_, f)| f.clone())
         .collect();
@@ -353,6 +413,7 @@ fn crossing_direction(l1: &LineString<f64>, l2: &LineString<f64>) -> i64 {
     let (mut left, mut right, mut first) = (0, 0, 0i8);
     for q in l2.0.windows(2) {
         for p in l1.0.windows(2) {
+            tick();
             match seg(p[0], p[1], q[0], q[1]) {
                 LEFT => {
                     left += 1;
@@ -403,6 +464,7 @@ fn minimum_clearance(g: &Geometry<f64>) -> Option<(f64, Coord<f64>, Coord<f64>)>
     }
     for (i, &v) in verts.iter().enumerate() {
         for &w in &verts[i + 1..] {
+            tick();
             if best.is_some_and(|b| w.x - v.x > b.0) {
                 break;
             }
@@ -411,6 +473,7 @@ fn minimum_clearance(g: &Geometry<f64>) -> Option<(f64, Coord<f64>, Coord<f64>)>
     }
     for &v in &verts {
         for s in &segs {
+            tick();
             if s.start == v || s.end == v {
                 continue;
             }
@@ -534,6 +597,7 @@ fn best_point(
 }
 
 fn distance_to_segments(p: Coord<f64>, segs: &[Line<f64>]) -> f64 {
+    tick_over(segs.len());
     segs.iter()
         .map(|s| Euclidean.distance(s, &Point(p)))
         .fold(f64::INFINITY, f64::min)
@@ -1010,6 +1074,7 @@ pub(crate) fn clusters(
     let mut parent: Vec<usize> = (0..n).collect();
     for (k, &(i, bi)) in order.iter().enumerate() {
         for &(j, bj) in &order[k + 1..] {
+            tick();
             if bj.min().x > bi.max().x + reach || crate::cancel::stopped() {
                 break;
             }
@@ -1042,7 +1107,7 @@ pub(crate) fn clusters(
 }
 
 pub(crate) fn cluster_intersecting(geoms: Vec<Geometry<f64>>) -> Geometry<f64> {
-    let groups = clusters(&geoms, |a, b| a.intersects(b), 0.0);
+    let groups = clusters(&geoms, crate::fast::meet, 0.0);
     Geometry::GeometryCollection(GeometryCollection(
         groups
             .into_iter()
@@ -1269,7 +1334,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a] = args else { return None };
             let g = geom(a)?;
             let mp = MultiPolygon(polygons_of(&g.geometry));
-            let tris = mp.constrained_triangulation(Default::default()).ok()?;
+            let tris = crate::triangles::of_area(&mp)?;
             out(
                 Geometry::GeometryCollection(GeometryCollection(
                     tris.into_iter()
