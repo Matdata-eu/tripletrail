@@ -277,6 +277,32 @@ https://example.org/rail#S12,60,54
 They differ because the sample's sections are straight lines between stations, while the
 stated lengths follow the real tracks.
 
+`st:ST_Union` with one argument joins the geometries of a group into one, as in PostGIS. The area
+within 5 km of a station, where the circles that overlap count once, in square kilometres:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX st:   <http://w3id.org/tripletrail/st#>
+PREFIX uom:  <http://www.opengis.net/def/uom/OGC/1.0/>
+SELECT (COUNT(?station) AS ?stations)
+       (ROUND(geof:metricArea(st:ST_Union(?around)) / 1000000) AS ?km2) WHERE {
+  ?station a ex:Station ; geo:hasGeometry/geo:asWKT ?wkt .
+  BIND(geof:buffer(?wkt, 5000, uom:metre) AS ?around)
+}
+```
+
+<!-- test: output -->
+```text
+stations,km2
+10,659
+```
+
+With two geometries, `st:ST_Union(?a, ?b)` is their union in each row. A call with a number of
+arguments that a function does not take has no value, and the server's log says how many it takes.
+
 A client that binds variables instead of writing values into the query, as RDF4J's and
 GraphDB's clients do with `$name` parameters, gets the same computed properties and relations.
 The measured length of one section:
