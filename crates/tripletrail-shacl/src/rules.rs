@@ -642,6 +642,9 @@ impl Ctx<'_> {
         semi_naive: bool,
         reuse: Reuse<'_>,
     ) -> RuleResult {
+        if self.evaluator.is_cancelled() {
+            return Err(ShaclError::Cancelled);
+        }
         let started = std::time::Instant::now();
         let log = inferred.as_slice();
         let delta = &log[since..];
@@ -864,6 +867,9 @@ impl Ctx<'_> {
                 object,
             } => {
                 for f in &foci {
+                    if v.stopped() {
+                        break;
+                    }
                     let subjects = self.eval(&v, &union, subject, f);
                     let predicates = self.eval(&v, &union, predicate, f);
                     let objects = self.eval(&v, &union, object, f);
@@ -900,13 +906,16 @@ impl Ctx<'_> {
 
     /// The nodes of a node expression for focus node `focus`.
     fn eval(&self, v: &Validator<'_>, g: &dyn DataGraph, e: &NodeExpr, focus: &Term) -> Vec<Term> {
+        if v.stopped() {
+            return Vec::new();
+        }
         let mut out = match e {
             NodeExpr::This => vec![focus.clone()],
             NodeExpr::Constant(t) => vec![t.clone()],
             NodeExpr::Path { path, nodes } => {
                 let mut out = Vec::new();
                 for n in self.eval(v, g, nodes, focus) {
-                    out.extend(path.values(g, &n));
+                    out.extend(path.values_until(g, &n, &|| v.stopped()));
                 }
                 out
             }

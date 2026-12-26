@@ -284,6 +284,7 @@ impl Shapes {
             annotations: annotations(g),
             components: Rc::new(Vec::new()),
             by_type: None,
+            left: MAX_WRITTEN,
         };
         c.components = Rc::new(c.components()?);
         let mut candidates = Vec::new();
@@ -322,7 +323,7 @@ impl Shapes {
             c.shape(&node, 0)?;
         }
         c.finish();
-        c.name_blank_shapes();
+        c.name_blank_shapes()?;
         Ok(c.shapes)
     }
 
@@ -439,6 +440,23 @@ struct Compiler<'a> {
     components: Rc<Vec<ComponentDef>>,
     /// [`Compiler::properties_by_type`], once a shape needs it.
     by_type: Option<std::sync::Arc<FxHashMap<Term, FxHashSet<NamedNode>>>>,
+    /// How many more parts of node expressions and blank node shapes may be written out:
+    /// shapes that share blank nodes repeat them ([`MAX_WRITTEN`]).
+    left: usize,
+}
+
+/// See [`Compiler::left`]: far more than any shapes graph has.
+const MAX_WRITTEN: usize = if cfg!(test) { 100_000 } else { 1_000_000 };
+
+/// Takes one from `left`.
+fn take(left: &mut usize) -> Result<(), ShaclError> {
+    *left = left.checked_sub(1).ok_or_else(|| {
+        bad(format!(
+            "the shapes have more than {MAX_WRITTEN} parts, counting a shared one each time it \
+             is used"
+        ))
+    })?;
+    Ok(())
 }
 
 /// What a reifier of a shapes graph triple says of that one constraint.
@@ -1357,6 +1375,7 @@ impl Compiler<'_> {
         if depth > 64 {
             return Err(bad(format!("node expression {e} is nested too deep")));
         }
+        take(&mut self.left)?;
         if e.as_ref() == sh::THIS.into() {
             return Ok(NodeExpr::This);
         }
@@ -1535,14 +1554,14 @@ impl Compiler<'_> {
 
 impl Compiler<'_> {
     /// Gives each blank node shape its stable IRI (see [`Shape::iri`]).
-    fn name_blank_shapes(&mut self) {
+    fn name_blank_shapes(&mut self) -> Result<(), ShaclError> {
         let g = self.g;
         for s in &mut self.shapes.shapes {
             if !matches!(s.node, Term::BlankNode(_)) {
                 continue;
             }
             let mut text = String::new();
-            written(g, &s.node, &mut Vec::new(), &mut text);
+            written(g, &s.node, &mut Vec::new(), &mut text, &mut self.left)?;
             let hash = fnv1a(text.as_bytes());
             s.iri = NamedNode::new_unchecked(match named_ancestor(g, &s.node) {
                 Some(a) if a.as_str().contains('#') => format!("{}-{hash:016x}", a.as_str()),
@@ -1550,6 +1569,7 @@ impl Compiler<'_> {
                 None => format!("urn:x-tripletrail-shacl:shape:{hash:016x}"),
             });
         }
+        Ok(())
     }
 }
 
@@ -1565,15 +1585,22 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 /// Appends `t` written out: an IRI or literal in N-Triples, a blank node as `[ p o ; … ]` with
 /// its triples written out the same way and sorted (`[ … ]` for one it is already inside).
-fn written(g: &dyn DataGraph, t: &Term, inside: &mut Vec<Term>, out: &mut String) {
+fn written(
+    g: &dyn DataGraph,
+    t: &Term,
+    inside: &mut Vec<Term>,
+    out: &mut String,
+    left: &mut usize,
+) -> Result<(), ShaclError> {
     use std::fmt::Write;
+    take(left)?;
     if !matches!(t, Term::BlankNode(_)) {
         let _ = write!(out, "{t}");
-        return;
+        return Ok(());
     }
     if inside.contains(t) {
         out.push_str("[ … ]");
-        return;
+        return Ok(());
     }
     inside.push(t.clone());
     let mut pairs = Vec::new();
@@ -1582,15 +1609,16 @@ fn written(g: &dyn DataGraph, t: &Term, inside: &mut Vec<Term>, out: &mut String
         .iter()
         .map(|(p, o)| {
             let mut part = format!("{p} ");
-            written(g, o, inside, &mut part);
-            part
+            written(g, o, inside, &mut part, left)?;
+            Ok(part)
         })
-        .collect();
+        .collect::<Result<_, ShaclError>>()?;
     inside.pop();
     parts.sort_unstable();
     out.push_str("[ ");
     out.push_str(&parts.join(" ; "));
     out.push_str(" ]");
+    Ok(())
 }
 
 /// The IRI nearest to blank node `t` among the subjects that refer to it, through blank
