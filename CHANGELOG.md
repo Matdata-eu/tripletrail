@@ -924,6 +924,24 @@ version by name. No change to the store format is planned between this candidate
   a space, is shown with a readable name: *In dienst*, not *In%20dienst* (#2232).
 - In the form of a record, **+ Add** puts the cursor in the new box, and removing a value keeps the
   focus in the list. The numbers beside the classes follow a create, an import and a delete (#2234).
+- RDF/XML: an empty `rdf:parseType="Literal"` element is an empty literal; it stopped the whole
+  file (#2251).
+- A base address for files with relative IRIs: `--base` on `load`, `query`, `update`, `validate`,
+  `infer`, `entail` and `diff`, `?base=` on Graph Store requests, and a field in **Add data** when
+  a file needs it. Without one, the error says what is missing (#2254).
+- RDF/XML: `xml:lang=""` switches the language off, where the file was refused (#2259).
+- The Search page flags text that is no number at its box and keeps the results and the other
+  filters as they are. It gave an error in place of all of them (#2268).
+- The Search page's **Columns** list stays open while you tick, and a second tick made before the
+  results are back no longer undoes the first (#2269).
+- Numbers of more than 15 digits, such as long serial numbers, are shown and edited with all their
+  digits on the Records and Search pages, and `/{ds}/search/results` gives them so in its JSON and
+  CSV. They were rounded (#2270).
+- The count on the selected class tab of the Search page has enough contrast in the dark theme, and
+  the tables of the Workbench, Tasks, Backups and Server pages can be scrolled with the keyboard on
+  a narrow screen (#2271).
+- RDF/XML: a property with an `rdf:parseType` that is not a standard value is read as an XML
+  literal, with a warning, instead of being left out without a word (#2272).
 
 ## 0.7.0 - 2026-12-23
 
