@@ -1018,7 +1018,10 @@ percent-encoded, so a customised set can override it by IRI) with:
   generated shape, and the classes of OWL, RDF and RDFS (`owl:Class`, `owl:ObjectProperty`,
   `owl:NamedIndividual`, `rdfs:Class`, `rdf:Property`…: an ontology in the data) are
   `tts:hiddenFrom` every reader but `search`, `describe` and `validation`. Their triples stay
-  data, for SPARQL and the describe pages.
+  data, for SPARQL and the describe pages. The queries that people save on the Query page
+  (`https://matdata.eu/ns/yasgui#Workspace`, `WorkspaceFolder`, `ManagedQuery` and
+  `ManagedQueryVersion`, with the `sd:Service` that names their endpoint) get no generated shape
+  either (#2295).
 
 `reader=` (`validation`, `map`, `describe`, `search`, `ogc-features`, `rest-api`, `graphql`,
 `ai`, `forms`) answers that reader's projection: shapes it is `tts:hiddenFrom`, or not `tts:onlyFor`,
@@ -4053,7 +4056,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   reads "Detect (TripleTrail)"), and draws the plan as a tree of steps with their rows and times.
   An update that succeeds shows "Update done" with the time it took and the server's message, as
   text and not as the HTML that other clients get, as from Fuseki; one that fails shows the
-  server's error.
+  server's error. Queries can be saved in a dataset, as triples of its default graph
+  (see [the guide](guide/03-data.md#keep-queries-in-the-dataset)).
 - **Map** (`/$/ui/map/{ds}`): the dataset's features on a map, a layer per collection (see
   [Vector tiles](#vector-tiles); without `{ds}` it opens the dataset shown last, else
   `--default-dataset`, else the first whose map has a collection, and a dataset without one
@@ -5105,7 +5109,7 @@ reader's shapes, and a limited caller sees only what it can read.
   visitor after each write wait for. On a small dataset they are made within that second; on
   a large one a class a write adds shows on a request after that. A change of the shapes shows
   at once.
-  SHACL's own classes (`sh:NodeShape` and the like) are left out, and the Records page opens
+  SHACL's own classes (`sh:NodeShape` and the like) and those of saved queries are left out, and the Records page opens
   on the first class with records.
 - `GET /{ds}/search/results?m=…` runs a search, given as JSON:
   `{"class": "Section", "where": [{"key": "maxSpeed", "op": "gt", "value": 120}], "show": ["lengthKm"]}`.
