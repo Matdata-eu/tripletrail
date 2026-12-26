@@ -64,3 +64,13 @@ test("a layer's summary keeps value and number facets, not text ones", () => {
   assert.strictEqual(s.facets[0].more, 0);
   assert.deepStrictEqual(m.summary({ counted: false, error: "too big", facets: [] }), { features: null, error: "too big", facets: [] });
 });
+
+test("the ends of a span: a number with separators, a year and a date without (#2210)", () => {
+  const fmt = (n) => n.toLocaleString("en");
+  const [year, date, load] = m.summary({ features: 2, facets: [
+    { key: "installed", range: true, year: true, min: 2004, max: 2019 },
+    { key: "inspected", range: true, min: "2026-03-01", max: "2026-09-15" },
+    { key: "load", range: true, min: 1200, max: 25000 },
+  ] }).facets.map((f) => m.bound(f, f.min, fmt) + " – " + m.bound(f, f.max, fmt));
+  assert.deepStrictEqual([year, date, load], ["2004 – 2019", "2026-03-01 – 2026-09-15", "1,200 – 25,000"]);
+});

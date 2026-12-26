@@ -863,13 +863,15 @@ function ogcItems(ds, c, chosen, f, area) {
   return new URL(service(ds, "ogc/collections/" + encodeURIComponent(c.id) + "/items?" + q), location.href).href;
 }
 
-/** The temporal extents of the collections with a time (#37), from the OGC API. */
+/** The temporal extents of the collections with a time (#37), from the OGC API, each with the
+ *  earliest and the latest time known when a side is open (#2257). */
 async function timeExtents(ds, collections) {
   const out = [];
   for (const c of collections.filter((x) => x.time)) {
     try {
       const d = await getJson(service(ds, "ogc/collections/" + encodeURIComponent(c.id)));
-      for (const i of (d.extent && d.extent.temporal && d.extent.temporal.interval) || []) out.push(i);
+      const temporal = d.extent && d.extent.temporal;
+      for (const [start, end] of (temporal && temporal.interval) || []) out.push([start, end, temporal["tripletrail:known"]]);
     } catch (e) { /* a collection without its extent yet */ }
   }
   return out;
