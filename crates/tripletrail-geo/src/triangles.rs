@@ -1,9 +1,9 @@
-//! `geo`'s triangulations and Voronoi diagrams, which stop with their call (enterprise #288).
+//! `geo`'s triangulations, which stop with their call (enterprise #288).
 
 use crate::ticking::{Ticking, plain, tick_now, ticking_coord};
 use geo::{
-    Coord, CoordsIter, Line, MapCoords, MultiPoint, MultiPolygon, Point, Polygon, Triangle,
-    TriangulateDelaunay, TriangulateDelaunayUnconstrained, Voronoi, VoronoiClip, VoronoiParams,
+    Coord, CoordsIter, Line, MapCoords, MultiPoint, MultiPolygon, Point, Triangle,
+    TriangulateDelaunay, TriangulateDelaunayUnconstrained,
 };
 
 /// So few coordinates need no numbers that stop.
@@ -54,38 +54,6 @@ pub(crate) fn between(lines: &Vec<Line<f64>>) -> Option<Vec<Triangle<f64>>> {
     }
 }
 
-/// The Voronoi cells of `points`, none of them twice, cut off at `clip`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "about half a second for 60,000 points, and the values of a query have a longest size"
-)]
-pub(crate) fn voronoi_cells(
-    points: &[Coord<f64>],
-    clip: &Polygon<f64>,
-) -> Option<Vec<Polygon<f64>>> {
-    let params = VoronoiParams::new().clip(VoronoiClip::Polygon(clip));
-    MultiPoint::from(points.to_vec())
-        .voronoi_cells_with_params(params)
-        .ok()
-}
-
-/// The edges of [`voronoi_cells`].
-#[expect(clippy::disallowed_methods, reason = "small or ticking")]
-pub(crate) fn voronoi_edges(points: &[Coord<f64>], clip: &Polygon<f64>) -> Option<Vec<Line<f64>>> {
-    let all = MultiPoint::from(points.to_vec());
-    if points.len() <= SMALL {
-        let params = VoronoiParams::new().clip(VoronoiClip::Polygon(clip));
-        return all.voronoi_edges_with_params(params).ok();
-    }
-    let clip = clip.map_coords(ticking_coord);
-    let params = VoronoiParams::new().clip(VoronoiClip::Polygon(&clip));
-    let edges = all
-        .map_coords(ticking_coord)
-        .voronoi_edges_with_params(params)
-        .ok()?;
-    Some(edges.iter().map(|l| l.map_coords(plain)).collect())
-}
-
 #[expect(
     clippy::needless_pass_by_value,
     reason = "the other list is gone when this one is there"
@@ -118,19 +86,11 @@ mod tests {
     }
 
     #[test]
-    fn many_points_have_the_triangles_and_cells_of_geo() {
+    fn many_points_have_the_triangles_of_geo() {
         let points = points(2 * SMALL, 5);
         let all = MultiPoint(points.iter().copied().map(Point).collect());
         let triangles = all.unconstrained_triangulation().unwrap();
         assert_eq!(delaunay(points.clone()).unwrap(), triangles);
-        if cfg!(debug_assertions) {
-            // An assertion in `geo` fails when a Voronoi edge starts outside the box around all.
-            return;
-        }
-        let clip = geo::Rect::new((-1.0, -1.0), (1001.0, 1001.0)).to_polygon();
-        let params = VoronoiParams::new().clip(VoronoiClip::Polygon(&clip));
-        let edges = all.voronoi_edges_with_params(params).unwrap();
-        assert_eq!(voronoi_edges(&points, &clip).unwrap(), edges);
     }
 
     #[test]

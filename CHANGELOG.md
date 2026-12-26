@@ -240,6 +240,8 @@ version by name. No change to the store format is planned between this candidate
 - A routing network that is built while data is written stays cached when the writes do not touch
   what its edge query reads, such as vehicle positions. It was thrown away, so that under
   constant writes every route built the network again (#2060).
+- A buffer in metres of a wide shape has fewer corners, and the same ones each time. Voronoi cells
+  of points nearly in a row are exact: some were off by a few percent (#2442).
 
 ### Fixed
 

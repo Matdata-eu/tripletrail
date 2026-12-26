@@ -150,6 +150,17 @@ pub fn fits(bytes: usize) -> bool {
     count(bytes, false)
 }
 
+/// How many bytes fit in the budget next to what is kept, for a choice between two ways to work.
+pub fn room() -> usize {
+    CONTROL.with(|c| {
+        let control = c.borrow();
+        let budget = control.as_ref().and_then(|c| c.budget.as_ref());
+        budget.map_or(usize::MAX, |b| {
+            b.limit.saturating_sub(b.held.load(Ordering::Relaxed))
+        })
+    })
+}
+
 fn count(bytes: usize, keep: bool) -> bool {
     if STOPPED.with(Cell::get) {
         return false;
