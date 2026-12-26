@@ -36,7 +36,7 @@ export function inline(src, link = (h) => h) {
     // Code spans first: nothing inside them is Markdown.
     .replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (_, _t, code) => hold(`<code>${esc(code.replace(/^ (.*) $/, "$1"))}</code>`))
     .replace(/<(https?:\/\/[^\s>]+)>/g, (_, url) => hold(`<a href="${esc(link(url))}">${esc(url)}</a>`))
-    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<!--[\s\S]*?-->/g, () => hold(""))
     .replace(/<a id="([\w-]+)"><\/a>/g, (_, id) => hold(`<a id="${id}"></a>`))
     .replace(/\\([\\`*_{}[\]()#+\-.!|<>~])/g, (_, c) => hold(esc(c)));
   s = esc(s);

@@ -65,9 +65,9 @@
   const btn = document.querySelector(".nav-btn"), nav = document.getElementById("docs-nav");
   btn && btn.addEventListener("click", () => btn.setAttribute("aria-expanded", nav.classList.toggle("open")));
 
-  // Version menu.
+  // Version menu: its values are paths from the root of the site.
   const version = document.querySelector("[data-version]");
-  version && version.addEventListener("change", () => { location.href = version.value + location.hash; });
+  version && version.addEventListener("change", () => { location.href = root + version.value + location.hash; });
 
   // Copy buttons.
   document.querySelectorAll(".doc .code").forEach((block) => {

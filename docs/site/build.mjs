@@ -144,7 +144,7 @@ function buildVersion({ name, src, label, ref }, base) {
     const toc = page.headings.filter((h) => h.level === 2);
     const older = versions.length > 1
       ? `<label class="version">Version <select class="ctl" data-version>${versions.map((v, k) =>
-        `<option value="${up}${k === 0 ? "" : `${v.name}/`}${page.sitePath}"${v.name === name ? " selected" : ""}>${v.name}${k === 0 ? " (latest)" : ""}</option>`).join("")}</select></label>`
+        `<option value="${k === 0 ? "" : `${v.name}/`}${page.sitePath}"${v.name === name ? " selected" : ""}>${v.name}${k === 0 ? " (latest)" : ""}</option>`).join("")}</select></label>`
       : `<span class="version">${esc(label)}</span>`;
     const html = layout({
       title: page.title,

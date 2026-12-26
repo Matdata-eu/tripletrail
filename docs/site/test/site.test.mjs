@@ -130,6 +130,10 @@ test("the newest version is at the root, and an older one says so", () => {
   assert.doesNotMatch(newest, /class="outdated"/);
   assert.match(older, /This is the documentation of v1\.9\.0\. <a href="\.\.\/\.\.\/guide\/01-install">/);
   assert.match(older, /<link rel="canonical" href="https:\/\/docs\.example\.org\/guide\/01-install">/);
+  // The version menu's values are paths from the root, which each page names for docs.js.
+  assert.match(older, /<option value="guide\/01-install">1\.10 /);
+  assert.match(older, /<option value="1\.9\/guide\/01-install" selected>1\.9</);
+  assert.match(older, /data-root="\.\.\/\.\.\/"/);
   assert.match(newest, /class="preview-banner"/);
   assert.match(read(out, "robots.txt"), /^Disallow: \/$/m);
 });
