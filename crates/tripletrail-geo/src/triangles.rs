@@ -2,9 +2,8 @@
 
 use crate::ticking::{Ticking, plain, tick_now, ticking_coord};
 use geo::{
-    Coord, CoordsIter, Line, LineString, MapCoords, MultiPoint, MultiPolygon, Point, Polygon,
-    Triangle, TriangulateDelaunay, TriangulateDelaunayUnconstrained, Voronoi, VoronoiClip,
-    VoronoiParams,
+    Coord, CoordsIter, Line, MapCoords, MultiPoint, MultiPolygon, Point, Polygon, Triangle,
+    TriangulateDelaunay, TriangulateDelaunayUnconstrained, Voronoi, VoronoiClip, VoronoiParams,
 };
 
 /// So few coordinates need no numbers that stop.
@@ -61,47 +60,30 @@ pub(crate) fn between(lines: &Vec<Line<f64>>) -> Option<Vec<Triangle<f64>>> {
     reason = "about half a second for 60,000 points, and the values of a query have a longest size"
 )]
 pub(crate) fn voronoi_cells(
-    points: Vec<Coord<f64>>,
-    tolerance: f64,
-    clip: Option<&Polygon<f64>>,
+    points: &[Coord<f64>],
+    clip: &Polygon<f64>,
 ) -> Option<Vec<Polygon<f64>>> {
-    let mut params = VoronoiParams::new().tolerance(tolerance);
-    if let Some(clip) = clip {
-        params = params.clip(VoronoiClip::Polygon(clip));
-    }
-    MultiPoint(points.into_iter().map(Point).collect())
+    let params = VoronoiParams::new().clip(VoronoiClip::Polygon(clip));
+    MultiPoint::from(points.to_vec())
         .voronoi_cells_with_params(params)
         .ok()
 }
 
 /// The edges of [`voronoi_cells`].
 #[expect(clippy::disallowed_methods, reason = "small or ticking")]
-pub(crate) fn voronoi_edges(
-    points: Vec<Coord<f64>>,
-    tolerance: f64,
-    clip: Option<&Polygon<f64>>,
-) -> Option<Vec<LineString<f64>>> {
-    let small = points.len() <= SMALL;
-    let points = MultiPoint(points.into_iter().map(Point).collect());
-    let line = |l: Line<f64>| LineString::new(vec![l.start, l.end]);
-    if small {
-        let mut params = VoronoiParams::new().tolerance(tolerance);
-        if let Some(clip) = clip {
-            params = params.clip(VoronoiClip::Polygon(clip));
-        }
-        let edges = points.voronoi_edges_with_params(params).ok()?;
-        return Some(edges.into_iter().map(line).collect());
+pub(crate) fn voronoi_edges(points: &[Coord<f64>], clip: &Polygon<f64>) -> Option<Vec<Line<f64>>> {
+    let all = MultiPoint::from(points.to_vec());
+    if points.len() <= SMALL {
+        let params = VoronoiParams::new().clip(VoronoiClip::Polygon(clip));
+        return all.voronoi_edges_with_params(params).ok();
     }
-    let clip = clip.map(|c| c.map_coords(ticking_coord));
-    let mut params = VoronoiParams::new().tolerance(Ticking(tolerance));
-    if let Some(clip) = &clip {
-        params = params.clip(VoronoiClip::Polygon(clip));
-    }
-    let edges = points
+    let clip = clip.map_coords(ticking_coord);
+    let params = VoronoiParams::new().clip(VoronoiClip::Polygon(&clip));
+    let edges = all
         .map_coords(ticking_coord)
         .voronoi_edges_with_params(params)
         .ok()?;
-    Some(edges.iter().map(|l| line(l.map_coords(plain))).collect())
+    Some(edges.iter().map(|l| l.map_coords(plain)).collect())
 }
 
 #[expect(
@@ -118,7 +100,7 @@ mod tests {
     use super::*;
     use crate::segments::{frechet, hausdorff};
     use geo::line_measures::FrechetDistance;
-    use geo::{Euclidean, HausdorffDistance};
+    use geo::{Euclidean, HausdorffDistance, LineString};
 
     fn points(n: usize, mut seed: u64) -> Vec<Coord<f64>> {
         let mut random = || {
@@ -145,10 +127,10 @@ mod tests {
             // An assertion in `geo` fails when a Voronoi edge starts outside the box around all.
             return;
         }
-        let edges = all.voronoi_edges_with_params(VoronoiParams::new()).unwrap();
-        let found = voronoi_edges(points, 0.0, None).unwrap();
-        assert_eq!(found.len(), edges.len());
-        assert!((found.iter().zip(&edges)).all(|(f, e)| f.0[0] == e.start && f.0[1] == e.end));
+        let clip = geo::Rect::new((-1.0, -1.0), (1001.0, 1001.0)).to_polygon();
+        let params = VoronoiParams::new().clip(VoronoiClip::Polygon(&clip));
+        let edges = all.voronoi_edges_with_params(params).unwrap();
+        assert_eq!(voronoi_edges(&points, &clip).unwrap(), edges);
     }
 
     #[test]

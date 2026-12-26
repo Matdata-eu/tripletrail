@@ -1,7 +1,7 @@
 //! The memory of the rows that a built-in service collects from its sub-selects, counted
 //! against the query's limit (enterprise #279).
 
-use oxigraph::model::Term;
+use oxigraph::model::{NamedOrBlankNode, Term, Triple};
 use oxigraph::sparql::CancellationToken;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -43,15 +43,27 @@ impl HeldRows {
         if self.limit == 0 {
             return Ok(());
         }
-        let row: usize = values
-            .into_iter()
-            .map(|value| size_of::<Option<Term>>() + value.map_or(0, text_bytes))
-            .sum();
-        let row = row + extra;
-        if self.bytes.fetch_add(row, Ordering::Relaxed) + row > self.limit {
+        self.add_bytes(row_bytes(values) + extra)
+    }
+
+    /// Counts `bytes` more.
+    pub fn add_bytes(&self, bytes: usize) -> Result<(), TooManyRows> {
+        if self.limit > 0 && self.bytes.fetch_add(bytes, Ordering::Relaxed) + bytes > self.limit {
             return Err(TooManyRows(self.limit));
         }
         Ok(())
+    }
+
+    /// The limit in bytes, 0 for none.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// Counts `bytes` fewer, once they are let go.
+    pub fn release(&self, bytes: usize) {
+        if self.limit > 0 {
+            self.bytes.fetch_sub(bytes, Ordering::Relaxed);
+        }
     }
 
     /// Counts one more row, held as a list of its values.
@@ -63,8 +75,25 @@ impl HeldRows {
     }
 }
 
+/// About the bytes of a row's values, besides its list.
+pub fn row_bytes<'a>(values: impl IntoIterator<Item = Option<&'a Term>>) -> usize {
+    values
+        .into_iter()
+        .map(|value| size_of::<Option<Term>>() + value.map_or(0, text_bytes))
+        .sum()
+}
+
+/// About the bytes of a triple, and of what its terms hold apart.
+pub fn triple_bytes(triple: &Triple) -> usize {
+    let subject = match &triple.subject {
+        NamedOrBlankNode::NamedNode(n) => n.as_str().len(),
+        NamedOrBlankNode::BlankNode(b) => b.as_str().len(),
+    };
+    size_of::<Triple>() + subject + triple.predicate.as_str().len() + text_bytes(&triple.object)
+}
+
 /// About the bytes of a term's text, which it holds apart.
-fn text_bytes(term: &Term) -> usize {
+pub fn text_bytes(term: &Term) -> usize {
     match term {
         Term::NamedNode(n) => n.as_str().len(),
         Term::BlankNode(b) => b.as_str().len(),
@@ -73,6 +102,6 @@ fn text_bytes(term: &Term) -> usize {
             l.value().len() + l.language().map_or(l.datatype().as_str().len(), str::len)
         }
         #[allow(unreachable_patterns)]
-        _ => size_of::<oxigraph::model::Triple>(),
+        _ => size_of::<Triple>(),
     }
 }

@@ -15,14 +15,14 @@ use std::collections::HashSet;
 
 /// A place on a segment: the fraction of the segment before it, and its coordinate.
 #[derive(Clone, Copy, Debug)]
-struct Cut {
-    t: f64,
-    at: Coord<f64>,
+pub(crate) struct Cut {
+    pub(crate) t: f64,
+    pub(crate) at: Coord<f64>,
 }
 
 impl Cut {
     /// `at`, a point of `s`.
-    fn new(s: Line<f64>, at: Coord<f64>) -> Self {
+    pub(crate) fn new(s: Line<f64>, at: Coord<f64>) -> Self {
         let t = if at == s.start {
             0.0
         } else if at == s.end {
@@ -37,7 +37,7 @@ impl Cut {
 }
 
 /// A stretch of a segment.
-type Stretch = (Cut, Cut);
+pub(crate) type Stretch = (Cut, Cut);
 
 /// Stretches in order, with those that touch or overlap made one.
 fn merged(mut stretches: Vec<Stretch>) -> Vec<Stretch> {
@@ -136,9 +136,22 @@ impl Segments {
     }
 
     /// Calls `f` with each segment that shares a point with `s`, its number and what they share.
-    fn meeting(&self, s: Line<f64>, mut f: impl FnMut(usize, Line<f64>, LineIntersection<f64>)) {
+    fn meeting(&self, s: Line<f64>, f: impl FnMut(usize, Line<f64>, LineIntersection<f64>)) {
+        self.meeting_some(s, |_| true, f);
+    }
+
+    /// As [`Self::meeting`], for the segments whose number `wanted` accepts.
+    pub(crate) fn meeting_some(
+        &self,
+        s: Line<f64>,
+        wanted: impl Fn(usize) -> bool,
+        mut f: impl FnMut(usize, Line<f64>, LineIntersection<f64>),
+    ) {
         let mut look = |i: usize| {
             tick();
+            if !wanted(i) {
+                return;
+            }
             let t = self.all[i];
             if let Some(shared) = line_intersection(s, t) {
                 f(i, t, shared);
@@ -173,6 +186,31 @@ impl Segments {
         }
     }
 
+    /// Whether `p` is on a segment.
+    pub(crate) fn holds(&self, p: Coord<f64>) -> bool {
+        match &self.tree {
+            None => self.all.iter().any(|l| l.intersects(&p)),
+            Some(tree) => tree
+                .locate_in_envelope_intersecting(AABB::from_point(p.into()))
+                .any(|found| self.all[found.data].intersects(&p)),
+        }
+    }
+
+    /// Calls `f` with the number of each segment that `p` is on.
+    pub(crate) fn holding(&self, p: Coord<f64>, mut f: impl FnMut(usize)) {
+        let mut look = |i: usize| {
+            if self.all[i].intersects(&p) {
+                f(i);
+            }
+        };
+        match &self.tree {
+            None => (0..self.all.len()).for_each(look),
+            Some(tree) => tree
+                .locate_in_envelope_intersecting(AABB::from_point(p.into()))
+                .for_each(|found| look(found.data)),
+        }
+    }
+
     /// The stretches of `s` that lie on segments which `counts` accepts, by number and segment.
     fn along(&self, s: Line<f64>, counts: impl Fn(usize, Line<f64>) -> bool) -> Vec<Stretch> {
         let mut out = Vec::new();
@@ -188,7 +226,7 @@ impl Segments {
 }
 
 /// The part of `s` that `shared` is, in the direction of `s`.
-fn stretch(s: Line<f64>, shared: Line<f64>) -> Stretch {
+pub(crate) fn stretch(s: Line<f64>, shared: Line<f64>) -> Stretch {
     let (a, b) = (Cut::new(s, shared.start), Cut::new(s, shared.end));
     if a.t <= b.t { (a, b) } else { (b, a) }
 }
@@ -232,6 +270,220 @@ pub(crate) fn once(lines: &[LineString<f64>]) -> Vec<LineString<f64>> {
     parts(lines, |number, s| {
         others(s, &all.along(s, |i, t| i < number && has_length(&t)))
     })
+}
+
+/// `stretches` of a segment, each cut at those of `cuts` that are inside it or at its ends.
+fn push_cut(out: &mut Joined, stretches: Vec<Stretch>, mut cuts: Vec<Cut>) {
+    cuts.sort_by(|a, b| a.t.total_cmp(&b.t));
+    cuts.dedup_by(|b, a| a.t == b.t);
+    for (from, to) in stretches {
+        let first = cuts.partition_point(|c| c.t < from.t);
+        let mut at = from;
+        for cut in cuts[first..].iter().take_while(|c| c.t <= to.t) {
+            if cut.t > from.t && cut.t < to.t {
+                out.push((at, *cut));
+                at = *cut;
+            } else if cut.t == to.t {
+                out.push((at, to));
+                at = to;
+            }
+            out.end_line();
+        }
+        if at.t < to.t {
+            out.push((at, to));
+        }
+    }
+}
+
+/// `lines` cut wherever they cross, touch or start to run along each other, or themselves, with
+/// each part once.
+pub(crate) fn node(lines: &[LineString<f64>]) -> Vec<LineString<f64>> {
+    cut_at_crossings(&apart(lines))
+}
+
+/// `lines` cut where they start or stop to run along each other, with each part once. These cuts
+/// are vertices, so what is left is exactly on the lines it comes from.
+pub(crate) fn apart(lines: &[LineString<f64>]) -> Vec<LineString<f64>> {
+    let mut clean = lines.to_vec();
+    clean.iter_mut().for_each(|l| l.0.dedup());
+    let all = Segments::new(&clean);
+    let mut out = Joined::default();
+    let mut number = 0;
+    for l in &clean {
+        for s in l.lines() {
+            let (mut earlier, mut cuts) = (Vec::new(), Vec::new());
+            all.meeting(s, |i, _, shared| {
+                if let LineIntersection::Collinear { intersection } = shared
+                    && i != number
+                {
+                    let along = stretch(s, intersection);
+                    cuts.extend([along.0, along.1]);
+                    if i < number {
+                        earlier.push(along);
+                    }
+                }
+            });
+            push_cut(&mut out, others(s, &merged(earlier)), cuts);
+            number += 1;
+        }
+        out.end_line();
+    }
+    out.finish()
+}
+
+/// A point that segments of `a` and `b` share.
+pub(crate) fn common_point(a: &[Line<f64>], b: Vec<Line<f64>>) -> Option<Coord<f64>> {
+    let b = Segments::of(b);
+    a.iter().find_map(|&s| {
+        let mut found = None;
+        b.meeting(s, |_, _, shared| {
+            found.get_or_insert(match shared {
+                LineIntersection::SinglePoint { intersection, .. } => intersection,
+                LineIntersection::Collinear { intersection } => intersection.start,
+            });
+        });
+        found
+    })
+}
+
+/// The part of `s` that `t` runs along, in the direction of `t`.
+fn runs_along(s: Line<f64>, t: Line<f64>) -> Option<Stretch> {
+    let d = s.delta();
+    let len2 = d.x * d.x + d.y * d.y;
+    let tolerance = 1e-12 * len2.sqrt().max(1.0);
+    let off = |p: Coord<f64>| ((p.x - s.start.x) * d.y - (p.y - s.start.y) * d.x) / len2.sqrt();
+    if off(t.start).abs() > tolerance || off(t.end).abs() > tolerance {
+        return None;
+    }
+    let along = |p: Coord<f64>| ((p.x - s.start.x) * d.x + (p.y - s.start.y) * d.y) / len2;
+    // In the direction of `t`, and no further than `s` goes.
+    let cut = |p: Coord<f64>| match along(p) {
+        t if t <= 1e-12 => Cut {
+            t: 0.0,
+            at: s.start,
+        },
+        t if t >= 1.0 - 1e-12 => Cut { t: 1.0, at: s.end },
+        t => Cut { t, at: p },
+    };
+    let (from, to) = (cut(t.start), cut(t.end));
+    (from.t != to.t).then_some((from, to))
+}
+
+/// The parts of the lines `a` that the lines `b` run along, each once: where both run the same
+/// way, and where they run opposite ways. The first pass of a line over a part counts.
+pub(crate) fn shared_paths(
+    a: &[LineString<f64>],
+    b: &[LineString<f64>],
+) -> (Vec<LineString<f64>>, Vec<LineString<f64>>) {
+    let segments = |lines: &[LineString<f64>]| -> Vec<Line<f64>> {
+        let all = lines.iter().flat_map(LineString::lines);
+        all.filter(has_length).collect()
+    };
+    let (a, b) = (segments(a), segments(b));
+    let (mut same, mut opposite) = (Vec::new(), Vec::new());
+    for (i, &s) in a.iter().enumerate() {
+        let theirs: Vec<Stretch> = b.iter().filter_map(|&t| runs_along(s, t)).collect();
+        if theirs.is_empty() {
+            continue;
+        }
+        let own: Vec<(usize, Stretch)> = a
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .filter_map(|(j, &t)| Some((j, runs_along(s, t)?)))
+            .collect();
+        let mut cuts: Vec<Cut> = theirs.iter().flat_map(|x| [x.0, x.1]).collect();
+        cuts.extend(own.iter().flat_map(|(_, x)| [x.0, x.1]));
+        cuts.sort_by(|x, y| x.t.total_cmp(&y.t));
+        cuts.dedup_by(|y, x| y.t - x.t <= 1e-12);
+        for w in cuts.windows(2) {
+            let middle = (w[0].t + w[1].t) / 2.0;
+            let over = |x: &Stretch| x.0.t.min(x.1.t) < middle && middle < x.0.t.max(x.1.t);
+            if own.iter().any(|(j, x)| *j < i && over(x)) {
+                continue;
+            }
+            if let Some(first) = theirs.iter().find(|x| over(x)) {
+                let part = LineString(vec![w[0].at, w[1].at]);
+                if first.0.t < first.1.t {
+                    same.push(part);
+                } else {
+                    opposite.push(part);
+                }
+            }
+        }
+    }
+    (same, opposite)
+}
+
+/// Whether the line crosses or touches itself anywhere but where its ends meet.
+pub(crate) fn meets_itself(line: &LineString<f64>) -> bool {
+    let mut l = line.clone();
+    l.0.dedup();
+    let all = Segments::new([&l]);
+    let last = all.all.len().saturating_sub(1);
+    let closed = l.is_closed();
+    for (i, &s) in all.all.iter().enumerate() {
+        let mut wrong = false;
+        all.meeting(s, |j, _, shared| {
+            if j <= i {
+                return;
+            }
+            // Segments that follow each other share their common end, and nothing else.
+            wrong |= match shared {
+                LineIntersection::Collinear { .. } => true,
+                LineIntersection::SinglePoint { intersection, .. } => {
+                    let next = j == i + 1 && intersection == s.end;
+                    let around = closed && i == 0 && j == last && intersection == s.start;
+                    !(next || around)
+                }
+            };
+        });
+        if wrong {
+            return true;
+        }
+    }
+    false
+}
+
+/// Lines that do not run along each other, cut where they cross or touch. Both get the same
+/// point.
+pub(crate) fn cut_at_crossings(lines: &[LineString<f64>]) -> Vec<LineString<f64>> {
+    let all = Segments::new(lines);
+    let line_of: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .flat_map(|(line, l)| std::iter::repeat_n(line, l.0.len() - 1))
+        .collect();
+    let mut out = Joined::default();
+    let mut number = 0;
+    for l in lines {
+        for s in l.lines() {
+            let mut cuts = Vec::new();
+            all.meeting(s, |i, t, shared| {
+                let next_to = i.abs_diff(number) == 1 && line_of[i] == line_of[number];
+                if i == number || next_to {
+                    return;
+                }
+                let shared = match shared {
+                    LineIntersection::SinglePoint {
+                        is_proper: true, ..
+                    } if i < number => line_intersection(t, s),
+                    other => Some(other),
+                };
+                if let Some(LineIntersection::SinglePoint { intersection, .. }) = shared {
+                    cuts.push(Cut::new(s, intersection));
+                }
+            });
+            push_cut(
+                &mut out,
+                vec![(Cut::new(s, s.start), Cut::new(s, s.end))],
+                cuts,
+            );
+            number += 1;
+        }
+        out.end_line();
+    }
+    out.finish()
 }
 
 /// The points where `lines` cross or touch `others`, without the parts they share.
