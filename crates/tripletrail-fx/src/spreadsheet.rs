@@ -18,6 +18,8 @@
 //! `spreadsheet.ignore-columns-with-no-header` drops cells of columns without a header, and
 //! `spreadsheet.align-headers` counts a row's cells from column A, as its headers are.
 //! `spreadsheet.typed-dates` types dates and times by what the cell holds, without a time zone.
+//! `spreadsheet.typed-numbers` gives a column of whole numbers as `xsd:integer`, and one with
+//! fractions as `xsd:decimal`.
 
 use crate::FxError;
 use crate::options::{Needs, Options};
@@ -27,7 +29,7 @@ use crate::xlsx_extras::{Extras, SheetExtras};
 use calamine::{Data, Reader, Sheets};
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{BlankNode, NamedNode, NamedNodeRef, NamedOrBlankNode, Quad, Term};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Cursor;
 
 /// How many cells a workbook may hold, by default (`spreadsheet.max-cells`). A cell costs
@@ -262,7 +264,7 @@ pub(crate) fn triplify(
     options: &Options,
     common: &Common,
     needs: &Needs,
-) -> Result<Vec<Quad>, FxError> {
+) -> Result<(Vec<Quad>, Vec<String>), FxError> {
     let composite = options.flag("spreadsheet.composite-values", false)?;
     let headers = options.flag("spreadsheet.headers", false)?;
     let header_row = match options.get("spreadsheet.headers-row") {
@@ -281,18 +283,27 @@ pub(crate) fn triplify(
     let evaluate = options.flag("spreadsheet.evaluate-formulas", false)?;
     let ignore_unnamed = options.flag("spreadsheet.ignore-columns-with-no-header", false)?;
     let align = options.flag("spreadsheet.align-headers", false)?;
-    let typed_dates = options.flag("spreadsheet.typed-dates", false)?;
+    let typed = Typed {
+        dates: options.flag("spreadsheet.typed-dates", false)?,
+        numbers: options.flag("spreadsheet.typed-numbers", false)?,
+    };
 
     let max_cells = limit(options, "spreadsheet.max-cells", MAX_CELLS as u64)?;
     let max_bytes = limit(options, "spreadsheet.max-bytes", MAX_BYTES)?;
     let mut workbook = open(bytes, max_cells, max_bytes)?;
     let mut quads = Vec::new();
+    let mut warnings = Vec::new();
+    let formulas = match (evaluate, composite) {
+        (false, _) => Formulas::Text,
+        (true, false) => Formulas::Values,
+        (true, true) => Formulas::Marked,
+    };
     let mut cells = Cells {
         count: 0,
         max: max_cells,
     };
     for name in workbook.sheet_names() {
-        let sheet = cells.read(&mut workbook, &name, !evaluate, composite && evaluate)?;
+        let sheet = cells.read(&mut workbook, &name, formulas)?;
         let extras = if composite {
             let found = crate::xlsx_extras::sheet_extras(bytes, &name, max_bytes)?;
             Some(cells.extras(&sheet, found)?)
@@ -312,12 +323,13 @@ pub(crate) fn triplify(
             headers.then_some(header_row - 1),
             ignore_unnamed,
             align,
-            typed_dates,
+            typed,
             extras.as_ref(),
         )?;
         quads.append(&mut sink.quads);
+        warnings.extend(sheet.unsaved_formulas(&name, headers.then_some(header_row - 1)));
     }
-    Ok(quads)
+    Ok((quads, warnings))
 }
 
 /// Opens a workbook, after the checks that keep a small file from asking for more than
@@ -366,7 +378,7 @@ pub fn sheet_cells(
         count: 0,
         max: MAX_CELLS as u64,
     };
-    let sheet = cells.read(&mut workbook, &name, false, false)?;
+    let sheet = cells.read(&mut workbook, &name, Formulas::Values)?;
     Ok(sheet
         .rows
         .into_iter()
@@ -413,6 +425,70 @@ fn number_text(f: f64) -> String {
         format!("{}", f as i64)
     } else {
         f.to_string()
+    }
+}
+
+/// What is read of a cell with a formula.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Formulas {
+    /// Its text.
+    Text,
+    /// The value the file holds for it.
+    Values,
+    /// That value, and that it is a formula's.
+    Marked,
+}
+
+/// Which values get a datatype of their own (`spreadsheet.typed-dates`, `.typed-numbers`).
+#[derive(Clone, Copy)]
+struct Typed {
+    dates: bool,
+    numbers: bool,
+}
+
+/// What the numbers of a column are, with `spreadsheet.typed-numbers`: the first that takes all.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Numbers {
+    Integer,
+    Decimal,
+    Double,
+}
+
+impl Numbers {
+    /// The first that keeps `f` as it is.
+    fn of(f: f64) -> Self {
+        // A double has all whole numbers up to here.
+        const WHOLE: f64 = 9_007_199_254_740_992.0;
+        if f.fract() == 0.0 && f.abs() < WHOLE {
+            Self::Integer
+        // `xsd:decimal` has 18 digits after the point.
+        } else if f.abs() < WHOLE
+            && f.to_string()
+                .split_once('.')
+                .is_some_and(|(_, fraction)| fraction.len() <= 18)
+        {
+            Self::Decimal
+        } else {
+            Self::Double
+        }
+    }
+
+    fn term(self, sink: &Sink<'_>, f: f64) -> Option<Term> {
+        // Adding 0 makes `-0` a `0`.
+        match self {
+            Self::Integer => sink.typed(&(f + 0.0).to_string(), xsd::INTEGER),
+            Self::Decimal => sink.typed(&(f + 0.0).to_string(), xsd::DECIMAL),
+            Self::Double => sink.typed(&xsd_double(f), xsd::DOUBLE),
+        }
+    }
+}
+
+/// A cell that is a number, not a date.
+fn number(v: &Data) -> Option<f64> {
+    match v {
+        Data::Float(f) => Some(*f),
+        Data::Int(i) => Some(*i as f64),
+        _ => None,
     }
 }
 
@@ -487,8 +563,7 @@ impl Cells {
         &mut self,
         workbook: &mut Sheets<Cursor<&[u8]>>,
         name: &str,
-        formulas: bool,
-        mark_formulas: bool,
+        formulas: Formulas,
     ) -> Result<Sheet, FxError> {
         let error =
             |e: &dyn std::fmt::Display| FxError::Parse(format!("spreadsheet sheet {name:?}: {e}"));
@@ -503,13 +578,13 @@ impl Cells {
                     }
                 }
                 drop(reader);
-                if formulas || mark_formulas {
+                if formulas != Formulas::Values {
                     let mut reader = $book.worksheet_cells_reader(name).map_err(|e| error(&e))?;
                     while let Some(cell) = reader.next_formula().map_err(|e| error(&e))? {
                         if cell.get_value().is_empty() {
                             continue;
                         }
-                        if formulas {
+                        if formulas == Formulas::Text {
                             let f = Owned::Formula(cell.get_value().clone());
                             self.add(&mut sheet, cell.get_position(), f)?;
                         } else {
@@ -520,6 +595,20 @@ impl Cells {
             }};
         }
         match workbook {
+            Sheets::Xlsx(book) if formulas == Formulas::Values => {
+                let mut reader = book.worksheet_cells_reader(name).map_err(|e| error(&e))?;
+                while let Some(cell) = reader
+                    .next_cell_with_formula_metadata()
+                    .map_err(|e| error(&e))?
+                {
+                    let value = Data::from(cell.value);
+                    if value != Data::Empty {
+                        self.add(&mut sheet, cell.pos, Owned::Value(value))?;
+                    } else if cell.formula.is_some() {
+                        sheet.unsaved.insert(cell.pos.1);
+                    }
+                }
+            }
             Sheets::Xlsx(book) => stream!(book),
             Sheets::Xlsb(book) => stream!(book),
             _ => {
@@ -531,23 +620,27 @@ impl Cells {
                     );
                     self.add(&mut sheet, (r, c), Owned::Value(v.clone()))?;
                 }
-                if formulas || mark_formulas {
-                    // A reader that cannot give formulas gives the values.
-                    if let Ok(f) = workbook.worksheet_formula(name) {
-                        for (r, c, v) in f.used_cells() {
-                            if v.is_empty() {
-                                continue;
-                            }
-                            let (r, c) = (
-                                r as u32 + f.start().map_or(0, |s| s.0),
-                                c as u32 + f.start().map_or(0, |s| s.1),
-                            );
-                            if formulas {
-                                self.add(&mut sheet, (r, c), Owned::Formula(v.clone()))?;
-                            } else {
-                                sheet.mark((r, c));
-                            }
+                // A reader that cannot give formulas gives the values.
+                if let Ok(f) = workbook.worksheet_formula(name) {
+                    let mut saved = false;
+                    for (r, c, v) in f.used_cells() {
+                        if v.is_empty() {
+                            continue;
                         }
+                        let (r, c) = (
+                            r as u32 + f.start().map_or(0, |s| s.0),
+                            c as u32 + f.start().map_or(0, |s| s.1),
+                        );
+                        if formulas == Formulas::Text {
+                            self.add(&mut sheet, (r, c), Owned::Formula(v.clone()))?;
+                        } else {
+                            saved |= sheet.mark((r, c));
+                        }
+                    }
+                    // LibreOffice leaves a formula that gives an empty text in an ods file
+                    // without a value, so only a sheet without any value was not calculated.
+                    if saved {
+                        sheet.unsaved.clear();
                     }
                 }
             }
@@ -572,14 +665,71 @@ struct Sheet {
     /// The cells holding a formula whose value was read instead (with
     /// `spreadsheet.composite-values` and `spreadsheet.evaluate-formulas`).
     formula_cells: HashSet<(u32, u32)>,
+    /// The columns with a formula for which the file holds no value.
+    unsaved: BTreeSet<u32>,
 }
 
 impl Sheet {
-    /// Marks a cell with a value as holding a formula.
-    fn mark(&mut self, (r, c): (u32, u32)) {
-        if self.rows.get(&r).is_some_and(|row| row.contains_key(&c)) {
+    /// Marks a cell as holding a formula; whether the file holds its value.
+    fn mark(&mut self, (r, c): (u32, u32)) -> bool {
+        let saved = self.rows.get(&r).is_some_and(|row| row.contains_key(&c));
+        if saved {
             self.formula_cells.insert((r, c));
+        } else {
+            self.unsaved.insert(c);
         }
+        saved
+    }
+
+    /// Says which columns of the sheet `name` have formulas without a value in the file, as a
+    /// program that writes workbooks but does not calculate leaves them.
+    fn unsaved_formulas(&self, name: &str, header_row: Option<u32>) -> Option<String> {
+        const NAMED: usize = 10;
+        if self.unsaved.is_empty() {
+            return None;
+        }
+        let header = |c: &u32| {
+            let cell = self.rows.get(&header_row?)?.get(c)?;
+            let text = match cell {
+                Owned::Value(v) => value_text(v)?,
+                Owned::Formula(f) => f.clone(),
+            };
+            Some(text.trim().to_owned()).filter(|t| !t.is_empty())
+        };
+        let mut columns = self
+            .unsaved
+            .iter()
+            .take(NAMED)
+            .map(|c| header(c).unwrap_or_else(|| format!("column {}", column_letters(*c))))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if self.unsaved.len() > NAMED {
+            columns.push_str(&format!(" and {} more", self.unsaved.len() - NAMED));
+        }
+        Some(format!(
+            "sheet {name}: the file has formulas without their values in {columns}, and those \
+             cells are read as empty. Open the file in Excel or LibreOffice and save it, so that it \
+             holds the values"
+        ))
+    }
+
+    /// What the numbers of each column (from 0) below the headers are.
+    fn number_columns(&self, header_row: Option<u32>) -> HashMap<u32, Numbers> {
+        let mut columns = HashMap::new();
+        for (_, row) in self.rows.iter().filter(|(r, _)| header_row != Some(**r)) {
+            for (&c, cell) in row {
+                if let Owned::Value(v) = cell
+                    && let Some(f) = number(v)
+                {
+                    let kind = Numbers::of(f);
+                    columns
+                        .entry(c)
+                        .and_modify(|k: &mut Numbers| *k = kind.max(*k))
+                        .or_insert(kind);
+                }
+            }
+        }
+        columns
     }
 
     /// The empty cells the sheet gives beyond its non-empty ones: those between a row's
@@ -607,7 +757,7 @@ impl Sheet {
         header_row: Option<u32>,
         ignore_unnamed: bool,
         align: bool,
-        typed_dates: bool,
+        typed: Typed,
         composite: Option<&HashMap<(u32, u32), Extras>>,
     ) -> Result<(), FxError> {
         let root = sink.root();
@@ -616,7 +766,12 @@ impl Sheet {
         else {
             return Ok(());
         };
-        let dates = typed_dates.then(|| self.timed_columns(header_row));
+        let dates = typed.dates.then(|| self.timed_columns(header_row));
+        let numbers = if typed.numbers {
+            self.number_columns(header_row)
+        } else {
+            HashMap::new()
+        };
         // The key of each column (from 1, counted from column A).
         // `None` for a key the pattern cannot match.
         let mut keys: HashMap<u32, Option<NamedNode>> = HashMap::new();
@@ -624,7 +779,7 @@ impl Sheet {
             let mut names = UniqueNames::default();
             for (col, cell) in self.row_cells(h).into_iter().flatten() {
                 let name = cell
-                    .map(|c| c.text(typed_dates))
+                    .map(|c| c.text(typed))
                     .unwrap_or_default()
                     .trim()
                     .to_owned();
@@ -673,7 +828,8 @@ impl Sheet {
                         Some(Term::from(container))
                     }
                     (None, Some(cell)) => {
-                        cell.term(sink, dates.as_ref().map(|timed| timed.contains(&col)))
+                        let timed = dates.as_ref().map(|timed| timed.contains(&col));
+                        cell.term(sink, timed, numbers.get(&col).copied())
                     }
                     (None, None) => sink.string(""),
                 };
@@ -741,8 +897,13 @@ enum Cell<'a> {
 
 impl Cell<'_> {
     /// The cell's value. `timed`: with `spreadsheet.typed-dates`, whether a date in its column
-    /// has a time of day.
-    fn term(&self, sink: &Sink<'_>, timed: Option<bool>) -> Option<Term> {
+    /// has a time of day. `numbers`: with `spreadsheet.typed-numbers`, what its column has.
+    fn term(&self, sink: &Sink<'_>, timed: Option<bool>, numbers: Option<Numbers>) -> Option<Term> {
+        if let (Cell::Value(v), Some(numbers)) = (self, numbers)
+            && let Some(f) = number(v)
+        {
+            return numbers.term(sink, f);
+        }
         if let (Cell::Value(v), Some(timed)) = (self, timed)
             && let Some(m) = moment(v)
         {
@@ -776,7 +937,7 @@ impl Cell<'_> {
     ) {
         let (kind, value) = match self {
             Cell::Formula(f) => ("FORMULA", sink.string(f)),
-            Cell::Value(_) if formula => ("FORMULA", self.term(sink, None)),
+            Cell::Value(_) if formula => ("FORMULA", self.term(sink, None, None)),
             Cell::Value(v) => match v {
                 Data::String(s) => ("STRING", sink.string(s)),
                 // ods dates and durations, as their text.
@@ -802,7 +963,12 @@ impl Cell<'_> {
             if let Some(address) = extras.address.as_deref().and_then(|a| sink.string(a)) {
                 sink.key(container, "address", address);
             }
-            let label = extras.label.clone().unwrap_or_else(|| self.text(false));
+            let label = extras.label.clone().unwrap_or_else(|| {
+                self.text(Typed {
+                    dates: false,
+                    numbers: false,
+                })
+            });
             if let Some(label) = sink.string(&label) {
                 sink.key(container, "label", label);
             }
@@ -817,10 +983,17 @@ impl Cell<'_> {
         }
     }
 
-    /// The text of a header cell; `typed_dates`: a date without a time zone.
-    fn text(&self, typed_dates: bool) -> String {
+    /// The text of a header cell; with typed dates, a date without a time zone, and with typed
+    /// numbers `2026` rather than `2026.0`.
+    fn text(&self, typed: Typed) -> String {
         if let Cell::Value(v) = self
-            && typed_dates
+            && typed.numbers
+            && let Some(f) = number(v)
+        {
+            return number_text(f);
+        }
+        if let Cell::Value(v) = self
+            && typed.dates
             && let Some(m) = moment(v)
         {
             let timed = m.timed();
@@ -839,6 +1012,16 @@ impl Cell<'_> {
             },
         }
     }
+}
+
+/// `A` for column 0, `AB` for 27.
+fn column_letters(column: u32) -> String {
+    let (mut letters, mut n) = (String::new(), column + 1);
+    while n > 0 {
+        letters.insert(0, char::from(b'A' + ((n - 1) % 26) as u8));
+        n = (n - 1) / 26;
+    }
+    letters
 }
 
 /// What a date cell holds, as text without a time zone.
