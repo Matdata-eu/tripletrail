@@ -10,9 +10,9 @@ use crate::literal::{Crs, crs_from_iri, wkt_literal};
 use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geodesic};
 use geo::{
     BooleanOps, BoundingRect, ChaikinSmoothing, Closest, ClosestPoint, Coord, CoordsIter, Geometry,
-    GeometryCollection, HausdorffDistance, InteriorPoint, Line, LineString, LinesIter, MapCoords,
-    MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw,
-    Validation, orient::Direction,
+    GeometryCollection, InteriorPoint, Line, LineString, LinesIter, MapCoords, MultiLineString,
+    MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw, Validation,
+    orient::Direction,
 };
 use oxigraph::model::NamedNode;
 use oxigraph::model::{Literal, Term};
@@ -1046,11 +1046,18 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         ST,
         "ST_HausdorffDistance",
         func(|args| {
-            let [a, b] = args else { return None };
-            let (a, b) = (geom(a)?, geom(b)?);
+            let (a, b, densify) = match args {
+                [a, b] => (geom(a)?, geom(b)?, None),
+                [a, b, f] => (geom(a)?, geom(b)?, Some(num(f)?)),
+                _ => return None,
+            };
             one_space(&a, &b).then_some(())?;
             (!nothing_near(&a, &b)).then_some(())?;
-            double(a.geometry.hausdorff_distance(&b.geometry))
+            double(crate::hausdorff::distance(
+                &a.geometry,
+                &b.geometry,
+                densify,
+            )?)
         }),
     );
     add(

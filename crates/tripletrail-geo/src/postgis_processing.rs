@@ -11,7 +11,7 @@ use geo::{
     BooleanOps, BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection,
     HasDimensions, Line, LineString, MakeValid, MinimumRotatedRect, MultiLineString, MultiPoint,
     MultiPolygon, Point, Polygon, Rect, Relate, Simplify, TriangulateDelaunayUnconstrained,
-    Validation, Voronoi, Winding,
+    Validation, Winding,
 };
 use oxigraph::model::{Literal, Term};
 use std::f64::consts::PI;
@@ -2066,48 +2066,22 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                     _ => return None,
                 };
                 let g = geom(a)?;
-                let mut pts: Vec<Coord<f64>> = g.geometry.coords_iter().collect();
-                pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-                pts.dedup();
-                (pts.len() >= 2).then_some(())?;
-                let mp = MultiPoint(pts.into_iter().map(Point).collect());
-                let clip_poly;
-                let mut params = geo::VoronoiParams::new().tolerance(tol);
-                if let Some(e) = &extend {
-                    let r = g.geometry.bounding_rect()?;
-                    let er = e.geometry.bounding_rect()?;
-                    let u = Rect::new(
-                        Coord {
-                            x: r.min().x.min(er.min().x),
-                            y: r.min().y.min(er.min().y),
-                        },
-                        Coord {
-                            x: r.max().x.max(er.max().x),
-                            y: r.max().y.max(er.max().y),
-                        },
-                    );
-                    clip_poly = u.to_polygon();
-                    params = params.clip(geo::VoronoiClip::Polygon(&clip_poly));
-                }
-                if cells {
-                    let c = mp.voronoi_cells_with_params(params).ok()?;
-                    out(
-                        Geometry::GeometryCollection(GeometryCollection(
-                            c.into_iter().map(Geometry::Polygon).collect(),
-                        )),
-                        &g.crs,
-                    )
+                let points = g.geometry.coords_iter().collect();
+                let extend = extend.and_then(|e| e.geometry.bounding_rect());
+                let answer = if cells {
+                    let c = crate::voronoi::polygons(points, tol, extend)?;
+                    Geometry::GeometryCollection(GeometryCollection(
+                        c.into_iter().map(Geometry::Polygon).collect(),
+                    ))
                 } else {
-                    let e = mp.voronoi_edges_with_params(params).ok()?;
-                    out(
-                        Geometry::MultiLineString(MultiLineString(
-                            e.into_iter()
-                                .map(|l| LineString::new(vec![l.start, l.end]))
-                                .collect(),
-                        )),
-                        &g.crs,
-                    )
-                }
+                    let l = crate::voronoi::lines(points, tol, extend)?;
+                    Geometry::MultiLineString(MultiLineString(
+                        l.into_iter()
+                            .map(|l| LineString::new(vec![l.start, l.end]))
+                            .collect(),
+                    ))
+                };
+                out(answer, &g.crs)
             }),
         );
     }

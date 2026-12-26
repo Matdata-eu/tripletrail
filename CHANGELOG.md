@@ -778,6 +778,13 @@ version by name. No change to the store format is planned between this candidate
   As in PostGIS, a distance to it now has no value and `st:ST_DWithin`, `ST_DWithinSphere` and
   `ST_DFullyWithin` are false; `geof:distance` has no value either. `st:ST_Length` of a polygon is 0
   (it was the perimeter), and `st:ST_Perimeter` counts the polygons in a collection (#2276).
+- `st:ST_VoronoiPolygons` gives one cell for every distinct point. It left cells out for some points
+  on a raster, without a message, and gave no value for two points or points in a row.
+  `st:ST_VoronoiLines` no longer gives a line without a length for the corners of a square. With a
+  third argument the diagram fills at least the area it fills without one, as in PostGIS (#2206).
+- `st:ST_HausdorffDistance` measures from each vertex to the nearest point of the other geometry, as
+  PostGIS does. It measured to the nearest vertex only, so the same shape drawn with one more vertex
+  was at a distance. It takes PostGIS's optional third argument, `densifyFrac` (#2213).
 
 ## 0.7.0 - 2026-12-23
 
