@@ -32,11 +32,11 @@ reason = "does not stop: use `overlay::clip_lines`"
 
 [[disallowed-methods]]
 path = "geo::algorithm::validation::Validation::is_valid"
-reason = "does not stop: use `ticking::is_valid`"
+reason = "does not stop: use `valid::is_valid`"
 
 [[disallowed-methods]]
 path = "geo::algorithm::validation::Validation::validation_errors"
-reason = "does not stop: use `ticking::validation_errors`"
+reason = "does not stop: use `valid::first_error`"
 
 [[disallowed-methods]]
 path = "geo::algorithm::simplify::Simplify::simplify"

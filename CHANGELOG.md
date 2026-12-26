@@ -1203,6 +1203,9 @@ version by name. No change to the store format is planned between this candidate
   kept the old list until the map was moved (#2466).
 - The union and the symmetric difference of areas that touch in one point are valid: areas of their
   own instead of one ring that passes the point twice (#2435).
+- `st:ST_IsValid`, `st:ST_IsValidReason` and `st:ST_IsValidDetail` are fast for detailed borders,
+  and with them `st:ST_MakeValid` and `st:ST_SimplifyPreserveTopology` of valid areas (#2443). A
+  ring that goes back along itself is invalid, as in PostGIS.
 
 ## 0.7.0 - 2026-12-23
 

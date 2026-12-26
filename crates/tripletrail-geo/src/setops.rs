@@ -13,11 +13,11 @@ use crate::fast::{Position, Prepared, position_on_line};
 use crate::literal::Geom;
 use crate::overlay::{Overlay, overlay};
 use crate::segments::{self, Segments, clip, key};
-use geo::kernels::{Kernel, RobustKernel};
+use crate::valid::turns_before;
 use geo::orient::Direction;
 use geo::{BoundingRect, Contains, Coord, Geometry, GeometryCollection, Intersects, LineString};
 use geo::{CoordsIter, MapCoordsInPlace};
-use geo::{MultiLineString, MultiPoint, MultiPolygon, Orient, Orientation, Point, Polygon, Rect};
+use geo::{MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -356,21 +356,6 @@ fn loops(ring: Vec<Coord<f64>>) -> Vec<LineString<f64>> {
         path.push(c);
     }
     out
-}
-
-/// Whether `a` comes before `b` when turning counter-clockwise around `o` from the ray to `from`,
-/// which itself is last.
-fn turns_before(o: Coord<f64>, from: Coord<f64>, a: Coord<f64>, b: Coord<f64>) -> bool {
-    let half = |c: Coord<f64>| match RobustKernel::orient2d(o, from, c) {
-        Orientation::CounterClockwise => 0,
-        Orientation::Clockwise => 2,
-        Orientation::Collinear => {
-            let (d, e) = (from - o, c - o);
-            if d.x * e.x + d.y * e.y < 0.0 { 1 } else { 3 }
-        }
-    };
-    let (x, y) = (half(a), half(b));
-    x < y || (x == y && RobustKernel::orient2d(o, a, b) == Orientation::CounterClockwise)
 }
 
 /// `m` with its rings joined where they run along each other, and cut where they pass a place
@@ -910,7 +895,7 @@ mod tests {
             set_operation(SetOp::SymDifference, &a, &b),
             of_all,
         ] {
-            assert!(crate::ticking::is_valid(&u), "{}", text(&u));
+            assert!(crate::valid::is_valid(&u), "{}", text(&u));
             assert!((geo::Area::unsigned_area(&u) - both).abs() < 0.01);
         }
     }
@@ -983,11 +968,11 @@ mod tests {
                 SetOp::Intersection,
             ] {
                 let r = set_operation(op, &first, &whole);
-                if !crate::ticking::is_valid(&r) {
+                if !crate::valid::is_valid(&r) {
                     bad.push(format!("{op:?} {turn}: {}", text(&r)));
                 }
             }
-            if !crate::ticking::is_valid(&whole.geometry) {
+            if !crate::valid::is_valid(&whole.geometry) {
                 bad.push(format!("all {turn}: {}", text(&whole.geometry)));
             }
         }
@@ -1264,7 +1249,7 @@ mod tests {
             } else {
                 Geometry::Polygon(Polygon::new(LineString(c), vec![]))
             };
-            if crate::ticking::is_valid(&shape)
+            if crate::valid::is_valid(&shape)
                 && (shape.unsigned_area() > 0.0 || length(&shape) > 0.0)
             {
                 return Geom::new(shape, crate::literal::Crs::Crs84);
