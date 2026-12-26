@@ -2862,6 +2862,9 @@ in `auth.trustedProxies` (addresses or CIDR ranges), and the server takes the la
 - With several proxies in a row, the last address is that of the one before the last. Have the
   outer proxies' addresses resolved by the inner one (`real_ip` in nginx,
   `use-forwarded-headers` in ingress-nginx).
+- Let the proxy speak HTTP/1.1 to the server (`proxy_http_version 1.1` in nginx, which may
+  speak HTTP/1.0 otherwise). A client of HTTP/1.0 gets an answer of 64 MiB at most, and only once
+  it is whole; a larger one is refused with a 503.
 
 ### Single sign-on (OIDC)
 
