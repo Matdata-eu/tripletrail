@@ -764,6 +764,11 @@ version by name. No change to the store format is planned between this candidate
 - The note of the Import page and of the CSV import of Records on numbers with a decimal comma also
   names columns with points between thousands, such as `1.234,56`, and, in a file with commas between
   its cells, those whose numbers can't be thousands, such as `"1,5"` (#2279).
+- The Import page adds a file to the whole dataset (its default graph) or to a graph of its own, and
+  offers the first while the dataset has no named graphs, so that the records of a spreadsheet are on
+  the Records, Search, Explore and Map pages. When a class has records only in named graphs, those
+  pages say which, and the map no longer keeps looking for them (`graph=default` in the import API,
+  `graphs` in `/{ds}/search/classes`) (#2209).
 
 ## 0.7.0 - 2026-12-23
 
