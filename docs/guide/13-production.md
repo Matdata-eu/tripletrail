@@ -68,9 +68,9 @@ The **Tasks & backups** page of the web UI does the same by hand. It says what e
 and links to this chapter, as the Access pages link to [Access control](12-access-control.md);
 the book button in the top bar opens the guide where it shows the page you are on (the Map page
 opens [The Map page](10-maps-and-apis.md#the-map-page)). Those links go to docs.tripletrail.eu: a
-server whose users cannot reach it, or that serves its own copy of the guide, points them
-elsewhere with `--docs-url` (an http(s) URL, or a path on the server such as `/docs`). See
-[backups](../server.md#backups).
+server whose users cannot reach it serves [its own copy](#without-internet-access) with
+`--docs-dir`, or points them elsewhere with `--docs-url` (an http(s) URL, or a path on the server
+such as `/docs`). See [backups](../server.md#backups).
 
 ## New data without downtime
 
@@ -272,6 +272,9 @@ version=$(curl -s -D - -o /dev/null --data-urlencode 'update=INSERT DATA { <x:a>
 curl -H "TripleTrail-Min-Version: $version" --data-urlencode 'query=ASK { <x:a> <x:b> <x:c> }' \
   http://replica:7878/rail/query
 ```
+
+The JavaScript client and the Python package have this built in: see
+[reading your own writes](14-high-availability.md#stale-reads-and-reading-your-own-writes).
 
 To lose no answered write when the leader's machine dies, start the leader with
 `--sync-replicas 1`: each write then answers only once a replica holds it too (a millisecond or
@@ -504,7 +507,9 @@ below instead.
   builds the spatial index again by itself, so `/$/ready` turns `200` without a spatial query
   asking for it. A script or dashboard that shows
   the state rather than routing traffic asks `/$/ready?report`, which answers `200` either
-  way, with `ready` in its body. The Docker image's health check calls `tripletrail health`.
+  way, with `ready` in its body. The body names the datasets to callers who may see them; a closed
+  server tells a probe without a key only how many there are. The Docker image's health check calls
+  `tripletrail health`.
 
 <!-- test: run -->
 ```sh
@@ -599,6 +604,27 @@ curl -s 'http://localhost:7878/$/metrics' | grep '^tripletrail_budget_trips_tota
 tripletrail_budget_trips_total{dataset="rail_v1",budget="memory"} 1
 tripletrail_budget_trips_total{dataset="rail_v1",budget="rows"} 1
 tripletrail_budget_trips_total{dataset="rail_v1",budget="partial"} 0
+```
+
+- On an Enterprise server, `tripletrail_license_expiry_timestamp_seconds` is when the licence
+  ends. Administrators see the same on the Server page, and a warning over every page from 30 days
+  before. This Prometheus rule tells you two months ahead, and when the server has no licence that
+  it accepts (`job="tripletrail"` is the name of your scrape job):
+
+```yaml
+groups:
+  - name: tripletrail-licence
+    rules:
+      - alert: TripleTrailLicenceEnds
+        expr: tripletrail_license_expiry_timestamp_seconds - time() < 60 * 86400
+        for: 1h
+        annotations:
+          summary: "The TripleTrail licence of {{ $labels.instance }} ends in {{ $value | humanizeDuration }}"
+      - alert: TripleTrailLicenceMissing
+        expr: up{job="tripletrail"} == 1 unless on (instance) tripletrail_license_expiry_timestamp_seconds
+        for: 1h
+        annotations:
+          summary: "{{ $labels.instance }} has no TripleTrail licence that it accepts"
 ```
 
 - For Grafana, import [`deploy/grafana/tripletrail.json`](../../deploy/grafana/tripletrail.json)
@@ -804,6 +830,37 @@ proxy auto-config (PAC) file, is not supported: run a local helper such as
 [px](https://github.com/genotrance/px) or [cntlm](https://cntlm.sourceforge.net/) that does the
 Windows sign-in, and point `--outbound-proxy` at it. See
 [outbound proxy](../server.md#outbound-proxy) for every setting.
+
+## Without internet access
+
+TripleTrail runs on a server that reaches no other host: it asks for no licence or update, and the
+web UI is in the binary. Two things come from the internet unless you say otherwise, the map's
+background and the guide that the documentation links open. Carry these files over from a machine
+that does have access, all of the same [release](https://github.com/Matdata-eu/tripletrail/releases):
+
+- the archive for your platform, or the Docker image as a file
+  (`docker save ghcr.io/matdata-eu/tripletrail:<version> -o tripletrail.tar`, then
+  `docker load -i tripletrail.tar` on the server);
+- the release's source archive: its `docs` folder is this guide and the reference, as Markdown
+  (`SHA256SUMS` does not list it);
+- `SHA256SUMS`. [Check its signature](01-install.md#check-a-download) before you carry it over, as
+  that needs the internet; on the server, `sha256sum --check --ignore-missing SHA256SUMS` then
+  shows that the files are the ones you checked;
+- for scripts, the Python package with what it needs
+  (`pip download tripletrail==<version> -d wheels`, then
+  `pip install --no-index --find-links wheels tripletrail` on the server; both with the same
+  Python version and platform), and the JavaScript client (`npm pack @matdata/tripletrail-client`
+  gives a file that `npm install` takes).
+
+Start the server without the map's background:
+
+```sh
+tripletrail serve --location data --map-tiles none
+```
+
+With a tile server on your own network, give its address instead of `none`. If you have the pages of
+the documentation site as files, add `--docs-dir` with their folder: the guide is then at
+`http://localhost:7878/$/docs/`, and every documentation link of the web UI opens it there.
 
 ## Upgrading and rolling back
 
@@ -1234,7 +1291,9 @@ tail -n 1 audit.jsonl
 ```
 
 `graphs` says how many quads the update added to and removed from each graph (`null` is the
-default graph).
+default graph). The line of an access change has a `change` instead: the id, groups and datasets
+of a key that was made or revoked, or the hash of a dataset's policies before and after. The key
+itself is never in the log.
 
 Each line carries the hash of the line before it, so a line that is removed, changed or moved
 breaks the chain, and `tripletrail audit verify` finds it:

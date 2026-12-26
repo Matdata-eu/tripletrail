@@ -16,6 +16,10 @@ test("a file that is not UTF-8 is read as Windows-1252", () => {
   assert.deepStrictEqual(r.decode(Buffer.from([0x4c, 0x69, 0xe8, 0x67, 0x65, 0x20, 0x80])), { text: "Li\u00e8ge \u20ac", encoding: "Windows-1252" });
 });
 
+test("numbers with a decimal comma show as the server reads them (#2100)", () => {
+  assert.deepStrictEqual(["23,689", " -0,5", "4,0|4,5", "1,234,567", "a,b", "7", ""].map(r.pointed), ["23.689", " -0.5", "4.0|4.5", "1,234,567", "a,b", "7", ""]);
+});
+
 test("rows keep the line they start on and their text, and empty rows are left out as the server leaves them", () => {
   const p = r.parse('id;label;note\r\n;Halle;\r\n\r\n;;\r\n;"Two\nlines";x\n;Mons\n');
   assert.strictEqual(p.sep, ";");
@@ -70,7 +74,7 @@ test("the server's reasons are plain sentences", () => {
     /^from: “BXN” is not a link to a Station/);
   assert.strictEqual(r.plain({ key: "x", message: "Something else" }, null), "x: Something else");
   assert.strictEqual(r.plain({ key: "km", value: "23,689", message: "23,689 is not a valid http://www.w3.org/2001/XMLSchema#decimal" }, { key: "km" }),
-    "km: “23,689” has a decimal comma. Write it with a point: 23.689."); // #2014
+    "km: “23,689” has a decimal comma. Write it with a point: 23.689, or choose the comma as the decimal sign."); // #2014
 });
 
 test("a link column is matched by its records' IRIs, or by a key of theirs at first (#1495)", () => {

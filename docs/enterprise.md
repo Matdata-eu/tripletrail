@@ -78,6 +78,13 @@ the same JSON as `GET /$/license` on a running server. That endpoint is part of 
 and is open to the same callers as `GET /$/server`: with access policies on, only
 `tripletrail:admin` and `tripletrail:monitor`.
 
+In the web UI, administrators see the licence on the **Server** page: its standing, holder,
+features and last day, and what stops when it lapses. In its last 30 days, in the grace period
+and after it, or when the server refuses it, a warning is over every page of the admin UI; it can
+be closed for the browser session. Nobody else sees either. For alerts, `/$/metrics` has
+`tripletrail_license_expiry_timestamp_seconds`, the end of the licence's last day (UTC); without
+a licence that the server accepts it is absent.
+
 ### What happens when a licence expires
 
 A licence never stops the server.
@@ -85,8 +92,8 @@ A licence never stops the server.
 | When | What happens |
 |---|---|
 | More than 30 days left | Nothing; the start log names the licence. |
-| The last 30 days | Everything works. A warning at start and once a day in the log, and in `/$/license`. |
-| Up to 30 days after expiry (grace) | Everything still works, with a daily warning. |
+| The last 30 days | Everything works. A warning at start and once a day in the log, in `/$/license` and over the pages of the admin UI. |
+| Up to 30 days after expiry (grace) | Everything still works, with the same warnings. |
 | Later | The enterprise features turn off. The open features keep working. |
 | No licence, a changed licence, or an unknown key | As after the grace period, with the reason in the log. |
 | More cores than the licence covers | A warning only. |
@@ -161,6 +168,28 @@ this have no `licence` and still open. Rotating the log by hand makes a new file
 licence: rotate while the licence is valid, run `tripletrail audit verify` on each closed file
 and keep its last hash. The check is not copy protection: a copied log counts as running.
 `tripletrail audit verify` and `tripletrail audit report` need no licence.
+
+The line of a change under `/$/access` has a `change` that says what was changed (enterprise #262),
+also when it was refused or failed, which the line's `outcome` says:
+
+| `kind` | What else `change` holds |
+|---|---|
+| `key`, `revokeKey` | The key's `id`, `agent`, `label`, `groups`, `datasets` (`null`: all) and `expires`. Never the key or its hash. A key that was not made has no `id`. |
+| `policy`, `removePolicy`, `shape`, `removeShape` | The `dataset`, the `id` of the policy or of the row rule's shape, and the dataset's policy file `before` and `after`: its `sha256` and its number of `statements`. |
+| `anonymous` | `anonymous`: whether it was turned on. |
+| `restore` | The `version` put back, and the `files` that it changed, each with `before` and `after`. |
+
+The `after` of one policy change is the `before` of the dataset's next one, so an edit of the file
+by hand in between shows. The first `before` of a dataset without policies of its own is the copy
+of the default policies that its new file starts from. With reviewed access changes, `proposal`
+has the proposal's number, `by` whom it was proposed, and what the request `asked`: `propose`,
+`approve` or `reject`. Only an approved change has `before` and `after`.
+
+```json
+{"event":"admin","path":"/$/access/keys","status":201,"outcome":"done","agent":"https://example.org/people/ann","change":{"kind":"key","id":"e8cc3d93","agent":"https://example.org/apps/loader","label":"Loader","groups":["editors"],"datasets":["kg"],"expires":"2027-06-30"}}
+```
+
+(Shortened: a line also has the members that [operations](server.md#operations) lists.)
 
 When the log cannot be written, such as on a full disk, changes go on and the next line says how
 many entries are missing (`lost`); `audit verify` reports it and exits 3. `--audit-required`

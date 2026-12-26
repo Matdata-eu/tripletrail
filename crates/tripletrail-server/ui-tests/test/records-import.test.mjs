@@ -214,6 +214,22 @@ test("numbers with a decimal comma are named in the review (#2014)", async (t) =
   await axeOn(page);
 });
 
+test("a decimal comma is read as one for a key of numbers, and the review shows the number (#2100)", async (t) => {
+  const { base, dir } = await serve();
+  const page = await open(t, base, "Section");
+  await importFile(page, dir, "line;maxSpeed\nX1;160,0\nX2;fast\nX3;120\n");
+  const review = async () => {
+    await page.click("#records-import-next");
+    await page.click("#records-import-next");
+    await page.locator("#records-import-rows").waitFor();
+  };
+  await page.selectOption("#records-import-decimal", "comma");
+  await review();
+  assert.match(await page.locator("#records-import-warnings").innerText(), /in maxSpeed: they are read as numbers, 160,0 as 160\.0/);
+  assert.match(await page.locator('#records-import-rows tr[data-line="2"]').innerText(), /160\.0/);
+  await axeOn(page);
+});
+
 test("hundreds of rows: old values for every changed record, and the grid keeps to them, with short addresses (#1494)", async (t) => {
   const { base, dir } = await serve();
   const page = await open(t, base, "Station");

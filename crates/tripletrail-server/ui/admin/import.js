@@ -161,6 +161,17 @@ window.TripleTrailImport = (function () {
   const reseparate = (value) =>
     reread([...optionsWithout(upload, "csv.delimiter=", "geo."), "csv.delimiter=" + value], "&geometry=guess", "imp-separator", separatorOf);
 
+  /** The decimal sign of a CSV file's numbers, which the server found in them (#2100), to change. */
+  function decimalSign() {
+    if (!upload.decimal) return null;
+    return el("label", { class: "small" }, "Decimal sign ",
+      el("select", { id: "imp-decimal", title: "The other sign reads the file again and drafts a new query",
+        onchange: (e) => reread(optionsWithout(upload), "&decimal=" + e.target.value, "imp-decimal", (u) => u.decimal) },
+        [["point", "point"], ["comma", "comma"]].map(([v, name]) => el("option", { value: v, selected: v === upload.decimal }, name))));
+  }
+  /** The decimal sign as it is, for a file that is read again for another reason. */
+  const sameDecimal = () => (upload.decimal ? "&decimal=" + upload.decimal : "");
+
   /** The encoding a CSV file is read in: its option, else UTF-8. */
   const encodingOf = (u) => (optionsWithout(u).some((o) => /^charset=(?!utf-?8$)/i.test(o)) ? "windows-1252" : "utf-8");
 
@@ -170,7 +181,7 @@ window.TripleTrailImport = (function () {
     const now = encodingOf(upload);
     return el("label", { class: "small" }, "Text in ",
       el("select", { id: "imp-encoding", title: "Another encoding reads the file again and drafts a new query",
-        onchange: (e) => reread([...optionsWithout(upload, "charset=", "geo."), ...(e.target.value === "utf-8" ? [] : ["charset=" + e.target.value])], "&geometry=guess", "imp-encoding", encodingOf) },
+        onchange: (e) => reread([...optionsWithout(upload, "charset=", "geo."), ...(e.target.value === "utf-8" ? [] : ["charset=" + e.target.value])], "&geometry=guess" + sameDecimal(), "imp-encoding", encodingOf) },
         [["utf-8", "UTF-8"], ["windows-1252", "Windows-1252 (Latin-1)"]].map(([v, name]) => el("option", { value: v, selected: v === now }, name))));
   }
 
@@ -200,7 +211,7 @@ window.TripleTrailImport = (function () {
     return el("div", { class: "sb-actions" },
       el("label", {}, "Coordinate system ",
         el("input", { id: "imp-crs", type: "text", size: 24, value: crsOf(u), placeholder: ask ? "EPSG:31370" : c ? "WGS 84" : "as the file says",
-          "aria-describedby": "imp-crs-hint", onchange: (e) => reread(crsOptions(upload, crsOption(e.target.value)), "", "imp-crs", crsOf) })),
+          "aria-describedby": "imp-crs-hint", onchange: (e) => reread(crsOptions(upload, crsOption(e.target.value)), sameDecimal(), "imp-crs", crsOf) })),
       el("span", { class: ask ? "small" : "muted small", id: "imp-crs-hint" },
         ask ? `${c.columns.join(" and ")} ${c.columns.length > 1 ? "hold" : "holds"} coordinates that are not degrees: give their EPSG code to make geometries of them.`
           : c ? `The geometries come from ${c.columns.join(" and ")}. Give an EPSG code if they are not longitude and latitude.`
@@ -328,6 +339,7 @@ window.TripleTrailImport = (function () {
           el("span", { class: "muted small" }, ui.fmtBytes(u.bytes) + " · " + ui.fmtNum(u.triples) + (u.truncated ? "+" : "") + " triples as Facade-X" + (u.options ? " · " + u.options : "")),
           separator(),
           encoding(),
+          decimalSign(),
           el("span", { class: "grow" }),
           el("button", { class: "btn small", type: "button", onclick: () => { forget(); fill($("imp-work")); } }, "Forget the file")),
         u.sample ? el("p", { class: "error", id: "imp-sample" }, `${u.file.name} is ${ui.fmtBytes(u.file.size)}, more than the import keeps in memory: the query is drafted from its first ${ui.fmtBytes(u.bytes)}. Save it as a lift query or download it, and lift the whole file with tripletrail lift or a pipeline.`) : null,

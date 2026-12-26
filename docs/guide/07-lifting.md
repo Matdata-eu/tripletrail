@@ -338,9 +338,12 @@ are. For other numbers, such as metres, the page says which columns hold them an
 drafted with geometries. The numbers need a decimal point: with a decimal comma (`4,35`), the
 [Records page's CSV import](10-maps-and-apis.md) reads them.
 
-Other numbers with a decimal comma stay text, which cannot be compared or added up. For a file with
-`;` or tabs between the cells the page names their columns. Write them with a point in the file, or
-convert them in the query: `xsd:decimal(REPLACE(STR(?km), ",", "."))`.
+Other numbers with a decimal comma (`23,689`) are read as numbers in a file with `;` or tabs between
+the cells. The page names their columns, and the drafted query converts them:
+`xsd:decimal(REPLACE(STR(?km), ",", "."))`. **Decimal sign** beside the encoding changes that: with
+*point* they stay text, which cannot be compared or added up. In a file with commas between the
+cells, `"1,234"` may also be a thousand, so there it stays text until you choose *comma*. A column
+that has numbers with a point too always stays text.
 
 In a spreadsheet (`.xlsx`, `.xls`, `.ods` and the like), the first row of each sheet names its
 columns. A workbook with several sheets gives a class for each, named after the sheet.

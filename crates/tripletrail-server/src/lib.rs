@@ -27,6 +27,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod access;
+mod access_change;
 mod access_history;
 mod access_review;
 mod admin;
@@ -52,6 +53,7 @@ pub mod database_sources;
 mod dcat;
 mod decimal_comma;
 mod describe_view;
+pub mod docs_site;
 pub mod examples;
 mod facet_index;
 mod facet_reach;
@@ -315,6 +317,9 @@ pub struct Options {
     pub time_offsets: Vec<(String, i64)>,
     /// Serve the admin web UI at `/$/ui/` (and redirect `/` to it).
     pub ui: bool,
+    /// `--docs-dir` (#2064): the folder of the documentation site, as [`docs_site::folder`] gives
+    /// it, to serve at `/$/docs/`.
+    pub docs_dir: Option<std::path::PathBuf>,
     /// Serve the tools app at `/~/` (#1334): search, map, explore, describe and query, for
     /// readers. Without the admin UI, `/` redirects to it.
     pub tools: bool,
@@ -514,6 +519,7 @@ impl Default for Options {
             text_properties: Vec::new(),
             time_offsets: Vec::new(),
             ui: true,
+            docs_dir: None,
             tools: false,
             mcp: false,
             matgui_url: None,
@@ -1958,6 +1964,8 @@ struct Context {
     /// `None` when a write could not be counted (a bulk load).
     #[cfg(feature = "enterprise")]
     graph_changes: Option<Vec<tripletrail::GraphChanges>>,
+    /// What a request under `/$/access` changes, for the audit log (enterprise #262).
+    access_change: access_change::Changed,
 }
 
 /// The graphs a caller may add to and remove from; `None`, any.
@@ -2010,6 +2018,37 @@ impl Drop for Running {
     fn drop(&mut self) {
         self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// Who asks an address that answers everyone but tells some more (`/$/ready`, enterprise #256):
+/// `None` without an identity that the rest of the server accepts, never an error.
+fn caller_if_known(state: &State, request: &Request) -> Option<auth::Caller> {
+    let auth = state.auth.as_ref()?;
+    let header = |name: &str| {
+        request
+            .headers()
+            .iter()
+            .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+            .map(|h| h.value.as_str().to_owned())
+    };
+    let remote = remote_addr(state, request).map(|a| a.ip());
+    let caller = auth.identify(&header, remote).ok()?;
+    let caller = auth::view_as(caller, &header).ok()?;
+    #[cfg(feature = "enterprise")]
+    if !sign_in_licensed(state, &caller) {
+        return None;
+    }
+    Some(caller)
+}
+
+/// Whether the licence covers the way the caller signed in: single sign-on needs one (#198).
+#[cfg(feature = "enterprise")]
+fn sign_in_licensed(state: &State, caller: &auth::Caller) -> bool {
+    !matches!(caller.method, auth::Method::Oidc | auth::Method::Session)
+        || state
+            .options
+            .license_status()
+            .allows(tripletrail_enterprise::features::SSO)
 }
 
 /// Whether `request` is answered without waiting for a worker (ent#251, ent#259): the health
@@ -2890,8 +2929,8 @@ fn send_reply(
             "Access-Control-Expose-Headers",
             "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations, \
              TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, \
-             TripleTrail-Ignored, TripleTrail-Warning, ETag, Location, \
-             Content-Crs",
+             TripleTrail-Ignored, TripleTrail-Warning, TripleTrail-Version, \
+             TripleTrail-Replicas, ETag, Location, Content-Crs",
         ));
         if *request.method() == Method::Options {
             headers.extend(header(
@@ -2900,8 +2939,8 @@ fn send_reply(
             ));
             headers.extend(header(
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type, Content-Encoding, Accept, X-API-Key, If-Match, Content-Crs, \
-                 X-TripleTrail-Client",
+                "Authorization, Content-Type, Content-Encoding, Accept, X-API-Key, If-Match, \
+                 Content-Crs, X-TripleTrail-Client, TripleTrail-Min-Version",
             ));
         }
     }
@@ -3377,6 +3416,12 @@ fn route(
         return Ok(reply);
     }
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    // The user guide holds no data: it needs no credentials, and no limit meant for the API.
+    if let (Some(folder), ["$", "docs", rest @ ..]) = (&state.options.docs_dir, segments.as_slice())
+        && matches!(method, Method::Get | Method::Head)
+    {
+        return docs_site::serve(folder, path, rest);
+    }
     // Browser sign-in (#198) is how a browser gets credentials: it needs none.
     #[cfg(feature = "enterprise")]
     if let ["$", "sso", rest @ ..] = segments.as_slice() {
@@ -3394,6 +3439,9 @@ fn route(
         ));
     }
     browser::cross_site_change(state, request, &method)?;
+    if let ["$", "ready"] = segments.as_slice() {
+        context.caller = caller_if_known(state, request);
+    }
     if let Some(auth) = &state.auth
         && !matches!(
             segments.as_slice(),
@@ -3498,12 +3546,7 @@ fn route(
         // Single sign-on needs a licence that covers it (#198): without, its tokens are
         // refused, and keys, passwords and trusted headers go on working.
         #[cfg(feature = "enterprise")]
-        if matches!(caller.method, auth::Method::Oidc | auth::Method::Session)
-            && !state
-                .options
-                .license_status()
-                .allows(tripletrail_enterprise::features::SSO)
-        {
+        if !sign_in_licensed(state, &caller) {
             return Err(auth::unauthorized(
                 "Single sign-on needs a TripleTrail Enterprise licence that covers sso",
             ));

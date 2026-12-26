@@ -102,6 +102,69 @@ fn update(base: &str) -> ureq::Request {
 
 const INSERT: &str = "INSERT DATA { <urn:a> <urn:b> <urn:c> }";
 
+/// `/$/ready` answers everyone, and names the datasets only to who sees them elsewhere
+/// (enterprise #256).
+#[test]
+fn ready_names_the_datasets_to_who_sees_them() {
+    use serde_json::{Value, json};
+    let monitor = format!(
+        r#""apiKeys": [
+                {{"sha256": "{}", "agent": "https://example.org/people/monitor",
+                  "groups": ["tripletrail:monitor"]}},"#,
+        hash("monitor-key")
+    );
+    let served = |name: &str, anonymous: bool| {
+        let config = config(anonymous, "").replacen(r#""apiKeys": ["#, &monitor, 1);
+        let path = temp_file(name, &config);
+        (start(&path), path)
+    };
+    // With `report` it is 200 also while the spatial index is built.
+    let ready = |base: &str, key: Option<&str>| {
+        let mut request = ureq::get(&format!("{base}/$/ready?report"));
+        if let Some(key) = key {
+            request = request.set("Authorization", &format!("Bearer {key}"));
+        }
+        let response = request.call().unwrap();
+        assert_eq!(response.status(), 200, "{key:?}");
+        let body: Value = serde_json::from_str(&response.into_string().unwrap()).unwrap();
+        assert!(body["ready"].is_boolean(), "{body}");
+        let mut names: Vec<String> = body["datasets"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        names.sort();
+        (names, body["hidden"].clone())
+    };
+    let none = |datasets: u64| json!({"datasets": datasets, "copying": 0, "damaged": 0});
+
+    let (closed, _file) = served("ready-closed", false);
+    // No key, one that is unknown, and one that has expired: counts, never a refusal.
+    for key in [None, Some("nobody"), Some("old-key")] {
+        assert_eq!(ready(&closed, key), (vec![], none(2)), "{key:?}");
+    }
+    for key in ["monitor-key", "admin-token", "reader-key"] {
+        let all = vec!["kg".to_owned(), "rinf".to_owned()];
+        assert_eq!(ready(&closed, Some(key)), (all, Value::Null), "{key}");
+    }
+    // A key for one dataset sees that one.
+    assert_eq!(
+        ready(&closed, Some("rinf-key")),
+        (vec!["rinf".to_owned()], none(1))
+    );
+    // A load balancer's question about one dataset is answered as before.
+    let role = ureq::get(&format!("{closed}/$/role/kg")).call().unwrap();
+    assert_eq!(role.into_string().unwrap(), "leader\n");
+
+    // Whoever may read everything without a key sees the names too.
+    let (open, _file) = served("ready-open", true);
+    for key in [None, Some("monitor-key"), Some("admin-token")] {
+        let all = vec!["kg".to_owned(), "rinf".to_owned()];
+        assert_eq!(ready(&open, key), (all, Value::Null), "{key:?}");
+    }
+}
+
 #[test]
 fn keys_decide_who_reads_writes_and_administers() {
     let path = temp_file("keys", &config(false, r#""127.0.0.1""#));
@@ -3205,6 +3268,126 @@ fn a_lapsed_licence_keeps_row_rules_enforced_and_turns_off_changing_them() {
     assert_eq!(docs(&covered), "1");
 }
 
+/// The licence in the web UI and the metrics (enterprise #263): each standing is in
+/// `/$/server` and, when it needs attention, in the web UI's configuration, for admins only.
+#[cfg(feature = "enterprise")]
+#[test]
+fn licence_state_is_shown_to_admins_only() {
+    use tripletrail_enterprise::license::{Date, License, LicenseError};
+    let dir = tripletrail_testdir::tempdir("auth-licence-state");
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"anonymous": true, "apiKeys": [
+                {{"sha256": "{}", "agent": "https://example.org/people/root", "groups": ["tripletrail:admin"]}},
+                {{"sha256": "{}", "agent": "https://example.org/people/kgadmin", "groups": ["tripletrail:admin"], "datasets": ["kg"]}},
+                {{"sha256": "{}", "agent": "https://example.org/people/grafana", "groups": ["tripletrail:monitor"]}}]}}}}"#,
+            hash("root"),
+            hash("kgadmin"),
+            hash("grafana")
+        ),
+    )
+    .unwrap();
+    let today = Date::today();
+    let ends = |days: i64| {
+        Ok(License {
+            id: "2026-042".into(),
+            kid: "test".into(),
+            customer: "Example Rail AS".into(),
+            issued: today.plus_days(-400),
+            expires: today.plus_days(days),
+            features: ["sso".to_owned()].into(),
+            max_nodes: None,
+            max_cores: None,
+            note: None,
+        })
+    };
+    let serve = |license, options: Options| {
+        let server = Server::bind(
+            "127.0.0.1:0",
+            [("kg".to_owned(), Engine::new_tripletrail())],
+            Options {
+                threads: 2,
+                license,
+                ..options
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        base
+    };
+    let get = |base: &str, path: &str, header: Option<(&str, &str)>| -> Option<String> {
+        let mut request = ureq::get(&format!("{base}{path}"));
+        if let Some((name, value)) = header {
+            request = request.set(name, value);
+        }
+        request.call().ok().map(|r| r.into_string().unwrap())
+    };
+    let license = |text: Option<String>| -> serde_json::Value {
+        text.map_or(serde_json::Value::Null, |t| {
+            serde_json::from_str::<serde_json::Value>(&t).unwrap()["license"].take()
+        })
+    };
+    for (given, standing, warns) in [
+        (ends(300), "valid", false),
+        (ends(20), "expiring", true),
+        (ends(-10), "grace", true),
+        (ends(-40), "lapsed", true),
+        (Err(LicenseError::BadSignature), "invalid", true),
+        (Err(LicenseError::Missing), "missing", false),
+    ] {
+        let expires = given.as_ref().ok().map(|l: &License| l.expires);
+        let base = serve(
+            given,
+            Options {
+                auth_config: Some(dir.join("guard.json")),
+                ..Options::default()
+            },
+        );
+        let root = Some(("X-API-Key", "root"));
+        let shown = license(get(&base, "/$/server", root));
+        assert_eq!(shown["status"], standing);
+        let whole: serde_json::Value =
+            serde_json::from_str(&get(&base, "/$/license", root).unwrap()).unwrap();
+        assert_eq!(shown, whole);
+        let banner = license(get(&base, "/$/ui/config.json", root));
+        assert_eq!(banner["status"] == standing, warns, "{standing}: {banner}");
+        // Anyone else: nothing, not even that there is one.
+        for other in [
+            None,
+            Some(("X-API-Key", "kgadmin")),
+            Some(("X-API-Key", "grafana")),
+        ] {
+            for path in ["/$/server", "/$/ui/config.json"] {
+                let seen = license(get(&base, path, other));
+                assert!(seen.is_null(), "{standing} {path} {other:?}: {seen}");
+            }
+        }
+        let metrics = get(&base, "/$/metrics", root).unwrap();
+        let end = metrics
+            .lines()
+            .find_map(|l| l.strip_prefix("tripletrail_license_expiry_timestamp_seconds "))
+            .map(|v| v.parse::<i64>().unwrap());
+        // The end of the last day.
+        let epoch = Date::new(1970, 1, 1).unwrap();
+        assert_eq!(end, expires.map(|e| (epoch.days_until(e) + 1) * 86_400));
+    }
+    // With an admin token instead: its holder.
+    let base = serve(
+        ends(20),
+        Options {
+            admin_token: Some("secret".into()),
+            ..Options::default()
+        },
+    );
+    for path in ["/$/server", "/$/ui/config.json"] {
+        let token = Some(("Authorization", "Bearer secret"));
+        assert_eq!(license(get(&base, path, token))["status"], "expiring");
+        assert!(license(get(&base, path, None)).is_null());
+    }
+}
+
 /// Single sign-on (#198, TripleTrail Enterprise): a JWT from a trusted issuer, checked against
 /// its JWKS (served here on a local port), gives the agent and groups its claims map to.
 /// Tokens from another issuer, for another audience, expired or with a bad signature are
@@ -4097,6 +4280,202 @@ fn audit_licence() -> tripletrail_enterprise::license::License {
         max_cores: None,
         note: None,
     }
+}
+
+/// The line of an access change says what it changed, and holds no secret (enterprise #262).
+#[cfg(feature = "enterprise")]
+#[test]
+fn audit_lines_of_access_changes_say_what_changed() {
+    use serde_json::{Value, json};
+    let dir = tripletrail_testdir::tempdir("audit-access");
+    let log = dir.join("audit.jsonl");
+    let hash = |key: &str| {
+        tripletrail_server::auth::to_hex(&tripletrail_server::auth::sha256(key.as_bytes()))
+    };
+    let config = dir.join("auth.json");
+    let admin = |name: &str| json!({"sha256": hash(name), "agent": format!("urn:{name}"), "groups": ["tripletrail:admin"]});
+    let auth = json!({"auth": {"apiKeys": [admin("ann"), admin("bob")]}});
+    std::fs::write(&config, auth.to_string()).unwrap();
+    let serve = || {
+        let server = Server::bind(
+            "127.0.0.1:0",
+            [("kg".to_owned(), Engine::new_tripletrail())],
+            Options {
+                threads: 2,
+                auth_config: Some(config.clone()),
+                audit_log: Some(log.clone()),
+                license: Ok(audit_licence()),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}/$/access", server.address());
+        server.spawn();
+        base
+    };
+    // The answer to a request, and the line it made.
+    let call = |method: &str, url: String, key: &str, body: Value| {
+        let request = ureq::request(method, &url).set("Authorization", &format!("Bearer {key}"));
+        let answer = match request.send_string(&body.to_string()) {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => panic!("{e}"),
+        };
+        let status = answer.status();
+        let answer = serde_json::from_str(&answer.into_string().unwrap()).unwrap_or(Value::Null);
+        let text = std::fs::read_to_string(&log).unwrap();
+        let line: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        assert_eq!(line["status"], status, "{line}");
+        (status, answer, line["change"].clone())
+    };
+    let base = serve();
+
+    // A key made: its id and what it gives, not the key. And one refused.
+    let spec = json!({"agent": "urn:carol", "label": "Loader", "groups": ["editors"],
+                      "datasets": ["kg"], "expires": "2099-01-01", "password": "pa55word"});
+    let (status, made, change) = call("POST", format!("{base}/keys"), "ann", spec);
+    assert_eq!(status, 201);
+    let (id, key) = (made["id"].as_str().unwrap(), made["key"].as_str().unwrap());
+    assert_eq!(
+        change,
+        json!({"kind": "key", "id": id, "agent": "urn:carol", "label": "Loader",
+               "groups": ["editors"], "datasets": ["kg"], "expires": "2099-01-01"})
+    );
+    let (status, _, change) = call(
+        "POST",
+        format!("{base}/keys"),
+        "ann",
+        json!({"agent": "carol"}),
+    );
+    assert_eq!(status, 400);
+    assert_eq!(
+        (&change["kind"], &change["agent"]),
+        (&json!("key"), &json!("carol"))
+    );
+
+    // Policies: from one hash to the next.
+    let policies = format!("{base}/datasets/kg/policies");
+    let policy = |id: &str| json!({"id": id, "groups": ["editors"], "readAllGraphs": true});
+    let (status, _, first) = call("PUT", policies.clone(), "ann", policy("urn:p:1"));
+    assert_eq!(status, 200);
+    assert_eq!(
+        (&first["kind"], &first["dataset"], &first["id"]),
+        (&json!("policy"), &json!("kg"), &json!("urn:p:1"))
+    );
+    let (_, _, second) = call("PUT", policies.clone(), "ann", policy("urn:p:2"));
+    assert_eq!(second["before"], first["after"]);
+    assert_ne!(second["after"]["sha256"], first["after"]["sha256"]);
+    assert!(
+        second["after"]["statements"].as_u64() > first["after"]["statements"].as_u64(),
+        "{second}"
+    );
+    let file = std::fs::read(dir.join("policies/kg.ttl")).unwrap();
+    assert_eq!(
+        second["after"]["sha256"],
+        tripletrail_server::auth::to_hex(&tripletrail_server::auth::sha256(&file))
+    );
+    let (status, _, removed) = call(
+        "DELETE",
+        format!("{policies}?id=urn:p:2"),
+        "ann",
+        Value::Null,
+    );
+    assert_eq!(status, 204);
+    assert_eq!(
+        (&removed["kind"], &removed["id"]),
+        (&json!("removePolicy"), &json!("urn:p:2"))
+    );
+    assert_eq!(removed["before"], second["after"]);
+
+    // Anonymous access, and an earlier version put back: which files changed.
+    let (_, _, change) = call(
+        "PUT",
+        format!("{base}/anonymous"),
+        "ann",
+        json!({"anonymous": true}),
+    );
+    assert_eq!(change, json!({"kind": "anonymous", "anonymous": true}));
+    let (_, history, _) = call("GET", format!("{base}/history"), "ann", Value::Null);
+    let version = history["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| {
+            v["change"]
+                .as_str()
+                .unwrap()
+                .contains("urn:p:2 of kg written")
+        })
+        .unwrap()["version"]
+        .clone();
+    let (status, _, change) = call(
+        "POST",
+        format!("{base}/history/{version}/restore"),
+        "ann",
+        Value::Null,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(
+        (&change["kind"], &change["version"]),
+        (&json!("restore"), &version)
+    );
+    let files = change["files"].as_array().unwrap();
+    let kg = files.iter().find(|f| f["file"] == "kg.ttl").unwrap();
+    assert_eq!(
+        (&kg["before"], &kg["after"]),
+        (&removed["after"], &second["after"])
+    );
+    assert!(files.iter().any(|f| f["file"] == "auth.json"), "{change}");
+
+    // A key revoked: whose it was.
+    let (status, _, change) = call("DELETE", format!("{base}/keys/{id}"), "ann", Value::Null);
+    assert_eq!(status, 204);
+    assert_eq!(
+        (
+            &change["kind"],
+            &change["id"],
+            &change["agent"],
+            &change["groups"]
+        ),
+        (
+            &json!("revokeKey"),
+            &json!(id),
+            &json!("urn:carol"),
+            &json!(["editors"])
+        )
+    );
+
+    // With review: proposed by one, approved or rejected by the other.
+    let mut auth: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    auth["auth"]["review"] = true.into();
+    std::fs::write(&config, auth.to_string()).unwrap();
+    let base = serve();
+    let policies = format!("{base}/datasets/kg/policies");
+    for (n, decision) in [(1, "approve"), (2, "reject")] {
+        let (status, _, change) = call("PUT", policies.clone(), "ann", policy("urn:p:3"));
+        assert_eq!(status, 202);
+        assert_eq!(
+            change["proposal"],
+            json!({"proposal": n, "by": "urn:ann", "asked": "propose"})
+        );
+        let url = format!("{base}/proposals/{n}/{decision}");
+        let (status, _, change) = call("POST", url, "bob", Value::Null);
+        assert_eq!(status, 200);
+        assert_eq!(
+            change["proposal"],
+            json!({"proposal": n, "by": "urn:ann", "asked": decision})
+        );
+        assert_eq!(
+            (&change["kind"], &change["dataset"], &change["id"]),
+            (&json!("policy"), &json!("kg"), &json!("urn:p:3"))
+        );
+        assert_eq!(change["after"].is_null(), decision == "reject", "{change}");
+    }
+
+    let text = std::fs::read_to_string(&log).unwrap();
+    for secret in [key, "pa55word", &hash(key), &hash("ann")] {
+        assert!(!text.contains(secret), "{secret} is in the log");
+    }
+    tripletrail_enterprise::audit::verify(&log).unwrap();
 }
 
 #[cfg(feature = "enterprise")]
