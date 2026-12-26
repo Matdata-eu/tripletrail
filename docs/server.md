@@ -604,8 +604,11 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   the writes: when every worker is busy, writes still go to their threads, and `/$/ping`,
   `/$/ready`, `/$/role/{name}` and the replicas' requests (`/$/replication/…`) are answered on
   threads of their own. A thread that mostly waits for its client, to send the body or to take
-  the answer, does not count: within a few tenths of a second another stands in for it, up to
-  64 for the workers and 64 for the write threads. Each of those threads holds the
+  the answer, does not count: within a few tenths of a second another stands in for it. There
+  are up to 64 stand-ins for the workers and 64 for the write threads, and 1,024 more of each
+  for threads that wait for a body, as long as the bodies being waited for hold less than
+  256 MiB together. However many bodies arrive at once, no more than `--threads` and 64
+  requests of each kind are worked on. Each of those threads holds the
   update it is waiting with in memory, a few times the size of its text.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,

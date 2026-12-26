@@ -173,6 +173,36 @@ impl Drop for ClientWait {
     }
 }
 
+/// tripletrail (ent#281): told when a thread starts and stops dropping an unread body.
+static UNREAD_BODY: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+
+/// tripletrail (ent#281): `f(true)` runs on a thread before it reads and drops the rest of a
+/// body, which may wait for its client, and `f(false)` after it. Only the first call counts.
+pub fn on_unread_body(f: fn(bool)) {
+    UNREAD_BODY.set(f).ok();
+}
+
+/// tripletrail (ent#281): the dropping of an unread body, for [`on_unread_body`].
+pub(crate) struct UnreadBody(Option<fn(bool)>);
+
+impl UnreadBody {
+    pub(crate) fn start() -> Self {
+        let told = UNREAD_BODY.get().copied();
+        if let Some(f) = told {
+            f(true);
+        }
+        Self(told)
+    }
+}
+
+impl Drop for UnreadBody {
+    fn drop(&mut self) {
+        if let Some(f) = self.0 {
+            f(false);
+        }
+    }
+}
+
 /// The main class of this library.
 ///
 /// Destroying this object will immediately close the listening socket and the reading

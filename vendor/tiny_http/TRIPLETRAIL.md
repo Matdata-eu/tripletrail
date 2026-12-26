@@ -97,3 +97,8 @@ which writes the answers still:
 - `src/util/chunked.rs`, `src/request.rs`: what is not data has a limit, an invalid or cut body is an
   error that ends the connection, and the rest of an unread body is dropped, as that of one with a
   length is.
+
+Issue ent#281:
+
+- `src/lib.rs`, `src/util/equal_reader.rs`, `src/util/chunked.rs`: `on_unread_body(f)` names a
+  function told when a thread starts and stops dropping the rest of an unread body.

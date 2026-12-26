@@ -1343,6 +1343,7 @@ impl Server {
         let queue = Arc::new(Mutex::new(queue));
         // Threads held by a client on a slow line get stand-ins (enterprise #275).
         tiny_http::on_client_wait(crew::client_wait);
+        tiny_http::on_unread_body(crew::unread_body);
         let (readers, writers) = (Arc::<Crew>::default(), Arc::<Crew>::default());
         let mut threads: Vec<_> = (0..self.threads)
             .map(|_| {
@@ -1388,18 +1389,25 @@ impl Server {
         let (http, state) = (Arc::clone(&self.http), Arc::clone(&self.state));
         threads.push(spawn_deep(move || {
             let mut looked = Instant::now();
+            let mut next = crew::LOOK_EVERY;
             while !state.stopping.load(Ordering::Relaxed) {
-                thread::sleep(crew::LOOK_EVERY);
+                thread::sleep(next);
                 let elapsed = looked.elapsed();
                 looked = Instant::now();
-                for _ in 0..readers.missing(elapsed) {
+                let missing = (readers.missing(elapsed), writers.missing(elapsed));
+                // The stand-ins may be held at once, by more clients of the same kind.
+                next = match missing {
+                    (0, 0) => crew::LOOK_EVERY,
+                    _ => crew::LOOK_AGAIN,
+                };
+                for _ in 0..missing.0 {
                     let (http, state) = (Arc::clone(&http), Arc::clone(&state));
                     let writes = Arc::clone(&writes);
                     stand_in(&readers, move |member| {
                         answer_requests(&http, &state, &writes, member);
                     });
                 }
-                for _ in 0..writers.missing(elapsed) {
+                for _ in 0..missing.1 {
                     let (queue, state) = (Arc::clone(&queue), Arc::clone(&state));
                     stand_in(&writers, move |member| {
                         answer_writes(&queue, &state, member);
@@ -2029,14 +2037,15 @@ fn answer_requests(
                 // Counted in flight from here on, so that a shutdown waits for it.
                 let running = Running::new(state);
                 if let Err(mpsc::SendError((request, running))) = writes.send((request, running)) {
-                    handle(state, request);
+                    member.work(|| handle(state, request));
                     drop(running);
                 }
             }
             Ok(Some(request)) => {
                 // `handle` answers a panic itself; this keeps the worker alive should sending
                 // the answer panic too.
-                let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(state, request)));
+                let answer = || member.work(|| handle(state, request));
+                let _ = panic::catch_unwind(AssertUnwindSafe(answer));
             }
             Ok(None) => {}
             Err(_) => break,
@@ -2060,7 +2069,8 @@ fn answer_writes(
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(state, request)));
+        let answer = || member.work(|| handle(state, request));
+        let _ = panic::catch_unwind(AssertUnwindSafe(answer));
         drop(running);
     }
 }
@@ -2242,7 +2252,7 @@ fn finish_expected_body(request: &mut Request) -> bool {
     }
     let mut buffer = [0u8; 8192];
     let mut left = 1usize << 20;
-    let reader = request.as_reader();
+    let mut reader = crew::Body::new(request.as_reader());
     loop {
         match reader.read(&mut buffer) {
             Ok(0) => return true,
@@ -5733,39 +5743,37 @@ pub(crate) fn read_bytes(
     {
         return Err(too_large(limit));
     }
-    let slow = |e: &std::io::Error| {
-        (e.kind() == std::io::ErrorKind::TimedOut).then(|| HttpError(408, SLOW_BODY.to_owned()))
+    let unreadable = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::TimedOut => HttpError(408, SLOW_BODY.to_owned()),
+        _ => HttpError::bad_request(format!("Unreadable body: {e}")),
     };
-    let unreadable = |e: std::io::Error| {
-        slow(&e).unwrap_or_else(|| HttpError::bad_request(format!("Unreadable body: {e}")))
-    };
-    if zipped {
-        return match gunzip(request.as_reader(), limit) {
-            Ok(Unzipped::Whole(body)) => Ok(body),
-            Ok(Unzipped::Over(limit)) => Err(HttpError(
-                413,
-                format!("The request body unpacks to more than the limit of {limit} bytes"),
-            )),
-            Err(e) => Err(slow(&e).unwrap_or_else(|| {
-                HttpError::bad_request(format!(
-                    "Unreadable body: it is sent with Content-Encoding: gzip, but {e}"
-                ))
-            })),
-        };
-    }
     let mut body = Vec::with_capacity(length.unwrap_or(0).min(1 << 24));
-    let reader = request.as_reader();
+    // Another thread may stand in for this one until the body is there; unpacked only then.
+    let mut reader = crew::Body::new(request.as_reader());
     let result = match limit {
-        Some(limit) => reader.take(limit as u64 + 1).read_to_end(&mut body),
+        Some(limit) => (&mut reader).take(limit as u64 + 1).read_to_end(&mut body),
         None => reader.read_to_end(&mut body),
     };
+    drop(reader);
     result.map_err(unreadable)?;
     if let Some(limit) = limit
         && body.len() > limit
     {
         return Err(too_large(limit));
     }
-    Ok(body)
+    if !zipped {
+        return Ok(body);
+    }
+    match gunzip(body.as_slice(), limit) {
+        Ok(Unzipped::Whole(body)) => Ok(body),
+        Ok(Unzipped::Over(limit)) => Err(HttpError(
+            413,
+            format!("The request body unpacks to more than the limit of {limit} bytes"),
+        )),
+        Err(e) => Err(HttpError::bad_request(format!(
+            "Unreadable body: it is sent with Content-Encoding: gzip, but {e}"
+        ))),
+    }
 }
 
 /// The message of a body that was given up (enterprise #275): the connection ends with it.

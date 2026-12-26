@@ -123,6 +123,32 @@ fn a_steady_body_is_read_whole() {
     assert_eq!(&answer, b"HTTP/1.1 200 OK");
 }
 
+/// Far more clients than a server has threads for answers, each sending its body steadily: to
+/// be read, and to be dropped after an error (enterprise #281).
+#[test]
+fn many_steady_bodies_hold_up_nobody() {
+    let base = server(Duration::from_secs(5));
+    let unread = post("query", 1_000_000).replace("/kg/", "/none/");
+    for request in [
+        post("query", 1_000_000),
+        post("update", 1_000_000),
+        unread,
+        post("query", 1_000_000).replace("\r\n\r\n", "\r\nExpect: 100-continue\r\n\r\n"),
+    ] {
+        let mut clients: Vec<_> = (0..200).map(|_| send(&base, &request)).collect();
+        for round in 0..20 {
+            for client in &mut clients {
+                client.write_all(&[b' '; 60]).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            if round % 5 == 4 {
+                others_are_answered(&base);
+            }
+        }
+    }
+    others_are_answered(&base);
+}
+
 /// Nine million rows, far more than the buffers of a connection hold.
 const LARGE: &str = "GET /kg/query?query=SELECT%20*%20%7B%3Fa%20%3Chttp%3A%2F%2Fexample.com%2Fp%3E%20%3Fx\
                      %20.%20%3Fb%20%3Chttp%3A%2F%2Fexample.com%2Fp%3E%20%3Fy%7D HTTP/1.1\r\n\
