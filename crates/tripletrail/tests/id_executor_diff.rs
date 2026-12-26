@@ -287,13 +287,17 @@ impl Query<'_> {
                 let w = self.var();
                 // SAMPLE picks any value of a group: the same both ways only for a group of one
                 // value, so it samples the grouped variable, or an expression of it.
-                let aggregate = match self.rng.below(7) {
+                let aggregate = match self.rng.below(10) {
                     0 => "(COUNT(*) AS ?n)".to_owned(),
                     1 => format!("(COUNT(DISTINCT {w}) AS ?n)"),
                     2 => format!("(SUM({w}) AS ?n)"),
                     3 => format!("(SAMPLE({v}) AS ?n)"),
                     4 => format!("(SAMPLE(COALESCE({v}, {w})) AS ?n)"),
                     5 => format!("(MIN({w}) AS ?n)"),
+                    // Of an expression, with errors for what is no number (#2300).
+                    6 => format!("(MAX({w} * 2) AS ?n) (MIN({w} * 2) AS ?m)"),
+                    7 => format!("(MAX({v} - {w}) AS ?n) (COUNT({v} - {w}) AS ?m)"),
+                    8 => format!("(MIN(ABS({w})) AS ?n) (COUNT(DISTINCT ABS({w})) AS ?m)"),
                     _ => format!("(MAX({w}) AS ?n)"),
                 };
                 // The grouped variable also an object, so that it takes literals.

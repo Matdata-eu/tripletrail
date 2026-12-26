@@ -589,6 +589,49 @@ fn id_aggregates(aggregates: &[(Variable, AggregateExpression)]) -> Option<Vec<A
         .collect()
 }
 
+/// The group's pattern and aggregates with each expression that a `COUNT`, `MIN` or
+/// `MAX` reads in a `BIND`, when the kernels know it; `None` when there is none. The answers are
+/// the same: an expression without a value leaves the variable unbound, which these aggregates
+/// take as they take an error.
+fn with_binds(
+    inner: &GraphPattern,
+    aggregates: &[(Variable, AggregateExpression)],
+) -> Option<(GraphPattern, Vec<(Variable, AggregateExpression)>)> {
+    let mut binds: Vec<(Variable, Expression)> = Vec::new();
+    let mut aggregates = aggregates.to_vec();
+    for (_, a) in &mut aggregates {
+        if let AggregateExpression::FunctionCall {
+            name: AggregateFunction::Count | AggregateFunction::Min | AggregateFunction::Max,
+            expr,
+            ..
+        } = a
+            && !matches!(expr, Expression::Variable(_) | Expression::Literal(_))
+            && crate::idtree::value_expression(expr)
+        {
+            let known = binds.iter().find(|(_, e)| e == expr);
+            let variable = known.map_or_else(
+                || Variable::new_unchecked(format!("tt_aggregated_{}", binds.len())),
+                |(v, _)| v.clone(),
+            );
+            if known.is_none() {
+                binds.push((variable.clone(), expr.clone()));
+            }
+            *expr = Expression::Variable(variable);
+        }
+    }
+    if binds.is_empty() {
+        return None;
+    }
+    let inner = (binds.into_iter()).fold(inner.clone(), |inner, (variable, expression)| {
+        GraphPattern::Extend {
+            inner: Box::new(inner),
+            variable,
+            expression,
+        }
+    });
+    Some((inner, aggregates))
+}
+
 /// Rewrites the `GROUP`s of `query` it can answer from the counts, and says how many.
 /// `columns`: as [`crate::idtree::Eval::columns`], for the sub-selects counted (#360).
 pub(crate) fn rewrite<'a>(
@@ -780,6 +823,15 @@ impl Pass<'_> {
                 }
                 // Without keys, counts are answered above; MIN, MAX and SAMPLE here.
                 if (!variables.is_empty() || count_aggregates(&aggregates).is_none())
+                    && let Some(values) =
+                        self.grouped_counts(&inner, &variables, &aggregates, top.as_ref())
+                {
+                    self.done += 1;
+                    return values;
+                }
+                // `MAX(?a - ?b)` as `BIND(?a - ?b AS ?x)` with `MAX(?x)` (#2300).
+                if crate::executor_ids()
+                    && let Some((inner, aggregates)) = with_binds(&inner, &aggregates)
                     && let Some(values) =
                         self.grouped_counts(&inner, &variables, &aggregates, top.as_ref())
                 {
