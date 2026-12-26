@@ -85,6 +85,11 @@ impl HeldRows {
         }
     }
 
+    /// The bytes counted so far; 0 without a limit.
+    pub fn bytes(&self) -> usize {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
     /// Counts one more row of these values, `extra` bytes besides them.
     pub fn add<'a>(
         &self,
@@ -115,7 +120,7 @@ impl HeldRows {
 }
 
 /// About the bytes of a term's text, which it holds apart.
-fn text_bytes(term: &Term) -> usize {
+pub fn text_bytes(term: &Term) -> usize {
     match term {
         Term::NamedNode(n) => n.as_str().len(),
         Term::BlankNode(b) => b.as_str().len(),

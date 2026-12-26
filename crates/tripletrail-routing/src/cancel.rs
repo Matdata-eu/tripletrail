@@ -105,18 +105,25 @@ pub fn current() -> Option<Control> {
 /// can sit in an inner loop; once it said yes, stays yes until the scope ends.
 #[inline]
 pub fn stopped() -> bool {
+    stopped_after(1)
+}
+
+/// [`stopped`] for a step that costs as much as `work` small ones, such as a comparison of two
+/// geometries with that many vertices: the check is called after about as much work either way.
+#[inline]
+pub fn stopped_after(work: usize) -> bool {
     if STOPPED.with(Cell::get) {
         return true;
     }
-    let n = COUNT.with(|c| {
-        let n = c.get().wrapping_add(1);
-        c.set(n);
-        n
+    let due = COUNT.with(|c| {
+        let n = c
+            .get()
+            .saturating_add(u32::try_from(work).unwrap_or(u32::MAX));
+        let due = n >= EVERY;
+        c.set(if due { 0 } else { n });
+        due
     });
-    if !n.is_multiple_of(EVERY) {
-        return false;
-    }
-    stopped_now()
+    due && stopped_now()
 }
 
 /// [`stopped`], calling the check now: for outer loops whose iterations are long.

@@ -563,6 +563,9 @@ pub fn encode_tile(name: &str, extent: u32, features: &[Feature]) -> Vec<u8> {
     let mut value_index = std::collections::HashMap::<Vec<u8>, u32>::new();
     let mut encoded = Vec::new();
     for f in features {
+        if crate::cancel::stopped_after(geo::CoordsIter::coords_count(&f.geometry)) {
+            break;
+        }
         let Some((kind, geometry)) = encode_geometry(&f.geometry) else {
             continue;
         };

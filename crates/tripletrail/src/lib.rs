@@ -78,7 +78,7 @@ pub use validate::InferOptions;
 pub use write_check::{AddedViolation, AddedViolations, SeenViolation, WriteRefused, WriteShapes};
 
 pub use path::{PATH_SERVICE, PathError, PathService};
-pub use st_service::{ST_SERVICE, StError, StService};
+pub use st_service::{ST_SERVICE, ST_SERVICE_FUNCTIONS, StError, StService};
 pub use window::{WINDOW_SERVICE, WindowError, WindowService};
 
 use oxigraph::io::RdfParser;
