@@ -2015,6 +2015,37 @@ impl Drop for Running {
     }
 }
 
+/// Who asks an address that answers everyone but tells some more (`/$/ready`, enterprise #256):
+/// `None` without an identity that the rest of the server accepts, never an error.
+fn caller_if_known(state: &State, request: &Request) -> Option<auth::Caller> {
+    let auth = state.auth.as_ref()?;
+    let header = |name: &str| {
+        request
+            .headers()
+            .iter()
+            .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+            .map(|h| h.value.as_str().to_owned())
+    };
+    let remote = remote_addr(state, request).map(|a| a.ip());
+    let caller = auth.identify(&header, remote).ok()?;
+    let caller = auth::view_as(caller, &header).ok()?;
+    #[cfg(feature = "enterprise")]
+    if !sign_in_licensed(state, &caller) {
+        return None;
+    }
+    Some(caller)
+}
+
+/// Whether the licence covers the way the caller signed in: single sign-on needs one (#198).
+#[cfg(feature = "enterprise")]
+fn sign_in_licensed(state: &State, caller: &auth::Caller) -> bool {
+    !matches!(caller.method, auth::Method::Oidc | auth::Method::Session)
+        || state
+            .options
+            .license_status()
+            .allows(tripletrail_enterprise::features::SSO)
+}
+
 /// Whether `request` is answered without waiting for a worker (ent#251, ent#259): the health
 /// checks, which say that the process answers however busy its workers are, and what replicas
 /// ask their leader, on which writes with `--sync-replicas` wait.
@@ -3397,6 +3428,9 @@ fn route(
         ));
     }
     browser::cross_site_change(state, request, &method)?;
+    if let ["$", "ready"] = segments.as_slice() {
+        context.caller = caller_if_known(state, request);
+    }
     if let Some(auth) = &state.auth
         && !matches!(
             segments.as_slice(),
@@ -3501,12 +3535,7 @@ fn route(
         // Single sign-on needs a licence that covers it (#198): without, its tokens are
         // refused, and keys, passwords and trusted headers go on working.
         #[cfg(feature = "enterprise")]
-        if matches!(caller.method, auth::Method::Oidc | auth::Method::Session)
-            && !state
-                .options
-                .license_status()
-                .allows(tripletrail_enterprise::features::SSO)
-        {
+        if !sign_in_licensed(state, &caller) {
             return Err(auth::unauthorized(
                 "Single sign-on needs a TripleTrail Enterprise licence that covers sso",
             ));

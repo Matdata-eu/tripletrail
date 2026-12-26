@@ -102,6 +102,69 @@ fn update(base: &str) -> ureq::Request {
 
 const INSERT: &str = "INSERT DATA { <urn:a> <urn:b> <urn:c> }";
 
+/// `/$/ready` answers everyone, and names the datasets only to who sees them elsewhere
+/// (enterprise #256).
+#[test]
+fn ready_names_the_datasets_to_who_sees_them() {
+    use serde_json::{Value, json};
+    let monitor = format!(
+        r#""apiKeys": [
+                {{"sha256": "{}", "agent": "https://example.org/people/monitor",
+                  "groups": ["tripletrail:monitor"]}},"#,
+        hash("monitor-key")
+    );
+    let served = |name: &str, anonymous: bool| {
+        let config = config(anonymous, "").replacen(r#""apiKeys": ["#, &monitor, 1);
+        let path = temp_file(name, &config);
+        (start(&path), path)
+    };
+    // With `report` it is 200 also while the spatial index is built.
+    let ready = |base: &str, key: Option<&str>| {
+        let mut request = ureq::get(&format!("{base}/$/ready?report"));
+        if let Some(key) = key {
+            request = request.set("Authorization", &format!("Bearer {key}"));
+        }
+        let response = request.call().unwrap();
+        assert_eq!(response.status(), 200, "{key:?}");
+        let body: Value = serde_json::from_str(&response.into_string().unwrap()).unwrap();
+        assert!(body["ready"].is_boolean(), "{body}");
+        let mut names: Vec<String> = body["datasets"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        names.sort();
+        (names, body["hidden"].clone())
+    };
+    let none = |datasets: u64| json!({"datasets": datasets, "copying": 0, "damaged": 0});
+
+    let (closed, _file) = served("ready-closed", false);
+    // No key, one that is unknown, and one that has expired: counts, never a refusal.
+    for key in [None, Some("nobody"), Some("old-key")] {
+        assert_eq!(ready(&closed, key), (vec![], none(2)), "{key:?}");
+    }
+    for key in ["monitor-key", "admin-token", "reader-key"] {
+        let all = vec!["kg".to_owned(), "rinf".to_owned()];
+        assert_eq!(ready(&closed, Some(key)), (all, Value::Null), "{key}");
+    }
+    // A key for one dataset sees that one.
+    assert_eq!(
+        ready(&closed, Some("rinf-key")),
+        (vec!["rinf".to_owned()], none(1))
+    );
+    // A load balancer's question about one dataset is answered as before.
+    let role = ureq::get(&format!("{closed}/$/role/kg")).call().unwrap();
+    assert_eq!(role.into_string().unwrap(), "leader\n");
+
+    // Whoever may read everything without a key sees the names too.
+    let (open, _file) = served("ready-open", true);
+    for key in [None, Some("monitor-key"), Some("admin-token")] {
+        let all = vec!["kg".to_owned(), "rinf".to_owned()];
+        assert_eq!(ready(&open, key), (all, Value::Null), "{key:?}");
+    }
+}
+
 #[test]
 fn keys_decide_who_reads_writes_and_administers() {
     let path = temp_file("keys", &config(false, r#""127.0.0.1""#));

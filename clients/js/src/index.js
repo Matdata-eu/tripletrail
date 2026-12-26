@@ -490,7 +490,10 @@ export class Admin {
     return (await response.text()).trim() === "ok";
   }
 
-  /** `/$/ready`: whether every dataset is open, per dataset (does not throw on 503). */
+  /**
+   * `/$/ready`: whether every dataset is open, per dataset that the caller may see (does not
+   * throw on 503).
+   */
   async ready() {
     try {
       return { ready: true, ...(await this.json("GET", "ready")) };
