@@ -58,6 +58,13 @@ fn transform(
     m: bool,
     f: impl Fn(Coord<f64>, (f64, f64)) -> (Coord<f64>, (f64, f64)),
 ) -> Option<Term> {
+    if let Some(surface) = &g.surface {
+        let moved = surface.map(&|[x, y, z]: [f64; 3]| {
+            let (c, (z, _)) = f(Coord { x, y }, (z, f64::NAN));
+            [c.x, c.y, z]
+        });
+        return Some(geom_literal(&Geom::from_surface(moved, g.crs.clone())));
+    }
     let geometry = g.geometry.map_coords(|c| f(c, zm_at(g, c)).0);
     let values: Vec<(f64, f64)> = (g.geometry.coords_iter().zip(vertical::heights(g)))
         .map(|(c, zm)| f(c, zm).1)
@@ -1753,11 +1760,98 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
     }
     add(
         ST,
+        "ST_SwapOrdinates",
+        func(|args| {
+            let (a, which) = match args {
+                [a] => (a, "xy"),
+                [a, Term::Literal(which)] => (a, which.value()),
+                _ => return None,
+            };
+            let g = geom(a)?;
+            let place = |letter: char| match letter.to_ascii_lowercase() {
+                'x' => Some(0),
+                'y' => Some(1),
+                'z' if has_z(&g) => Some(2),
+                'm' if has_m(&g) => Some(3),
+                _ => None,
+            };
+            let mut letters = which.chars();
+            let (i, j) = (place(letters.next()?)?, place(letters.next()?)?);
+            letters.next().is_none().then_some(())?;
+            transform(&g, has_z(&g), has_m(&g), move |c, (z, m)| {
+                let mut all = [c.x, c.y, z, m];
+                all.swap(i, j);
+                let [x, y, z, m] = all;
+                (Coord { x, y }, (z, m))
+            })
+        }),
+    );
+    add(
+        ST,
+        "ST_Translate",
+        func(|args| {
+            let (a, dx, dy, dz) = match args {
+                [a, dx, dy] => (a, dx, dy, 0.0),
+                [a, dx, dy, dz] => (a, dx, dy, num(dz)?),
+                _ => return None,
+            };
+            let g = geom(a)?;
+            let (dx, dy) = (num(dx)?, num(dy)?);
+            transform(&g, has_z(&g), has_m(&g), move |c, (z, m)| {
+                let (x, y) = (c.x + dx, c.y + dy);
+                (Coord { x, y }, (z + dz, m))
+            })
+        }),
+    );
+    add(
+        ST,
+        "ST_Scale",
+        func(|args| {
+            // The ordinates of a point, NaN for a Z or M that it doesn't have.
+            let ordinates = |t: &Term| {
+                let g = geom(t)?;
+                let Geometry::Point(p) = g.geometry else {
+                    return None;
+                };
+                let (z, m) = zm_at(&g, p.0);
+                Some([p.x(), p.y(), z, m])
+            };
+            let none = f64::NAN;
+            let (a, by, origin) = match args {
+                [a, factors] => (a, ordinates(factors)?, None),
+                [a, factors, origin] if num(factors).is_none() => {
+                    (a, ordinates(factors)?, Some(ordinates(origin)?))
+                }
+                [a, x, y] => (a, [num(x)?, num(y)?, none, none], None),
+                [a, x, y, z] => (a, [num(x)?, num(y)?, num(z)?, none], None),
+                _ => return None,
+            };
+            let g = geom(a)?;
+            // The factors are numbers in any system; the origin is a place.
+            if let [_, _, origin] = args
+                && let Some(origin) = geom(origin)
+            {
+                one_space(&g, &origin).then_some(())?;
+            }
+            let factor = by.map(|f| if f.is_nan() { 1.0 } else { f });
+            let from = origin.map_or([0.0; 4], |o| o.map(|v| if v.is_nan() { 0.0 } else { v }));
+            transform(&g, has_z(&g), has_m(&g), move |c, (z, m)| {
+                let scaled = |k: usize, v: f64| from[k] + (v - from[k]) * factor[k];
+                let (x, y) = (scaled(0, c.x), scaled(1, c.y));
+                (Coord { x, y }, (scaled(2, z), scaled(3, m)))
+            })
+        }),
+    );
+    add(
+        ST,
         "ST_FilterByM",
         func(|args| {
             let g = geom(args.first()?)?;
-            has_m(&g).then_some(())?;
             let lo = num(args.get(1)?)?;
+            if !has_m(&g) {
+                // Nothing to choose by: PostGIS keeps every point.
+                return args.first().cloned();
+            }
             let hi = match args.get(2) {
                 Some(t) => num(t).unwrap_or(f64::INFINITY),
                 None => f64::INFINITY,

@@ -180,7 +180,8 @@ impl Geom {
         if area.is_nan() {
             crate::crs::metres_or_note(&self.crs)?;
         }
-        Some(area)
+        // Never "-0", which a whole turn around the earth gives.
+        Some(area + 0.0)
     }
 
     /// A 3-D geometry, with its footprint and the Z of the footprint's vertices.
@@ -480,6 +481,28 @@ fn geometry_parser(term: &Term) -> Option<(Parser, &str)> {
 /// Stands for a `NaN` ordinate while the WKT parser, which does not read `nan`, runs.
 const NAN_MARK: f64 = f64::MIN;
 
+/// Whether `t` is WKT that says where its points are, and a place is not a finite number: no
+/// geometry here, and one that is not valid in PostGIS.
+pub(crate) fn has_a_place_that_is_no_number(t: &Term) -> bool {
+    let Term::Literal(l) = t else { return false };
+    if l.datatype() != WKT_LITERAL {
+        return false;
+    }
+    let text = l.value().trim();
+    let wkt = match text.strip_prefix('<') {
+        Some(rest) => rest.split_once('>').map_or("", |(_, wkt)| wkt),
+        None => text,
+    };
+    let finite =
+        |c: &wkt::types::Coord<f64>| [c.x, c.y].iter().all(|v| v.is_finite() && *v != NAN_MARK);
+    let parsed: Result<wkt::Wkt<f64>, _> = mark_nan(wkt).parse();
+    parsed.is_ok_and(|w| {
+        let mut all = true;
+        coords(&w, &mut |c| all &= finite(c));
+        !all
+    })
+}
+
 fn parse_wkt(value: &str) -> Option<Geom> {
     let value = value.trim();
     let (crs, wkt) = if let Some(rest) = value.strip_prefix('<') {
@@ -616,34 +639,36 @@ fn ordinates(w: &wkt::Wkt<f64>, has_nan: bool) -> Option<Option<(bool, bool, Vec
         ok &= c.x() != NAN_MARK && c.y() != NAN_MARK;
         all.push((c.z.map_or(f64::NAN, unmark), c.m.map_or(f64::NAN, unmark)));
     };
-    fn coords(w: &wkt::Wkt<f64>, f: &mut dyn FnMut(&wkt::types::Coord<f64>)) {
-        use wkt::Wkt::*;
-        match w {
-            Point(p) => p.coord().into_iter().for_each(&mut *f),
-            LineString(l) => l.coords().iter().for_each(&mut *f),
-            Polygon(p) => p.rings().iter().flat_map(|r| r.coords()).for_each(&mut *f),
-            MultiPoint(m) => m
-                .points()
-                .iter()
-                .filter_map(|p| p.coord())
-                .for_each(&mut *f),
-            MultiLineString(m) => m
-                .line_strings()
-                .iter()
-                .flat_map(|l| l.coords())
-                .for_each(&mut *f),
-            MultiPolygon(m) => m
-                .polygons()
-                .iter()
-                .flat_map(|p| p.rings())
-                .flat_map(|r| r.coords())
-                .for_each(&mut *f),
-            GeometryCollection(c) => c.geometries().iter().for_each(|g| coords(g, f)),
-        }
-    }
     coords(w, &mut see);
     ok.then_some(())?;
     Some((has_z || has_m).then_some((has_z, has_m, all)))
+}
+
+/// Calls `f` with every coordinate, in order.
+fn coords(w: &wkt::Wkt<f64>, f: &mut dyn FnMut(&wkt::types::Coord<f64>)) {
+    use wkt::Wkt::*;
+    match w {
+        Point(p) => p.coord().into_iter().for_each(&mut *f),
+        LineString(l) => l.coords().iter().for_each(&mut *f),
+        Polygon(p) => p.rings().iter().flat_map(|r| r.coords()).for_each(&mut *f),
+        MultiPoint(m) => m
+            .points()
+            .iter()
+            .filter_map(|p| p.coord())
+            .for_each(&mut *f),
+        MultiLineString(m) => m
+            .line_strings()
+            .iter()
+            .flat_map(|l| l.coords())
+            .for_each(&mut *f),
+        MultiPolygon(m) => m
+            .polygons()
+            .iter()
+            .flat_map(|p| p.rings())
+            .flat_map(|r| r.coords())
+            .for_each(&mut *f),
+        GeometryCollection(c) => c.geometries().iter().for_each(|g| coords(g, f)),
+    }
 }
 
 /// GeoJSON (RFC 7946): always CRS84; a third coordinate is the height.

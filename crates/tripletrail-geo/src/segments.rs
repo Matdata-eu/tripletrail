@@ -299,6 +299,21 @@ pub(crate) fn apart(lines: &[LineString<f64>]) -> Vec<LineString<f64>> {
     out.finish()
 }
 
+/// A point that segments of `a` and `b` share.
+pub(crate) fn common_point(a: &[Line<f64>], b: Vec<Line<f64>>) -> Option<Coord<f64>> {
+    let b = Segments::of(b);
+    a.iter().find_map(|&s| {
+        let mut found = None;
+        b.meeting(s, |_, _, shared| {
+            found.get_or_insert(match shared {
+                LineIntersection::SinglePoint { intersection, .. } => intersection,
+                LineIntersection::Collinear { intersection } => intersection.start,
+            });
+        });
+        found
+    })
+}
+
 /// The part of `s` that `t` runs along, in the direction of `t`.
 fn runs_along(s: Line<f64>, t: Line<f64>) -> Option<Stretch> {
     let d = s.delta();

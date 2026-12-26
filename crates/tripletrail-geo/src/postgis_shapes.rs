@@ -12,8 +12,8 @@ use crate::postgis_processing::{
 use geo::line_measures::{Distance, Euclidean};
 use geo::{
     BoundingRect, Contains, ConvexHull, Coord, CoordsIter, Geometry, GeometryCollection,
-    InteriorPoint, Intersects, Line, LineString, MultiLineString, MultiPolygon, Orient, Point,
-    Polygon, Rect, TriangulateDelaunay, orient::Direction,
+    HasDimensions, InteriorPoint, Intersects, Line, LineString, MultiLineString, MultiPoint,
+    MultiPolygon, Orient, Point, Polygon, Rect, TriangulateDelaunay, orient::Direction,
 };
 use oxigraph::model::{Literal, NamedNodeRef, Term};
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -539,6 +539,11 @@ fn distance_to_segments(p: Coord<f64>, segs: &[Line<f64>]) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
+/// `POINT EMPTY`, the centre of a circle of nothing.
+fn no_centre(crs: &Crs) -> Option<Term> {
+    out(Geometry::MultiPoint(MultiPoint(Vec::new())), crs)
+}
+
 /// The centre of the largest circle inside the polygons, and its radius.
 fn maximum_inscribed_circle(
     g: &Geometry<f64>,
@@ -562,13 +567,13 @@ fn maximum_inscribed_circle(
     Some((c, d))
 }
 
-/// The centre of the largest circle with no part of `g` inside, centred within `boundary`.
+/// The centre of the largest circle that no point, line or ring of `g` goes into, centred within
+/// `boundary`. As in GEOS, it may be inside a polygon.
 fn largest_empty_circle(
     g: &Geometry<f64>,
     tolerance: Option<f64>,
     boundary: Option<&Geometry<f64>>,
 ) -> Option<(Coord<f64>, f64)> {
-    let polys = MultiPolygon(polygons_of(g));
     let segs = segments(g);
     let pts: Vec<Coord<f64>> = crate::postgis_processing::points_of(g)
         .iter()
@@ -585,9 +590,6 @@ fn largest_empty_circle(
         .filter(|t| *t > 0.0)
         .unwrap_or(r.width().max(r.height()) / 1000.0);
     let value = |c: Coord<f64>| {
-        if !polys.0.is_empty() && polys.contains(&Point(c)) {
-            return 0.0;
-        }
         let mut d = distance_to_segments(c, &segs);
         for p in &pts {
             d = d.min(Euclidean.distance(*p, c));
@@ -1190,7 +1192,14 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let g = geom(args.first()?)?;
             let tol = args.get(1).and_then(num);
-            let (c, _) = maximum_inscribed_circle(&g.geometry, tol)?;
+            // Of anything but polygons, the largest circle with nothing of it inside.
+            let (c, _) = match &g.geometry {
+                empty if empty.is_empty() => return no_centre(&g.crs),
+                Geometry::Polygon(_) | Geometry::MultiPolygon(_) => {
+                    maximum_inscribed_circle(&g.geometry, tol)?
+                }
+                other => largest_empty_circle(other, tol, None)?,
+            };
             out(Geometry::Point(Point(c)), &g.crs)
         }),
     );
@@ -1204,6 +1213,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 Some(b) => Some(geom(b)?),
                 None => None,
             };
+            if g.geometry.is_empty() {
+                return no_centre(&g.crs);
+            }
             let (c, _) =
                 largest_empty_circle(&g.geometry, tol, boundary.as_deref().map(|b| &b.geometry))?;
             out(Geometry::Point(Point(c)), &g.crs)
