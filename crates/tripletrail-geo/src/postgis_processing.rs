@@ -12,8 +12,8 @@ use geo::line_measures::{Distance, Euclidean, InterpolateLine, Length};
 use geo::{
     BooleanOps, BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection,
     HasDimensions, Line, LineString, MakeValid, MinimumRotatedRect, MultiLineString, MultiPoint,
-    MultiPolygon, Point, Polygon, Rect, Relate, Simplify, TriangulateDelaunayUnconstrained,
-    Validation, Winding,
+    MultiPolygon, Point, Polygon, Rect, Simplify, TriangulateDelaunayUnconstrained, Validation,
+    Winding,
 };
 use oxigraph::model::{Literal, Term};
 use std::f64::consts::PI;
@@ -1718,7 +1718,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            boolean(a.geometry.relate(&b.geometry).matches("T**FF*FF*").ok()?)
+            boolean(crate::fast::relate(&a, &b).matches("T**FF*FF*").ok()?)
         }),
     );
     add(

@@ -1047,6 +1047,9 @@ version by name. No change to the store format is planned between this candidate
   not a number. `ST_ChaikinSmoothing` also smooths the members of a collection and, as PostGIS
   does, adds no points next to the ends of a line. `ST_ShortestLine` of two lines that cross is
   the point where they do. `ST_LargestEmptyCircle` may lie inside a polygon, as in PostGIS (#2351).
+- The relations of a geometry collection with members of different kinds, such as `st:ST_Contains`,
+  `geof:sfWithin`, `st:ST_Overlaps` and `st:ST_Relate`, are right: the collection counts as the union
+  of its members. `ST_Contains` could be true for a polygon that no member contained (#2391).
 
 ## 0.7.0 - 2026-12-23
 

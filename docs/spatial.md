@@ -354,8 +354,9 @@ differ on purpose, or not yet:
 - **Hulls and circles:** `ST_ConcaveHull` of polygons is the hull of their points. Cells of
   `ST_VoronoiPolygons` reach less far around the points. Where several places are as good, such as
   the closest point of two geometries that overlap, the answer may be another one of them.
-- **Collections:** predicates of a `GEOMETRYCOLLECTION` can be wrong
-  ([#2391](https://github.com/Matdata-eu/tripletrail/issues/2391)): test its members one by one.
+- **Collections:** the relations of a `GEOMETRYCOLLECTION` (`ST_Contains`, `ST_Relate` and the
+  others) take it as the union of its members, as GEOS does from version 3.13. An older GEOS under
+  PostGIS can answer differently when members overlap or touch.
 - **Polygons that cross themselves** have no right answer. Repair them with `ST_MakeValid` first.
 
 The [whole list](../crates/tripletrail-geo/tests/postgis/differences.txt) names each call.
