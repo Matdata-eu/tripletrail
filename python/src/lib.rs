@@ -570,13 +570,13 @@ impl PyEngine {
 
     /// Bulk-loads RDF from `input` (bytes, str or a binary file object) or from `path`.
     /// `format` is a `RdfFormat`, a media type or a file extension (from `path`
-    /// if omitted). `to_graph` puts the triples in that named graph. Blank node labels are
-    /// kept, as pyoxigraph's `Store.load` keeps them, so a dump can be loaded in parts;
-    /// `rename_blank_nodes=True` gives the document its own blank nodes, as `tripletrail load`
-    /// and Jena do. `lenient=True` skips some validation, of IRIs among others, as pyoxigraph's
+    /// if omitted). `to_graph` puts the triples in that named graph. Each call gives the document
+    /// its own blank nodes (#2424), as pyoxigraph's `Store.load` and `tripletrail load` do, so
+    /// `_:b0` of two files is two nodes; `rename_blank_nodes=False` keeps the labels, to load a
+    /// dump in parts. `lenient=True` skips some validation, of IRIs among others, as pyoxigraph's
     /// `lenient` does (#968): faster, at the cost of maybe storing invalid data. A document
     /// that does not parse raises `SyntaxError`.
-    #[pyo3(signature = (input = None, format = None, *, path = None, base_iri = None, to_graph = None, rename_blank_nodes = false, lenient = false))]
+    #[pyo3(signature = (input = None, format = None, *, path = None, base_iri = None, to_graph = None, rename_blank_nodes = true, lenient = false))]
     #[allow(clippy::too_many_arguments)]
     fn load(
         &self,
@@ -639,6 +639,16 @@ impl PyEngine {
             }
             _ => Err(PyValueError::new_err("Give either input or path")),
         }
+    }
+
+    /// Whether [`PyEngine::quads_for_pattern`] over every graph gives the quads of one triple
+    /// one after the other: the tripletrail store reads an index with the graph last.
+    #[getter]
+    fn _groups_triples(&self) -> bool {
+        matches!(
+            self.inner.store(),
+            tripletrail::store::Dataset::TripleTrail(_)
+        )
     }
 
     /// The quads matching a pattern (`None` matches anything).
@@ -766,7 +776,7 @@ impl PyEngine {
     }
 
     /// The same as `load`, under pyoxigraph's bulk-loading name.
-    #[pyo3(signature = (input = None, format = None, *, path = None, base_iri = None, to_graph = None, rename_blank_nodes = false, lenient = false))]
+    #[pyo3(signature = (input = None, format = None, *, path = None, base_iri = None, to_graph = None, rename_blank_nodes = true, lenient = false))]
     #[allow(clippy::too_many_arguments)]
     fn bulk_load(
         &self,

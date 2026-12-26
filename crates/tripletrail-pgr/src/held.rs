@@ -85,6 +85,11 @@ impl HeldRows {
         }
     }
 
+    /// The bytes counted so far; 0 without a limit.
+    pub fn bytes(&self) -> usize {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
     /// Counts one more row of these values, `extra` bytes besides them.
     pub fn add<'a>(
         &self,
