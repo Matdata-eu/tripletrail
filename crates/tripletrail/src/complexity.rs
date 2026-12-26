@@ -204,6 +204,7 @@ impl<'a> Nodes<'a> {
             GraphPattern::Bgp { patterns } => *n += patterns.len(),
             GraphPattern::Path { path, .. } => todo.push(Node::Path(path)),
             GraphPattern::Join { left, right }
+            | GraphPattern::Lateral { left, right }
             | GraphPattern::Union { left, right }
             | GraphPattern::Minus { left, right } => {
                 todo.push(Node::Pattern(left));
@@ -254,8 +255,6 @@ impl<'a> Nodes<'a> {
             | GraphPattern::Slice { inner, .. }
             | GraphPattern::Service { inner, .. } => todo.push(Node::Pattern(inner)),
             GraphPattern::Values { .. } => {}
-            #[allow(unreachable_patterns)]
-            _ => {}
         }
     }
 
@@ -350,6 +349,8 @@ mod tests {
     fn nodes_count_patterns_and_expressions_but_not_values() {
         // The projection, the BGP and its two triple patterns.
         assert_eq!(nodes("SELECT * { ?s ?p ?o . ?o ?q ?r }"), 4);
+        // LATERAL and its two sides with a triple pattern each.
+        assert_eq!(nodes("SELECT * { ?s ?p ?o LATERAL { ?o ?q ?r } }"), 6);
         assert_eq!(nodes("SELECT * { ?s ?p ?o FILTER(?o > 1 && ?o < 9) }"), 11);
         let values = (0..20_000)
             .map(|i| i.to_string())
