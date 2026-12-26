@@ -1130,6 +1130,27 @@
     }
     else renderServer();
   }
+  /** Whether the address names a dataset that is not one of `names`. A page then shows that, with
+   *  the datasets there are, and opens none: an import or an edit would go into another one (#2425). */
+  function unknownDataset(name, names) {
+    if (!name || !names.length || names.includes(name)) return false;
+    const [at, arg] = (window.ttPath?.() ?? location.pathname).slice(UI.length).split("/").filter(Boolean);
+    // Another page is open by now.
+    if (!arg || decodeURIComponent(arg) !== name) return true;
+    page = "unknown-dataset";
+    for (const tool of ["Map", "Explore", "Records", "Api", "GraphQL"]) window["TripleTrail" + tool]?.leave();
+    const box = $("#page-unknown-dataset");
+    const tab = $$(".tabs a").find((a) => a.dataset.page === at)?.textContent.trim() || at;
+    box.replaceChildren(el("div", { class: "card empty-state", role: "alert" },
+      el("h2", {}, "No dataset " + name),
+      el("p", {}, "It may have been renamed or removed, or the address may have a typing error. Nothing is open."),
+      el("p", {}, el("label", {}, "Open " + tab + " on ",
+        el("select", { "aria-label": "Dataset", onchange: (e) => { if (e.target.value) go(at + "/" + encodeURIComponent(e.target.value)); } },
+          el("option", { value: "" }, "Choose a dataset"),
+          names.filter((n) => !n.startsWith("$")).map((n) => el("option", { value: n }, n)))))));
+    for (const s of $$(".page")) s.hidden = s !== box;
+    return true;
+  }
   // ---------- share: a link that opens the same view ----------
   // Every page keeps what it shows in its link (the Map its position, layers and filters, the
   // Search page its model, Explore what is open, Shapes the shape picked), so the link is the
@@ -1175,7 +1196,7 @@
     if (url == null) return false;
     try { return new URL(String(url), location.href).origin === location.origin; } catch (e) { return false; }
   }
-  const shared = { ctx, listDatasets, fetch: (url, opts) => fetch(url, opts), profiled: (url) => url, requestHeaders: (url) => (ownAddress(url) ? viewAs.headers() : {}), applyTheme, preferred, docs, credential, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
+  const shared = { ctx, listDatasets, fetch: (url, opts) => fetch(url, opts), profiled: (url) => url, requestHeaders: (url) => (ownAddress(url) ? viewAs.headers() : {}), applyTheme, preferred, unknownDataset, docs, credential, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
   window.addEventListener("popstate", route);
   // Tabs that do not fit the top bar go into a More menu at the end of the row (#549), last tab
   // first, so none runs under the search box. On narrow screens (the CSS puts the tabs on a row of

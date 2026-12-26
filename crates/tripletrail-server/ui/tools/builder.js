@@ -87,6 +87,7 @@ async function render(shared, args) {
   let datasets = [];
   try { datasets = (await ui.api("GET", ui.ctx.datasets)).datasets.map((d) => d.name); } catch (e) { ui.fail(e); }
   let ds = args[0] ? decodeURIComponent(args[0]) : null;
+  if (ui.unknownDataset?.(ds, datasets)) return;
   if (!ds || !datasets.includes(ds)) ds = shown && datasets.includes(shown.ds) ? shown.ds : datasets.includes(topDataset()) ? topDataset() : ui.preferred(datasets);
   if (!ds) { root.replaceChildren(el("p", { class: "muted loading" }, "No dataset to search yet.")); return; }
   if (decodeURIComponent(((window.ttPath?.() ?? location.pathname).split("/")[4] || "")) !== ds) {
