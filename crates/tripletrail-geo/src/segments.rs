@@ -147,7 +147,11 @@ impl Segments {
     }
 
     /// Calls `f` with each segment that shares a point with `s`, its number and what they share.
-    fn meeting(&self, s: Line<f64>, f: impl FnMut(usize, Line<f64>, LineIntersection<f64>)) {
+    pub(crate) fn meeting(
+        &self,
+        s: Line<f64>,
+        f: impl FnMut(usize, Line<f64>, LineIntersection<f64>),
+    ) {
         self.meeting_some(s, |_| true, f);
     }
 
@@ -196,6 +200,31 @@ impl Segments {
                 let near = AABB::from_corners((p - by).into(), (p + by).into());
                 tree.locate_in_envelope_intersecting(near)
                     .any(|found| close(&self.all[found.data]))
+            }
+        }
+    }
+
+    /// Calls `f` with the number of each segment that comes within `tolerance` of `p` and does not
+    /// end there.
+    pub(crate) fn beside(&self, p: Coord<f64>, tolerance: f64, mut f: impl FnMut(usize)) {
+        let mut look = |i: usize| {
+            tick();
+            let l = &self.all[i];
+            if l.start != p && l.end != p && Euclidean.distance(l, &Point(p)) <= tolerance {
+                f(i);
+            }
+        };
+        match &self.tree {
+            None => (0..self.all.len()).for_each(look),
+            Some(tree) => {
+                let by = Coord {
+                    x: tolerance,
+                    y: tolerance,
+                };
+                let near = AABB::from_corners((p - by).into(), (p + by).into());
+                for found in tree.locate_in_envelope_intersecting(near) {
+                    look(found.data);
+                }
             }
         }
     }

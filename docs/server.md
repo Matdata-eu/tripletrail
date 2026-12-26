@@ -622,8 +622,11 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   the writes: when every worker is busy, writes still go to their threads, and `/$/ping`,
   `/$/ready`, `/$/role/{name}` and the replicas' requests (`/$/replication/…`) are answered on
   threads of their own. A thread that mostly waits for its client, to send the body or to take
-  the answer, does not count: within a few tenths of a second another stands in for it, up to
-  64 for the workers and 64 for the write threads. Each of those threads holds the
+  the answer, does not count: within a few tenths of a second another stands in for it. There
+  are up to 64 stand-ins for the workers and 64 for the write threads, and 1,024 more of each
+  for threads that wait for a body, as long as the bodies being waited for hold less than
+  256 MiB together. However many bodies arrive at once, no more than `--threads` and 64
+  requests of each kind are worked on. Each of those threads holds the
   update it is waiting with in memory, a few times the size of its text.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
@@ -6440,7 +6443,8 @@ curl http://localhost:7878/kg/api/openapi.json
     "created": …, "violations": […]}` (the record's violations of its shape, which the write
     would flag, #624), and for `DELETE` `referencedBy`, the links to the record that would be
     left, and `stays` when part of the record would be: `{"classes": [{class, title}], "values": n}`,
-    its other classes and its number of values; a refusal is the same as the write's. `inferred` lists the keys with values that only
+    its other classes and its number of values. `stays` also has `nested`, for any write, when
+    nested blank nodes lose their link from the record and stay: their number (#2412). A refusal is the same as the write's. `inferred` lists the keys with values that only
     the dataset's kept entailment gives, each `{"values": […], "from": [keys they follow from],
     "only": true when the key has no value of its own}`.
   - Values that a kept RDFS or OWL 2 RL entailment infers (`--rdfs`, `--owl-rl`) are not the
@@ -6461,7 +6465,7 @@ curl http://localhost:7878/kg/api/openapi.json
     operation `{index, status, message, errors}`, the others `424`. Written, it answers 200
     with `{"written": true, "results": [{index, status (201, 200 or 204), id, etag, record,
     violations}]}` and the violations' total in `TripleTrail-Violations`; `?dry=true` checks it
-    and writes nothing (`created`, `referencedBy` and `stays` for a DELETE). More operations are a 413. On
+    and writes nothing (`created`, `referencedBy` for a DELETE, and `stays`). More operations are a 413. On
     the tripletrail store the batch is one transaction of exactly its quads, elsewhere one
     SPARQL update. The records' shape results (`violations`) are of the data as the whole
     batch leaves it, so records of one batch may refer to each other. Two operations on
@@ -6556,8 +6560,9 @@ curl http://localhost:7878/kg/api/openapi.json
   `sh:maxCount`, the profile) are not checked (#1196). The record's triples are in the default graph. When the default graph is the
   union of all graphs, the values a write removes go from every graph that holds them, new values
   go to the graph of the record's type triple, and a new record to the default graph or
-  `?graph=`. Removing an embedded blank node removes its triples too, and those of the blank
-  nodes below it, from every graph that holds them, when nothing else links to them once the
+  `?graph=`. Removing an embedded blank node removes its triples too, and so does a `DELETE`, or a
+  `PATCH` that sets the key to `null`, for a blank node with no node shape or type (#2412). Those of the blank
+  nodes below it go as well, from every graph that holds them, when nothing else links to them once the
   record's link is gone (in any graph, those the caller can't read too; a cycle among them
   goes as a whole). A blank node something else links to, or with triples in a graph the
   caller may not change, keeps its triples: only the record's link goes. On the tripletrail

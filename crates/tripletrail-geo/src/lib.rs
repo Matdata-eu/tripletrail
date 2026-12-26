@@ -50,6 +50,7 @@ pub mod srs;
 pub mod sync;
 mod ticking;
 mod triangles;
+mod valid;
 mod vertical;
 mod voronoi;
 mod wkt_out;
