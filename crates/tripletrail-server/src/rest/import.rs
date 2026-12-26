@@ -78,10 +78,12 @@ pub(crate) fn import(
         Ok(_) => return Err(HttpError::bad_request(SHAPE)),
         Err(e) => return Err(HttpError::bad_request(format!("Unreadable JSON: {e}"))),
     };
-    if let Some(key) = request
-        .keys()
-        .find(|k| !matches!(k.as_str(), "dataset" | "csv" | "columns" | "geometry"))
-    {
+    if let Some(key) = request.keys().find(|k| {
+        !matches!(
+            k.as_str(),
+            "dataset" | "csv" | "columns" | "geometry" | "graph"
+        )
+    }) {
         return Err(HttpError::bad_request(format!(
             "Unknown key {key}: {SHAPE}"
         )));
@@ -94,6 +96,12 @@ pub(crate) fn import(
         .get("csv")
         .and_then(Value::as_str)
         .ok_or_else(|| HttpError::bad_request(SHAPE))?;
+    // The graph that the new records go to (#2417).
+    let graph = match request.get("graph") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(g)) => Some(g.as_str()),
+        Some(_) => return Err(HttpError::bad_request("graph is a graph IRI")),
+    };
     let columns = match request.get("columns") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map.clone(),
@@ -255,6 +263,9 @@ pub(crate) fn import(
             op["id"] = id.into();
         } else {
             op["method"] = "POST".into();
+            if let Some(graph) = graph {
+                op["graph"] = graph.into();
+            }
             if let Some(id) = id {
                 record.insert("id".into(), id.into());
             }

@@ -1128,6 +1128,7 @@ route /{}/ogc/**
 route /{}/patch
 route /{}/query
 route /{}/search/classes
+route /{}/search/graphs
 route /{}/search/labels
 route /{}/search/results
 route /{}/search/similar

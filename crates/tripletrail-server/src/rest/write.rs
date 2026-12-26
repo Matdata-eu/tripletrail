@@ -1145,7 +1145,10 @@ pub(crate) fn may_write_plan(
         if !writable(g.as_ref()) {
             return Err(HttpError(
                 403,
-                format!("The write changes {g}, which you may not write"),
+                match g {
+                    GraphName::DefaultGraph => "You may not write to the default graph".to_owned(),
+                    g => format!("You may not write to the graph {g}"),
+                },
             ));
         }
     }
