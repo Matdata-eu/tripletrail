@@ -87,8 +87,15 @@ impl fmt::Display for PropertyPathExpression {
         match self {
             Self::NamedNode(p) => p.fmt(f),
             Self::Reverse(p) => write!(f, "^({p})"),
-            Self::Sequence(a, b) => write!(f, "({a} / {b})"),
-            Self::Alternative(a, b) => write!(f, "({a} | {b})"),
+            // tripletrail: a chain without brackets inside, see `write_chain`
+            Self::Sequence(..) => write_chain(f, self, |p| match p {
+                Self::Sequence(a, b) => Some((a, "/", b)),
+                _ => None,
+            }),
+            Self::Alternative(..) => write_chain(f, self, |p| match p {
+                Self::Alternative(a, b) => Some((a, "|", b)),
+                _ => None,
+            }),
             Self::ZeroOrMore(p) => write!(f, "({p})*"),
             Self::OneOrMore(p) => write!(f, "({p})+"),
             Self::ZeroOrOne(p) => write!(f, "({p})?"),
@@ -293,8 +300,15 @@ impl fmt::Display for Expression {
             Self::NamedNode(node) => node.fmt(f),
             Self::Literal(l) => l.fmt(f),
             Self::Variable(var) => var.fmt(f),
-            Self::Or(a, b) => write!(f, "({a} || {b})"),
-            Self::And(a, b) => write!(f, "({a} && {b})"),
+            // tripletrail: a chain without brackets inside, see `write_chain`
+            Self::Or(..) => write_chain(f, self, |e| match e {
+                Self::Or(a, b) => Some((a, "||", b)),
+                _ => None,
+            }),
+            Self::And(..) => write_chain(f, self, |e| match e {
+                Self::And(a, b) => Some((a, "&&", b)),
+                _ => None,
+            }),
             Self::Equal(a, b) => {
                 write!(f, "({a} = {b})")
             }
@@ -314,23 +328,23 @@ impl fmt::Display for Expression {
                 write_arg_list(b, f)?;
                 f.write_str(")")
             }
-            Self::Add(a, b) => {
-                write!(f, "{a} + {b}")
-            }
-            Self::Subtract(a, b) => {
-                write!(f, "{a} - {b}")
-            }
-            Self::Multiply(a, b) => {
-                write!(f, "{a} * {b}")
-            }
-            Self::Divide(a, b) => {
-                write!(f, "{a} / {b}")
-            }
-            Self::UnaryPlus(e) => write!(f, "+{e}"),
-            Self::UnaryMinus(e) => write!(f, "-{e}"),
+            // tripletrail: in brackets, as the operators above are: without them `(a + b) * c`
+            // was written as `a + b * c`
+            Self::Add(..) | Self::Subtract(..) => write_chain(f, self, |e| match e {
+                Self::Add(a, b) => Some((a, "+", b)),
+                Self::Subtract(a, b) => Some((a, "-", b)),
+                _ => None,
+            }),
+            Self::Multiply(..) | Self::Divide(..) => write_chain(f, self, |e| match e {
+                Self::Multiply(a, b) => Some((a, "*", b)),
+                Self::Divide(a, b) => Some((a, "/", b)),
+                _ => None,
+            }),
+            Self::UnaryPlus(e) => write_signed(f, "+", e),
+            Self::UnaryMinus(e) => write_signed(f, "-", e),
             Self::Not(e) => match e.as_ref() {
                 Self::Exists(p) => write!(f, "NOT EXISTS {{ {p} }}"),
-                e => write!(f, "!{e}"),
+                e => write_signed(f, "!", e),
             },
             Self::FunctionCall(function, parameters) => {
                 write!(f, "{function}")?;
@@ -344,6 +358,46 @@ impl fmt::Display for Expression {
                 write_arg_list(parameters, f)
             }
         }
+    }
+}
+
+// tripletrail: writes a chain of operators that the parser reads as one (`a || b || c`, a tree
+// that leans to the left) with one pair of brackets. With a pair for each operator, the text
+// nests as deep as the chain is long, and the parser refuses to read it again.
+fn write_chain<'a, T: fmt::Display>(
+    f: &mut fmt::Formatter<'_>,
+    chain: &'a T,
+    split: impl Fn(&'a T) -> Option<(&'a T, &'static str, &'a T)>,
+) -> fmt::Result {
+    let (first, rest) = unchain(chain, split);
+    write!(f, "({first}")?;
+    for (operator, member) in rest {
+        write!(f, " {operator} {member}")?;
+    }
+    f.write_str(")")
+}
+
+// tripletrail: the first member of a chain, and the others with the operator before each.
+fn unchain<'a, T>(
+    mut first: &'a T,
+    split: impl Fn(&'a T) -> Option<(&'a T, &'static str, &'a T)>,
+) -> (&'a T, Vec<(&'static str, &'a T)>) {
+    let mut rest = Vec::new();
+    while let Some((left, operator, right)) = split(first) {
+        rest.push((operator, right));
+        first = left;
+    }
+    rest.reverse();
+    (first, rest)
+}
+
+// tripletrail: writes `!`, `+` or `-` before an expression: a second one needs brackets.
+fn write_signed(f: &mut fmt::Formatter<'_>, sign: &str, e: &Expression) -> fmt::Result {
+    match e {
+        Expression::UnaryPlus(_) | Expression::UnaryMinus(_) | Expression::Not(_) => {
+            write!(f, "{sign}({e})")
+        }
+        _ => write!(f, "{sign}{e}"),
     }
 }
 
@@ -736,7 +790,16 @@ impl fmt::Display for GraphPattern {
             Self::Filter { expr, inner } => {
                 write!(f, "{inner} FILTER({expr})")
             }
-            Self::Union { left, right } => write!(f, "{{ {left} }} UNION {{ {right} }}"),
+            // tripletrail: a chain without brackets inside, see `write_chain`
+            Self::Union { .. } => {
+                let (first, rest) = unchain(self, |p| match p {
+                    Self::Union { left, right } => Some((left, "UNION", right)),
+                    _ => None,
+                });
+                write!(f, "{{ {first} }}")?;
+                rest.iter()
+                    .try_for_each(|(operator, p)| write!(f, " {operator} {{ {p} }}"))
+            }
             Self::Graph { name, inner } => {
                 write!(f, "GRAPH {name} {{ {inner} }}")
             }

@@ -86,5 +86,10 @@ workspace uses).
     is made of them, and the nodes of the algebra at the end. The parser and all that reads its
     result are recursive, and only some of its callers checked this themselves.
 
+15. **A query written out reads back as the same query** (`src/algebra.rs`, `write_chain`,
+    `write_signed`): `+`, `-`, `*` and `/` are in brackets (`(a + b) * c` was written as
+    `a + b * c`), and a chain (`a || b || c`, `UNION`, a path) has one pair, not one for each
+    member, which the limit of 14 refused.
+
 To move to a newer spargebra: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test select_star --test sparql_syntax`.

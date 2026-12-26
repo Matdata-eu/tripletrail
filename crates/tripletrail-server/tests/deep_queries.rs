@@ -124,6 +124,11 @@ fn deep_and_long_queries_answer_or_are_refused_without_a_crash() {
     for (name, q) in shapes(2000).into_iter().skip(3) {
         let (code, body) = post(&base, "/ds/query", query, &q);
         assert_eq!(code, 200, "{name}: {body}");
+        // It writes its queries out and reads them again, one for each part of the others.
+        if name == "or" {
+            let (code, body) = post(&base, "/ds/why-empty", query, &q);
+            assert_eq!(code, 200, "{name} on why-empty: {body}");
+        }
     }
 
     // Over the limits: a 400 that says why.
@@ -264,12 +269,31 @@ fn every_path_that_reads_a_query_refuses_a_deep_or_long_one() {
                 code >= 400 || (path == "/ds/mcp" && code == 200),
                 "{what}: {code} {answer}"
             );
+            // Also for a query that is stored: the fault is in what was asked for.
+            assert!(code < 500, "{what}: {code} {answer}");
             assert!(
                 answer.contains("levels deep") || answer.contains("the query is too large"),
                 "{what}: {code} {answer}"
             );
         }
     }
+
+    // So is one that is no query at all, and the answer names the network.
+    let broken = "INSERT DATA { <urn:broken> <http://w3id.org/tripletrail/fn#edgeQuery> \
+                  \"SELECT * { ?s ?p }\" }";
+    let (code, body) = post(&base, "/ds/update", "application/sparql-update", broken);
+    assert!(code < 300, "{code} {body}");
+    let (code, answer) = post(
+        &base,
+        "/ds/query",
+        query,
+        &route("tt:network <urn:broken>", ""),
+    );
+    assert_eq!(code, 400, "{answer}");
+    assert!(
+        answer.contains("tt:edgeQuery of <urn:broken> cannot be read"),
+        "{answer}"
+    );
 }
 
 /// One triple whose object is a triple term nested `depth` levels deep, in each RDF format
