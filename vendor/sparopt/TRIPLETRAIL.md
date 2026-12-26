@@ -209,3 +209,6 @@ again, and check the tests.
 29. **`hash_join_is_cheaper`** (#2231, in `src/optimizer.rs`): with estimates from the data, what a
     chain of triple patterns reads when it is looked up for each row of the other side, against
     a hash join on the keys. spareval asks it before it looks a chain up per row.
+30. **The parts of a UNION, an AND or an OR are hashed once each to order them** (in
+    `src/algebra.rs`): the sort hashed both sides of each comparison, with all the values they
+    hold.
