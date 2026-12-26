@@ -73,9 +73,10 @@ impl Hints {
         if text.contains(BLAZEGRAPH) {
             // Parsed only for its `hint:` triples; a text that does not parse is refused later.
             let mut found = Self::default();
-            if let Ok(mut q) = crate::Engine::parser(true).parse_query(text) {
+            if let Ok(mut q) = crate::Engine::parse_as(text, None, |p, t| p.parse_query(t)) {
                 found = strip_query(&mut q);
-            } else if let Ok(mut u) = crate::Engine::parser(true).parse_update(text) {
+            } else if let Ok(mut u) = crate::Engine::parse_as(text, None, |p, t| p.parse_update(t))
+            {
                 found = strip_update(&mut u);
             }
             hints.optimizer_off |= found.optimizer_off;

@@ -2094,8 +2094,6 @@ pub(crate) fn results(
     view: &View,
     lang: &str,
 ) -> Result<Reply, HttpError> {
-    use std::collections::HashMap;
-    use tripletrail::oxigraph::model::{NamedNode, Term};
     let m = model(params)?;
     let csv = match params.get("f") {
         None | Some("json") => false,
@@ -2152,17 +2150,25 @@ pub(crate) fn results(
         .collect();
     // Each row's values per column: from the search's row, or for a column with several
     // values from a query of its own on the rows shown, the first MAX_SHOWN in order, with
-    // how many more there are.
+    // how many more there are. The condition on a shown property chooses the resources, not
+    // which of their values to show. A CSV has every value of every column: importing the file
+    // again must not delete what it left out (#2419).
+    let listed = |c: &Column| c.many || csv || (!c.field.single && m.show.contains(&c.field.key));
+    let most = if csv { usize::MAX } else { MAX_SHOWN };
     let mut cells: Vec<Vec<(Vec<Term>, usize)>> = vec![Vec::new(); shown.len()];
+    let one: Vec<&Column> = columns.iter().filter(|c| !listed(c)).collect();
+    let others = other_values(entry, &shown, &one, left(), view)?;
     let mut at = 2;
     for c in &columns {
-        if !c.many {
-            for (row, (_, r)) in cells.iter_mut().zip(&shown) {
-                row.push((r[at].clone().into_iter().collect(), 0));
+        if !listed(c) {
+            for (row, (s, r)) in cells.iter_mut().zip(&shown) {
+                let more = others.get(&((*s).clone(), c.field.key.as_str())).copied();
+                row.push((r[at].clone().into_iter().collect(), more.unwrap_or(0)));
             }
             at += 1;
             continue;
         }
+        at += usize::from(!c.many);
         let mut of: HashMap<&NamedNode, (Vec<Term>, usize)> = HashMap::new();
         if !shown.is_empty() {
             // References in the order of their labels (the IRI where there is none), as the
@@ -2190,7 +2196,7 @@ pub(crate) fn results(
                     && let Some(s) = iris.get(s)
                 {
                     let e = of.entry(s).or_default();
-                    if e.0.len() < MAX_SHOWN {
+                    if e.0.len() < most {
                         e.0.push(v.clone());
                     } else {
                         e.1 += 1;
@@ -2204,7 +2210,9 @@ pub(crate) fn results(
     }
     // The labels of the references shown, per label path: one query for each.
     let mut labels: HashMap<(&String, NamedNode), String> = HashMap::new();
-    let mut paths: Vec<&String> = columns.iter().filter_map(|c| c.label.as_ref()).collect();
+    // A CSV gives their IRIs alone.
+    let labelled = if csv { &[] } else { &columns[..] };
+    let mut paths: Vec<&String> = labelled.iter().filter_map(|c| c.label.as_ref()).collect();
     paths.sort();
     paths.dedup();
     for path in paths {
@@ -2238,22 +2246,7 @@ pub(crate) fn results(
             }
             v
         }
-        Some(term @ Term::Literal(l)) => {
-            let dt = l.datatype().as_str();
-            let number = matches!(
-                dt.strip_prefix("http://www.w3.org/2001/XMLSchema#"),
-                Some("integer" | "decimal" | "double" | "float" | "int" | "long" | "short")
-            );
-            // With all its digits, as the REST API gives it (#2270).
-            if number && let Some(n @ serde_json::Value::Number(_)) = crate::ogc::value(term) {
-                return n;
-            }
-            if dt.ends_with("#boolean") {
-                return (l.value() == "true" || l.value() == "1").into();
-            }
-            l.value().into()
-        }
-        Some(other) => other.to_string().into(),
+        Some(term) => plain(term),
     };
     let more = found.len() > limit;
     let rows: Vec<_> = shown
@@ -2270,7 +2263,7 @@ pub(crate) fn results(
                     };
                     value(&Some(t.clone()), label)
                 };
-                let v = if c.many {
+                let v = if listed(c) {
                     serde_json::Value::Array(terms.iter().map(one).collect())
                 } else {
                     terms.first().map(one).unwrap_or(serde_json::Value::Null)
@@ -2338,31 +2331,113 @@ pub(crate) fn results(
     ))
 }
 
+/// How many values the resources `shown` have beside the one that a column of `one` value shows:
+/// a condition's property, or data with more values than its shape allows (#2419).
+fn other_values<'a>(
+    entry: &Entry,
+    shown: &[(&NamedNode, &Vec<Option<Term>>)],
+    one: &[&'a Column],
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<HashMap<(NamedNode, &'a str), usize>, HttpError> {
+    let mut others = HashMap::new();
+    if shown.is_empty() || one.is_empty() {
+        return Ok(others);
+    }
+    let of: Vec<String> = one
+        .iter()
+        .enumerate()
+        .map(|(k, c)| format!("{{ ?s {} ?v BIND({k} AS ?k) }}", c.field.path))
+        .collect();
+    let query = format!(
+        "SELECT ?s ?k (COUNT(DISTINCT ?v) AS ?n) WHERE {{ VALUES ?s {{ {} }} {} }} \
+         GROUP BY ?s ?k HAVING(COUNT(DISTINCT ?v) > 1)",
+        shown
+            .iter()
+            .map(|(s, _)| s.to_string())
+            .collect::<Vec<_>>()
+            .join(" "),
+        of.join(" UNION ")
+    );
+    for r in crate::ogc::run(entry, &query, timeout, view)? {
+        if let [
+            Some(Term::NamedNode(s)),
+            Some(Term::Literal(k)),
+            Some(Term::Literal(n)),
+        ] = &r[..]
+            && let (Ok(k), Ok(n)) = (k.value().parse::<usize>(), n.value().parse::<usize>())
+            && let Some(c) = one.get(k)
+        {
+            others.insert((s.clone(), c.field.key.as_str()), n - 1);
+        }
+    }
+    Ok(others)
+}
+
+/// A value as the search's answer gives it: a number or boolean as one, other values as text.
+fn plain(term: &Term) -> Value {
+    match term {
+        Term::NamedNode(n) => n.as_str().into(),
+        Term::Literal(l) => {
+            let dt = l.datatype().as_str();
+            let number = matches!(
+                dt.strip_prefix("http://www.w3.org/2001/XMLSchema#"),
+                Some("integer" | "decimal" | "double" | "float" | "int" | "long" | "short")
+            );
+            // With all its digits, as the REST API gives it (#2270).
+            if number && let Some(n @ Value::Number(_)) = crate::ogc::value(term) {
+                return n;
+            }
+            if dt.ends_with("#boolean") {
+                return (l.value() == "true" || l.value() == "1").into();
+            }
+            l.value().into()
+        }
+        other => other.to_string().into(),
+    }
+}
+
+/// A value as a CSV of a search has it.
+pub(super) fn csv_text(term: &Term) -> String {
+    csv_cell(&plain(term))
+}
+
+/// A value of the answer as the text of a CSV's cell.
+fn csv_cell(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().map(csv_cell).collect::<Vec<_>>().join(" | "),
+        Value::Object(o) => o
+            .get("iri")
+            .and_then(|i| i.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        Value::Number(n) => crate::json_number::plain(n.as_str()).unwrap_or_else(|| n.to_string()),
+        other => other.to_string(),
+    }
+}
+
+/// Whether a spreadsheet would run a cell of a CSV as a formula: it gets a `'` before it.
+fn risky(text: &str) -> bool {
+    text.starts_with(['=', '+', '-', '@', '\t', '\r']) && text.parse::<f64>().is_err()
+}
+
+/// A cell without the `'` that a CSV puts before what a spreadsheet would run.
+pub(super) fn unguarded(cell: &str) -> &str {
+    match cell.strip_prefix('\'') {
+        Some(text) if risky(text) => text,
+        _ => cell,
+    }
+}
+
 /// The rows of a search as CSV (#81): `iri`, `label`, then a column per key; a resource is its
 /// IRI, several values are joined with ` | `, and a cell that a spreadsheet would run as a
 /// formula gets a `'` before it, as the REST API's CSV does. With `distance`, the metres the
 /// rows are sorted by come last.
 fn csv_reply(class: &str, columns: &[Value], rows: &[Value], distance: bool) -> Reply {
-    fn cell(v: &serde_json::Value) -> String {
-        match v {
-            serde_json::Value::Null => String::new(),
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Array(a) => a.iter().map(cell).collect::<Vec<_>>().join(" | "),
-            serde_json::Value::Object(o) => o
-                .get("iri")
-                .and_then(|i| i.as_str())
-                .unwrap_or_default()
-                .to_owned(),
-            serde_json::Value::Number(n) => {
-                crate::json_number::plain(n.as_str()).unwrap_or_else(|| n.to_string())
-            }
-            other => other.to_string(),
-        }
-    }
     fn quote(text: &str) -> String {
-        let risky =
-            text.starts_with(['=', '+', '-', '@', '\t', '\r']) && text.parse::<f64>().is_err();
-        let text = if risky {
+        let text = if risky(text) {
             format!("'{text}")
         } else {
             text.to_owned()
@@ -2384,12 +2459,15 @@ fn csv_reply(class: &str, columns: &[Value], rows: &[Value], distance: bool) -> 
     out.push_str(&header.join(","));
     out.push_str("\r\n");
     for row in rows {
-        let mut line = vec![quote(&cell(&row["iri"])), quote(&cell(&row["label"]))];
+        let mut line = vec![
+            quote(&csv_cell(&row["iri"])),
+            quote(&csv_cell(&row["label"])),
+        ];
         for k in &keys {
-            line.push(quote(&cell(&row["values"][*k])));
+            line.push(quote(&csv_cell(&row["values"][*k])));
         }
         if distance {
-            line.push(quote(&cell(&row["distance"])));
+            line.push(quote(&csv_cell(&row["distance"])));
         }
         out.push_str(&line.join(","));
         out.push_str("\r\n");

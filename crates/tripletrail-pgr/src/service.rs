@@ -4,6 +4,7 @@ use crate::network::{
     predicates_read,
 };
 use crate::request::{EdgeSource, PgrFunction, Request, written};
+use crate::shapes::Blocked;
 use crate::tables::{self, Row, Rows, View, go_on};
 use crate::{PGR, PGR_SERVICE, RAIL, TT, bound, geometry, local_name, shapes, time, topology};
 use geo::Coord;
@@ -26,7 +27,7 @@ use tripletrail_routing::{
     Period, Restriction, Restrictions, SearchSpace, ShortestTree, TimeTable, alternative_routes,
     astar, bd_dijkstra, bellman_ford, binary_bfs, cch_dijkstra, chinese_postman, circuits,
     connected_components, cut_vertices_and_edges, dag_shortest_paths, dijkstra, dijkstra_between,
-    dijkstra_nearest, driving_distance, edge_disjoint_paths, edward_moore, ksp,
+    dijkstra_nearest, driving_distance, edge_disjoint_paths, edward_moore, fewest_left_out, ksp,
     minimum_spanning_forest, strong_components, td_dijkstra, trsp, trsp_avoiding,
     turn_restricted_path,
 };
@@ -405,6 +406,7 @@ impl PgrService {
         if built {
             self.cache.fit(network);
         }
+        shapes::tell(filtered.unused_rules.as_deref());
         Ok(Some((filtered, built)))
     }
 
@@ -464,7 +466,9 @@ impl PgrService {
             Ok(_) => Err(PgrError::Request(format!(
                 "tt:edgeQuery of {iri} must be a SELECT"
             ))),
-            Err(e) => Err(PgrError::EdgeQuery(Box::new(e))),
+            Err(e) => Err(PgrError::Request(format!(
+                "tt:edgeQuery of {iri} cannot be read: {e}"
+            ))),
         }
     }
 
@@ -842,6 +846,14 @@ impl PgrService {
                     (cache_hit, network.stats, start.elapsed());
                 table
             }
+            PgrFunction::RouteBlockers => {
+                let (network, cache_hit) = self.network(request)?;
+                let start = Instant::now();
+                let table = self.route_blockers(request, &network)?;
+                (stats.cache_hit, stats.build, stats.search) =
+                    (cache_hit, network.stats, start.elapsed());
+                table
+            }
             PgrFunction::NetworkInfo => {
                 let (network, cache_hit) = self.network(request)?;
                 (stats.cache_hit, stats.build) = (cache_hit, network.stats);
@@ -992,6 +1004,69 @@ impl PgrService {
             steps.push((*id, agg_cost));
         }
         Ok(steps)
+    }
+
+    /// `tt:routeBlockers` (#945): for each start and end that `tt:route` finds no route
+    /// between, the left-out edges of the route that crosses the fewest of them.
+    fn route_blockers(
+        &self,
+        request: &Request,
+        network: &Network,
+    ) -> Result<Vec<tables::Row>, PgrError> {
+        let filtered = self.filtered(network, request)?.map(|(c, _)| c);
+        let left_out: &[bool] = filtered.as_ref().map_or(&[], |c| &c.disabled);
+        let penalties = filtered
+            .as_ref()
+            .and_then(|c| c.grades.as_ref()?.penalties.as_deref());
+        let augmented;
+        let g = match &request.points {
+            Some(pattern) => {
+                let points = self.points(network, pattern)?;
+                augmented = network.graph.with_points(&points, request.directed);
+                &augmented
+            }
+            None => &network.graph,
+        };
+        let ends: Vec<(Option<u32>, &Term)> = request
+            .end_vids
+            .iter()
+            .map(|t| (g.vertex_id(t), t))
+            .collect();
+        let targets: Vec<u32> = ends.iter().filter_map(|e| e.0).collect();
+        let mut pairs = Vec::new();
+        for start in &request.start_vids {
+            go_on()?;
+            let from = g.vertex_id(start);
+            let mut found = from
+                .map(|s| fewest_left_out(&g.graph, left_out, penalties, s, &targets))
+                .unwrap_or_default()
+                .into_iter();
+            for (end, term) in &ends {
+                let blocked = if from.is_none() {
+                    Blocked::Reason("start_not_in_network")
+                } else if end.is_none() {
+                    Blocked::Reason("end_not_in_network")
+                } else {
+                    match found.next().flatten() {
+                        Some(crossed) if crossed.is_empty() => continue,
+                        Some(crossed) => Blocked::Edges(crossed, &g.vertices),
+                        None => Blocked::Reason("disconnected"),
+                    }
+                };
+                if !cancel::hold(blocked.bytes()) {
+                    return Err(PgrError::Cancelled);
+                }
+                pairs.push((start, *term, blocked));
+            }
+        }
+        shapes::blockers_table(
+            &self.store,
+            self.union,
+            &*self.evaluator,
+            network,
+            request,
+            &pairs,
+        )
     }
 
     fn run_paths(&self, request: &Request, columns: &[Column]) -> Result<Vec<Row>, PgrError> {
@@ -2487,23 +2562,22 @@ impl PgrService {
             let (variables, rows) = self.select(select)?;
             tables.push(bound::Table { variables, rows });
         }
-        let table = bound::table(tables);
-        if table.rows.is_empty() {
+        let tables = bound::Tables::new(tables);
+        if tables.is_empty() {
             // No values: no routes, and no search.
-            return Ok((table.variables.into(), Vec::new()));
+            return Ok((tables.variables().into(), Vec::new()));
         }
         // A request complete without the values (its vertices given as constants, or a
         // function that takes none): the variables are result columns, as they were before
         // #785, and the values only keep the rows they join with.
         if Request::parse(&rest).is_ok() {
             let (variables, rows) = self.answer(&rest)?;
-            return Ok(bound::join(&variables, rows, &table));
+            return Ok(tables.join(&variables, rows));
         }
         let triples = bound::parameter_triples(&rest, &iris);
         let bound_one = |names: &[&str]| {
             triples.iter().find(|(p, v)| {
-                local_name(p.as_str()).is_some_and(|l| names.contains(&l))
-                    && table.variables.contains(v)
+                local_name(p.as_str()).is_some_and(|l| names.contains(&l)) && tables.binds(v)
             })
         };
         // A vehicle variable (#952): one run per vehicle, each with the rows of values of that
@@ -2511,10 +2585,14 @@ impl PgrService {
         if let Some((_, v)) = bound_one(&["vehicle"]) {
             let mut variables = None;
             let mut all = Vec::new();
-            let bound = table.variables.clone();
-            for (vehicle, rows) in bound::groups(table, v) {
+            let bound = tables.variables();
+            let (vehicles, others) = tables.groups(v);
+            for (vehicle, rows) in vehicles {
                 let mut pattern = bound::substitute(&rest, v, &vehicle);
-                if let Some(values) = bound::values_without(&rows, v) {
+                for values in bound::values_without(&rows, v)
+                    .into_iter()
+                    .chain(others.blocks())
+                {
                     pattern = GraphPattern::Join {
                         left: Box::new(pattern),
                         right: Box::new(values),
@@ -2522,6 +2600,7 @@ impl PgrService {
                 }
                 let (vars, answers) = self.answer_bound(&pattern)?;
                 let (vars, answers) = bound::join(&vars, answers, &rows);
+                let (vars, answers) = others.join(&vars, answers);
                 variables = Some(vars);
                 all.extend(answers);
             }
@@ -2533,19 +2612,15 @@ impl PgrService {
         if let (Some((sp, sv)), Some((ep, ev))) = (
             bound_one(&["start_vid", "root_vid", "root_vertex"]),
             bound_one(&["end_vid"]),
-        ) && bound::are_pairs(&table, sv, ev)
+        ) && tables.are_pairs(sv, ev)
         {
-            let bound = table.variables.clone();
+            let bound = tables.variables();
             let mut variables = None;
             let mut all = Vec::new();
             let mut searched = 0;
-            for pairs in bound::pairs(table, sv, ev) {
-                let bound::Pairs {
-                    start,
-                    ends,
-                    rows: values,
-                } = pairs;
-                let mut constants = vec![bound::triple(sp, start)];
+            for mut pairs in tables.pairs(sv, ev) {
+                let ends = std::mem::take(&mut pairs.ends);
+                let mut constants = vec![bound::triple(sp, pairs.start.clone())];
                 constants.extend(ends.into_iter().map(|e| bound::triple(ep, e)));
                 let (vars, rows) = self.answer(&GraphPattern::Join {
                     left: Box::new(rest.clone()),
@@ -2555,7 +2630,7 @@ impl PgrService {
                 })?;
                 searched += rows.len();
                 // With its own rows only: all of them once per start took ever longer (#2205).
-                let (vars, rows) = bound::join(&vars, rows, &values);
+                let (vars, rows) = pairs.join(&vars, rows);
                 variables = Some(vars);
                 all.extend(rows);
             }
@@ -2568,7 +2643,7 @@ impl PgrService {
         // stays, as the result column that binds it to each row's vertex.
         let mut constants = Vec::new();
         for (predicate, variable) in &triples {
-            for value in table.values_of(variable) {
+            for value in tables.values_of(variable) {
                 constants.push(bound::triple(predicate, value));
             }
         }
@@ -2578,7 +2653,7 @@ impl PgrService {
                 patterns: constants,
             }),
         })?;
-        Ok(bound::join(&variables, rows, &table))
+        Ok(tables.join(&variables, rows))
     }
 
     fn answer(

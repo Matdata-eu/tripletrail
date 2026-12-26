@@ -5,7 +5,8 @@
 "use strict";
 
 window.TripleTrailWorkbench = (function () {
-  const VENDOR = "/$/ui/vendor/";
+  // The page names the address of this version's files (#2430).
+  const vendor = (path) => document.documentElement.dataset.assets + "vendor/" + path;
   const API = "/$/workspaces";
   let ui = null; // helpers from app.js: api, el, $, toast, fail, go, ...
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -34,9 +35,9 @@ window.TripleTrailWorkbench = (function () {
     }));
   }
   const libraries = () => Promise.all([
-    script(VENDOR + "codemirror/codemirror.min.js"),
-    script(VENDOR + "tabulator/tabulator.min.js"),
-    css(VENDOR + "tabulator/tabulator.min.css"),
+    script(vendor("codemirror/codemirror.min.js")),
+    script(vendor("tabulator/tabulator.min.js")),
+    css(vendor("tabulator/tabulator.min.css")),
   ]);
 
   // ---------- RDF terms ----------
