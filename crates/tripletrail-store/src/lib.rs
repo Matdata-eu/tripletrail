@@ -29,6 +29,7 @@ pub mod grant;
 mod id;
 mod index;
 mod labels;
+mod log_text;
 pub mod names;
 pub mod par;
 mod pending;
@@ -93,7 +94,7 @@ pub enum LogRead {
 /// them) until it returns `false`; returns how many bytes those entries take, which is where
 /// the next read starts. An entry cut short at the end is left for the next read.
 pub fn scan_log(bytes: &[u8], f: impl FnMut(LogEntry) -> bool) -> Result<u64, StoreError> {
-    persist::scan_log_bytes(bytes, std::path::Path::new("a write-ahead log"), f)
+    persist::scan_log_bytes(bytes, std::path::Path::new(persist::LOG_PART), f)
 }
 
 /// The changes (added, or removed) of the write-ahead log bytes `log` reads, past the first
@@ -103,7 +104,7 @@ pub fn log_changes(
     log: impl std::io::BufRead,
     skip: u64,
 ) -> impl Iterator<Item = Result<(bool, Quad), StoreError>> {
-    persist::log_changes(log, skip, "a write-ahead log".into())
+    persist::log_changes(log, skip, persist::LOG_PART.into())
 }
 pub use id::{DateTimeValue, Kind, Numeric, TermId};
 pub use ranks::StringRanks;
@@ -159,6 +160,13 @@ pub enum StoreError {
     Unsupported(String),
     #[error("the dataset is read-only")]
     ReadOnly,
+    /// A write from inside a [`Store::transaction`] of the same store, on its thread: it would
+    /// wait for that transaction, which waits for it.
+    #[error(
+        "this thread is inside a transaction of this store: write through the transaction, or \
+         after it"
+    )]
+    InTransaction,
     /// A commit past the write grant of the request ([`grant`]): nothing was written.
     #[error("{0}")]
     Forbidden(String),
@@ -1052,6 +1060,14 @@ impl Store {
         self.lock_writer_as(false)
     }
 
+    /// Refuses to wait for the writer lock that this very thread holds, for ever (#2236).
+    fn not_in_transaction(&self) -> Result<(), StoreError> {
+        if self.inner.gate.in_transaction() {
+            return Err(StoreError::InTransaction);
+        }
+        Ok(())
+    }
+
     /// [`Store::lock_writer`], waiting until `deadline` at most: None past it.
     fn lock_writer_until(
         &self,
@@ -1061,6 +1077,7 @@ impl Store {
             return Err(StoreError::ReadOnly);
         }
         self.inner.verification.damaged()?;
+        self.not_in_transaction()?;
         let writer = loop {
             match self.inner.writer.try_lock() {
                 Ok(writer) => break writer,
@@ -1092,6 +1109,7 @@ impl Store {
             return Err(StoreError::ReadOnly);
         }
         self.inner.verification.damaged()?;
+        self.not_in_transaction()?;
         let writer = self.inner.writer.lock_unpoisoned();
         // Checked under the lock: a write that took it before the store began refusing has
         // committed by the time `refuse_own_writes` returns.
@@ -1545,6 +1563,13 @@ impl Store {
 
     /// Runs `f` as one transaction: it sees its own writes, and its writes become visible
     /// (and durable, for an on-disk store) together when it returns `Ok`.
+    ///
+    /// Write through the [`Transaction`] that `f` gets. Any other write to the same store from
+    /// inside `f` (an engine's `insert`, `update` or `load`, or another transaction) fails with
+    /// [`StoreError::InTransaction`], as it would wait for this transaction to end. Another
+    /// thread that writes waits, so don't wait for one in `f`. Reads of the store inside `f`, an
+    /// engine's queries too, see the data from before the transaction, not its writes. Writing
+    /// to another store is fine.
     pub fn transaction<T, E: From<StoreError>>(
         &self,
         f: impl FnOnce(&mut Transaction<'_>) -> Result<T, E>,
@@ -2637,6 +2662,7 @@ impl Store {
     /// and while a large store still checks its files after it opened (see
     /// [`Store::verification`]): the log is kept then. Fails on a damaged store.
     pub fn checkpoint(&self) -> Result<(), StoreError> {
+        self.not_in_transaction()?;
         let mut writer = self.inner.writer.lock_unpoisoned();
         if let Some(disk) = writer.as_mut() {
             self.checkpoint_with(disk, false)?;
@@ -2651,6 +2677,7 @@ impl Store {
     /// it opened, waits for the check rather than keep the log (#1560): a server that stops
     /// then would leave every later start to replay it.
     pub fn checkpoint_if_changed(&self) -> Result<(), StoreError> {
+        self.not_in_transaction()?;
         let changed =
             |writer: &Option<persist::Disk>| writer.as_ref().is_some_and(|d| d.transactions > 0);
         if !changed(&self.inner.writer.lock_unpoisoned()) {
@@ -4344,7 +4371,12 @@ struct Ephemeral {
     /// from it when asked: a query that computes a new term per row (an update's `BIND(IRI(…))`)
     /// holds about its key's length per term (#382).
     ids: hashbrown::HashTable<u64>,
+    /// The bytes of the keys of [`LONG_KEY`] and more.
+    long: usize,
 }
+
+/// A made-up term whose key has this many bytes counts in [`Snapshot::long_text_bytes`].
+pub const LONG_KEY: usize = 1 << 10;
 
 impl Ephemeral {
     fn key(&self, i: u64) -> &[u8] {
@@ -4370,6 +4402,9 @@ impl Ephemeral {
             return i;
         }
         let i = self.ends.len() as u64;
+        if key.len() >= LONG_KEY {
+            self.long += key.len();
+        }
         self.keys.extend_from_slice(key);
         self.ends.push(self.keys.len());
         let (keys, ends) = (&self.keys, &self.ends);
@@ -4393,6 +4428,7 @@ impl Default for Ephemeral {
             keys: Vec::new(),
             ends: Vec::new(),
             ids: hashbrown::HashTable::new(),
+            long: 0,
         }
     }
 }
@@ -6116,6 +6152,12 @@ impl Snapshot {
                 }
             })
             .collect()
+    }
+
+    /// The bytes of the long texts (from [`LONG_KEY`]) this view holds that no triple has: what
+    /// queries of it computed.
+    pub fn long_text_bytes(&self) -> usize {
+        self.ephemeral.read_unpoisoned().long
     }
 
     /// Whether the dictionary key `o` is a term this view stores: one a writer added after

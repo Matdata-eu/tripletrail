@@ -1085,6 +1085,8 @@ struct Cast {
     kept: usize,
     /// They have a decimal comma, which the cast makes a point.
     comma: bool,
+    /// They have points between their thousands, which the cast leaves out (#2279).
+    groups: bool,
 }
 
 /// The datatypes a column can get, the first that fits first.
@@ -1133,6 +1135,7 @@ impl Tally {
             datatype: TYPES[i],
             kept: self.values - self.fit[i],
             comma: false,
+            groups: false,
         })
     }
 }
@@ -1141,10 +1144,15 @@ impl Tally {
 #[derive(Default)]
 struct Commas {
     tally: Tally,
-    /// The first number with a decimal comma.
+    /// The same without the points.
+    grouped: Tally,
+    /// The first number with a decimal comma, and the first with a point between thousands too.
     example: Option<String>,
+    both: Option<String>,
     /// Some have a point: `1.234` beside `1,5` may be a thousand.
     points: bool,
+    /// Some have a point that is not between thousands.
+    other_points: bool,
 }
 
 impl Commas {
@@ -1153,17 +1161,27 @@ impl Commas {
         if self.example.is_none() && crate::decimal_comma::pointed(trimmed).is_some() {
             self.example = Some(trimmed.to_owned());
         }
-        self.points |= trimmed.contains('.') && trimmed.bytes().any(|b| b.is_ascii_digit());
+        let both = crate::decimal_comma::has_both(trimmed);
+        if both && self.both.is_none() {
+            self.both = Some(trimmed.to_owned());
+        }
+        let point = trimmed.contains('.') && trimmed.bytes().any(|b| b.is_ascii_digit());
+        self.points |= point;
+        self.other_points |= point && !both && !crate::decimal_comma::is_grouped(trimmed);
         self.tally.add(&text.replace(',', "."));
+        self.grouped.add(&text.replace('.', "").replace(',', "."));
     }
 
     /// The type of the numbers, and one with a comma.
     fn cast(self) -> Option<(Cast, String)> {
-        let example = self.example.filter(|_| !self.points)?;
-        let cast = self.tally.cast()?;
+        let groups = self.both.is_some() && !self.other_points;
+        let example = self.both.or(self.example);
+        let example = example.filter(|_| groups || !self.points)?;
+        let cast = if groups { self.grouped } else { self.tally }.cast()?;
         matches!(cast.datatype, "decimal" | "double").then_some((
             Cast {
                 comma: true,
+                groups,
                 ..cast
             },
             example,
@@ -1172,7 +1190,7 @@ impl Commas {
 }
 
 /// Gives each column with only text the datatype that most of its values in the file look like.
-/// With `comma`, a column with decimal commas and no points gets the type of its numbers with
+/// With `comma`, a column with decimal commas and no points but those of thousands gets the type of its numbers with
 /// points in their place, and `warnings` names it.
 fn choose_types(
     kinds: &mut [Kind],
@@ -1512,9 +1530,14 @@ fn value(column: &Column, node: &str, raw: &str, value: &str, out: &mut String) 
     };
     match &column.cast {
         Some(Cast {
-            datatype: t, comma, ..
+            datatype: t,
+            comma,
+            groups,
+            ..
         }) => {
-            let text = if *comma {
+            let text = if *groups {
+                format!("REPLACE(REPLACE(STR(?{raw}), \"[.]\", \"\"), \",\", \".\")")
+            } else if *comma {
                 format!("REPLACE(STR(?{raw}), \",\", \".\")")
             } else {
                 format!("STR(?{raw})")
@@ -1784,7 +1807,10 @@ mod tests {
         // No commas, thousands with points, and lists.
         assert_eq!(t(&["12", "13"]), None);
         assert_eq!(t(&["1.234", "2,5"]), None);
-        assert_eq!(t(&["1.234,5", "2,5"]), None);
+        assert_eq!(t(&["1.234,5", "2.5"]), None);
+        // Points between thousands (#2279).
+        assert_eq!(t(&["2,5", "1.234,56"]), read("decimal", 0, "1.234,56"));
+        assert_eq!(t(&["1.234,5", "2.000"]), read("decimal", 0, "1.234,5"));
         assert_eq!(t(&["a,b", "2,5"]), None);
     }
 

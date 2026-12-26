@@ -74,6 +74,10 @@ impl<'a> Ev<'a> {
 }
 
 impl tripletrail_shacl::Evaluator for Ev<'_> {
+    fn is_cancelled(&self) -> bool {
+        self.engine.is_cancelled()
+    }
+
     fn evaluator(&self) -> SparqlEvaluator {
         match &self.snapshot {
             Some(s) => self.engine.evaluator_on(s),
@@ -304,12 +308,23 @@ impl Default for InferOptions {
 }
 
 impl Engine {
+    /// For a [`Validator`] of one's own: its SPARQL runs with this engine's functions, and it
+    /// stops with this engine ([`Engine::with_cancellation_token`]).
+    pub fn shape_evaluator(&self) -> impl tripletrail_shacl::Evaluator + '_ {
+        Ev::new(self)
+    }
+
     /// Validates graph `data` of the store against the shapes of the named graph `shapes`,
     /// giving every [`ValidationResult`] as it is found (see [`Validator::report`]). When the
     /// shapes graph has SHACL-AF rules, they run first, in memory, and validation sees the data
     /// plus what they infer. SHACL-SPARQL queries run with the engine's functions. The
     /// validation reads one snapshot without holding the store's dictionary lock for the run:
     /// writes go on meanwhile, and it does not see them.
+    ///
+    /// A shapes, data or lookup graph that the store does not have is an [`Error::Request`], here
+    /// and in the other `validate…` methods, but for the two that also answer what they checked
+    /// ([`Engine::validate_checked`], [`Engine::validate_report_checked`]). A graph that is there
+    /// and whose shapes select nothing still conforms.
     pub fn validate_results(
         &self,
         shapes: &NamedNode,
@@ -343,12 +358,38 @@ impl Engine {
         counts: bool,
         emit: &mut dyn FnMut(ValidationResult<'_>),
     ) -> Result<Vec<ShapeCount>, Error> {
+        self.graphs_exist(shapes, data, lookups)?;
         self.validate_checked(shapes, data, lookups, counts, emit)
             .map(|(counts, _)| counts)
     }
 
-    /// As [`Engine::validate_counted_with`], and what the run checked.
-    fn validate_checked(
+    /// An error for a graph to validate, or to validate against, that the store does not have: a
+    /// misspelt name would read as data that conforms (#2240).
+    fn graphs_exist(
+        &self,
+        shapes: &NamedNode,
+        data: GraphNameRef<'_>,
+        lookups: &[NamedNode],
+    ) -> Result<(), Error> {
+        let data = match data {
+            GraphNameRef::NamedNode(g) => Some(g),
+            _ => None,
+        };
+        for g in std::iter::once(shapes.as_ref())
+            .chain(data)
+            .chain(lookups.iter().map(NamedNode::as_ref))
+        {
+            if !self.store().contains_named_graph(g)? {
+                return Err(Error::Request(format!("No graph {g}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// As [`Engine::validate_counted_with`], and what the run checked. A graph that does not
+    /// exist is no error here: it reads as an empty one, and [`Checked`] says that nothing was
+    /// checked.
+    pub fn validate_checked(
         &self,
         shapes: &NamedNode,
         data: GraphNameRef<'_>,
@@ -1006,7 +1047,9 @@ impl Engine {
     }
 
     /// As [`Engine::validate_results`], written as a W3C validation report (triples given to
-    /// `sink` as they are made). Returns whether the data conforms.
+    /// `sink` as they are made). Returns whether the data conforms; a graph that does not exist is
+    /// an error (#2240). [`Engine::validate_report_checked`] also says whether the shapes checked
+    /// anything.
     pub fn validate(
         &self,
         shapes: &NamedNode,
@@ -1038,13 +1081,14 @@ impl Engine {
         statistics: bool,
         sink: &mut dyn FnMut(Triple),
     ) -> Result<bool, Error> {
+        self.graphs_exist(shapes, data, lookups)?;
         self.validate_report_checked(shapes, data, lookups, statistics, sink)
             .map(|(conforms, _)| conforms)
     }
 
     /// As [`Engine::validate_report_with`], and what the run checked (#1726): data conforms to
-    /// a graph without shapes, and to shapes whose targets select nothing, so a caller that
-    /// shows only the answer should say so.
+    /// a graph without shapes or that does not exist, and to shapes whose targets select nothing,
+    /// so a caller that shows only the answer should say so.
     pub fn validate_report_checked(
         &self,
         shapes: &NamedNode,

@@ -1,3 +1,4 @@
+use crate::held::HeldRows;
 use crate::network::{
     BuildStats, Constrained, Grades, Network, NetworkCache, Renewed, edge_key, number,
     predicates_read,
@@ -286,10 +287,15 @@ impl PgrService {
         Ok(())
     }
 
-    /// The same service, with its algorithms stopping once `token` is cancelled: the
-    /// SERVICE call then fails with [`PgrError::Cancelled`].
+    /// The same service, with its algorithms and its sub-selects stopping once `token` is
+    /// cancelled: the SERVICE call then fails with [`PgrError::Cancelled`]. The sub-selects
+    /// also keep to the token's memory limit.
     pub fn with_cancellation_token(&self, token: CancellationToken) -> Self {
+        let (evaluator, stop) = (Arc::clone(&self.evaluator), token.clone());
         Self {
+            // Every sub-select's evaluator comes from here, also those that networks and
+            // shape filters make.
+            evaluator: Arc::new(move || evaluator().with_cancellation_token(stop.clone())),
             cancellation: Some(token),
             ..self.clone()
         }
@@ -374,6 +380,7 @@ impl PgrService {
             pattern,
             directed,
             prefix,
+            &HeldRows::new(self.cancellation.as_ref()),
         )?;
         Ok(Renewed::Changed(Box::new(built)))
     }
@@ -411,7 +418,7 @@ impl PgrService {
         dataset: Option<&QueryDataset>,
     ) -> Result<Option<Literal>, PgrError> {
         let lookup = format!("SELECT ?q WHERE {{ {subject} <{predicate}> ?q }} LIMIT 1");
-        let mut prepared = SparqlEvaluator::new()
+        let mut prepared = (self.evaluator)()
             .parse_query(&lookup)
             .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
         if let Some(d) = dataset {
@@ -505,9 +512,12 @@ impl PgrService {
         let mut list = Vec::new();
         // Rows of the per-position shape, grouped by ?id.
         let mut sequences: std::collections::BTreeMap<String, Sequence> = Default::default();
+        let held = HeldRows::new(self.cancellation.as_ref());
         for solution in solutions {
             let solution = solution.map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             let values = solution.values();
+            held.add_row(values)
+                .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             if let Some(p) = path {
                 let Some(Term::Literal(l)) = &values[p] else {
                     continue;
@@ -581,9 +591,12 @@ impl PgrService {
         };
         let (pid, edge, fraction) = (position("pid")?, position("edge")?, position("fraction")?);
         let mut points = Vec::new();
+        let held = HeldRows::new(self.cancellation.as_ref());
         for solution in solutions {
             let solution = solution.map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             let values = solution.values();
+            held.add_row(values)
+                .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             let (Some(p), Some(e), Some(f)) = (&values[pid], &values[edge], &values[fraction])
             else {
                 continue;
@@ -615,10 +628,14 @@ impl PgrService {
             unreachable!()
         };
         let variables = solutions.variables().to_vec();
+        let held = HeldRows::new(self.cancellation.as_ref());
         let mut rows = Vec::new();
         for solution in solutions {
             let solution = solution.map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
-            rows.push(solution.values().to_vec());
+            let row = solution.values().to_vec();
+            held.add_row(&row)
+                .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
+            rows.push(row);
         }
         Ok((variables, rows))
     }
