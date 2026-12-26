@@ -411,6 +411,14 @@ pub(crate) struct Facet {
 }
 
 impl Facet {
+    /// Whether a range's numbers are years (`xsd:gYear`), which are written without a separator
+    /// for thousands (#2210).
+    pub(crate) fn is_year(&self) -> bool {
+        self.range && self.datatype.as_deref().and_then(|d| d.strip_prefix(XSD)) == Some("gYear")
+    }
+}
+
+impl Facet {
     /// A pattern that binds the facet's values of `f` to `v` (both `?name`): the path as a
     /// triple pattern, or the facet's `tts:select` with its other variables renamed so that
     /// they meet nothing outside it. It goes where `f` is bound, so that an `OPTIONAL` in it
@@ -569,7 +577,8 @@ fn add_views(shapes: &Graph, collections: &mut [Collection]) {
             }
             c.views.push(ViewPart {
                 key: key.clone(),
-                title: text(view, &rdfs::LABEL.into_owned()).unwrap_or_else(|| key.clone()),
+                title: text(view, &rdfs::LABEL.into_owned())
+                    .unwrap_or_else(|| tripletrail::shapes::decoded(&key)),
                 description: text(view, &rdfs::COMMENT.into_owned()),
                 order: text(view, &sh("order")).and_then(|o| o.trim().parse().ok()),
                 filters: chosen,
@@ -1092,8 +1101,14 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
     let title = match (names_of(shapes, p).into_iter().next(), &inverse) {
         (Some((_, name)), _) => name,
         // The direction of an inverse path, as Explore shows it (#1735).
-        (None, Some(n)) => format!("← {}", local_name(n.as_str())),
-        (None, None) => key.to_owned(),
+        (None, Some(n)) => format!("← {}", shown_name(n.as_str())),
+        // A key made from the path's IRI has a `_` for what its encoding holds.
+        (None, None) => match shapes.object_for_subject_predicate(p, &sh("path")) {
+            Some(TermRef::NamedNode(n)) if tripletrail::shapes::property_key(n.as_str()) == key => {
+                shown_name(n.as_str())
+            }
+            _ => key.to_owned(),
+        },
     };
     out.insert("title".into(), title.into());
     if let Some(TermRef::Literal(l)) = shapes.object_for_subject_predicate(p, &sh("description")) {
@@ -2383,9 +2398,10 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
                     filters.push(key.clone());
                     let names = names_of(shapes, p);
                     facets.push(Facet {
-                        title: names
-                            .first()
-                            .map_or_else(|| key.clone(), |(_, name)| name.clone()),
+                        title: names.first().map_or_else(
+                            || tripletrail::shapes::decoded(&key),
+                            |(_, name)| name.clone(),
+                        ),
                         names,
                         key: key.clone(),
                         path: path.clone(),
@@ -2645,6 +2661,8 @@ pub(crate) fn local_name(iri: &str) -> &str {
         .filter(|s| !s.is_empty())
         .unwrap_or(iri)
 }
+
+pub(crate) use tripletrail::shapes::shown_name;
 
 /// A SHACL path as a SPARQL property path; `None` for what SPARQL cannot say.
 pub(crate) fn sparql_path(shapes: &Graph, path: TermRef<'_>) -> Option<String> {
@@ -4809,5 +4827,15 @@ mod tests {
         let iri = "http://example.com/a b#c/d?e";
         assert_eq!(percent_decode(&percent_encode(iri)).unwrap(), iri);
         assert!(percent_decode("%zz").is_none());
+    }
+
+    #[test]
+    fn a_name_from_an_iri_is_decoded_when_it_can_be() {
+        let name = |local: &str| shown_name(&format!("http://example.org/ns#{local}"));
+        assert_eq!(name("In%20dienst"), "In dienst");
+        assert_eq!(name("Vermogen%20%28kW%29"), "Vermogen (kW)");
+        for as_is in ["label", "100%", "a%2", "a%zz", "a%FF", "a%0Ab", "%20"] {
+            assert_eq!(name(as_is), as_is);
+        }
     }
 }

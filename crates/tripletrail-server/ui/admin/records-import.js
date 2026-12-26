@@ -123,7 +123,7 @@
     decimal: "number", double: "number", float: "number", boolean: "yes / no", date: "date",
     dateTime: "date and time", gYear: "year", gYearMonth: "month", string: "text", langString: "text", anyURI: "address",
   };
-  const local = (iri) => String(iri || "").replace(/^.*[#/]/, "");
+  const local = (iri) => { const n = String(iri || "").replace(/^.*[#/]/, ""); try { return decodeURIComponent(n); } catch (e) { return n; } };
 
   /** What a key takes, in words: "whole number · km/h · required". */
   function kindText(p) {

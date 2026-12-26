@@ -66,7 +66,7 @@
   /** Two body values alike (order of a list kept: it is what the user sees). */
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   /** The end of an IRI, after its last `#` or `/`: how a record without a label is named (#1262). */
-  const shortName = (iri) => String(iri).replace(/^.*[#/]/, "") || String(iri);
+  const shortName = (iri) => { const n = String(iri).replace(/^.*[#/]/, ""); try { return decodeURIComponent(n) || String(iri); } catch (e) { return n || String(iri); } };
 
   /** The keys whose values changed between `before` and `after` (both bodies by key). */
   function changes(before, after) {
@@ -407,14 +407,20 @@
       const d = inferred[f.key];
       if (d && d.only) return derivedField(f, d);
       const rows = el("div", { class: "records-edit-values" });
+      // The box of value `i`, else + Add (#2234): a list drawn again has lost the focus.
+      const focus = (i) => {
+        const box = rows.querySelectorAll(":scope > .records-edit-value")[i];
+        const at = (box && box.querySelector("input:not(.records-edit-langtag), select, textarea")) || rows.querySelector(":scope > button");
+        if (at) at.focus();
+      };
       const draw = () => {
         const list = values[f.key]; // replaced after "Keep mine"
         for (const boxes of [unpicked, misread]) for (const k of [...boxes.keys()]) if (k.startsWith("records-edit-" + f.key + "-")) boxes.delete(k);
         if (!list.length && (f.single || f.lang || f.required)) list.push(f.lang ? { lang: "", text: "" } : f.kind === "boolean" ? null : "");
         rows.replaceChildren(...list.map((_, i) => el("div", { class: "records-edit-value" }, control(f, i),
           f.single && !f.lang ? null : el("button", { type: "button", class: "icon-btn", "aria-label": "Remove this value of " + f.label, title: "Remove",
-            onclick: () => { list.splice(i, 1); draw(); later(); } }, "×"))));
-        if (!f.single || f.lang) rows.append(el("button", { type: "button", class: "btn small", onclick: () => { list.push(f.lang ? { lang: "", text: "" } : ""); draw(); } }, "+ Add"));
+            onclick: () => { list.splice(i, 1); draw(); later(); focus(Math.min(i, list.length - 1)); } }, "×"))));
+        if (!f.single || f.lang) rows.append(el("button", { type: "button", class: "btn small", onclick: () => { list.push(f.lang ? { lang: "", text: "" } : ""); draw(); focus(list.length - 1); } }, "+ Add"));
       };
       draw();
       redraw.push(draw);

@@ -300,7 +300,8 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   speed), and a range for numbers (length).
 - **Overview**, at the top left of the map, opens a summary of what the layers shown hold in
   the map's view, under the filters, the area and the time: how many features of each layer,
-  how many per value of its facets (the most frequent first), and the span of its numbers. It
+  how many per value of its facets (the most frequent first), and the span of its numbers and
+  dates. It
   counts again as you pan, zoom, filter or show a layer, from the same facet index as the
   counts beside the layers, so a large layer costs no more than a small one. **GeoJSON** and
   **CSV** under it download the listed features (up to 50,000), each with its layer; the CSV
@@ -1330,7 +1331,8 @@ the box, a chip for each class of the dataset gives its number of instances, the
 named as the dataset's shapes name it (a filter box narrows a long list): click a chip and the
 box lists that class's resources, and words typed then search that class only. A resource
 without a label is listed by the last part of its IRI (`S07` for the sections of the sample
-network), marked "no label", and typing that name finds it. Backspace in the empty box goes back
+network), marked "no label", and typing that name finds it. Labels in several languages are shown
+in your browser's, else in English. Backspace in the empty box goes back
 to all classes.
 
 <http://localhost:7878/$/ui/explore/ds?iri=https://example.org/rail%23BXC> draws the graph
