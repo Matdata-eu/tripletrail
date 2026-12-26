@@ -97,3 +97,9 @@ which writes the answers still:
 - `src/util/chunked.rs`, `src/request.rs`: what is not data has a limit, an invalid or cut body is an
   error that ends the connection, and the rest of an unread body is dropped, as that of one with a
   length is.
+
+Issue ent#305: a body of unknown length was read whole to learn its length when the client asked
+for no chunks:
+
+- `src/response.rs`: a client of HTTP/1.1 gets such a body in chunks, whatever its `TE` header says.
+  For HTTP/1.0 the server gives the length itself (`with_length` in `tripletrail-server`).
