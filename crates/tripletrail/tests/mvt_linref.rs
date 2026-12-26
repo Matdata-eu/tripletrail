@@ -636,6 +636,28 @@ fn geometry_between_kilometres() {
     }
 }
 
+/// A kilometre, a fraction or a distance that is not a number gives no value (#2260).
+#[test]
+fn a_kilometre_that_is_no_number() {
+    let e = Engine::new().unwrap();
+    let line = wkt("LINESTRING(0 0, 10 0)");
+    let nan = "\"NaN\"^^<http://www.w3.org/2001/XMLSchema#double>";
+    for call in [
+        format!("tt:geomBetweenKm({line}, {nan}, 15, \"0:10 1:27\")"),
+        format!("tt:geomBetweenKm({line}, 15, {nan}, \"0:10 1:27\")"),
+        format!("tt:geomBetweenKm({line}, {nan}, {nan}, \"0:10 1:27\")"),
+        format!("tt:geomBetweenKm({line}, 11, 15, \"0:NaN 1:27\")"),
+        format!("tt:intrinsicAtKm({line}, {nan}, \"0:10 1:27\")"),
+        format!("tt:kmAt({line}, {nan}, \"0:10 1:27\")"),
+        format!("tt:locate({line}, {nan})"),
+        format!("tt:offsetGeom({line}, {nan}, 1, 2)"),
+        format!("tt:offsetGeom({line}, 0, {nan}, 2)"),
+        format!("tt:offsetGeom({line}, 0, 1, {nan})"),
+    ] {
+        assert_eq!(value(&e, &call), None, "{call}");
+    }
+}
+
 #[test]
 fn offset_geometry() {
     let e = Engine::new().unwrap();
