@@ -1184,6 +1184,15 @@ version by name. No change to the store format is planned between this candidate
 - A distance or relation between two geometries that a sub-select, an inner group or a `UNION` gives
   is tested on its rows, or in the join that it makes. Before, it was a second join of all
   geometries of the dataset.
+- Python: `dump(path)` without a format takes it from the path's extension, as pyoxigraph does,
+  and refuses an extension it doesn't know. It wrote N-Quads or N-Triples whatever the file's
+  name (#2426).
+- Opening a store on disk that Oxigraph or pyoxigraph made says what it is and how to move its
+  data, and writes nothing into its folder. Before, it said "corrupt store file" and left a file
+  there (#2428).
+- Python: a file or store that is not there raises `FileNotFoundError` with its name, a document
+  that does not parse a `SyntaxError` with its file and line, and a value that is no quad a
+  `TypeError`, as in pyoxigraph (#2429).
 
 ## 0.7.0 - 2026-12-23
 

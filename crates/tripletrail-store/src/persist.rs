@@ -1102,6 +1102,19 @@ pub const STORE_FORMAT: u32 = 1;
 /// The file of a store directory that holds its format.
 const FORMAT_FILE: &str = "FORMAT";
 
+/// Refuses a directory of RocksDB, where Oxigraph and pyoxigraph keep their stores, before
+/// anything is read as one of TripleTrail's or written into it (#2428). Its `CURRENT` names a
+/// manifest, where TripleTrail's holds a number.
+pub(crate) fn check_not_rocksdb(dir: &Path) -> Result<(), StoreError> {
+    match fs::read(dir.join("CURRENT")) {
+        Ok(current) if current.starts_with(b"MANIFEST-") => {
+            Err(StoreError::OxigraphStore(dir.display().to_string()))
+        }
+        // What else is wrong with it is said where it is read.
+        _ => Ok(()),
+    }
+}
+
 /// The format of the store directory `dir`: its `FORMAT` file, 1 when it has none (a store
 /// written before the file existed, or none yet). A checkpoint that `store upgrade` wrote in a
 /// higher format holds that format in a `FORMAT` file of its own (#516): the store is of that
@@ -1337,6 +1350,7 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 pub(crate) fn open(
     dir: &Path,
 ) -> Result<(Dictionary, QuadIndex, Option<Saved>, Disk, LogTail), StoreError> {
+    check_not_rocksdb(dir)?;
     fs::create_dir_all(dir)?;
     // Before reading anything: another writer could be replacing the checkpoint (#296).
     let lock = match lock(dir, true)? {
@@ -2885,6 +2899,7 @@ pub(crate) fn rename_dir(from: &Path, to: &Path) -> io::Result<()> {
 pub(crate) fn open_read_only(
     dir: &Path,
 ) -> Result<(Dictionary, QuadIndex, Option<Saved>, LogTail, Option<File>), StoreError> {
+    check_not_rocksdb(dir)?;
     // A shared lock: other readers are fine, a writer is not (#296).
     let lock = lock(dir, false)?;
     check_format(dir, false)?;
