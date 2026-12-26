@@ -1161,6 +1161,9 @@ version by name. No change to the store format is planned between this candidate
   circle is more exact in a coordinate system in metres.
 - A spatial join with a measure of each pair in a `BIND` and a `FILTER` on it is planned as the same
   join in a sub-select, and gives no coordinate system warning for classes the query does not name.
+- A `prefix*` pattern in the access configuration, or in the `datasets` of a key or user, counts for
+  an alias by the dataset it points to, as the guide says. An alias with an entry of its own keeps
+  that entry's policies, and its admins need the dataset too.
 
 ## 0.7.0 - 2026-12-23
 
