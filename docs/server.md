@@ -208,7 +208,7 @@ for Fuseki or oxigraph-server work unchanged:
   another datatype or language tag), `object-not-found` (with the predicate's values),
   `swapped` (subject and object), `join-empty` (the shared variables, with the kinds of
   values on each side) and `filter-never-true`. The probes run as the caller's queries do,
-  with its graph grants and row rules and the query timeout, so the hints never name what the
+  with its graph grants and row rules and the query timeout (`503` past it), so the hints never name what the
   caller may not read. A query to `/{ds}/query` runs none of this. `hasResults` is true, with
   no hints, when the query does have results.
 - `POST /{ds}/shacl`: validates the dataset against shapes in the body, as Fuseki's SHACL
