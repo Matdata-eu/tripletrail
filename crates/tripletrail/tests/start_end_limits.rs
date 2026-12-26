@@ -82,6 +82,11 @@ fn peak() -> usize {
     0
 }
 
+/// How much higher the peak is than `before`. The kernel's figure may go down by a page or two.
+fn more_than(before: usize) -> usize {
+    peak().saturating_sub(before)
+}
+
 /// One test, as it looks at the memory of this process.
 #[test]
 fn many_starts_and_ends_keep_to_the_limits() {
@@ -137,7 +142,7 @@ fn many_starts_and_ends_keep_to_the_limits() {
         let started = Instant::now();
         let error = rows(&small, query).unwrap_err();
         assert!(error.contains("more memory than its limit"), "{error}");
-        let more = peak() - before;
+        let more = more_than(before);
         assert!(more < 150, "{more} MiB more: {query:.300}");
         assert!(started.elapsed() < Duration::from_secs(60), "{query:.300}");
     }

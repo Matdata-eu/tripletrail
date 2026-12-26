@@ -50,6 +50,11 @@ fn peak() -> usize {
     0
 }
 
+/// How much higher the peak is than `before`. The kernel's figure may go down by a page or two.
+fn more_than(before: usize) -> usize {
+    peak().saturating_sub(before)
+}
+
 /// `n` items made of their number.
 fn many(n: usize, item: impl Fn(usize) -> String) -> String {
     (0..n).fold(String::new(), |mut all, i| {
@@ -358,7 +363,7 @@ fn texts_with_names_that_grow_too_much_are_refused() {
             "{what}: {:?}",
             started.elapsed()
         );
-        let more = peak() - before;
+        let more = more_than(before);
         assert!(more < 500, "{what}: {more} MiB more");
     };
     for body in queries(200_000, 15_000) {
