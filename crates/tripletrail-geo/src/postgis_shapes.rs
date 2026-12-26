@@ -9,11 +9,12 @@ use crate::postgis_processing::{
     HEX_BINARY, from_hex, from_wkb, lines_of, node, polygons, polygons_of, segments, text, to_hex,
     typed_text,
 };
+use crate::ticking::{tick, tick_over};
 use geo::line_measures::{Distance, Euclidean};
 use geo::{
     BoundingRect, Contains, ConvexHull, Coord, CoordsIter, Geometry, GeometryCollection,
     InteriorPoint, Intersects, Line, LineString, MultiLineString, MultiPolygon, Orient, Point,
-    Polygon, Rect, TriangulateDelaunay, orient::Direction,
+    Polygon, Rect, orient::Direction,
 };
 use oxigraph::model::{Literal, NamedNodeRef, Term};
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -403,6 +404,7 @@ fn minimum_clearance(g: &Geometry<f64>) -> Option<(f64, Coord<f64>, Coord<f64>)>
     }
     for (i, &v) in verts.iter().enumerate() {
         for &w in &verts[i + 1..] {
+            tick();
             if best.is_some_and(|b| w.x - v.x > b.0) {
                 break;
             }
@@ -411,6 +413,7 @@ fn minimum_clearance(g: &Geometry<f64>) -> Option<(f64, Coord<f64>, Coord<f64>)>
     }
     for &v in &verts {
         for s in &segs {
+            tick();
             if s.start == v || s.end == v {
                 continue;
             }
@@ -526,6 +529,7 @@ fn best_point(
 }
 
 fn distance_to_segments(p: Coord<f64>, segs: &[Line<f64>]) -> f64 {
+    tick_over(segs.len());
     segs.iter()
         .map(|s| Euclidean.distance(s, &Point(p)))
         .fold(f64::INFINITY, f64::min)
@@ -992,6 +996,7 @@ pub(crate) fn clusters(
     let mut parent: Vec<usize> = (0..n).collect();
     for (k, &(i, bi)) in order.iter().enumerate() {
         for &(j, bj) in &order[k + 1..] {
+            tick();
             if bj.min().x > bi.max().x + reach {
                 break;
             }
@@ -1018,7 +1023,7 @@ pub(crate) fn clusters(
 }
 
 pub(crate) fn cluster_intersecting(geoms: Vec<Geometry<f64>>) -> Geometry<f64> {
-    let groups = clusters(&geoms, |a, b| a.intersects(b), 0.0);
+    let groups = clusters(&geoms, crate::fast::meet, 0.0);
     Geometry::GeometryCollection(GeometryCollection(
         groups
             .into_iter()
@@ -1235,7 +1240,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a] = args else { return None };
             let g = geom(a)?;
             let mp = MultiPolygon(polygons_of(&g.geometry));
-            let tris = mp.constrained_triangulation(Default::default()).ok()?;
+            let tris = crate::triangles::of_area(&mp)?;
             out(
                 Geometry::GeometryCollection(GeometryCollection(
                     tris.into_iter()

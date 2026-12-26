@@ -2477,16 +2477,23 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     let evaluator =
                         self.expression_evaluator(expr, encoded_variables, stat_children)?;
                     let function = Arc::clone(function);
+                    let token = self.dataset.cancellation_token.clone();
+                    let accumulator = move || {
+                        Box::new(CustomAccumulator {
+                            accumulator: function(),
+                            token: token.clone(),
+                        })
+                    };
                     if *distinct {
                         Box::new(move || AccumulatorWrapper::DistinctExpression {
                             evaluator: Rc::clone(&evaluator),
                             seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(CustomAccumulator(function()))),
+                            accumulator: Some(accumulator()),
                         })
                     } else {
                         Box::new(move || AccumulatorWrapper::Expression {
                             evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(CustomAccumulator(function()))),
+                            accumulator: Some(accumulator()),
                         })
                     }
                 }
@@ -3228,16 +3235,21 @@ impl Accumulator for GroupConcatAccumulator {
     }
 }
 
-struct CustomAccumulator(Box<dyn AggregateFunctionAccumulator + Send + Sync>);
+struct CustomAccumulator {
+    accumulator: Box<dyn AggregateFunctionAccumulator + Send + Sync>,
+    token: CancellationToken,
+}
 
 impl Accumulator for CustomAccumulator {
     fn accumulate(&mut self, element: ExpressionTerm) -> usize {
-        self.0.accumulate(element.into());
+        self.accumulator.accumulate(element.into());
         0
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
-        Some(self.0.finish()?.into())
+        // tripletrail: a call as that of a function, which can stop with its query.
+        let value = with_custom_function_call(Some(&self.token), || self.accumulator.finish());
+        Some(value?.into())
     }
 }
 

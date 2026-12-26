@@ -45,6 +45,7 @@ mod solid;
 pub mod srs;
 pub mod sync;
 mod ticking;
+mod triangles;
 mod wkt_out;
 /// Cooperative cancellation, shared with the routing algorithms.
 pub use accessor::Accessor;

@@ -8,12 +8,11 @@ use crate::functions::{
 };
 use crate::literal::{Crs, crs_from_iri, wkt_literal};
 use crate::ticking::{tick, tick_now};
-use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geodesic};
+use geo::line_measures::{Densify, Destination, Euclidean, Geodesic};
 use geo::{
     BoundingRect, ChaikinSmoothing, Closest, ClosestPoint, Coord, CoordsIter, Geometry,
-    GeometryCollection, HausdorffDistance, InteriorPoint, Line, LineString, LinesIter, MapCoords,
-    MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw,
-    orient::Direction,
+    GeometryCollection, InteriorPoint, Line, LineString, LinesIter, MapCoords, MultiLineString,
+    MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw, orient::Direction,
 };
 use oxigraph::model::NamedNode;
 use oxigraph::model::{Literal, Term};
@@ -1070,7 +1069,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
             (!nothing_near(&a, &b)).then_some(())?;
-            double(a.geometry.hausdorff_distance(&b.geometry))
+            double(crate::segments::hausdorff(&a.geometry, &b.geometry))
         }),
     );
     add(
@@ -1080,7 +1079,10 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            double(Euclidean.frechet_distance(line(&a.geometry)?, line(&b.geometry)?))
+            double(crate::segments::frechet(
+                line(&a.geometry)?,
+                line(&b.geometry)?,
+            ))
         }),
     );
     add(

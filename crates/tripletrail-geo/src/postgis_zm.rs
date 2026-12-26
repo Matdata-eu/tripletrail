@@ -12,7 +12,7 @@ use crate::postgis_processing::{
     lines_of, make_valid, map_lines, move_keeping_zm, offset_curve, out_zm, polygons_of,
     remove_repeated,
 };
-use crate::ticking::tick;
+use crate::ticking::{tick, tick_over};
 use geo::line_measures::{Distance, Euclidean, Length};
 use geo::{
     BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection, Line, LineString,
@@ -1173,6 +1173,7 @@ fn effective_areas(pts: &[Coord<f64>]) -> Vec<f64> {
         .collect();
     let mut floor = 0.0f64;
     for _ in 0..n - 2 {
+        tick_over(n);
         let Some(i) = (1..n - 1)
             .filter(|&i| alive[i])
             .min_by(|&a, &b| current[a].total_cmp(&current[b]))

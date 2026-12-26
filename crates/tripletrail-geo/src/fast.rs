@@ -363,6 +363,18 @@ pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     a.geometry.relate(&b.geometry)
 }
 
+/// Whether two geometries share a point: `geo` compares all parts of one with those of the other,
+/// [`relate_geometries`] only those near each other.
+pub(crate) fn meet(a: &Geometry<f64>, b: &Geometry<f64>) -> bool {
+    let pairs = a.coords_count().saturating_mul(b.coords_count());
+    tick_over(pairs);
+    if pairs <= 1 << 20 {
+        a.intersects(b)
+    } else {
+        relate_geometries(a, b).is_intersects()
+    }
+}
+
 /// `a.relate(b)` in the plane, which stops with the call it runs in.
 pub(crate) fn relate_geometries(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMatrix {
     if a.coords_count().max(b.coords_count()) < PREPARE_COORDS {

@@ -12,7 +12,7 @@ use geo::line_measures::{Distance, Euclidean, InterpolateLine, Length};
 use geo::{
     BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection, HasDimensions, Line,
     LineString, MakeValid, MapCoords, MinimumRotatedRect, MultiLineString, MultiPoint,
-    MultiPolygon, Point, Polygon, Rect, Relate, TriangulateDelaunayUnconstrained, Voronoi, Winding,
+    MultiPolygon, Point, Polygon, Rect, Relate, Winding,
 };
 use oxigraph::model::{Literal, Term};
 use std::f64::consts::PI;
@@ -2041,8 +2041,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             }
             pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
             pts.dedup();
-            let mp = MultiPoint(pts.into_iter().map(Point).collect());
-            let tris = mp.unconstrained_triangulation().ok()?;
+            let tris = crate::triangles::delaunay(pts)?;
             match flags {
                 0 => out(
                     Geometry::GeometryCollection(GeometryCollection(
@@ -2053,6 +2052,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                     &g.crs,
                 ),
                 1 => {
+                    let bits = |c: Coord<f64>| (c.x.to_bits(), c.y.to_bits());
+                    let mut seen = std::collections::HashSet::new();
                     let mut edges: Vec<(Coord<f64>, Coord<f64>)> = Vec::new();
                     for t in &tris {
                         for (p, q) in [(t.v1(), t.v2()), (t.v2(), t.v3()), (t.v3(), t.v1())] {
@@ -2061,7 +2062,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                             } else {
                                 (q, p)
                             };
-                            if !edges.contains(&(p, q)) {
+                            tick();
+                            if seen.insert((bits(p), bits(q))) {
                                 edges.push((p, q));
                             }
                         }
@@ -2096,9 +2098,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
                 pts.dedup();
                 (pts.len() >= 2).then_some(())?;
-                let mp = MultiPoint(pts.into_iter().map(Point).collect());
-                let clip_poly;
-                let mut params = geo::VoronoiParams::new().tolerance(tol);
+                let mut clip = None;
                 if let Some(e) = &extend {
                     let r = g.geometry.bounding_rect()?;
                     let er = e.geometry.bounding_rect()?;
@@ -2112,11 +2112,10 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                             y: r.max().y.max(er.max().y),
                         },
                     );
-                    clip_poly = u.to_polygon();
-                    params = params.clip(geo::VoronoiClip::Polygon(&clip_poly));
+                    clip = Some(u.to_polygon());
                 }
                 if cells {
-                    let c = mp.voronoi_cells_with_params(params).ok()?;
+                    let c = crate::triangles::voronoi_cells(pts, tol, clip.as_ref())?;
                     out(
                         Geometry::GeometryCollection(GeometryCollection(
                             c.into_iter().map(Geometry::Polygon).collect(),
@@ -2124,15 +2123,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                         &g.crs,
                     )
                 } else {
-                    let e = mp.voronoi_edges_with_params(params).ok()?;
-                    out(
-                        Geometry::MultiLineString(MultiLineString(
-                            e.into_iter()
-                                .map(|l| LineString::new(vec![l.start, l.end]))
-                                .collect(),
-                        )),
-                        &g.crs,
-                    )
+                    let e = crate::triangles::voronoi_edges(pts, tol, clip.as_ref())?;
+                    out(Geometry::MultiLineString(MultiLineString(e)), &g.crs)
                 }
             }),
         );

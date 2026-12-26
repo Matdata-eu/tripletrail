@@ -12,6 +12,7 @@ use geo::{
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, Term};
 use oxigraph::sparql::SparqlEvaluator;
+use spareval::AggregateFunctionAccumulator;
 use std::sync::Arc;
 
 /// GeoSPARQL function namespace.
@@ -71,6 +72,22 @@ fn limited_call(check: &crate::cancel::Check, f: impl FnOnce() -> Option<Term>) 
     value
 }
 
+/// An aggregate whose result is made by a [`limited_call`].
+struct StoppingAggregate {
+    accumulator: Box<dyn AggregateFunctionAccumulator + Send + Sync>,
+    check: crate::cancel::Check,
+}
+
+impl AggregateFunctionAccumulator for StoppingAggregate {
+    fn accumulate(&mut self, element: Term) {
+        self.accumulator.accumulate(element);
+    }
+
+    fn finish(&mut self) -> Option<Term> {
+        limited_call(&self.check, || self.accumulator.finish())
+    }
+}
+
 /// The bytes one call may hold when its query has no lower limit.
 const MOST_HELD: usize = 1 << 30;
 
@@ -107,7 +124,14 @@ pub fn register_with(
         };
     }
     for (name, make) in crate::geosparql11::aggregate_functions() {
-        evaluator = evaluator.with_custom_aggregate_function(name, make);
+        let cancel = cancel.clone();
+        evaluator = evaluator.with_custom_aggregate_function(name, move || match &cancel {
+            Some(check) => Box::new(StoppingAggregate {
+                accumulator: make(),
+                check: Arc::clone(check),
+            }),
+            None => make(),
+        });
     }
     evaluator
 }

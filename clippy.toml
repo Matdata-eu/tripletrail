@@ -41,3 +41,31 @@ reason = "does not stop: use `ticking::validation_errors`"
 [[disallowed-methods]]
 path = "geo::algorithm::simplify::Simplify::simplify"
 reason = "recurses once per point: use `simplify::Simplify::simplified`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::triangulate_delaunay::TriangulateDelaunayUnconstrained::unconstrained_triangulation"
+reason = "does not stop: use `triangles::delaunay`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::triangulate_delaunay::TriangulateDelaunay::constrained_triangulation"
+reason = "does not stop: use `triangles::of_area`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::triangulate_delaunay::TriangulateDelaunay::constrained_outer_triangulation"
+reason = "does not stop: use `triangles::between`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::voronoi::Voronoi::voronoi_cells_with_params"
+reason = "does not stop: use `triangles::voronoi_cells`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::voronoi::Voronoi::voronoi_edges_with_params"
+reason = "does not stop: use `triangles::voronoi_edges`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::hausdorff_distance::HausdorffDistance::hausdorff_distance"
+reason = "does not stop: use `segments::hausdorff`"
+
+[[disallowed-methods]]
+path = "geo::algorithm::line_measures::frechet_distance::FrechetDistance::frechet_distance"
+reason = "does not stop: use `segments::frechet`"

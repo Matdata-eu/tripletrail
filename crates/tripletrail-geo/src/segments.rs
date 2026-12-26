@@ -4,9 +4,11 @@
 //! in floating point: nothing is rounded to a grid.
 
 use crate::fast::{Position, Prepared};
-use crate::ticking::{grows, tick};
+use crate::ticking::{grows, tick, tick_over};
 use geo::line_intersection::{LineIntersection, line_intersection};
-use geo::{BoundingRect, Coord, Distance, Euclidean, Intersects, Line, LineString, Point, Rect};
+use geo::{
+    BoundingRect, Coord, CoordsIter, Distance, Euclidean, Intersects, Line, LineString, Point, Rect,
+};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 use std::collections::HashSet;
@@ -434,4 +436,50 @@ pub(crate) fn clip(area: &Prepared, lines: &[LineString<f64>]) -> Clipped {
         outside: outside.finish(),
         touches: meets,
     }
+}
+
+/// The Hausdorff distance between the coordinates of two geometries, as `geo` has it.
+pub(crate) fn hausdorff<A, B>(a: &A, b: &B) -> f64
+where
+    A: CoordsIter<Scalar = f64>,
+    B: CoordsIter<Scalar = f64>,
+{
+    let farthest = |from: &[Coord<f64>], to: &[Coord<f64>]| {
+        let nearest = |c: &Coord<f64>| {
+            tick_over(to.len());
+            to.iter()
+                .map(|d| Euclidean.distance(*c, *d))
+                .fold(f64::MAX, f64::min)
+        };
+        from.iter().map(nearest).fold(f64::MIN, f64::max)
+    };
+    let (a, b): (Vec<_>, Vec<_>) = (a.coords_iter().collect(), b.coords_iter().collect());
+    farthest(&a, &b).max(farthest(&b, &a))
+}
+
+/// The discrete Fréchet distance between two lines, as `geo` has it: 0 when one is empty.
+pub(crate) fn frechet(a: &LineString<f64>, b: &LineString<f64>) -> f64 {
+    let (short, long) = if a.0.len() <= b.0.len() {
+        (&a.0, &b.0)
+    } else {
+        (&b.0, &a.0)
+    };
+    let mut row = vec![f64::MIN; short.len()];
+    for (i, c) in long.iter().enumerate() {
+        tick_over(short.len());
+        // The value before this one, and the one before that in the row above.
+        let (mut left, mut corner) = (f64::MIN, f64::MIN);
+        for (j, (value, d)) in row.iter_mut().zip(short).enumerate() {
+            let above = *value;
+            let way = match (i, j) {
+                (_, 0) => above,
+                (0, _) => left,
+                _ => above.min(corner).min(left),
+            };
+            corner = above;
+            left = Euclidean.distance(*c, *d).max(way);
+            *value = left;
+        }
+    }
+    row.last().copied().unwrap_or(0.0)
 }

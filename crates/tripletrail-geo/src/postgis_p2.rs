@@ -6,11 +6,11 @@ use crate::functions::{Func, ST, boolean, double, func, geom, integer, num};
 use crate::literal::Geom;
 use crate::postgis::{int, out, string};
 use crate::postgis_processing::{polygons_of, segments};
-use crate::ticking::{fits, tick};
+use crate::ticking::{fits, grows, tick, tick_over};
 use geo::{
-    ConvexHull, Coord, CoordsIter, Geometry, GeometryCollection, LineString, MultiLineString,
-    MultiPoint, MultiPolygon, Orient, Point, Polygon, Relate, TriangulateDelaunay,
-    TriangulateDelaunayUnconstrained, Winding, orient::Direction,
+    ConvexHull, Coord, CoordsIter, Geometry, GeometryCollection, Intersects, LineString,
+    MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Relate, Winding,
+    orient::Direction,
 };
 use oxigraph::model::Term;
 
@@ -60,8 +60,7 @@ fn delaunay(g: &Geometry<f64>) -> Vec<(Polygon<f64>, f64)> {
     let mut pts: Vec<Coord<f64>> = g.coords_iter().collect();
     pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     pts.dedup();
-    let mp = MultiPoint(pts.into_iter().map(Point).collect());
-    mp.unconstrained_triangulation()
+    crate::triangles::delaunay(pts)
         .unwrap_or_default()
         .into_iter()
         .map(|t| {
@@ -99,9 +98,13 @@ fn optimal_alpha(g: &Geometry<f64>, tris: &[(Polygon<f64>, f64)], components: us
     let points: Vec<Point<f64>> = g.coords_iter().map(Point).collect();
     let ok = |alpha: f64| {
         let shape = MultiPolygon(alpha_shape(tris, alpha, true));
+        let size = shape.coords_count();
         shape.0.len() <= components.max(1)
             && !shape.0.is_empty()
-            && points.iter().all(|p| shape.relate(p).is_covers())
+            && points.iter().all(|p| {
+                tick_over(size);
+                shape.intersects(p)
+            })
     };
     let (mut lo, mut hi) = (0usize, radii.len());
     while lo < hi {
@@ -122,10 +125,7 @@ fn convex_parts(g: &Geometry<f64>) -> Vec<Vec<Coord<f64>>> {
     let polys = polygons_of(g);
     if !polys.is_empty() {
         let mp = MultiPolygon(polys);
-        for t in mp
-            .constrained_triangulation(Default::default())
-            .unwrap_or_default()
-        {
+        for t in crate::triangles::of_area(&mp).unwrap_or_default() {
             out.push(vec![t.v1(), t.v2(), t.v3()]);
         }
     }
@@ -172,6 +172,8 @@ fn medial_axis(p: &MultiPolygon<f64>) -> Option<MultiLineString<f64>> {
         let len = (s.dx()).hypot(s.dy());
         let n = ((len / step).ceil() as usize).max(1);
         for i in 0..n {
+            tick();
+            grows(&pts);
             let t = i as f64 / n as f64;
             pts.push(Coord {
                 x: s.start.x + s.dx() * t,
@@ -181,11 +183,10 @@ fn medial_axis(p: &MultiPolygon<f64>) -> Option<MultiLineString<f64>> {
     }
     pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     pts.dedup();
-    let mp = MultiPoint(pts.into_iter().map(Point).collect());
     // The finite Voronoi edges join the circumcentres of Delaunay triangles that share an
     // edge. Building them from the triangulation skips the unbounded edges, which the medial
     // axis never uses and which the Voronoi routine cannot clip for collinear input.
-    let tris = mp.unconstrained_triangulation().ok()?;
+    let tris = crate::triangles::delaunay(pts)?;
     let key = |c: Coord<f64>| (c.x.to_bits(), c.y.to_bits());
     let mut by_edge: std::collections::HashMap<_, Vec<Coord<f64>>> =
         std::collections::HashMap::new();
@@ -414,9 +415,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let tris = if lines.is_empty() {
                 delaunay(&g.geometry).into_iter().map(|t| t.0).collect()
             } else {
-                let mut cdt = lines
-                    .constrained_outer_triangulation(Default::default())
-                    .ok()?;
+                let mut cdt = crate::triangles::between(&lines)?;
                 cdt.sort_by(|a, b| {
                     let (p, q) = (a.v1(), b.v1());
                     p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y))

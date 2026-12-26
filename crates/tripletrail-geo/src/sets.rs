@@ -258,7 +258,7 @@ pub fn cluster_within(geoms: &[Term], distance: Option<f64>) -> Vec<Option<i64>>
     let groups = crate::postgis_shapes::clusters(
         &valid,
         |a, b| match distance {
-            None => a.intersects(b),
+            None => crate::fast::meet(a, b),
             Some(d) => Euclidean.distance(a, b) <= d,
         },
         reach,

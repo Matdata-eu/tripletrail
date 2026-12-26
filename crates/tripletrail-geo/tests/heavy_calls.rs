@@ -13,24 +13,6 @@ use std::time::{Duration, Instant};
 use tripletrail_geo::cancel::{Budget, Check, Control};
 use tripletrail_geo::limited;
 
-/// Functions that do not stop yet.
-const NOT_YET: [&str; 14] = [
-    "ST_ApproximateMedialAxis",
-    "ST_ConstrainedDelaunayTriangles",
-    "ST_H3Cells",
-    "ST_HausdorffDistance",
-    "ST_LargestEmptyCircle",
-    "ST_MaximumInscribedCircle",
-    "ST_MinimumClearance",
-    "ST_MinimumClearanceLine",
-    "ST_MinkowskiSum",
-    "ST_OptimalAlphaShape",
-    "ST_SetEffectiveArea",
-    "ST_StraightSkeleton",
-    "ST_TriangulatePolygon",
-    "ST_FrechetDistance",
-];
-
 /// Counts the bytes that are held.
 struct Counting;
 
@@ -231,7 +213,23 @@ fn every_function_stops_with_its_query() {
         })
         .filter(|(name, _)| wanted(name))
         .collect();
-    functions.retain(|(name, _)| only.is_some() || !NOT_YET.contains(&name.as_str()));
+    // An aggregate is called with all of its values at once.
+    for (iri, make) in tripletrail_geo::aggregate_functions() {
+        let name = format!(
+            "aggregate:{}",
+            iri.as_str().rsplit(['/', '#']).next().unwrap()
+        );
+        if wanted(&name) {
+            let call = move |values: &[Term]| {
+                let mut aggregate = make();
+                for value in values {
+                    aggregate.accumulate(value.clone());
+                }
+                aggregate.finish()
+            };
+            functions.push((name, Arc::new(call)));
+        }
+    }
     functions.sort_by(|a, b| a.0.cmp(&b.0));
     assert!(!functions.is_empty());
     let calls = calls();

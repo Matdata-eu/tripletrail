@@ -66,7 +66,7 @@ pub(crate) fn clip_lines(
     area.clip(lines, outside)
 }
 
-fn edges<'a>(polygons: impl Iterator<Item = &'a Polygon<f64>>) -> Vec<Line<f64>> {
+pub(crate) fn edges<'a>(polygons: impl Iterator<Item = &'a Polygon<f64>>) -> Vec<Line<f64>> {
     polygons
         .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()))
         .flat_map(LineString::lines)
@@ -169,7 +169,7 @@ fn cross(a: &Line<f64>, b: &Line<f64>) -> bool {
 }
 
 /// Stops the call when the places where `edges` cross don't fit in its memory.
-fn check(edges: &[Line<f64>]) {
+pub(crate) fn check(edges: &[Line<f64>]) {
     tick_now();
     fits(edges.len() * EDGE_BYTES);
     let boxes: Vec<Rect<f64>> = edges.iter().map(BoundingRect::bounding_rect).collect();

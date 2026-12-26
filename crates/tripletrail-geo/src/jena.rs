@@ -9,7 +9,7 @@ use crate::literal::{
 };
 use geo::{
     BoundingRect, Closest, ClosestPoint, Coord, CoordsIter, Distance, Euclidean, Geometry,
-    Intersects, LineString, Point, Polygon, Translate,
+    LineString, Point, Polygon, Translate,
 };
 use oxigraph::model::{Literal, NamedNode, Term};
 use std::sync::Arc;
@@ -117,7 +117,7 @@ fn jena_great_circle(a: &Term, b: &Term) -> Option<f64> {
     } else if diff < -180.0 {
         gb = gb.translate(360.0, 0.0);
     }
-    let (p, q) = if ga.intersects(&gb) {
+    let (p, q) = if crate::fast::meet(&ga, &gb) {
         return Some(0.0);
     } else {
         nearest_points(&ga, &gb)?

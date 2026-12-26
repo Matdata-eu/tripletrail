@@ -77,6 +77,8 @@ pub(crate) fn cells(g: &Geometry<f64>, resolution: Resolution) -> Option<Vec<Cel
                     }
                 }
                 for c in plotter.plot() {
+                    crate::ticking::tick();
+                    crate::ticking::grows(out);
                     out.push(c.ok()?);
                 }
             }
