@@ -71,15 +71,18 @@ pub(crate) fn rdf_reply(format: RdfFormat, triples: &[Triple]) -> Result<Reply, 
 }
 
 /// A shapes graph that does not compile is a `422` saying why (the shape lint of #401: compile
-/// errors such as pre-binding refusals, with the shape); a cancelled run is the timeout's `503`.
+/// errors such as pre-binding refusals, with the shape); a cancelled run is the timeout's `503`,
+/// and one that needs too much memory has that of a query.
 pub(crate) fn shacl_error(e: tripletrail::Error) -> HttpError {
     shacl_error_as(e, "The shapes do not compile")
 }
 
 pub(crate) fn shacl_error_as(e: tripletrail::Error, what: &str) -> HttpError {
+    let message = e.to_string();
+    let limited = ["cancelled", "more memory than its limit"];
     match &e {
-        tripletrail::Error::Shacl(_) if !e.to_string().contains("cancelled") => {
-            HttpError(422, format!("{what}: {e}"))
+        tripletrail::Error::Shacl(_) if !limited.iter().any(|l| message.contains(l)) => {
+            HttpError(422, format!("{what}: {message}"))
         }
         _ => e.into(),
     }
