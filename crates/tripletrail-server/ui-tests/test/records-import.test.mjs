@@ -148,9 +148,11 @@ test("a CSV is read, matched, reviewed by itself, then imported into the class s
   // Show them in the grid: the grid keeps to the three, until the chip is removed.
   await page.click("#records-import-show");
   await page.locator("#records-imported-chip").waitFor();
-  await page.waitForFunction(() => document.querySelectorAll("#records-grid .tabulator-row").length === 3);
-  const shown = (await page.locator("#records-grid .tabulator-row").allInnerTexts()).join("\n");
-  for (const name of ["Leuven", "Halle", "Vilvoorde"]) assert.match(shown, new RegExp(name));
+  // The grid draws its rows again while it fits their columns, so count and read them in one step.
+  await page.waitForFunction((names) => {
+    const rows = [...document.querySelectorAll("#records-grid .tabulator-row")].map((r) => r.innerText);
+    return rows.length === 3 && names.every((name) => rows.some((text) => text.includes(name)));
+  }, ["Leuven", "Halle", "Vilvoorde"]);
   await page.click("#records-imported-chip .records-chip-x");
   await page.waitForFunction(() => document.querySelectorAll("#records-grid .tabulator-row").length > 3);
 });

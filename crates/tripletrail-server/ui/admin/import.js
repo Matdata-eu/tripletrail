@@ -1,5 +1,5 @@
 // The Import page (#20): drop a file, see it as Facade-X triples, edit the drafted CONSTRUCT,
-// preview what it makes, and add that to a named graph. Plain JavaScript like app.js, which
+// preview what it makes, and add that to the dataset, or to a graph of its own (#2209). Plain JavaScript like app.js, which
 // calls TripleTrailImport.render(ui, args).
 //
 // /$/ui/import/{dataset}   the dataset the file goes into
@@ -76,7 +76,7 @@ window.TripleTrailImport = (function () {
     });
     fill(root,
       el("div", { class: "query-bar" }, el("label", {}, "Dataset ", select), el("span", { class: "grow" }),
-        el("span", { class: "muted small" }, "Turn a file into RDF with a query, and add it to a graph.")),
+        el("span", { class: "muted small" }, "Turn a file into RDF with a query, and add it to the dataset.")),
       drop,
       el("div", { id: "imp-work" }));
     if (queue.length && queueFor === ds) read(queue.shift());
@@ -332,6 +332,8 @@ window.TripleTrailImport = (function () {
   function show() {
     const u = upload;
     const graph = "urn:import:" + stem();
+    // The pages show the default graph (#2209), unless the server reads all graphs as one.
+    const whole = !u.namedGraphs && !u.unionDefaultGraph;
     const schemaNames = { xsd: "an XML Schema", "json-schema": "a JSON Schema", openapi: "an OpenAPI document" };
     fill($("imp-work"),
       el("div", { class: "card imp-card" },
@@ -363,11 +365,15 @@ window.TripleTrailImport = (function () {
         el("textarea", { class: "imp-query", id: "imp-query", rows: 18, spellcheck: "false", "aria-label": "The CONSTRUCT query" }, u.query),
         el("div", { class: "sb-actions" },
           el("button", { class: "btn", type: "button", onclick: preview }, "Preview"),
-          el("label", {}, "Into graph ", el("input", { id: "imp-graph", type: "text", size: 40, value: graph, "aria-label": "Graph IRI" })),
-          el("button", { class: "btn primary", type: "button", id: "imp-run", onclick: run, disabled: u.sample, title: u.sample ? "Only a part of the file is here" : null }, "Add to the graph"),
+          el("label", {}, "Into ", el("select", { id: "imp-into", onchange: into },
+            el("option", { value: "default", selected: whole }, "the whole dataset (default graph)"),
+            el("option", { value: "graph", selected: !whole }, "a graph of its own"))),
+          el("input", { id: "imp-graph", type: "text", size: 40, value: graph, "aria-label": "Graph IRI" }),
+          el("button", { class: "btn primary", type: "button", id: "imp-run", onclick: run, disabled: u.sample, title: u.sample ? "Only a part of the file is here" : null }),
           el("button", { class: "btn", type: "button", id: "imp-save", onclick: saveLift, title: "Write the query, and the file, into a Workbench workspace with a lift step in its pipeline" }, "Save as lift query"),
           el("button", { class: "btn", type: "button", onclick: download, title: "Save the query to run with tripletrail lift, reading the file by its name" }, "Download query"),
           el("span", { class: "muted small", id: "imp-status", role: "status" })),
+        el("p", { class: "muted small", id: "imp-into-note" }),
         el("details", { class: "imp-ai", id: "imp-ai" }, el("summary", {}, "Draft with AI"),
           el("p", { class: "muted small" }, "Your AI service writes the query from a sample of the file and the dataset's shapes, and checks it by previewing it on the file. The sample and the shapes go from this browser to that service, with your key."),
           el("div", { class: "sb-actions" },
@@ -376,6 +382,20 @@ window.TripleTrailImport = (function () {
             el("button", { class: "btn", type: "button", id: "imp-ai-back", hidden: true, onclick: back }, "Back to the previous query")),
           el("div", { class: "muted small", id: "imp-ai-log", role: "status" }))),
       el("div", { class: "card imp-card", id: "imp-out", hidden: true }));
+    into();
+  }
+
+  /** The graph to add to: `default`, or the IRI typed. */
+  const target = () => ($("imp-into").value === "default" ? "default" : $("imp-graph").value.trim());
+
+  /** Shows what the chosen target means. */
+  function into() {
+    const whole = $("imp-into").value === "default";
+    $("imp-graph").hidden = whole;
+    $("imp-run").textContent = whole ? "Add to the dataset" : "Add to the graph";
+    $("imp-into-note").textContent = whole ? "Its records are on the Records, Search, Explore and Map pages, together with what the dataset has."
+      : "A graph of its own can be replaced or removed later."
+        + (upload.unionDefaultGraph ? "" : " Records, Search, Explore and Map show the default graph, so its records are not there.");
   }
 
   const query = () => $("imp-query").value;
@@ -395,19 +415,21 @@ window.TripleTrailImport = (function () {
   }
 
   async function run() {
-    const graph = $("imp-graph").value.trim();
-    if (!/^[a-z][a-z0-9+.-]*:\S+$/i.test(graph)) { ui.toast("The graph needs an IRI, such as urn:import:stations.", "bad"); return; }
+    const graph = target(), whole = graph === "default";
+    if (!whole && !/^[a-z][a-z0-9+.-]*:\S+$/i.test(graph)) { ui.toast("The graph needs an IRI, such as urn:import:stations.", "bad"); return; }
     status("Adding…");
     try {
       const r = JSON.parse(await send("POST", base() + "/" + upload.id + "/run?graph=" + encodeURIComponent(graph), query()));
       status("");
       const out = $("imp-out");
-      fill(out, el("h2", {}, "Added to " + r.graph),
-        el("p", {}, "The graph had " + ui.fmtNum(r.before) + " triples and now has " + ui.fmtNum(r.after) + ". ",
-          el("a", { href: UI + "query/" + encodeURIComponent(ds) + "?query=" + encodeURIComponent("SELECT * WHERE { GRAPH <" + r.graph + "> { ?s ?p ?o } } LIMIT 100") }, "Look at it")),
+      const added = "Added to " + (whole ? "the dataset" : r.graph);
+      fill(out, el("h2", {}, added),
+        el("p", {}, (whole ? "The dataset had " : "The graph had ") + ui.fmtNum(r.before) + " triples and now has " + ui.fmtNum(r.after) + ". ",
+          el("a", { href: UI + "query/" + encodeURIComponent(ds) + "?query=" + encodeURIComponent(whole ? "SELECT * WHERE { ?s ?p ?o } LIMIT 100" : "SELECT * WHERE { GRAPH <" + r.graph + "> { ?s ?p ?o } } LIMIT 100") }, "Look at it"),
+          whole ? [", or see its ", el("a", { href: UI + "records/" + encodeURIComponent(ds), "data-route": "" }, "records"), "."] : null),
         next());
       out.hidden = false;
-      ui.toast("Added to " + r.graph);
+      ui.toast(added);
     } catch (e) { status(""); fail(e); }
   }
 
@@ -539,7 +561,7 @@ window.TripleTrailImport = (function () {
       el("option", { value: "" }, "A new workspace: lift " + upload.name),
       list.map((w) => el("option", { value: w.id }, w.name || w.id)));
     fill(out, el("h2", {}, "Save as lift query"),
-      el("p", { class: "muted small" }, `Writes lift/${name}.rq, reading lift/${upload.name}` + (upload.sample ? "" : ", the file beside it") + `, and a lift step into graph ${$("imp-graph").value.trim()} in the workspace's pipeline.yaml.`),
+      el("p", { class: "muted small" }, `Writes lift/${name}.rq, reading lift/${upload.name}` + (upload.sample ? "" : ", the file beside it") + `, and a lift step into ${target() === "default" ? "the default graph" : "graph " + target()} in the workspace's pipeline.yaml.`),
       el("div", { class: "sb-actions" }, el("label", {}, "Workspace ", pick),
         el("button", { class: "btn primary", type: "button", id: "imp-ws-save", onclick: () => saveInto(pick.value, name) }, "Save")),
       el("p", { class: "small", id: "imp-ws-msg", role: "status" }));
@@ -548,7 +570,7 @@ window.TripleTrailImport = (function () {
 
   async function saveInto(id, stem) {
     const msg = $("imp-ws-msg");
-    const graph = $("imp-graph").value.trim();
+    const graph = target();
     msg.className = "small";
     msg.textContent = "Saving…";
     try {

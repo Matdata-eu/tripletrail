@@ -146,6 +146,7 @@ test("files go from the drop to a named graph, and the lift into a workspace", a
   // Nothing where the server has no schema tools (#801).
   await noNull(page, "#imp-work");
 
+  await page.selectOption("#imp-into", "graph");
   await page.click("#imp-run");
   await page.locator("#imp-out", { hasText: "Added to urn:import:stations" }).waitFor();
   assert.deepEqual(
