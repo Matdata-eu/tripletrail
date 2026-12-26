@@ -22,10 +22,11 @@ pub use crate::dataset::in_derived_integer_range;
 pub use crate::error::QueryEvaluationError;
 pub use crate::eval::{
     CancellationToken, cmp_terms, cmp_values_as_jena, custom_function_call_cancelled,
-    set_build_memory, set_lookup_joins, set_unknown_function_handler, UnknownFunctionHandler,
+    custom_function_call_holds_too_much, custom_function_call_memory, custom_function_value_fits,
+    set_build_memory, set_lookup_joins, set_undecided_times_handler, set_unknown_function_handler, UnknownFunctionHandler,
 };
 use crate::eval::{EvalNodeWithStats, SimpleEvaluator, Timer};
-pub use crate::expression::{cast, regex_replace};
+pub use crate::expression::{cast, regex_replace, regex_replace_within};
 use crate::expression::{
     CustomFunctionRegistry, ExpressionEvaluatorContext, build_expression_evaluator,
 };
@@ -920,6 +921,12 @@ pub(crate) type CustomAggregateFunctionRegistry = HashMap<
 pub trait AggregateFunctionAccumulator {
     fn accumulate(&mut self, element: Term);
     fn finish(&mut self) -> Option<Term>;
+
+    /// tripletrail: about the bytes the accumulator holds now, asked after each value and counted
+    /// against the query's memory limit. One that keeps its values tells them here.
+    fn held_bytes(&self) -> usize {
+        0
+    }
 }
 
 /// An extended SPARQL query [dataset specification](https://www.w3.org/TR/sparql11-query/#specifyingDataset).

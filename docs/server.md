@@ -67,7 +67,10 @@ for Fuseki or oxigraph-server work unchanged:
   it, and for an unknown `?format=`, the answer is 406. An ASK as CSV is Fuseki's `_askResult`
   header and the value. `DESCRIBE` gives the triples of the resource in the default graph and in
   every named graph that the caller may read, each once; `FROM` and `FROM NAMED` limit it to
-  their graphs. JSON-LD is
+  their graphs. RDF/XML writes a
+  predicate as an element, so data with a predicate that does not end in an XML name (such as
+  `http://example.com/12`) answers 406 with that predicate, or is cut off when part of the
+  answer is already sent. JSON-LD is
   `application/ld+json`: `application/json` asks for a SELECT's results only. SELECT results also
   come as Jena's Thrift (`application/sparql-results+thrift`) and Protobuf (`application/sparql-results+protobuf`),
   or `?format=thrift|protobuf`; an unbound value is `UNDEF`. A syntax error, or a wrong
@@ -105,7 +108,8 @@ for Fuseki or oxigraph-server work unchanged:
   returns it; a sub-select that does not select it has its own `?name`. In an update the
   value goes into the `DELETE`/`INSERT` templates and the `WHERE`, before graph access is
   checked, so `GRAPH ?g` in a template with `$g=<…>` writes that graph only if the caller may.
-  RDF4J and GraphDB take the same parameters. A `400` names the parameter when its variable
+  RDF4J and GraphDB take the same parameters; on the [RDF4J API](#rdf4j-rest-api) the value also
+  reaches such a sub-select, as it does there. A `400` names the parameter when its variable
   is not in the query or update (a sub-select's own does not count), when the query binds it
   itself (`BIND … AS ?name`), when it is given twice, or when its value is not one IRI or
   literal (a blank node is refused: its label means nothing to the server). `/{ds}/explain`,
@@ -116,6 +120,8 @@ for Fuseki or oxigraph-server work unchanged:
   RDF Thrift (`application/rdf+thrift`) and RDF Protobuf (`application/rdf+protobuf`), the
   last three for a graph or the dataset, by `Content-Type`, `Accept` or
   `?format=rdfjson|trix|thrift|protobuf`. Such a document is read whole before it is loaded.
+  Relative IRIs in a body are resolved against `?base=<iri>` (#2254), else against the IRI of
+  the graph it goes to; without either a body that has them is answered `400`.
   A JSON-LD document must hold its `@context`: one that names a remote context (`"@context":
   "https://schema.org/"`) is answered `400` with the context's address, as TripleTrail does not
   fetch it (#1768). Put the context in the document, or convert it to Turtle or N-Triples first.
@@ -130,7 +136,17 @@ for Fuseki or oxigraph-server work unchanged:
   fastest way to write millions of triples), `DELETE`. `/{ds}/get` is read only. An upload is
   parsed in full before anything is written, so a body with a syntax error is answered with
   400 and changes nothing (`PUT` does not empty the graph). A triple term nested more than 128
-  levels deep is such an error, in every format (in Thrift and Protobuf, more than 64). `--max-upload` (bytes) caps its size.
+  levels deep is such an error, in every format (in Thrift and Protobuf, more than 64), and so
+  are other values nested deeper than the parser of the format goes: 128 levels in JSON-LD,
+  1,024 elements in RDF/XML, and 65,536 lists or blank nodes in Turtle and TriG.
+  A name longer than 256 bytes counts each time it is written out in full, from a prefix, a base
+  address, a JSON-LD context or a subject given once: past 32 MiB and 16 times the size of the
+  body, the body is refused with 400 too. The same holds for the text of a query or an update.
+  Files that you load yourself (`tripletrail load`, `query --data`, `serve --load`, a restore) have
+  no such limit, except RDF/JSON and TriX files, which are read whole: write one that is refused as
+  Turtle or N-Triples.
+  A request that runs longer than its timeout, or whose client leaves, stops while its body is
+  parsed too. `--max-upload` (bytes) caps its size.
   It may be gzipped, sent with `Content-Encoding: gzip` (see **Body limits** below).
   An upload of up to 100,000 quads is one transaction: a `PUT` replaces the graph at once
   (readers never see it empty), and the spatial index and cached counts are updated rather
@@ -192,7 +208,7 @@ for Fuseki or oxigraph-server work unchanged:
   another datatype or language tag), `object-not-found` (with the predicate's values),
   `swapped` (subject and object), `join-empty` (the shared variables, with the kinds of
   values on each side) and `filter-never-true`. The probes run as the caller's queries do,
-  with its graph grants and row rules and the query timeout, so the hints never name what the
+  with its graph grants and row rules and the query timeout (`503` past it), so the hints never name what the
   caller may not read. A query to `/{ds}/query` runs none of this. `hasResults` is true, with
   no hints, when the query does have results.
 - `POST /{ds}/shacl`: validates the dataset against shapes in the body, as Fuseki's SHACL
@@ -254,10 +270,13 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 ```
 
 - `--timeout` (seconds) cancels queries and updates that run longer, with a 503; a request
-  can ask for a shorter one with `?timeout=`, never a longer one. Query, update and form bodies
+  can ask for a shorter one with `?timeout=`, never a longer one. It also bounds what a write of
+  up to 100,000 triples leads to in a
+  [kept entailment](validation-and-reasoning.md#rdfs-entailment). Query, update and form bodies
   over `--max-body` (16 MiB by default) are answered with 413. Cancellation is checked at each
-  store access, while the spatial rewrite plans the query, in the routing algorithms and in
-  long-running geo functions.
+  store access, while the spatial rewrite plans the query, in the routing algorithms, in the
+  sub-selects of the built-in services (`pgr`, `st`, `window`, `path`) and in long-running geo
+  functions.
 - On Linux, a query also stops when its client closes the connection, whichever path it came by
   (SPARQL, explain, RDF4J, REST, GraphQL, search, MCP), also while its answer is being sent. So
   does an update, as long as it has not started to commit: it then writes nothing, and once it
@@ -364,7 +383,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   the write, with `"stale": true`, and starts the map's warm-up again at once in the
   background; the request after it ends is answered the new counts. One warm-up of a
   dataset runs at a time, whichever started it (#476). Counts with a computed facet that
-  timed out are kept too, with its error, as it would time out again on the same data. So is
+  timed out are kept too, with its error, as it would time out again on the same data, until
+  the collection's facet index is ready: that has its values (#2193). So is
   a new `bbox` alone (#501): each collection keeps its facet index of the data before the write
   until the warm-up has made the new one, and a box is answered from it with `"stale": true`
   (on RINF's eight countries, after a `PUT` of one country's graph: 12 to 37 ms for the
@@ -398,9 +418,11 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (`TRIPLETRAIL_NO_WARM_UP`) leaves all of them to the first query or map request that needs them. A dataset that is not on
   TripleTrail's store keeps no such caches and is skipped.
 - `--cors <origin>` (repeatable) allows cross-origin requests from those origins, `--cors`
-  alone from every origin. Pages may send `Authorization`, `Content-Type`, `Accept` and `X-API-Key`, and
+  alone from every origin. Pages may send `Authorization`, `Content-Type`, `Accept`, `X-API-Key` and
+  `TripleTrail-Min-Version`, and
   read `X-Result-Incomplete`, `X-Cache`, `X-Truncated`, `Server`, `TripleTrail-Violations`,
-  `TripleTrail-Warning` and `TripleTrail-Tile-Version` from answers. Every answer
+  `TripleTrail-Warning`, `TripleTrail-Version`, `TripleTrail-Replicas` and
+  `TripleTrail-Tile-Version` from answers. Every answer
   carries `Server: TripleTrail/<version>`, which names the engine so that query tools can
   recognise it: MatGUI's Explain view (from 6.15.0) and YASGUI's explain plugin (from 1.1.0)
   then ask `/{ds}/explain` for the plan.
@@ -551,7 +573,15 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (#1035). A connection that sends nothing for `--keep-alive-timeout` seconds
   (`TRIPLETRAIL_KEEP_ALIVE_TIMEOUT`, 60 by default; 0 keeps it open until the client closes
   it), between requests or in the middle of one, is closed and gives its thread back (#1037).
-  An answer that takes longer is still sent whole, and the connection closes after it. On
+  An answer that takes longer is still sent whole, and the connection closes after it. The same
+  time bounds a client that is slow within a request: a body that brings less than 240 bytes a
+  second over it is given up with a `408`, and a connection whose client takes nothing of its
+  answer for that long is closed. An upload or a download over a slow line goes on for as long
+  as it moves (and as `--timeout` lets its query run). With `0`, neither is bounded: leave that
+  to a proxy in front (nginx's `client_body_timeout` and `send_timeout`). A request line and
+  its headers may be 1 MiB together; more is refused with a `431`. A body in chunks
+  (`Transfer-Encoding: chunked`) that is cut or not valid is refused with a `400`, and the
+  connection ends. On
   Linux the server closes an idle connection without an answer; on other systems it may
   answer `408 Request Timeout` first. Clients and proxies that keep connections open
   reconnect, as they do after any server's keep-alive timeout; set their idle timeout below
@@ -587,7 +617,12 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   requests, POSTs that only read included, run on the workers. Neither do slow reads hold up
   the writes: when every worker is busy, writes still go to their threads, and `/$/ping`,
   `/$/ready`, `/$/role/{name}` and the replicas' requests (`/$/replication/…`) are answered on
-  threads of their own. Each of those threads holds the
+  threads of their own. A thread that mostly waits for its client, to send the body or to take
+  the answer, does not count: within a few tenths of a second another stands in for it. There
+  are up to 64 stand-ins for the workers and 64 for the write threads, and 1,024 more of each
+  for threads that wait for a body, as long as the bodies being waited for hold less than
+  256 MiB together. However many bodies arrive at once, no more than `--threads` and 64
+  requests of each kind are worked on. Each of those threads holds the
   update it is waiting with in memory, a few times the size of its text.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
@@ -645,6 +680,10 @@ empty write-ahead log. The same directory opens in two modes.
   disk changes, so several processes can serve the same directory: updates and uploads answer
   405. This is the mode for published releases (a RINF version, a knowledge graph build).
 
+A directory whose current log (`wal-n.log`) is missing does not open in either mode: the writes
+since the last checkpoint were in that file, and the error names it. Put the file back, or restore
+a backup. To go on without those writes, create an empty file with that name.
+
 In both modes the checkpoint files are memory-mapped, not read into the heap. The pages are
 shared with the page cache and with every process that maps the same files, are read on first
 touch, and can be dropped by the kernel under memory pressure.
@@ -691,6 +730,11 @@ of a newer one.
   version (its magic number, such as `OXGSSEG5`) is refused with the same message instead of
   "corrupt store file". To go back, `tripletrail store rollback` (below) with the newer binary,
   or restore a store backup taken before the upgrade.
+- **A damaged log:** a dataset whose log has a line that can't be read does not open, and the error
+  names the file, the line and what is wrong with it: `corrupt store file …/wal-3.log, line 812: …`.
+  The log is text, one change a line, so the commits after that line are not lost. Stop the
+  server, copy the dataset's directory, then correct the line in the log, or take it out with the
+  change it held, and start again. A line that starts with `C` ends a commit: leave it.
 - **Backups and replicas:** store backups and bases carry their `FORMAT` file. A restore or
   copy of a newer TripleTrail's backup is refused the same way, before its logs are read, and so
   is a base copied from a leader of a newer format. A replica that already has its copy stops
@@ -847,9 +891,9 @@ admin token is accepted there too. Queries need no token.
 |---|---|
 | `GET /$/ping` | `ok`: the process answers |
 | `GET /$/role/{name}` | 200 `leader` when the server takes writes to the dataset; 503 `follower` (a read replica), `read-only` or `lease-expired` (a leader past its lease's deadline); open without a token, for load balancers ([promotion](#read-replicas)) |
-| `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. While the datasets open, a request for one that isn't open yet answers 503 with `Retry-After`, not 404. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
+| `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. While the datasets open, a request for one that isn't open yet answers 503 with `Retry-After`, not 404. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. With `--auth-config`, a dataset is named only to a caller who may see it (without a key when `anonymous` allows it, else with a key that reads it, or one of the monitor or admin group); the answer to others has `hidden` instead, how many datasets it leaves out, and how many of those are being copied or are damaged. The status is the same for everyone, and credentials that are not accepted are no error here. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
 | `GET /$/status` | readiness per dataset |
-| `GET /$/server` | version, uptime, settings, datasets, who may change datasets (`changes`: `auth-config`, the callers its configuration lets, `admin-token`, or `open`, anyone), and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live); with an audit log (Enterprise), `auditLog`: whether it is `required`, whether it is `writable` now, and the entries `lost` since the start |
+| `GET /$/server` | version, uptime, settings, datasets, who may change datasets (`changes`: `auth-config`, the callers its configuration lets, `admin-token`, or `open`, anyone), and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live); with an audit log (Enterprise), `auditLog`: whether it is `required`, whether it is `writable` now, and the entries `lost` since the start; for an administrator (Enterprise), `license`: what `GET /$/license` answers |
 | `GET /$/datasets` | datasets and aliases, with Fuseki's `ds.name`, `ds.state`, `ds.services` and ours (mode, location, aliases...), and the `title` and `description` the `--catalog` file gives them (on the name, or the alias that names it), which the Datasets page shows |
 | `GET /$/datasets/{name}` | one of them, with triple and graph counts |
 | `GET /$/datasets/{name}/profile` | what the dataset contains, for generated shapes and the map: see [Dataset profile](#dataset-profile) |
@@ -1021,7 +1065,11 @@ percent-encoded, so a customised set can override it by IRI) with:
   xsd:decimal )`, and every reader takes the property as a number, #1715; `xsd:date` beside
   `xsd:dateTime` gives `sh:datatype ( xsd:date xsd:dateTime )`, and every reader takes the
   property as a date, #1839; so do `xsd:gYear` and `xsd:gYearMonth` beside those or each other,
-  for dates known only to the year or the month, #2056), `sh:in` for a code
+  for dates known only to the year or the month, #2056; a datatype that a written shape of the
+  class or of a superclass declares for the property goes before all of these for every reader,
+  so one wrong value does not turn a column of numbers into text, #2243; what such a shape
+  says of the resources a property links to, its `sh:node`, `sh:class` and `sh:nodeKind`, does
+  too, but for a class found that is below the one it names, #2411), `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
@@ -1079,7 +1127,10 @@ percent-encoded, so a customised set can override it by IRI) with:
   generated shape, and the classes of OWL, RDF and RDFS (`owl:Class`, `owl:ObjectProperty`,
   `owl:NamedIndividual`, `rdfs:Class`, `rdf:Property`…: an ontology in the data) are
   `tts:hiddenFrom` every reader but `search`, `describe` and `validation`. Their triples stay
-  data, for SPARQL and the describe pages.
+  data, for SPARQL and the describe pages. The queries that people save on the Query page
+  (`https://matdata.eu/ns/yasgui#Workspace`, `WorkspaceFolder`, `ManagedQuery` and
+  `ManagedQueryVersion`, with the `sd:Service` that names their endpoint) get no generated shape
+  either (#2295).
 
 `reader=` (`validation`, `map`, `describe`, `search`, `ogc-features`, `rest-api`, `graphql`,
 `ai`, `forms`) answers that reader's projection: shapes it is `tts:hiddenFrom`, or not `tts:onlyFor`,
@@ -1107,17 +1158,22 @@ with the part; when two parts have a facet of the same key, the part whose shape
 first gives it, on every start (#503); `import-atlas` writes it for RINF Atlas's running tracks
 and tracks to the section of line) (#248), and, for all readers but
 validation, the property shapes of the superclasses' node shapes added to each node shape that
-has none for that path (or key). A generated property shape is not lent to a node shape that has
-generated ones: those are the properties the class's own instances use, and the superclass's
-are of its other classes (#1773). A superclass's node shape hidden from the reader still lends its
+has none for that path (or key). A generated property shape is not lent: a class's own ones are the
+properties its instances use, and the superclass's are of its other classes (#1773, #2252). A superclass's node shape hidden from the reader still lends its
 property shapes: an abstract `ex:AssetShape` `tts:hiddenFrom tts:Reader-Map` gives no asset
 layer, and the signal layer still has its owner facet. A property shape hidden from the reader
 itself is not lent (`import-atlas --hidden-from` hides the facets as well as the node shape, so
 the map's track facets do not reach the describe pages of sidings). `profile=` (IRIs, repeated or comma-separated) keeps only the node
 shapes `tts:inProfile` one of them, and those in no profile, which are in all. A node shape
 with only `tts:inProfile` (and SHACL) puts its class's shape in the profile and keeps its
-generated geometry, properties and ids (`Station`, as without it) (#1419); one written for the readers, with its own
-`tts:geometry` or facets, replaces the generated shape as any other does.
+generated geometry, properties and ids (`Station`, as without it) (#1419). So does a node shape
+that only says something about its class, such as `tts:labelPath`, `tts:color` or `tts:key`,
+without `sh:property`, `tts:geometry`, `tts:onlyFor` or `tts:refines`: it changes the shape
+below of its class (#2252). A class whose own shapes give no `tts:labelPath` takes that of the
+nearest superclass that has one in a written shape (#2253): a model that names every object with
+one property of its top class says so once, for the Records grid, Explore, Search, the map's
+search, and the REST and GraphQL labels. One written for the readers, with its own `tts:geometry` or facets,
+replaces the generated shape as any other does.
 
 <a id="profiles-on-the-readers"></a>The readers take `profile=` too (#1367): `/{ds}/search/…`,
 the describe pages (`/{ds}/describe` and the Linked Data pages) and the map's `/{ds}/tiles/…`
@@ -1634,7 +1690,7 @@ curl -X PUT -H "Authorization: Bearer $ADMIN" http://localhost:7878/$/datasets/r
   query timeout counts as found).
 - `tripletrail serve --pack DIR` installs the pack in a folder as the datasets open: on the first
   `--dataset`, or `--pack NAME=DIR` on another `--dataset` or `--attach` (repeatable; not a
-  `--follow` replica, which takes its leader's shapes). The folder holds the pack's `.ttl`
+  `--follow` replica, which has [no shapes of its own](#read-replicas) until it is promoted). The folder holds the pack's `.ttl`
   files and, optionally, `pack.json` with its `name`, `version` and `source` (as in a `PUT`);
   without one the pack is named after the folder, version `local`, and one that cannot be
   read is an error. A release already installed (the same
@@ -2023,7 +2079,10 @@ scratch store (#401):
   many entailed triples each has, most first), `triples` (the first 10,000, `limit=` for
   more, `truncated`), `ms`, and under OWL 2 RL `inconsistencies`: `count`, `atLeast` and the
   `first` 1,000 (`rule`, such as `cax-dw`, and the `terms` it found contradicting each
-  other). RDF by `Accept` (or `format=turtle`): the entailed triples.
+  other). RDF by `Accept` (or `format=turtle`): the entailed triples. The request keeps to the
+  server's timeout (`timeout=` for less) and to `--query-memory`, counted as 300 bytes for each
+  entailed triple, with at most 10 million triples and 3 for each triple of the workspace: past
+  either it answers `503`. As JSON, `limit=` lists no more triples than that memory holds.
   `…/reason/why?regime=…&subject=…&predicate=…&object=…` (N-Triples terms) gives the
   derivation of a triple, down to asserted triples:
 
@@ -2039,8 +2098,9 @@ scratch store (#401):
   `null` when the triple is not entailed (`entailed` is then `false`) or no derivation is found (a few corner cases of
   OWL 2 RL, such as triples about a schema property used as data), and also when the search
   goes beyond its bounds: 20,000 triples, and the first 256 entries of each index lookup.
-  The entailment keeps to the server's timeout (`timeout=` for less), as `…/reason` does, and
-  the search too, or to 10 s when the server has none; either answers `503` past it.
+  The entailment keeps to the same timeout and memory as `…/reason` does. The
+  search keeps to the timeout too, or to 10 s when the server has none; past it the answer is
+  `503`.
 - `…/validate` checks the data, plus what the rules of `rules/` infer (`rules=false` for the
   data alone), against `shapes/`. JSON: `conforms`, `resultCount`, `results` (the first
   10,000, `limit=` for more: `focusNode`, `resultPath` as a SPARQL path, `value`,
@@ -2135,7 +2195,7 @@ kind key naming its files (a file, a folder, or a list), relative to the `pipeli
 | `load` | RDF files (`.gz` too) into the step's graph |
 | `update` | a SPARQL update, or a folder of `.ru` files in name order |
 | `infer` | SHACL-AF rules on `data:` (the default graph if omitted); what they infer goes into the step's graph (`data` if omitted). `max_passes:` (64), `all_constructed: true` to also write the constructed triples that were already there. `ordered: true` runs each rule once, in `sh:order` and then by rule IRI, each seeing what the rules before it inferred: one pass, no fixpoint, as a list of `INSERT`s run in that order (rail KG's rule stages) |
-| `reason` | `reason: rdfs` (or `owl-rl`, which adds owl:equivalentClass/Property, inverseOf, SymmetricProperty, TransitiveProperty, the value restrictions, intersections, unions, property chains, owl:sameAs, (inverse) functional properties, a maximum cardinality of 1, owl:hasKey and owl:oneOf; see `tripletrail entail --regime`): what Jena's default RDFS rules derive from the other graphs (domain, range, subproperty and subclass, with their closures; see `tripletrail entail`), written to the step's graph (`urn:tripletrail:inferred` if omitted), replacing what it held. An `owl-rl` step reports the contradictions it finds, and fails on one with `fail_on_inconsistency: true` (see [Consistency](validation-and-reasoning.md#consistency)) |
+| `reason` | `reason: rdfs` (or `owl-rl`, which adds owl:equivalentClass/Property, inverseOf, SymmetricProperty, TransitiveProperty, the value restrictions, intersections, unions, property chains, owl:sameAs, (inverse) functional properties, a maximum cardinality of 1, owl:hasKey and owl:oneOf; see `tripletrail entail --regime`): what Jena's default RDFS rules derive from the other graphs (domain, range, subproperty and subclass, with their closures; see `tripletrail entail`), written to the step's graph (`urn:tripletrail:inferred` if omitted), replacing what it held. In a workspace, the step fails when it would infer more triples than the run may hold, or than fit `--query-memory`. An `owl-rl` step reports the contradictions it finds, and fails on one with `fail_on_inconsistency: true` (see [Consistency](validation-and-reasoning.md#consistency)) |
 | `validate` | a gate: validates `data:` against the shapes and stops the pipeline when results of `fail_on:` (`violation`, the default; `warning`, `info`, or `never`) or worse remain. `report:` writes the validation report |
 | `export` | the step's graph, or a CONSTRUCT `query:` (the path of a `.rq` file, or the query itself: a value with a `{` is the query), to a file (format from its extension). Without either, the default graph; a `.nq` or `.trig` file without a graph gets every graph |
 | `publish` | a new on-disk dataset folder where it says (serve it with `tripletrail serve --attach NAME=DIR`, or publish to `LOCATION/NAME` for `--location LOCATION`; a server already serving it keeps the old data until it is restarted): `graphs:` lists the graphs it gets (IRIs; one ending in `*` stands for every graph starting with the rest; `default` is the default graph; all of them if omitted), `merge: true` puts them all into its default graph instead of under their names. It is written beside the folder and swapped in when complete, replacing the dataset there; a folder that holds other files, and the store the pipeline runs on, are refused. `tripletrail pipeline run` only |
@@ -2145,7 +2205,8 @@ Every step may also have `name` (its number and kind by default), `graph` (the g
 exports; an update names its own), `clear: true` (drop `graph` before the step, so running it
 again replaces what it wrote; refused on a dataset that
 [refuses writes](#refusing-writes-that-break-the-shapes)), `variables:` (a map of name to value that this step binds over the
-parameters, with `${name}` in a value being a parameter's value) and `timeout` (seconds). `parameters:` gives defaults for
+parameters, with `${name}` in a value being a parameter's value) and `timeout` (seconds, after which the
+step stops and fails, whatever it is at). `parameters:` gives defaults for
 parameters, which `-v name=value` overrides; they bind as for `tripletrail lift`: `?_name` is the
 literal value, `?_name_iri` the IRI, `?_name_number` the number, in lift queries, updates and
 export queries, and `${name}` in a python step's `args` and `kwargs`. `union_default_graph: true`
@@ -2380,6 +2441,15 @@ both. The leader's answers say who may read the dataset there (`X-TripleTrail-Re
 people read than that, it says so in its log as it starts to follow, and still serves the copy.
 It compares only these three: that both have policies does not tell that they are the same.
 
+Nor does it copy the leader's [shape pack](#shape-packs) and [own shapes](#a-datasets-own-shapes);
+only [shapes in the data](#shapes-in-the-data) arrive, as data. So the Map, Search, Records and the REST API of a
+replica use the generated shapes. The shapes of a replica can't be changed (`409`): after a
+promotion, put the pack and the own set on the new leader, with `PUT …/shapes/pack` and
+`PUT …/shapes/files`, from files that you keep apart from the leader (its `GET …/shapes/files` lists
+the own set's, and `GET …/shapes/files/{file}` gives one). A replica logs a warning when it
+starts to follow a leader that has a pack or own shapes, and when a dataset without them is
+promoted, by hand or by `--failover`.
+
 `/$/status` and `GET /$/datasets/{name}` show a `replica` object for a followed dataset:
 `state` (`copying`, `following`, `error`, or `stopped` once the dataset served under the name
 is no longer the copy, as after it was replaced through the admin API; the last two with
@@ -2420,7 +2490,9 @@ until it has applied the leader's log that far, for up to 10 s, then answers `50
 counts under the dataset's `maxConcurrent`, and at most half of the server's `--threads` wait
 at once (over all its replicas): past that, and for a version of another timeline (the leader's dataset was
 replaced), the replica answers `503` at once. Datasets that are not replicas ignore the
-header.
+header. The [JavaScript client](library.md#javascript-client) (`minVersion`) and the
+[Python package](../python/README.md#a-server-workspaces-and-datasets) (`min_version`) send it for
+you (#2099), and with `--cors` a page may read and send both headers.
 
 **Synchronous replicas.** With `--sync-replicas N` (`TRIPLETRAIL_SYNC_REPLICAS`, default 0) on the
 leader, a write to an on-disk dataset answers only once N replicas hold it, so losing the leader
@@ -2657,7 +2729,10 @@ file count like the options; `open: true` there is `--open`.
   `.domain` entries do not count) or one listed with `--cors`, and from clients
   that send neither header (curl, scripts, agents). With `--cors` for every origin, a script's
   change is taken but a form body (`application/x-www-form-urlencoded`, `multipart/form-data`,
-  `text/plain`), which a browser sends with credentials without asking first, is not.
+  `text/plain`), which a browser sends with credentials without asking first, is not. A query
+  sent as a form to `/{ds}/query` or `/{ds}/sparql`, as SPARQL editors on other sites do, changes
+  nothing and is answered there as the same `GET` is; a form that holds an `update` is refused
+  (#2223).
 - Without `--auth-config`, the server answers only for its own host names, against DNS
   rebinding (a page of another site giving its own name the server's address): IP addresses,
   `localhost` and names under `.localhost`, and those of `--allowed-host`
@@ -2666,7 +2741,9 @@ file count like the options; `open: true` there is `--open`.
   `--allowed-host` is given, a server listening beyond loopback answers every name, and warns
   at start. With `--auth-config`, every name is answered.
 - Set `--timeout` so a single query cannot hold a worker for long; queries, updates, routing
-  functions and long geo functions stop at the deadline with a 503.
+  functions and long geo functions stop at the deadline with a 503. The time a client takes to
+  send its request or to read its answer has a limit of its own, `--keep-alive-timeout`: keep
+  it above 0, or set the client timeouts of the proxy in front.
 - Every answer carries `X-Content-Type-Options: nosniff`. Every HTML page carries
   `Referrer-Policy: strict-origin-when-cross-origin` and a `Content-Security-Policy`. Other
   sites, such as the map's tile server, see only the server's origin, never a page's path or
@@ -2774,7 +2851,8 @@ Without policies, the groups decide what a caller may do: every identified calle
 included, when allowed) may read, the groups `tripletrail:writer` and `tripletrail:admin` may write,
 and `tripletrail:admin` may change things under `/$/`. A request with no identity is 401 (with
 `WWW-Authenticate: Bearer`, and `Basic` when there are users), an identity that is not enough is 403. `/$/ping`, `/$/role/{name}` and `/$/ready`
-stay open for health checks. The web UI's own pages and files (`/$/ui/`, and `/~/` with the tools
+stay open for health checks; [security](security.md#a-caller-on-the-network-without-credentials)
+lists what they tell. The web UI's own pages and files (`/$/ui/`, and `/~/` with the tools
 app) hold no data and answer without credentials too, so that a browser can open them and give its
 key; `/` leads a browser there. `--update-token` and `--admin-token` keep working as two built-in
 keys (agent `urn:tripletrail:admin`, groups `tripletrail:writer` and `tripletrail:admin`).
@@ -2800,6 +2878,9 @@ in `auth.trustedProxies` (addresses or CIDR ranges), and the server takes the la
 - With several proxies in a row, the last address is that of the one before the last. Have the
   outer proxies' addresses resolved by the inner one (`real_ip` in nginx,
   `use-forwarded-headers` in ingress-nginx).
+- Let the proxy speak HTTP/1.1 to the server (`proxy_http_version 1.1` in nginx, which may
+  speak HTTP/1.0 otherwise). A client of HTTP/1.0 gets an answer of 64 MiB at most, and only once
+  it is whole; a larger one is refused with a 503.
 
 ### Single sign-on (OIDC)
 
@@ -3100,8 +3181,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   Protocol; writers read too.
 - A top-level `policies` (as in a sparql-guard configuration) applies to every dataset without
   its own. Once any policies are configured, a dataset without policies is closed: only admins
-  reach it. Policies named under an alias apply to the alias whatever it points to, so a swap
-  does not change who may read.
+  reach it. Policies named under an alias (its own name, not a pattern that covers it) apply to
+  the alias whatever it points to, so a swap does not change who may read.
 - The groups `tripletrail:writer` (write everywhere) and `tripletrail:admin` (everything) still apply.
   `datasets.<name>.admins` lists agents or groups that may detach, back up, compact, upgrade
   and swap that dataset, and create a dataset of that name; snapshots to a server path,
@@ -3112,13 +3193,16 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   running a request as someone else ("view as") and everything else server-wide need an admin
   without `datasets`.
 - A key of `datasets` that ends in `*` is a name pattern (#1535): `net*` covers every dataset
-  (and alias) whose name starts with `net`. A dataset's own entry wins, then the longest
+  whose name starts with `net`, and an alias that points to one of them. A dataset's own entry wins, then the longest
   pattern that covers it, then the top-level `policies`; a `*` anywhere else stops the server
   from starting. A pattern's `policies`, `admins` and `shapeEditors` apply to every dataset it
   covers. A pattern is a plain prefix: `net*` also covers `network-of-someone-else`, so
   prefer `net-*` and give the alias `net` an exact entry with the same admins when other
-  names on the server start with `net`. An alias counts by its own name and by the dataset it
-  points to: its admins need both. So an application on a shared server can build into a
+  names on the server start with `net`. A pattern, here and in the `datasets` of a key or user,
+  counts for an alias by the dataset it points to: an alias `net` of `geo-1` gives the rights
+  that the caller has on `geo-1`. An alias with an entry of its own counts by that entry and by
+  the dataset: its admins need both, and a key or user in `tripletrail:admin` whose `datasets`
+  names only the alias reads through it, but does not write or administer. So an application on a shared server can build into a
   fresh dataset, swap its alias and drop the old one, and nothing of anyone else's:
 
   ```json
@@ -3638,7 +3722,8 @@ version.
   file or a backup) and a write to another store are not counted: the line has
   `"uncounted": true` instead. A line with neither wrote no quads (an update that changed
   nothing; an admin call that holds no data, or removes a whole dataset, which its `path`
-  says).
+  says). A change of access under `/$/access` has `change`: which key, policy, row rule or
+  version, and what it gives (see [TripleTrail Enterprise](enterprise.md#audit-log)).
 
   `hash` is the SHA-256 (hex) of the previous line's `hash` (64 zeros before the first), a
   newline, and the line without `hash` as canonical JSON (keys sorted, no spaces), so a line
@@ -3720,9 +3805,13 @@ version.
   spans are written by TripleTrail itself (no OpenTelemetry SDK); build without the `otel`
   feature to leave them out.
 - **Timeouts**: `--timeout` seconds for every query and update; `?timeout=` on a request
-  can ask for less, never for more.
+  can ask for less, never for more. The time a query's answer takes to send counts too, for a
+  `CONSTRUCT` as for a `SELECT`: an answer cut by the timeout ends without the last chunk of its
+  body, which HTTP clients report as an error. Take a whole graph with `GET /{dataset}/data`,
+  which has no timeout.
 - **Query memory**: `--query-memory` (`TRIPLETRAIL_QUERY_MEMORY`, e.g. `256M`) bounds the
-  memory of one query's intermediate rows. Joins on term ids that would pass it are
+  memory of one query's intermediate rows, also those of the sub-selects in a built-in
+  service. Joins on term ids that would pass it are
   evaluated row by row instead: slower, but in little memory and cancelled at the timeout.
   A side of a spatial join on term ids is the exception: it is joined in parts of its
   features instead (#340), as row by row it would run far past the timeout. Such a join
@@ -3755,12 +3844,29 @@ version.
   same way. The values an aggregate keeps count too: the text of `GROUP_CONCAT` and the
   values a `DISTINCT` aggregate (`COUNT(DISTINCT …)`) has seen, and a count of a
   property path (`COUNT(*) { ?a :p+ ?b }`) whose edges would pass the limit goes to the
-  evaluator. An `ORDER BY` under a `LIMIT`
+  evaluator. So do the values and geometries that TripleTrail's own aggregates keep, such as
+  `tt:median`, `tt:mode` (each different value once) or `st:ST_UnionAgg`; a box
+  (`st:ST_Extent`, `geof:aggBoundingBox`) keeps no geometry.
+  Answers that are made whole before they are sent count what they hold as well, on their
+  own: the rows of a GeoParquet file, and the triples of a `CONSTRUCT` as RDF/JSON. The other
+  formats go out row by row. In a SHACL validation the triples that rules make and the
+  solutions of SPARQL constraints count together, and an inference counts the triples of its
+  rules. An `ORDER BY` under a `LIMIT`
   holds only about twice the rows the `LIMIT` and `OFFSET` read (#874). These parts of the
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
   once it is done with them. A join on ids has the limit to itself, and so has a function of
-  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Without the option,
+  the `pgr` service, whose paths and rows count (without the option up to 1 GB). The rows that
+  a built-in service (`pgr`, `path`, `window`, `st`) collects from a sub-select, such as the
+  edges of a network, count on their own, only when a limit is set. Texts of 1 KiB or more that a query computes in a `BIND` or
+  `SELECT` expression count in the query's total,
+  each different text once, until the query ends. One value (a string, an IRI or a geometry's
+  text) may take a quarter of the limit, at least 16 MiB and at most 256 MiB, and 256 MiB
+  without a limit: a query that computes a longer one fails with 400 ("computes a value longer
+  than the limit"), also when a `COALESCE` would replace it. One call of a
+  geometry function or aggregate (`geof:`, `st:`) may hold what is left of the limit, and at most 1 GiB: a
+  call that needs more, such as the union of thousands of polygons that all overlap, fails the
+  query with 503, and every call stops at the query's timeout. Without the option,
   id joins take up to 1 GB and the evaluator has no limit, as
   before. On a shared server with many concurrent queries, a lower value caps what each
   query takes before its timeout. Raise it for ETL queries with
@@ -3769,6 +3875,8 @@ version.
   values over 1,000 subjects (#476): 2.4 GB at the timeout by default, and a 503 after
   0.26 s at 245 MB with `256M`. The limit counts the rows' allocations, so actual memory is
   close to it.
+  A query may take more than the limit for a moment before it is refused: leave the server some
+  hundreds of MB to spare.
   A dataset's `queryMemory` limit (below) applies to its queries only, to both kinds of
   join, and a SPARQL query may ask for less with `query-memory=` (e.g. `16MB`) in its URL or
   form body, never for more; `query-memory=0` (or any size under one byte) answers 400. Each
@@ -3814,7 +3922,7 @@ version.
   the data as it was.
 - **Gzipped bodies**: any request may send its body gzipped, with `Content-Encoding: gzip`, as
   Fuseki takes it (#2080). The limits above hold for what it unpacks to. Without
-  `--max-upload`, a gzipped upload may unpack to 1 GiB, or to 100 times its own size if that is
+  `--max-upload`, a gzipped upload may unpack to 256 MiB, or to 100 times its own size if that is
   more. Another `Content-Encoding` (`deflate`, `br`, `zstd`) answers 415.
 - **Per-dataset limits**: `--limits FILE` (`TRIPLETRAIL_LIMITS`) sets limits per dataset, so
   one busy dataset cannot take the whole server. The JSON file has a `default` entry and one
@@ -4140,6 +4248,10 @@ The top bar has a tab per page. Tabs that don't fit the window go, last first, i
 menu at the end of the row, whose button carries the current page's name when that page is in
 it (#549). At 760 px wide and less the tabs take a row of their own that scrolls sideways.
 
+The query editor, the map and the other libraries of the pages are at
+`/$/ui/assets/{version}-{digest}/vendor/…`, which a browser keeps for a year: a new version has new
+addresses, so it is asked for at once after an upgrade (#2430).
+
 - **Datasets**: totals, every dataset and alias with its mode and readiness, and per dataset
   its statistics, back up, snapshot, detach, **Add data** and, for an alias, swap and roll
   back. **Add data** takes any files (#275): RDF loads through the Graph Store Protocol, with
@@ -4161,9 +4273,10 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   timings and the spatial and range decisions. MatGUI's own **Explain** tab of the results asks
   `/{ds}/explain` too, as it recognises the server by its `Server` header (its Engine list
   reads "Detect (TripleTrail)"), and draws the plan as a tree of steps with their rows and times.
-  An update that succeeds shows one line, "Update succeeded.", as a status, in place of the
-  server's HTML answer (which other clients still get, as from Fuseki); one that fails shows the
-  server's error.
+  An update that succeeds shows "Update done" with the time it took and the server's message, as
+  text and not as the HTML that other clients get, as from Fuseki; one that fails shows the
+  server's error. Queries can be saved in a dataset, as triples of its default graph
+  (see [the guide](guide/03-data.md#keep-queries-in-the-dataset)).
 - **Map** (`/$/ui/map/{ds}`): the dataset's features on a map, a layer per collection (see
   [Vector tiles](#vector-tiles); without `{ds}` it opens the dataset shown last, else
   `--default-dataset`, else the first whose map has a collection, and a dataset without one
@@ -4210,7 +4323,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   columns shown and *Pages instead of scrolling*) and **+ New**; under it a search box (the model's `q`) and filters as chips
   (#1261), each a `where` condition on any key of the class, its label, geometry and object keys
   and keys past the columns included (#1486): `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`
-  (numbers), `true`, `false` (booleans), `on`, `before`, `after` (dates), `contains`, `is`,
+  (numbers), `true`, `false` (booleans), `on`, `from`, `until`, `before`, `after` (dates), `contains`, `is`,
   `starts` (text; references take `contains`), and `exists`, `missing` (every kind, the only
   ones for geometry and object keys). The link keeps them as `q=` and one `f=key op value` per
   chip; a chip that does not fit its key is dropped. The grid loads `limit=100` blocks (`offset`) as
@@ -4283,7 +4396,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   [The shapes editor](#the-shapes-editor).
 - **Import** (`/$/ui/import/{ds}`): drop a file (CSV, JSON, GeoJSON, XML, YAML, a spreadsheet, HTML,
   Markdown, an archive...), see it as Facade-X triples and the kinds of records in it, change
-  the source namespace, the *Coordinate system* of a file with coordinates (#1761) and the column each kind's IRIs come from (*Draft again*), edit the
+  the source namespace, the *Coordinate system* of a file with coordinates (#1761) and the column each kind's IRIs come from (each drafts the query again, unless you edited it: the page then asks, #2414), edit the
   drafted `CONSTRUCT`, preview the triples it makes and add them to a named graph. *Save as lift
   query* writes the query into a Workbench workspace (a new one, or one of the caller's) as
   `lift/{file}.rq` reading `lift/{file}`, the file beside it, and a `lift` step into the graph
@@ -4301,7 +4414,9 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
 - **Tasks & backups**: background tasks, and backups with restore.
 - **Server**: version, uptime, memory in use against `--memory-limit`, free disk, requests now
   and per minute, result cache hits, a row per dataset (triples, size on disk and in memory,
-  requests per minute, cache hits, spatial index, last write, last backup) and the settings. It
+  requests per minute, cache hits, spatial index, last write, last backup) and the settings; for
+  an administrator of an Enterprise server also the licence (see
+  [the licence](enterprise.md#checking-a-licence)). It
   refreshes every 10 seconds while shown, from `GET /$/server`, `GET /$/stats` and
   `GET /$/backups-list`.
 
@@ -4447,8 +4562,8 @@ that opens shows what the caller may read (#1806): the **Datasets** page lists t
 `/$/datasets` and leaves out the figures of `/$/stats` and `/$/server` to a caller they are
 refused to, such as the admins of some datasets only, and the **Server** page says which key it
 needs.
-MatGUI 6.15.0 (MIT) is built into the binary, so the UI works without internet access;
-`--matgui-url https://cdn.jsdelivr.net/npm/@matdata/yasgui@6.15.0/build/` loads it from a CDN
+MatGUI 6.19.0 (MIT) is built into the binary, so the UI works without internet access;
+`--matgui-url https://cdn.jsdelivr.net/npm/@matdata/yasgui@6.19.0/build/` loads it from a CDN
 instead. `--ui` chooses the web UIs (below); `--ui none`, or `--no-ui`, turns them off.
 
 ### The tools app at `/~/`
@@ -4601,7 +4716,9 @@ file) is a YAML file of what the tools app shows (#45). Every key is optional:
 The server does not start when the file has an unknown key or a value that is not as above:
 values are text or checked URLs, never HTML. A dataset the app does not list, or a tool it
 leaves out, answers `/~/{ds}/…` with the same "not found" page as a dataset that does not
-exist, and is not in `/~/config.json`; `/~/{ds}` opens the dataset's first tool. This is
+exist, and is not in `/~/config.json`; `/~/{ds}` opens the dataset's first tool. The dataset's
+describe pages (`/{ds}/describe`) have no **Open in map** or **Explore** button for a tool it leaves out,
+so they can be published without the app: list the dataset with neither `map` nor `explore`. This is
 presentation, not access control: the dataset's own endpoints (`/{ds}/…`) answer as before. The
 admin UI and the describe pages keep the server's branding.
 
@@ -4632,13 +4749,16 @@ dataset answers 405.
 - `GET /{ds}/import`: `{"maxBytes", "kept", "schemaTools"}`, the largest file it takes
   (`--max-body`, at most 256 MiB), how many files it keeps, and whether the server runs the
   schema tools (`--schema-tools`).
-- `POST /{ds}/import?name=NAME[&file=ENTRY][&options=…][&geometry=guess][&namespace=IRI]`: the file as the body. `NAME`
+- `POST /{ds}/import?name=NAME[&file=ENTRY][&options=…][&geometry=guess][&decimal=comma|point][&namespace=IRI]`: the file as the body. `NAME`
   (ASCII letters, digits, `.`, `-`, `_`; other names are refused) chooses the format as a file name does; `options` are
   Facade-X options (by default `csv.headers=true` for `.csv` and `.tsv`, with the separator the
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
-  a tab, or `%2C` for commas in a `.tsv`, #1733;
-  `spreadsheet.headers=true,spreadsheet.align-headers=true` for `.xlsx`, `.xlsm`, `.xlsb`, `.xls`
-  and `.ods`: the first row of each sheet names its columns, #2028;
+  a tab, or `%2C` for commas in a `.tsv`, #1733, and `charset=windows-1252` when the file is not
+  in UTF-8, #2051;
+  `spreadsheet.headers=true,spreadsheet.align-headers=true,spreadsheet.typed-dates=true,spreadsheet.typed-numbers=true,spreadsheet.evaluate-formulas=true`
+  for `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods`: the first row of each sheet names its columns,
+  #2028, dates and times keep their type, without a time zone, #2216, whole numbers are
+  `xsd:integer`, #2415, and a formula gives the value saved in the file, #2413;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`, `geo=true` for
   `.geojson` and for a `.json` that is GeoJSON, #1761); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
@@ -4646,6 +4766,14 @@ dataset answers 405.
   columns named `lat` and `lon`, `wkt` or `geometry`, or `x` and `y` (and the like, also in Dutch
   and German), when all values in the first 200 rows are numbers in degrees, or WKT. With
   `options`, `geometry=guess` does the same if they name no `geo.` option.
+  `decimal` is the decimal sign of a CSV file's numbers (#2100). Without it, that is the comma when
+  the cells are separated by `;` or tabs and a column has numbers such as `23,689` and no other
+  text; between commas `1,234` may be a thousand, so the comma has to be asked for, and `warnings`
+  names the columns with numbers that are no thousand (`1,5`). The drafted
+  lift then casts such columns to numbers (`xsd:decimal(REPLACE(STR(…), ",", "."))`), except a
+  column that also has numbers with a point, which stays text. When one of its numbers has both
+  (`1.234,56`) and every point is between groups of three digits, the points are left out and
+  the column is read too (#2279).
   Of an archive, `file` names the file in it to read. Without it, a zip or tar with Shapefiles
   is read as its first `.shp`, and another archive gives the names of its files (as one with
   Shapefiles does with the option `archive.matches`, `media-type` or `triplifier`). A `.shp`,
@@ -4655,8 +4783,9 @@ dataset answers 405.
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
   `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
   coordinate system that is [not known](facade-x.md#coordinate-systems), the columns of a CSV
-  file with `;` or tabs whose numbers have a decimal comma: they stay text, #2014, and what the
-  drafted lift does not keep), `coordinates` (the
+  file whose numbers have a decimal comma, and whether they are read as numbers or stay text, and
+  what the drafted lift does not keep), `decimal` (`comma` or `point` for a CSV file, else `null`),
+  `coordinates` (the
   coordinates found in a CSV file, else `null`: `{"options", "columns", "needsCrs"}`, the options
   that read them, and whether they are no degrees and need `geo.crs` with those), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
@@ -4671,7 +4800,10 @@ dataset answers 405.
   default, any format `/{ds}/query` gives by `Accept`) and writes nothing.
 - `POST /{ds}/import/{id}/run?graph=IRI`: adds the triples of the `CONSTRUCT` (without `FROM`)
   to the graph, in one update, and answers `{"after", "before", "graph"}`: the graph's size
-  before and after.
+  before and after. `graph=default` (or `?default`) is the default graph (#2209), which the
+  Records, Search, Explore and Map pages and the REST and OGC APIs read. The upload's answer has
+  `namedGraphs`, whether the dataset has any, and `unionDefaultGraph`, whether its default graph is
+  all of them: the Import page offers the default graph first when both are false.
 - `POST /{ds}/import/{id}/schema`: `{"kind", "namespace", "write"}` as the body, all optional.
   Runs the schema tool of `kind` (from `schemaTool` by default) on the file, as
   `tripletrail schema KIND` does, in a temporary folder, without downloading what a schema
@@ -4756,7 +4888,8 @@ URLs, never HTML.
 | `--banner-link URL` | `TRIPLETRAIL_BANNER_LINK` | Where the banner's text links to. |
 | `--site-link "LABEL\|URL"` | `TRIPLETRAIL_SITE_LINKS` (one per line) | A link in the footer of the web UI and of the OGC API and describe pages, such as Privacy, Terms, Imprint or Contact. Repeatable. The label is plain text of at most 40 characters. |
 | `--support-url URL` | `TRIPLETRAIL_SUPPORT_URL` | Where the About dialog's "Found a bug, missing a feature or have a question?" points, in place of TripleTrail's GitHub issues. |
-| `--docs-url URL` | `TRIPLETRAIL_DOCS_URL` | Where the web UI's documentation links point: the top bar's Documentation link, About, and the guide links of the Access, Tasks and Backups pages (#1222). An http(s) URL or a path on this server (`/docs`) of a site whose home page is the user guide, with its chapters under `guide/` (the Documentation link opens the chapter that shows the page it is on, and About the site's home); `https://docs.tripletrail.eu` by default. |
+| `--docs-url URL` | `TRIPLETRAIL_DOCS_URL` | Where the web UI's documentation links point: the top bar's Documentation link, About, and the guide links of the Access, Tasks and Backups pages (#1222). An http(s) URL or a path on this server (`/docs`) of a site whose home page is the user guide, with its chapters under `guide/` (the Documentation link opens the chapter that shows the page it is on, and About the site's home); `https://docs.tripletrail.eu` by default, or this server's own copy with `--docs-dir`. |
+| `--docs-dir DIR` | `TRIPLETRAIL_DOCS_DIR` | Serves the user guide at `/$/docs/` from this folder, for a server without internet access (#2064): the folder unpacked from the release's `tripletrail-docs-VERSION.tar.gz`. The web UI's documentation links then open it, unless `--docs-url` says otherwise. The pages load nothing from another host, and need no credentials, as they hold no data: put nothing else in the folder. The server does not start when the folder has no `index.html`. |
 | `--contact-email ADDRESS` | `TRIPLETRAIL_CONTACT_EMAIL` | Shown in the About dialog, and each dataset's `dcat:contactPoint` in the DCAT catalog (a `vcard:Kind` with `vcard:hasEmail`, named by `--site-name`) when `--catalog` gives none. |
 | `--ui-home PAGE` | `TRIPLETRAIL_UI_HOME` | The page `/` and `/$/ui/` open: `datasets` (the default), `query`, `map`, `search` or `explore`. The top bar's name links there too. |
 | `--default-dataset NAME` | `TRIPLETRAIL_DEFAULT_DATASET` | The dataset the Query, Map, Search, Explore, Records and Import pages and the top search open on, in place of the first in the list, when the viewer may see it and has not picked another. |
@@ -4880,7 +5013,7 @@ the dataset's DASH shapes when it has them (#140).
   `sh:maxCount`, with the classes whose shapes point at them; each property on the most
   specific class; also as a table and as a Mermaid `classDiagram`) and `rdf` (the
   description as Turtle in the page when it has at most 5,000 triples and 1 MiB, the other
-  formats fetched on a click). With the web UI, `/$/ui/describe.js` makes the sections tabs
+  formats fetched on a click). With the web UI, its script `describe.js` makes the sections tabs
   and the buttons work; without it (`--ui none`), or without script, the sections follow each
   other and only the links work.
 
@@ -5053,8 +5186,8 @@ the dataset's DASH shapes when it has them (#140).
   longitude/latitude coordinates. Geometries of many points are thinned to about 50,000
   points, keeping their shape; a short ring or line keeps 4 points at least, so it stays
   visible next to a long one. With a web UI on (not `--ui none`), the page also loads
-  `/$/ui/describe-map.js`, which shows the geometries on an interactive map with MapLibre
-  GL JS 6.16.0 (served by the server at `/$/ui/vendor/maplibre/`, BSD-3-Clause) and hides
+  its script `describe-map.js`, which shows the geometries on an interactive map with MapLibre
+  GL JS 6.16.0 (served by the server, BSD-3-Clause) and hides
   the drawing. The map gets every geometry put in longitude/latitude (a CRS that cannot be
   leaves the drawing only), thinned to about 20,000 points. Its base map, and the Map
   page's, is OpenStreetMap's standard tiles by default, with their credit. `--map-tiles`
@@ -5092,7 +5225,8 @@ data.
 classes the `search` reader's shapes offer (`/$/datasets/{ds}/shapes?reader=search`; every
 class with instances when the dataset has no shapes of its own) with a label holding every word
 of `q`, the last as a prefix so it works while typing, case and accents aside, from the
-[full-text index](full-text-search.md). Labels with the fewest other words come first, then by
+[full-text index](full-text-search.md), which also covers the `tts:labelPath` properties of the
+dataset's own shapes and pack (#2253). Labels with the fewest other words come first, then by
 score.
 
 - `class` limits the search to one class or several (comma-separated), by the REST API's
@@ -5135,8 +5269,10 @@ none) opens on the largest class's results (#1265). Its classes are tabs with th
 (#1266) has a facet per property: values with their counts (`/search/values` with the facet's
 own condition left out by `at`, and the number without a value from a `missing` search with
 `limit=1`) whose ticks make an `is` condition or an `any` group of them (`true`/`false` for
-booleans, `missing` for no value), and from/to pairs that make `between`, `ge` or `le` for numbers
-and `after` and `before` for dates. A number's pair has a bar chart above it (#1270,
+booleans, `missing` for no value), and from/to pairs that make `between`, `ge` or `le` for numbers,
+durations and clock times, and `from` and `until` for dates, with a box for a time of day beside
+each day of an `xsd:dateTime`. A number may have a decimal comma; other text in a number's box is
+flagged there and not searched (#2268). A number's pair has a bar chart above it (#1270,
 `/search/values?buckets=12` with `at`): a click or a drag over bars sets the pair, and a failed
 call only leaves the chart out. Four facets are open at first; a folded one asks nothing
 until it is opened. A class with `geometry` has a **Where** facet first (#1669): a place found
@@ -5190,14 +5326,16 @@ reader's shapes, and a limited caller sees only what it can read.
   `tts:key`), `class` (IRI), `shape` (#1487: the IRI of the node shape its keys come from, the
   one the Records page's **Add a column…** adds a property shape to through
   `POST /$/datasets/{ds}/shapes/edit` with `properties`), `count` of instances with an IRI (#1382: blank nodes are not
-  records; `blankNodes`: true when the class has members but all are blank nodes), `geometry`,
+  records; `blankNodes`: true when the class has members but all are blank nodes; `graphs`, #2209: when the
+  default graph has no records of the class and named graphs do, the IRIs of up to three of those), `geometry`,
   and `properties`, each with `key`, `title` (its property shape's `sh:name`: with names in
   several languages, the one for `lang=…`, or else for the first language of `Accept-Language` that it has one in, #1736),
   `path` (SPARQL), `single`, and `kind`: `text`, `number`, `year`
   (`xsd:gYear`, #1777), `boolean`, `date` (a date, a date-time or an `xsd:gYearMonth`),
   `reference` (with the `target` class's id), `iri`, `object` or `geometry` (the first step of
-  the way the map draws the class's geometry, unless it links to another class: a mast's
-  `onSection`, whose section the mast is drawn with, stays a `reference`, #1378), and `required`
+  the way the map draws the class's geometry, unless it links to other records: a mast's
+  `onSection`, whose section the mast is drawn with, stays a `reference`, #1378, and a link to
+  records of several classes an `iri`, #2208, whose values show the label of any class), and `required`
   (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
   its pack's, which a write is checked against and flagged by; a generated shape's
   `sh:minCount` asks nothing of a write, so it makes no key required), `in` (#2019: the values
@@ -5238,7 +5376,7 @@ reader's shapes, and a limited caller sees only what it can read.
   visitor after each write wait for. On a small dataset they are made within that second; on
   a large one a class a write adds shows on a request after that. A change of the shapes shows
   at once.
-  SHACL's own classes (`sh:NodeShape` and the like) are left out, and the Records page opens
+  SHACL's own classes (`sh:NodeShape` and the like) and those of saved queries are left out, and the Records page opens
   on the first class with records.
 - `GET /{ds}/search/results?m=…` runs a search, given as JSON:
   `{"class": "Section", "where": [{"key": "maxSpeed", "op": "gt", "value": 120}], "show": ["lengthKm"]}`.
@@ -5249,7 +5387,10 @@ reader's shapes, and a limited caller sees only what it can read.
   - `exists`, `missing`: the property has a value, or none;
   - `eq`, `ne`, `lt`, `le`, `gt`, `ge` with a number, and `between` with `"10..20"` (both
     ends included). An `xsd:gYear` compares by its year (`"1900"`, `"1600..1700"`). On a key
-    whose datatype is no number, such as a text or a date, they are a 422;
+    whose datatype is no number, such as a text or a date, they are a 422. A key of
+    `xsd:time` or a duration (`xsd:duration`, `xsd:dayTimeDuration`, `xsd:yearMonthDuration`)
+    takes them with such a value (`"07:30"`, `"PT24H"`, `"PT1H..PT2H"`) and compares as SPARQL
+    does (#2266);
   - `contains`, `starts`: in the value's text, case aside (`contains` on a reference or IRI:
     in its IRI or in its label, #1217); `is`: the text is exactly `value`, or, for a
     reference or IRI, the value is the IRI `value`;
@@ -5257,7 +5398,13 @@ reader's shapes, and a limited caller sees only what it can read.
     value's text matches the regular expression `value` (SPARQL's `REGEX`, case-sensitive
     unless it starts with `(?i)`; one that does not compile is a 422). The Records grid's
     **Find and replace** counts what it would change with these;
-  - `before`, `after`, `on`: dates and times, compared as text, `on` by prefix (`2026-11`);
+  - `from`, `until`, `on`, `before`, `after`: dates and times, compared by when they are,
+    whatever UTC offset each is written with; one without an offset is read at the dataset's
+    `--time-offset` (#2214). The value is a moment (`2026-12-27T06:00:00Z`; the seconds and
+    the offset may be left out), a day, a month (`2026-11`) or a year. A day, month or year is
+    its whole span: `from` and `until` take it in, `before` and `after` leave it out, and
+    `on` is within it (#2215). For a moment, `on` is within the hour, minute or second it is
+    written to. A value of the data that is no date is compared as text;
   - `true`, `false`: booleans.
 
   A class with a geometry has three more keys (#1680), with the operators of a text or a number:
@@ -5337,16 +5484,18 @@ reader's shapes, and a limited caller sees only what it can read.
   condition's property with several values shows the smallest that meets it (the SPARQL
   `MIN`), so the same data always gives the same answer. A shown property that may have
   several values (no `sh:maxCount 1`) is an array of them, the first 10 (resources in label
-  order, other values in their own), and the row's `moreValues` says how many more there are
-  by key (`{"code": 2}`); they are read by a query
+  order, other values in their own); this holds for a condition's property that is shown too, as
+  the conditions choose the resources and not their values. The row's `moreValues` says how many
+  more values there are by key (`{"code": 2}`), also of a key with one value in the answer. The
+  values of an array are read by a query
   of their own for the rows answered, so columns do not multiply the search's rows, and
   `sparql` leaves them out. `/search/sparql` has them joined (`GROUP_CONCAT`) instead. An unknown class is a 404; an unknown key or operator, or a
   value that does not fit, a 422.
 
   For the Records page (#81) a search also takes:
   - `"sort": "lengthKm"` or `{"key": "lengthKm", "desc": true}`: the rows in the order of that
-    key's value (numbers as numbers, other values by their text, case aside; records without
-    a value last), then by label. The key is a condition's or a shown one, and has at most one
+    key's value (numbers as numbers, dates by when they start, durations and clock times by
+    value, other values by their text, case aside; records without a value last), then by label. The key is a condition's or a shown one, and has at most one
     value (`sh:maxCount 1`), else a 422; `label` is the default.
   - `"sort": {"distance": "area"}` or `{"distance": "near"}`, with `desc` as above (#1679): the
     nearest first, by the metres from the resource to the search's `area`, or to the nearest
@@ -5358,10 +5507,12 @@ reader's shapes, and a limited caller sees only what it can read.
   - `"q": "text"`: the records whose label (or IRI, when they have none) contains the text,
     case aside.
   - the `offset` parameter: the rows after the first `offset` (0 to 1,000,000), and the answer
-    says `offset`.
+    says `offset`. A number has all the digits it is stored with (#2270), as in the REST API; many
+    JSON libraries round one of more than 15.
   - `f=csv`: the rows as CSV (`text/csv`, as a download named after the class): `iri`,
     `label`, then a column per key, a resource as its IRI and several values joined with
-    ` | `. `limit` is then 10,000 by default and at most (#1789); the JSON answer's `count` says
+    ` | `. Each cell has every value that the record has, whatever the conditions, so that the
+    file can be changed and imported again (#2419). `limit` is then 10,000 by default and at most (#1789); the JSON answer's `count` says
     how many rows match. A cell that a spreadsheet would run as a formula
     (starting with `=`, `+`, `-`, `@`, a tab or a carriage return, not a number) gets a `'` before it. Another `f` is a
     400.
@@ -5552,7 +5703,8 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   feature is. So a map can count fewer features than `numberMatched` does. Values and
   bounds without a timezone are read at the dataset's `--time-offset` (UTC by default; RFC
   3339 asks for one in `datetime`), and a date with a timezone covers its day in that timezone.
-  JSON-FG's `time` and the temporal extent read the `tts:time` marks. Generated shapes mark no
+  JSON-FG's `time` and the temporal extent read the `tts:time` marks: those of the collection's
+  shape or, when it has none, of the other shapes of its class. Generated shapes mark no
   time. `datetime` then keeps every feature, as Part 1 asks for features without a time
   (requirement 26 C), and the client is told: the collection's `description` ends with a sentence
   on it, and the items carry the header `TripleTrail-Ignored: datetime`. To filter, add
@@ -5574,8 +5726,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   literals in different CRSs add up; a projected geometry's box holds its edges, which are arcs
   in longitude and latitude, and is a little wider, by about 10 cm; empty geometries and ones
   in a CRS that cannot be converted are left out) and, with `tts:time`, `extent.temporal`
-  (the earliest start or instant to the latest end or instant; open when a feature has a start
-  and no end), so QGIS can zoom to a layer. They read every geometry of the class, so they are
+  (the earliest start or instant to the latest end or instant; its end is open when a feature has a
+  start and no end, its beginning when one has an end and no start), so QGIS can zoom to a layer.
+  An open one also has `tripletrail:known`: the earliest and the latest time that any feature has. They read every geometry of the class, so they are
   made in the background when the data or shapes change: the first answer waits up to 250 ms
   for them and goes without the ones not made yet, or with those of the last finished fill (an
   older data version) while the new ones are made, so a dataset under steady writes keeps its
@@ -5605,14 +5758,16 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   2,000,000 features together takes their place; the kept orders count in the dataset's `mapCaches` and go first under memory
   pressure, after the tiles and feature lists (`ogcItemOrders` in the log).
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
-  `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
+  `/{ds}/ogc/conformance` lists the conformance classes, with the two of Part 4 only for a
+  caller who may do every write (#2199). The definition lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
   `timeout`, `f`, and `area`, `rel` and `dist` for the items, #367) and their `400`; the
   `{id}.{key}` filters of an `area=layer:{id}` are the other collection's and are not listed. For a
   caller who may write a collection (the writes `OPTIONS` allows them, see Writes below), it
   also lists that collection's Part 4 operations (#1429): `POST` on the items, `PUT`, `PATCH`
   and `DELETE` on a feature, with their GeoJSON (or merge patch) bodies, `dry`, `timeout`,
-  `If-Match`, `Content-Crs` and answers; a reader's definition has the reads only. Queries run
+  `If-Match`, `Content-Crs` and answers; a reader's definition has the reads only, and that of
+  a caller who may only add has `POST` and `PATCH`. Queries run
   under the dataset's limits and timeout, like any other read.
 - **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457): `type` (`about:blank`),
   `title` (the status's name), `status` and `detail`, such as `No collection Nope` or
@@ -5634,7 +5789,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   feature's) and `DELETE` removes it (204). `OPTIONS` on the items or a feature answers `Allow`
   with the methods the caller may use: the writes only when the caller may write the dataset
   (`--update-token`, or a policy that lets them write a graph), the dataset is not read-only,
-  no row rules apply to the caller and the class is in the REST API; an `OPTIONS` that cannot be
+  no row rules apply to the caller and the class is in the REST API. A caller who may only add
+  (`sg:appendAllGraphs`, `sg:appendGraph`) gets `POST` and `PATCH`, which can add a value, and
+  neither `PUT` nor `DELETE` (#2199). An `OPTIONS` that cannot be
   answered for the caller (a CORS preflight, without credentials) offers the reads. A write is
   a write of the [REST API](#rest-api-json-ld) on the record of the same class: each property is
   the REST key of the same path (one whose path is not one predicate, or its inverse, is
@@ -5754,7 +5911,8 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   dataset's shapes: the first write or shapes change after a tile was made gives a new one. The
   collections are kept the same way, so a cached tile is a lookup; after a write, the
   collections made before it are used while new ones are made in the background (making them
-  profiles the data), so a class a write adds shows up a moment later. Until the warm-up after a
+  profiles the data), so the lists of collections and the style wait up to a second for a class that a write
+  adds or removes (#2280); if making them takes longer, it shows up a moment later. Until the warm-up after a
   write has brought a collection's facet index up to date, its tiles are drawn from the index of
   the data before the write, with no query (#870), when the collection reads what it read then:
   the write shows in the tiles a few seconds late after a small write, rather than every layer
@@ -5808,9 +5966,12 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   filter, nor a facet's bare `{key}=value`: a tile asked with it has the bytes of one asked
   without; it is part of the tag. A client that builds its own tile URLs takes the token from
   the style or the endpoint below, and adds its filters after it with `&`.
-  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …}` (`dataVersion` as
-  in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a page that checks
-  it gets `304` until the data changes. It reads the data version only, not the collections, so
+  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …, "tilesBehind": …}`
+  (`dataVersion` as in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a
+  page that checks it gets `304` until the data changes. `tilesBehind` is `true` while a tile may
+  still be drawn from the data before the last write, until the map's indexes are brought up to
+  date (under a second after a small write): a page that asked its tiles meanwhile asks them once
+  more when it is `false` (the `ETag` ends in `-behind` until then). It reads the data version only, not the collections, so
   it stays quick while they are made again after a write. The style's, facets' (`/tiles/facets`
   and `/tiles/facets/{collection}`) and search's answers carry the token in the header
   `TripleTrail-Tile-Version` too (exposed to other origins by CORS). Both are `null` or left out
@@ -5834,7 +5995,9 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   tightening access, or run with `--tile-max-age 0` where that window matters.
 - The web UI's Map page asks `/{ds}/tiles/version` every 30 seconds while it is visible and
   when it shows again, takes the `TripleTrail-Tile-Version` of its style, facets and search
-  answers, and on a new version moves its tiles to it (#869).
+  answers, and on a new version moves its tiles to it (#869), once more when `tilesBehind` ends.
+  Its Refresh button, and the interval of the link's `refresh` (5, 30 or 60 seconds; off without
+  it), also load the counts, the Overview and the open feature again (#2070).
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
@@ -5848,7 +6011,7 @@ dataset, the one the web UI's Map page draws:
   background.
 - Three layers per collection, `{id}-fill`, `{id}-line` and `{id}-point`, filtered by geometry
   type, in the collection's `tts:color` (generated shapes give each class one; others take the
-  next of a palette of twelve), from its `tts:minZoom`. Areas are drawn first and points last,
+  next of the same palette of 24), from its `tts:minZoom`. Areas are drawn first and points last,
   so nothing hides what is smaller. Within each, classes are drawn by their shape's
   `tts:drawOrder` (an integer, default 0, higher on top), then those with more instances
   first, so a few stations are not hidden under thousands of track sections.
@@ -5892,7 +6055,8 @@ from the OGC API), the **Base map** menu (the base maps above, the first also in
 none), **Tools**, **Time**, **Export**, **Cite this map** and **Fullscreen**, which takes the
 layer list and the detail panel along. **Time** (`/$/ui/core/map-share.js`, #37), shown when a
 collection has a `tts:time`, sets `datetime` from two sliders over the span of the
-collections' temporal extents (an open end up to today), or from dates typed; it goes into the
+collections' temporal extents (an open end up to today, and an open side at least as far as the
+times that are known), or from dates typed; it goes into the
 page's link and the tiles', facets' and OGC API links' requests. **Export** downloads the map as
 a PNG with a title, a scale bar, a north arrow, the legend of the layers shown and a credit line
 (the base map's attribution, the dataset, its data version, the time and the day). **Cite this
@@ -5947,7 +6111,8 @@ contain (generated for other plain and language-tagged strings, such as names):
   what the shapes' `tts:labelStrip` matches (#260); `count`; the facet's `title` is its shape's
   `sh:name` in the same language, #1736; values with the same text, such as `160` and `"160"`, are one, as they are to the
   filters, with their counts added up), with `more` when it has others, and
-  `boolean: true` when all of them are `xsd:boolean`, which the map shows as "yes" and "no" (#1636). A facet's
+  `boolean: true` when all of them are `xsd:boolean`, which the map shows as "yes" and "no" (#1636). A range
+  of years (`xsd:gYear`) has `year: true`, so that its numbers are written as 2004 and not 2,004 (#2210). A facet's
   counts are under the filters of the other facets only, so they show what choosing another of
   its values gives. A range facet instead has `range: true` and the `min` and `max` of its
   values, with `count`, the features that have one, `withValue`, the features that have a
@@ -5971,8 +6136,9 @@ contain (generated for other plain and language-tagged strings, such as names):
   query page. A computed facet (`tts:select`) whose query fails, such as one too slow for the
   data, comes with no values and its `error`, and the others still answer. Its queries, and
 every count and tile filtered or coloured by it, get at most 10 seconds (less under a shorter `--timeout`), and a timeout is remembered per caller,
-filter and data version: until the data or the shapes change, the same request answers the
-same error at once. Other failures (a memory limit) are tried again on the next request. Facets are counted
+filter and data version: until the collection's facet index is ready (it is made after a start or a
+change, and holds most computed facets' values), or the data or the shapes change, the same request
+answers the same error at once. Other failures (a memory limit) are tried again on the next request. Facets are counted
   in parallel, a query each (those counted in memory, below, on the request's own thread, #490); values tied at the 50th place come in the store's order. On RINF's DE+FR running
   tracks (234,811, 44 facets) this takes about 0.5 s unfiltered and 0.8 to 1.7 s under a
   filter, and repeats come from the result cache in milliseconds. A facet's own pattern
@@ -6207,7 +6373,8 @@ curl http://localhost:7878/kg/api/openapi.json
   load, and a property shape without a key on a path that has one adds none and changes none
   (#1735, #1753, #1755). With `sh:maxCount 1` a key
   has one value, otherwise a list. Numbers and booleans are JSON's own; an IRI whose
-  `sh:class` is another dataset's class is a reference `{id, type, label}` (the label from that
+  `sh:class` is another dataset's class, or whose `sh:node` is the node shape of one (#2207), is a
+  reference `{id, type, label}` (the label from that
   dataset's `tts:labelPath`; of labels in several languages, the one in the first language of
   `Accept-Language` that it has a label in, by the `q` values (`nl-BE, nl;q=0.9, fr;q=0.8`; the first eight count, #2058), else in English, then one without a language, then any, #1775); `rdf:langString` values are a language map (`{"en": …, "fr": …}`).
   A key whose values have a node shape (its `sh:node`, else the node shape of its
@@ -6268,12 +6435,17 @@ curl http://localhost:7878/kg/api/openapi.json
     out loses the values that a read of the record shows. It makes the record when it is missing (201).
   - `PATCH` (JSON Merge Patch) changes only the keys in the body; `null` removes a key's values,
     those that no read shows too, and `[]` only the values it shows.
-  - `DELETE` removes the record's type and its writable keys' values (204).
+  - `DELETE` removes the record's type and its writable keys' values (204). When only other types
+    would be left (a room that is a `bot:Space` too), they go as well, and so does the geometry
+    node when nothing else links to it (#2212). A record with values that its class's keys don't
+    show keeps them, and its other types.
   - `?dry=true` on any of them (#82) runs every check (the body, `If-Match`, the shape, the
     graphs the caller may write) and writes nothing: 200 with `{"dry": true, "id": …,
     "created": …, "violations": […]}` (the record's violations of its shape, which the write
     would flag, #624), and for `DELETE` `referencedBy`, the links to the record that would be
-    left; a refusal is the same as the write's. `inferred` lists the keys with values that only
+    left, and `stays` when part of the record would be: `{"classes": [{class, title}], "values": n}`,
+    its other classes and its number of values. `stays` also has `nested`, for any write, when
+    nested blank nodes lose their link from the record and stay: their number (#2412). A refusal is the same as the write's. `inferred` lists the keys with values that only
     the dataset's kept entailment gives, each `{"values": […], "from": [keys they follow from],
     "only": true when the key has no value of its own}`.
   - Values that a kept RDFS or OWL 2 RL entailment infers (`--rdfs`, `--owl-rl`) are not the
@@ -6294,7 +6466,7 @@ curl http://localhost:7878/kg/api/openapi.json
     operation `{index, status, message, errors}`, the others `424`. Written, it answers 200
     with `{"written": true, "results": [{index, status (201, 200 or 204), id, etag, record,
     violations}]}` and the violations' total in `TripleTrail-Violations`; `?dry=true` checks it
-    and writes nothing (`created`, `referencedBy` for a DELETE). More operations are a 413. On
+    and writes nothing (`created`, `referencedBy` for a DELETE, and `stays`). More operations are a 413. On
     the tripletrail store the batch is one transaction of exactly its quads, elsewhere one
     SPARQL update. The records' shape results (`violations`) are of the data as the whole
     batch leaves it, so records of one batch may refer to each other. Two operations on
@@ -6307,12 +6479,23 @@ curl http://localhost:7878/kg/api/openapi.json
     of texts by language, "id", or null}}`. A column `columns` leaves out maps to the key of its
     name (case aside), or `id`, else to nothing. A row whose `id` is a record of the dataset is
     a `PATCH` of it (empty cells leave keys as they are); any other row a `POST` (with its `id`
-    when it has one). A key of several values takes them in one cell separated by `|`. The
+    when it has one). A key of several values takes them in one cell separated by `|`. A cell
+    that says what `f=csv` of `/search/results` writes for the record now, in any order, changes
+    nothing (#2419): a file that was downloaded and not changed leaves the data as it was. A `'`
+    that such a file puts before `=`, `+`, `-` or `@` is left out. A column of one language
+    (`label@nl`) leaves the texts in the languages that the row says nothing of. The
     answer reports `columns` (each column's key), `created`, `updated`, `rejected`, `flagged`
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
-    id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
-    `warnings` names the columns of a `;` separated file whose numbers have a decimal comma
-    (`23,689`): a key of numbers refuses them, a key of text keeps them as text (#2014).
+    id, message, errors, violations}`, with the batch's status. A row that changes a record also
+    has `before`, the values that its cells replace, all of them, by key (`{}` when nothing
+    changes), and `kept`, those of the keys with an empty cell; `?dry=true` writes nothing.
+    `"decimal": "comma"` or `"point"` in the body is the decimal sign of the numbers (#2100).
+    Without it, that is the comma when the cells are separated by `;` and a column of a key of
+    numbers has values such as `23,689` and no other text. A key of numbers then takes `23,689`
+    as 23.689, unless its column also has numbers with a point (other than between thousands, as
+    in `1.234,56`, #2279); a key of text keeps the text. The
+    answer's `decimal` is the sign that was used, the columns read so have `"decimal": "comma"`,
+    and `warnings` names them, and those whose decimal commas are refused or stay text (#2014).
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
     A column of a link (a key whose values are records of another dataset) takes their IRIs,
     or (#1495) `{"key": "from", "match": "code"}`: each value (each of several, separated by
@@ -6378,8 +6561,9 @@ curl http://localhost:7878/kg/api/openapi.json
   `sh:maxCount`, the profile) are not checked (#1196). The record's triples are in the default graph. When the default graph is the
   union of all graphs, the values a write removes go from every graph that holds them, new values
   go to the graph of the record's type triple, and a new record to the default graph or
-  `?graph=`. Removing an embedded blank node removes its triples too, and those of the blank
-  nodes below it, from every graph that holds them, when nothing else links to them once the
+  `?graph=`. Removing an embedded blank node removes its triples too, and so does a `DELETE`, or a
+  `PATCH` that sets the key to `null`, for a blank node with no node shape or type (#2412). Those of the blank
+  nodes below it go as well, from every graph that holds them, when nothing else links to them once the
   record's link is gone (in any graph, those the caller can't read too; a cycle among them
   goes as a whole). A blank node something else links to, or with triples in a graph the
   caller may not change, keeps its triples: only the record's link goes. On the tripletrail
@@ -6458,7 +6642,7 @@ generated shapes unless the dataset has its own), and writes them with mutations
   shape says a record) is `null`, or left out of its list. An error beside the data has its
   `path`, and in `extensions.value` the value as the REST API gives it. The rest of the answer stays (#2005).
 - **Limits.** A query is at most 16 levels deep and selects at most 10,000 fields (aliases
-  and introspection counted). A request reads at most 500,000 values in all (each object,
+  and introspection counted). One whose brackets nest more than 200 levels deep answers `400`. A request reads at most 500,000 values in all (each object,
   list, text and number, over every root field and level; a record that several places refer
   to counts once per place), and the dataset's query timeout (or `timeout=`) is for the whole
   request, not each read. Past either, the fields not yet read fail with a GraphQL error.
@@ -6580,13 +6764,16 @@ The server speaks protocol 12 (RDF4J 4 and 5) under `/rdf4j-server`, and at the 
 | `/repositories/{id}` | SPARQL queries (`GET ?query=`, `POST` form or `application/sparql-query`) |
 | `/repositories/{id}/statements` | `GET` by `subj`, `pred`, `obj`, `context`; `POST` adds (any RDF format, also `application/x-binary-rdf`) or runs `update=`; `PUT` replaces; `DELETE` removes by pattern |
 | `/repositories/{id}/contexts`, `/size` | named graphs, and the number of statements (by `context`) |
+| `/repositories/{id}/rdf-graphs/service` | the Graph Store Protocol with `?graph=` or `?default`, as `/{ds}/data` (#2286); `/rdf-graphs/{name}` is the graph whose IRI is that address |
 | `/repositories/{id}/namespaces[/{prefix}]` | prefixes; kept in `namespaces.json` in the dataset directory |
 | `/repositories/{id}/transactions[/{txn}]` | `POST` begins; `PUT ?action=ADD`, `DELETE`, `UPDATE`, `QUERY`, `GET`, `SIZE`, `PING`, `COMMIT`, `ROLLBACK` |
 
 `context=null` is the default graph. A transaction's changes are kept by the server and
 applied at `COMMIT` as one update, so a commit is all or nothing; reads inside a transaction see
 the committed data, not the transaction's own changes. Transactions idle for an hour are
-dropped, and one whose queued changes pass `--max-upload` is rolled back. Every write in a
+dropped. When a commit fails, or the queued changes pass `--max-upload`, nothing of the
+transaction is written and only a rollback is left, which answers `204` as RDF4J's client expects
+(#2284); other changes to it are a `409`. A `LOAD` in an update is refused when it is added. Every write in a
 transaction (`ADD`, `DELETE`, `UPDATE`, `COMMIT`) needs the update token or write access, as
 on the SPARQL endpoints, and a transaction belongs to the caller who began it.
 
@@ -6599,19 +6786,30 @@ Queries and updates are read as RDF4J's server reads them:
 - **Inferred statements.** In a dataset that keeps its entailment (`--rdfs`, `--owl-rl`),
   queries and `statements` include the inferred statements. `infer=false` leaves them out: the
   graph they are kept in (`urn:tripletrail:inferred`) is then not read, not even when the
-  request names it. `FROM <http://www.ontotext.com/explicit>` and
-  `FROM <http://www.ontotext.com/implicit>`, GraphDB's names, read only the asserted or only
-  the inferred statements. `size` and `contexts` count and list both.
+  request names it. `size` counts the asserted statements only, as RDF4J does (#2263), unless
+  `context` names that graph; `contexts` lists it.
+- **Special graphs.** In `FROM` and `default-graph-uri`, GraphDB's
+  `http://www.ontotext.com/explicit` and `http://www.ontotext.com/implicit` read only the asserted
+  or only the inferred statements: of the other graphs that the query names, or of every graph
+  when it names none. `http://www.openrdf.org/schema/sesame#nil` and
+  `http://rdf4j.org/schema/rdf4j#nil` are the default graph alone, without the named graphs. The
+  inferred statements are in none of the graphs you name. GraphDB's other special graphs
+  (`onto:disable-sameAs`, `onto:count` and the like), and any of them in `GRAPH` or `FROM NAMED`,
+  are refused with a `400` that names the graph (#2289).
 - **Prefixes.** `rdf`, `rdfs`, `owl`, `xsd`, `fn`, `sesame` and the repository's namespaces
   may be used without a `PREFIX` declaration.
 - **Requests.** `baseURI`, `$name` bindings, `default-graph-uri` and `named-graph-uri` are
   read. A bound variable keeps GeoSPARQL's relations (`?f geo:sfWithin $area`) and computed
   properties (`geo:hasMetricLength`), as an unbound one does. Updates take `$name` bindings
-  too, alone and in a transaction, where each update has its own; one whose value can't be bound
+  too, alone and in a transaction, where each update has its own. The value goes wherever the
+  query or update names the variable, also in a sub-select that does not select it (#2285); one
+  that binds the variable itself keeps its own. A value that can't be bound
   (a blank node) is refused. A value of a variable that the query or update does not have is
   ignored. Update datasets (`using-graph-uri`, `remove-graph-uri`, `insert-graph-uri`) are
   refused; write `USING`, `WITH` or `GRAPH` in the update instead.
-- **Uploads.** Uploads may be gzip or zip files. Their blank nodes are new ones unless the
+- **Uploads.** Uploads may be gzip or zip files. What they unpack to, all files of a zip
+  together, is held to `--max-upload`; without it, to 256 MiB, or to 100 times the upload's size
+  if that is more. Past that the answer is 413. Their blank nodes are new ones unless the
   client sends `preserveNodeId=true`.
 - **Errors.** Errors carry RDF4J's types (`MALFORMED QUERY`, `MALFORMED DATA`, `QUERY
   EVALUATION ERROR`), which the client turns into its exceptions.
@@ -6651,10 +6849,11 @@ tripletrail serve --location /data --dataset kg \
 - Each call sends the SERVICE pattern as a `SELECT *` query (POST,
   `application/sparql-query`) and reads SPARQL JSON, XML or TSV results.
 - `--service-timeout` (30 s) bounds a call, and `--service-max-bytes` (64 MiB) bounds its
-  answer. A larger answer is an error, never a cut result.
+  answer. A larger answer is an error, never a cut result. A call also ends with its query, at
+  the query's own timeout (503, also with `SILENT`) or when its client leaves.
 - `--service-cache-seconds` (0, off by default) reuses an answer for the same endpoint and
   query for that long, for up to 256 answers.
-- `SERVICE SILENT` turns a failed call into no rows. `SERVICE ?endpoint` calls each endpoint
+- `SERVICE SILENT` turns a failed call into one empty solution. `SERVICE ?endpoint` calls each endpoint
   the patterns before it in its group bind, once per row of them, as Fuseki does
   (`?project void:sparqlEndpoint ?endpoint SERVICE ?endpoint { ... }`), also under `OPTIONAL`,
   with or without more patterns in its group, where a row whose endpoint answers nothing
@@ -6739,14 +6938,15 @@ node already stored, give it an IRI, or load its triples in one file.
   otherwise. `--union-default-graph` queries the union of all graphs, as on the server, and
   `--text-properties IRI` (repeated, or a comma-separated list) indexes more properties for
   full-text search, as `serve --text-properties` does for a dataset. What the server says in
-  `TripleTrail-Warning` (geometries in two coordinate systems) goes to standard error.
+  `TripleTrail-Warning` (geometries in two coordinate systems, say) goes to standard error.
 - `tripletrail update --update U` runs an update. A dataset folder keeps the changes. With
   `--data`, the dataset after the update is written to `--output` (or as N-Quads to standard
   output). The number of quads before and after goes to standard error.
 - `tripletrail dump` writes every quad of a dataset folder as N-Quads, or in `--format`;
   `--graph IRI` (or `--graph default`) writes one graph, which Turtle, N-Triples and RDF/XML
   need when the dataset has named graphs. Without it they are refused before anything is
-  written.
+  written. As with the other commands, an output file that could not be written whole (RDF/XML
+  can't hold every predicate) is removed again, and the command exits with status 1.
 - `tripletrail store info` and `tripletrail store upgrade` show the versions of a dataset
   folder's files and bring them to this build's (#516): see
   [upgrading TripleTrail](#upgrading-tripletrail).
@@ -6786,7 +6986,8 @@ node already stored, give it an IRI, or load its triples in one file.
   geometry, which stays current with any grid, #1033).
 - `tripletrail convert files…` reads RDF files as a stream and writes them as N-Quads, in `--to`,
   or in the format of `--output`. `--syntax` names the input format when the extensions
-  don't, and `--base` the base IRI. `--validate` only checks each file and prints its first
+  don't, and `--base` the base IRI (as for `load`, `query`, `update`, `validate`, `infer`,
+  `entail` and `diff`, #2254). `--validate` only checks each file and prints its first
   error; `--count` prints how many triples each holds. Either exits with status 1 when a file
   is not valid.
 
@@ -6844,7 +7045,15 @@ number of seconds, a month being 1/12 of 365.2425 days, then by datatype and tex
 equal to another number as a double then by its exact value, so large integers keep their order. Both read a date, time or dateTime without a timezone as UTC
 when it meets one with a timezone (#78), as Jena's F&O comparison does, and order values of the
 same instant by their text: XSD leaves `2020-01-01T03:00:00` and `2020-01-01T02:00:00+02:00`
-unordered, which made a sort of such values panic. `NaN` sorts after every other number. A division of decimals or integers, `AVG` and `win:avg` give
+unordered, which made a sort of such values panic. `FILTER` and `BIND` do not: when only one of
+two dates or times has a timezone, `<`, `>`, `=`, `!=` and the like have a value only if they are more
+than 14 hours apart, which no timezone can change, and `-` never has one. An `xsd:time` or a date is compared the same way.
+So `FILTER(?departure > NOW())` leaves out the local times near now, as in Jena. To lose no row,
+give those times their timezone, `ADJUST(?departure, "PT1H"^^xsd:dayTimeDuration) > NOW()` (a value
+that has a timezone keeps its instant), or compare with a value that has none either;
+`--time-offset` is for the temporal functions and does not count here. An answer in which such a
+comparison had no value has a `TripleTrail-Warning` header, which the log repeats and the Query
+page shows (#2241). `NaN` sorts after every other number. A division of decimals or integers, `AVG` and `win:avg` give
 what Jena's `XSDFuncOp.decimalDivide` gives (#8): the exact quotient when it ends (`1 / 8` is
 `0.125`), else 24 digits after the point rounded half to even (`2 / 3` is
 `0.666666666666666666666667`). A product of decimals is exact, as Jena's `BigDecimal` product
@@ -6930,7 +7139,9 @@ the data conforms, in Turtle or the format `Accept` or `format=` asks for.
   SHACL-SPARQL constraints and functions declared in the shapes work as in
   [validation](#validation-and-inference).
 - Shapes that do not parse are a `400`, shapes that do not compile a `422`, another method
-  than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query.
+  than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query: a validation
+  that runs longer stops with a `503`, and one whose client closes the connection stops too.
+  The time to parse the shapes counts, and the shapes count against the query memory.
 - The data is read from one snapshot of the store, taken when the validation starts. Writes
   go on while it runs and it does not see them (it does not hold the store's dictionary lock
   for the run). The same holds for `/$/datasets/{name}/validate`.

@@ -281,8 +281,10 @@ The answer of some functions grows much faster than the network: every pair of v
 service finds counts against the
 [query memory](server.md#operations): `--query-memory` or the dataset's `queryMemory`, else
 1 GiB. Past it the query fails with "needs more memory than its limit" (503 over HTTP): ask for
-fewer vertices or paths, or give the edges of a part of the network. All functions stop at the
-query's timeout.
+fewer vertices or paths, or give the edges of a part of the network. When a limit is set, the rows
+of the call's sub-selects, such as the edges of the network, count against it as well, on their
+own. So do the answers joined with the values of variable starts and ends ([vertices from the
+data](#vertices-from-the-data)). All functions stop at the query's timeout.
 
 ### More shortest paths
 
@@ -575,8 +577,95 @@ rule, in the graph the profile is loaded in:
 INSERT DATA { GRAPH ex:rinf { rinf:wheelSetGauge compat:whenMissing compat:Unknown } }
 ```
 
+When **no** edge of the network has a value for any of the rules, nothing was compared, and the route
+looks like that of a vehicle that may go everywhere. This is nearly always a mistake in the query: the
+values are on the tracks and `tt:focus "c_track"` is missing, say. The answer stays the same, and a
+`TripleTrail-Warning` header, which the Query page shows, names the rules graph, the paths it looked
+for and the node it looked at. This goes for every function that takes `tt:vehicle`, the report too.
+One edge with a value, at a rule's `compat:edgePath` or its `compat:fallbackPath`, is enough for no
+warning.
+
 What a failure means (a technical limit, an operating rule) is not for the engine to know: give
-the rules a property of your own, and join it on `tt:rule` from the rules graph.
+the rules a property of your own, and join it on `tt:rule` from the rules graph, or choose the
+rules by it.
+
+#### Only some of the rules
+
+A sub-select that projects `?rule` says which rules of the `tt:rules` graph are checked, so one graph
+serves several levels of strictness. What tells the rules apart is a property of your own:
+
+```sparql
+[] tt:function tt:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+   tt:vehicle ex:truck ; tt:rules ex:roadRules ;
+   pgr:seq ?seq ; pgr:edge ?edge .
+{ SELECT ?rule WHERE { GRAPH ex:roadRules { ?rule a compat:Rule ; ex:level ex:technical } } }
+{ SELECT ?id ?source ?target ?cost WHERE { ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost } }
+```
+
+`VALUES ?rule { ex:weight ex:height }` names them. This goes for every function that takes `tt:rules`.
+What a rule says of the edges is kept per rule, with the network: another choice for the same vehicle
+only checks the rules that were not checked before. A `?rule` that is no rule of the graph is an error, and so
+is a sub-select that gives none: with nothing to check, every edge would pass. The sub-rules of a
+record (`compat:field`, `compat:selectBy`) come with their rule and are not chosen themselves.
+
+#### Penalties instead of leaving edges out
+
+When no route passes every rule, the next question is which one is the least bad. The `?rule`
+sub-select can give each rule a price:
+
+```sparql
+[] tt:function tt:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+   tt:vehicle ex:truck ; tt:rules ex:roadRules ;
+   pgr:seq ?seq ; pgr:edge ?edge ; pgr:cost ?cost ; tt:penalty ?penalty ; tt:result ?result .
+{ SELECT ?rule ?fail ?unknown WHERE {
+    GRAPH ex:roadRules { ?rule ex:level ?level }
+    VALUES (?level ?fail ?unknown) { (ex:technical UNDEF 1) (ex:operational 10 0) } } }
+{ SELECT ?id ?source ?target ?cost WHERE { ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost } }
+```
+
+| Column | Value |
+|---|---|
+| `?fail` | a number `p` of at least 0: an edge that fails the rule stays and costs `p` times its cost more. Unbound: the edge is left out |
+| `?unknown` | the same for an edge that the rule [leaves open](#when-the-data-does-not-say). Unbound: as `tt:unknown` says, so nothing is added, or with `"fail"` it counts as a failure of the rule |
+
+So a road of 2 km that fails an operational rule counts as 22 km here, and one that fails a technical
+rule is still left out. The penalties of all rules an edge fails add up. With a large number, such as
+1000, a route that fails less goes before a shorter one. Because a penalty is a multiple of the
+cost, it does not depend on how finely the network is cut into edges, and an edge that costs 0
+gets none.
+
+The search takes the cheapest route with the penalties in it, and the answer keeps them apart:
+
+- `pgr:cost`, `pgr:agg_cost` and `pgr:route_agg_cost` are the edge set's own costs.
+- `tt:penalty` is what was added on the step.
+- `tt:result` is the worst that a checked rule says of the step's edge: `pass`, `unknown` or `fail`.
+  It is there without penalties too, for every call with a vehicle and rules.
+
+This works with `tt:route` and `pgr_dijkstra`, `pgr_dijkstraVia`, `pgr_KSP` and
+`tt:alternativeRoutes`, also with `tt:engine "ch"`. The last two order their routes by the cost with
+penalties, and `tt:max_shared` and `tt:max_stretch` compare those costs. In
+[`tt:paretoRoutes`](#multi-criteria-routes) `penalty` can be a criterion, and
+[`tt:routeBlockers`](#why-there-is-no-route-ttrouteblockers) counts only the edges that no price keeps.
+The other functions refuse
+penalties; [`tt:compatibilityReport`](#why-an-edge-is-left-out-ttcompatibilityreport) takes the same
+sub-select without them, and gives the reasons.
+
+#### A value from somewhere else
+
+A road may have no height limit of its own while its district has one, as a track may leave a value
+to its section of line. `compat:fallbackPath` is the path to read where `compat:edgePath` gives
+nothing:
+
+```turtle
+ex:height a compat:Rule ; compat:vehiclePath ex:height ; compat:constraint sh:minInclusive ;
+    compat:edgePath osm:maxheight ;
+    compat:fallbackPath ( ex:district osm:maxheight ) .
+```
+
+An `sh:alternativePath` over the two is not the same: it compares both values, so the district's
+limit would leave out a road that has a higher one of its own. The report gives the path that the
+value was read on. A rule has one fallback path; in a `compat:field` or `compat:selectBy` sub-rule
+it starts at the record, as its edge path does.
 
 #### When other data tells what a missing value means
 
@@ -598,7 +687,8 @@ ex:height a compat:Rule ; compat:vehiclePath ex:height ; compat:edgePath osm:max
 | `compat:when` | a SHACL Core shape: the edges without a value that this is for |
 | `compat:value` | the value such an edge counts as having (one or more); without it, the edge passes the rule |
 
-It is only for an edge without a value: an edge's own value goes first. Where no `compat:when`
+It is only for an edge without a value: an edge's own value goes first, then one on the
+[fallback path](#a-value-from-somewhere-else). Where no `compat:when`
 applies, `compat:noneValue` and `compat:whenMissing` decide as before. Where several apply, the edge
 counts as having all their values, and one without a `compat:value` passes it. "A missing wire height
 only matters where there is a wire" is
@@ -760,6 +850,47 @@ same on a network in the RINF vocabulary, with the profile's gauge rule:
 [Which vehicles may go](guide/05-routing.md#which-vehicles-may-go). One end alone, or the ends
 with `pgr:via`, is an error. The route's edges are checked together, as in edge mode, and a `LIMIT`
 passed in keeps the first rows of the route's report.
+
+#### Why there is no route: `tt:routeBlockers`
+
+When a constraint, shapes or rules leave no route, `tt:route` gives no rows. `tt:routeBlockers`
+(#945) takes the same input and names the edges in the way: the left-out edges of the route that
+crosses **the fewest left-out edges**, and of those the cheapest. That is the smallest set to allow
+for a route to exist, also when several of them follow each other, as at a change of gauge. Like
+`tt:alternativeRoutes` it is written in `tt:` only.
+
+```sparql
+[] tt:function tt:routeBlockers ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+   tt:vehicle ex:truck ; tt:rules ex:roadRules ;
+   tt:reason ?reason ; pgr:seq ?seq ; pgr:edge ?edge ; pgr:source ?from ; pgr:target ?to ;
+   tt:rule ?rule ; tt:value ?value ; tt:vehicle_value ?vehicle_value ; tt:message ?message .
+{ SELECT ?id ?source ?target ?cost WHERE { ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost } }
+```
+
+`tt:reason` says which case it is, for each pair of a start and an end:
+
+| `tt:reason` | Rows |
+|---|---|
+| none | no rows: `tt:route` finds a route |
+| `blocked` | for each edge in the way, one row per result that leaves it out |
+| `disconnected` | one row: there is no route even with every edge allowed |
+| `start_not_in_network`, `end_not_in_network` | one row: the edge set has no such vertex |
+
+The other columns are those of
+[`tt:compatibilityReport`](#why-an-edge-is-left-out-ttcompatibilityreport), here only for what leaves
+the edge out: a rule that passes what is unknown, or only adds a [penalty](#penalties-instead-of-leaving-edges-out),
+is not in the way. With them come:
+
+| Column | Value |
+|---|---|
+| `pgr:source`, `pgr:target` | the vertices of the edge in the direction of the route, whichever way the edge set has them |
+| `pgr:seq`, `pgr:agg_cost` | the place of the edge on that route, from 1, and the cost of the route up to it |
+| `pgr:start_vid`, `pgr:end_vid` | the pair the row is about |
+
+It is one search per start on the network that `tt:route` keeps, so asking after an empty answer
+does not build it again. Points, several starts and ends, and a vehicle variable work as in `tt:route`. With penalties, the
+cheapest is the cheapest with the penalties of the edges in it, and `pgr:agg_cost` is without them. When the
+start and the end are the same vertex there is nothing to say, and no row.
 
 Shapes can also be written by hand: `tt:shapes <graph>` validates each edge's focus node
 against the shapes of a named graph, by their targets (`sh:targetClass`, ...), or against
@@ -952,7 +1083,10 @@ one and better in one. `tt:criteria` names the cost columns of the edge set (or 
 and `?reverse_cost` the other way) and `?c_*` columns, whose value applies both ways along an
 edge. Which arcs exist still follows `?cost`/`?reverse_cost`; rows with an unbound criterion and
 arcs with a negative one are left out, and `tt:constraint`, `tt:shapes` and `tt:vehicle` filter
-as for the other functions.
+as for the other functions. `penalty` is a criterion too: what
+[the rules add](#penalties-instead-of-leaving-edges-out) to the edges' costs, so
+`tt:criteria "cost penalty"` gives the shortest route, the most compatible one and the trade-offs
+between them.
 
 ```sparql
 [] tt:function tt:paretoRoutes ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
@@ -1162,7 +1296,9 @@ Outputs, each bound to a variable: `path:path` (the path's number, from 1), `pat
 `path:end`, `path:length`, and per edge `path:step` (from 1), `path:from`, `path:edge` and
 `path:to`, in the direction walked. With a per-edge output there is a row for each edge (a
 path of no edges gives one row with them unbound); without one, a row for each path. A call
-returning more than a million edges in all is refused; it stops with the query's timeout.
+returning more than a million edges in all is refused. The paths and their rows count against the
+[query memory](server.md#operations) (else 1 GiB), as those of the `pgr` service do: past it the
+query fails with "need more memory than its limit" (503 over HTTP). It stops at the query's timeout.
 
 Over every predicate, a shortest path from one source to one target is searched breadth first
 from both ends at once, a whole level of the smaller side at a time, until the two meet. It

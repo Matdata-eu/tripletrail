@@ -23,6 +23,7 @@ const MAP_JS: &str = include_str!("../ui/tools/map.js");
 const MAP_TOOLS_JS: &str = include_str!("../ui/tools/map-tools.js");
 const MAP_OGC_JS: &str = include_str!("../ui/tools/map-ogc.js");
 const MAP_CONTEXT_JS: &str = include_str!("../ui/tools/map-context.js");
+const MAP_REFRESH_JS: &str = include_str!("../ui/tools/map-refresh.js");
 const MAP_SHARE_JS: &str = include_str!("../ui/core/map-share.js");
 const MAP_OVERVIEW_JS: &str = include_str!("../ui/tools/map-overview.js");
 const SEARCH_JS: &str = include_str!("../ui/admin/search.js");
@@ -80,6 +81,7 @@ const MODULES: &[(&str, &str, &str)] = &[
     ("tools", "map-tools.js", MAP_TOOLS_JS),
     ("tools", "map-ogc.js", MAP_OGC_JS),
     ("tools", "map-context.js", MAP_CONTEXT_JS),
+    ("tools", "map-refresh.js", MAP_REFRESH_JS),
     ("tools", "map-overview.js", MAP_OVERVIEW_JS),
     ("tools", "builder.js", BUILDER_JS),
     ("tools", "search-facets.js", SEARCH_FACETS_JS),
@@ -99,7 +101,7 @@ const MODULES: &[(&str, &str, &str)] = &[
 pub(crate) const WHATS_NEW: &str = include_str!("../ui/whats-new.json");
 const ICON: &str = include_str!("../ui/icon.svg");
 
-/// MatGUI 6.15.0's build files: (name, media type, bytes, gzipped).
+/// MatGUI 6.19.0's build files: (name, media type, bytes, gzipped).
 const MATGUI: &[(&str, &str, &[u8], bool)] = &[
     (
         "yasgui.min.js",
@@ -272,7 +274,9 @@ const WORKBENCH_VENDOR: &[(&str, &str, &[u8], bool)] = &[
 ];
 
 /// Where the page loads MatGUI from when no `--matgui-url` is given.
-const EMBEDDED_BASE: &str = "/$/ui/vendor/matgui/";
+fn embedded_base() -> String {
+    format!("{}vendor/matgui/", admin_assets())
+}
 
 fn page(content_type: &str, body: &str) -> Reply {
     let mut reply = Reply::bytes(200, content_type, body.as_bytes().to_vec());
@@ -314,6 +318,7 @@ pub(crate) fn serve(
             // and the map views name only datasets the caller may list, so it tells no one
             // the name of a dataset they may not see.
             let private = state.auth.is_some();
+            let mut caller = None;
             if let Some(auth) = &state.auth {
                 let header = |name: &str| {
                     request
@@ -323,7 +328,7 @@ pub(crate) fn serve(
                         .map(|h| h.value.as_str().to_owned())
                 };
                 let remote = crate::remote_addr(state, request).map(|a| a.ip());
-                let caller = auth.identify(&header, remote).ok();
+                caller = auth.identify(&header, remote).ok();
                 let defaults = &mut config["site"]["defaults"];
                 if defaults["dataset"]
                     .as_str()
@@ -335,6 +340,23 @@ pub(crate) fn serve(
                     views.retain(|name, _| may_list(state, caller.as_ref(), name));
                 }
             }
+            // The warning over the pages of a licence that ends (enterprise #263): for admins
+            // only. A server without any licence shows that on its Server page alone.
+            #[cfg(feature = "enterprise")]
+            {
+                let status = state.options.license_status();
+                if let Some(warning) = status.warning().filter(|_| status.word() != "missing")
+                    && crate::admin::administers(state, request, caller.as_ref())
+                {
+                    config["license"] = serde_json::json!({
+                        "status": status.word(),
+                        "expires": status.license.map(|l| l.expires.to_string()),
+                        "warning": warning,
+                    });
+                }
+            }
+            #[cfg(not(feature = "enterprise"))]
+            drop(caller);
             let mut reply = crate::json_reply(200, &config);
             reply.headers.push((
                 "Cache-Control",
@@ -388,7 +410,7 @@ pub(crate) fn serve(
                         format!("{u}/")
                     }
                 })
-                .unwrap_or_else(|| EMBEDDED_BASE.to_owned());
+                .unwrap_or_else(embedded_base);
             let topbar = match &brand.name {
                 Some(name) => format!("<b>{}</b>", html_attribute(name)),
                 None => "<b>TripleTrail</b> server".to_owned(),
@@ -407,6 +429,7 @@ pub(crate) fn serve(
             // The operator's text goes in last, so that it is never read as a placeholder.
             let html = INDEX
                 .replace("{{MATGUI}}", &html_attribute(&base))
+                .replace("{{ASSETS}}", &admin_assets())
                 .replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))
                 .replace("{{FAVICON}}", brand.favicon_href())
                 .replace("{{BRAND_STYLE}}", &brand.style())
@@ -494,10 +517,24 @@ pub(crate) fn serve(
         ["icon.svg"] => Ok(page("image/svg+xml", ICON)),
         ["vendor", folder, name] => {
             let mut reply = vendor(request, folder, name)?;
-            // The files never change for a given tripletrail version.
-            reply
-                .headers
-                .push(("Cache-Control", "public, max-age=86400".to_owned()));
+            // The address is the same in every version (#2430).
+            reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+            Ok(reply)
+        }
+        // The files at an address of this version (#2430), so that a browser that kept those of
+        // another one asks for these. A page still open from before an upgrade gets the
+        // current files too, but does not keep them.
+        ["assets", version, file @ ..] if !file.is_empty() => {
+            let mut reply = tools_file(request, assets_version(), file)?;
+            reply.headers.push((
+                "Cache-Control",
+                if *version == assets_version() {
+                    "public, max-age=31536000, immutable"
+                } else {
+                    "no-cache"
+                }
+                .to_owned(),
+            ));
             Ok(reply)
         }
         _ => Err(HttpError(404, "No such page".to_owned())),
@@ -551,6 +588,12 @@ const TOOLS: [&str; 7] = [
 /// development build that changed them under the same version) is new paths.
 pub(crate) fn tools_assets() -> String {
     format!("/~/assets/{}/", assets_version())
+}
+
+/// Where the admin UI's vendor files and the describe pages' scripts are (#2430): a path of this
+/// version, as [`tools_assets`] is.
+pub(crate) fn admin_assets() -> String {
+    format!("/$/ui/assets/{}/", assets_version())
 }
 
 /// `{version}-{digest}`: the crate's version and the first 12 hex digits of the SHA-256 of
@@ -1166,6 +1209,7 @@ mod tests {
             ("map-tools.js", super::MAP_TOOLS_JS),
             ("map-ogc.js", super::MAP_OGC_JS),
             ("map-context.js", super::MAP_CONTEXT_JS),
+            ("map-refresh.js", super::MAP_REFRESH_JS),
             ("map-share.js", super::MAP_SHARE_JS),
             ("map-overview.js", super::MAP_OVERVIEW_JS),
             ("search.js", super::SEARCH_JS),

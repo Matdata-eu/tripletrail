@@ -45,12 +45,16 @@ pub enum QueryEvaluationError {
     InvalidStorageTripleTerm,
     #[error("The SPARQL operation has been cancelled")]
     Cancelled,
-    /// tripletrail (#476): the rows a hash join holds went past the memory limit set with
+    /// tripletrail (#476): the rows its operators hold, or the long texts it computed, went past the memory limit set with
     /// `set_build_memory`.
     #[error(
-        "The SPARQL query needs more memory than its limit of {0} bytes for the rows one join holds"
+        "The SPARQL query needs more memory than its limit of {0} bytes for the rows and values it holds"
     )]
     MemoryLimit(usize),
+    /// tripletrail: a function made, or would have made, a value of more than this many bytes
+    /// (a text that `CONCAT` or a padding function lets grow).
+    #[error("The SPARQL query computes a value longer than the limit of {0} bytes for one value")]
+    ValueTooLong(usize),
     #[doc(hidden)]
     #[error(transparent)]
     Unexpected(Box<dyn Error + Send + Sync>),

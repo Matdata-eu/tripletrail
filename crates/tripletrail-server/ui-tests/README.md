@@ -18,8 +18,8 @@ node --test
 labels that are not only placeholders, unique ids, text contrast, visible keyboard focus and
 the page's language. `test/tools-a11y.test.mjs` runs it on every tool of the tools app in both
 themes (#46), together with axe-core's WCAG 2.0 and 2.1 A and AA rules, and tests the map's and
-Explore's text alternatives and keyboard use. The Query page leaves out four axe rules that
-MatGUI itself fails, until Matdata-eu/MatGUI#285 is fixed.
+Explore's text alternatives and keyboard use. The Query page leaves out one axe rule that
+MatGUI itself fails, until Matdata-eu/MatGUI#348 is fixed.
 
 `TRIPLETRAIL_BIN` names another `tripletrail` binary (`target/debug/tripletrail` by default).
 The page may reach only the test's server: other requests, such as the map's base tiles, are

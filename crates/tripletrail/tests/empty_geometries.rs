@@ -131,3 +131,113 @@ fn empty_geometries_written_later_are_joined_too() {
     write("DELETE", "B2", "POINT EMPTY");
     assert_eq!(check(&engine, query).len(), 1);
 }
+
+/// Nothing is near an empty geometry (#2276): no distance, and a distance test is false, as in
+/// PostGIS. An empty part of a collection is left out.
+#[test]
+fn nothing_is_near_an_empty_geometry() {
+    let engine = Engine::new().unwrap();
+    let value = |expression: &str| {
+        rows(&engine, "", &format!("SELECT ({expression} AS ?v) {{}}"))
+            .concat()
+            .replace("^^<http://www.w3.org/2001/XMLSchema#boolean>", "")
+            .replace("^^<http://www.w3.org/2001/XMLSchema#double>", "")
+    };
+    let wkt = |text: &str| format!("\"{text}\"^^geo:wktLiteral");
+    let point = wkt("POINT(5 5)");
+    let metre = "<http://www.opengis.net/def/uom/OGC/1.0/metre>";
+    for empty in [
+        "POINT EMPTY",
+        "LINESTRING EMPTY",
+        "POLYGON EMPTY",
+        "MULTIPOLYGON EMPTY",
+        "GEOMETRYCOLLECTION EMPTY",
+        "GEOMETRYCOLLECTION(POLYGON EMPTY)",
+    ] {
+        let empty = wkt(empty);
+        for (a, b) in [(&empty, &point), (&point, &empty), (&empty, &empty)] {
+            for no_value in [
+                format!("st:ST_Distance({a}, {b})"),
+                format!("st:ST_DistanceSphere({a}, {b})"),
+                format!("st:ST_MaxDistance({a}, {b})"),
+                format!("st:ST_HausdorffDistance({a}, {b})"),
+                format!("st:ST_3DDistance({a}, {b})"),
+                format!("geof:distance({a}, {b}, {metre})"),
+            ] {
+                assert_eq!(value(&no_value), "", "{no_value}");
+            }
+            for no in [
+                format!("st:ST_DWithin({a}, {b}, 1000)"),
+                format!("st:ST_DWithinSphere({a}, {b}, 1e9)"),
+                format!("st:ST_DFullyWithin({a}, {b}, 1000)"),
+                format!("st:ST_3DDWithin({a}, {b}, 1000)"),
+            ] {
+                assert_eq!(value(&no), "?v=\"false\"", "{no}");
+            }
+        }
+    }
+    let part = wkt("GEOMETRYCOLLECTION(POLYGON EMPTY, POINT(5 8))");
+    assert_eq!(
+        value(&format!("st:ST_Distance({part}, {point})")),
+        "?v=\"3\""
+    );
+    assert_eq!(
+        value(&format!("st:ST_DWithin({part}, {point}, 1)")),
+        "?v=\"false\""
+    );
+}
+
+/// `ST_Length` is that of lines and `ST_Perimeter` that of polygons, also in a collection, as in
+/// PostGIS (#2276).
+#[test]
+fn lengths_and_perimeters_of_collections() {
+    let engine = Engine::new().unwrap();
+    let square = "POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))";
+    for (wkt, length, perimeter) in [
+        (square.to_owned(), "0", "40"),
+        ("LINESTRING(0 0, 3 4)".to_owned(), "5", "0"),
+        ("POINT(1 1)".to_owned(), "0", "0"),
+        ("GEOMETRYCOLLECTION EMPTY".to_owned(), "0", "0"),
+        (
+            format!(
+                "GEOMETRYCOLLECTION({square}, LINESTRING(0 0, 3 4), GEOMETRYCOLLECTION({square}))"
+            ),
+            "5",
+            "80",
+        ),
+    ] {
+        let found = rows(
+            &engine,
+            "",
+            &format!(
+                "SELECT (STR(st:ST_Length(?g)) AS ?a) (STR(st:ST_Length2D(?g)) AS ?b) \
+                 (STR(st:ST_Perimeter(?g)) AS ?c) {{ VALUES ?g {{ \"{wkt}\"^^geo:wktLiteral }} }}"
+            ),
+        );
+        assert_eq!(
+            found,
+            [format!(
+                "?a=\"{length}\" ?b=\"{length}\" ?c=\"{perimeter}\""
+            )],
+            "{wkt}"
+        );
+    }
+}
+
+/// A search within a distance does not return the features without coordinates, with the index
+/// or without.
+#[test]
+fn a_distance_search_leaves_out_empty_geometries() {
+    let engine = engine(20);
+    for test in [
+        "st:ST_DWithin(?x, \"POINT(4 50)\"^^geo:wktLiteral, 100)",
+        "geof:distance(?x, \"POINT(4 50)\"^^geo:wktLiteral, <http://www.opengis.net/def/uom/OGC/1.0/metre>) < 1e6",
+    ] {
+        for hints in ["", "#pragma tt.spatial-rewrite off\n"] {
+            let query =
+                format!("SELECT ?a {{ ?a a ex:A ; geo:hasGeometry/geo:asWKT ?x FILTER({test}) }}");
+            // 20 without two empty ones and the one that is no geometry.
+            assert_eq!(rows(&engine, hints, &query).len(), 17, "{hints}{test}");
+        }
+    }
+}

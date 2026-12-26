@@ -7,7 +7,8 @@
 //!   What a read of the record does not show stays, or the write is refused ([`super::shown`]).
 //! - `PATCH /{ds}/api/v1/{dataset}/{id}`: only the keys in the body (JSON Merge Patch:
 //!   `null` removes a key's values).
-//! - `DELETE /{ds}/api/v1/{dataset}/{id}`: the record's type and writable keys (204).
+//! - `DELETE /{ds}/api/v1/{dataset}/{id}`: the record's type and writable keys, its other types
+//!   when it has nothing else left, and the geometry node that only it had (204).
 //!
 //! `If-Match` with the `ETag` a read gave makes `PUT`, `PATCH` and `DELETE` refuse (412) a
 //! record that changed since.
@@ -34,8 +35,9 @@
 //! take turns, from reading the record to writing it; a SPARQL update at the same time is not
 //! held back.
 
+use super::kept::{carry, checks, record_sets};
 use super::shown::{Reading, shows};
-use super::{ApiSet, Field, MAX_VALUES, Sets, find, records, sets};
+use super::{ApiSet, Field, MAX_VALUES, find, records};
 use crate::View;
 use crate::admin::Entry;
 use crate::ogc::percent_decode;
@@ -159,7 +161,12 @@ pub(crate) fn flagged_write(
             )));
         }
     };
-    let sets = sets(state, entry, view)?;
+    // Reading the record, checking it and writing it are one step among the REST writes to
+    // this dataset: two of them must not both check against the record as it was before the
+    // other.
+    let lock = writer(entry.id);
+    let writing = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (sets, version) = record_sets(state, entry, view)?;
     let (set, id) = match (request.method, rest) {
         (Method::Create, ["v1", slug]) => (find(&sets, slug)?, None),
         (Method::Create, ["v1", _, _]) => {
@@ -210,11 +217,6 @@ pub(crate) fn flagged_write(
         graph: params.get("graph"),
         if_match: request.if_match,
     };
-    // Reading the record, checking it and writing it are one step among the REST writes to
-    // this dataset: two of them must not both check against the record as it was before the
-    // other.
-    let lock = writer(entry.id);
-    let writing = lock.lock().unwrap_or_else(|e| e.into_inner());
     let plan = match plan(
         state,
         entry,
@@ -255,6 +257,9 @@ pub(crate) fn flagged_write(
                 answer["inferred"] = inferred.into();
             }
         }
+        if let Some(stays) = &plan.stays {
+            answer["stays"] = stays.clone();
+        }
         return Ok(Reply::bytes(
             200,
             "application/json",
@@ -263,12 +268,13 @@ pub(crate) fn flagged_write(
     }
     may_write_plan(&plan, request.options)?;
     commit(entry, &[&plan], request.options, timeout)?;
+    carry(state, entry, view, &sets, version, &[(set, &plan)]);
     drop(writing);
     if request.method == Method::Delete {
         return Ok(Reply::bytes(204, "text/plain", Vec::new()));
     }
     // The record as it is now, under the new data's shapes.
-    let sets: Sets = super::sets(state, entry, view)?;
+    let (sets, _) = record_sets(state, entry, view)?;
     let set = find(&sets, &set.slug)?;
     let mut record = records(
         entry,
@@ -336,6 +342,9 @@ pub(crate) struct Plan {
     target: GraphName,
     /// The shape results of the record as it would be (none for a delete).
     pub(crate) violations: Vec<Value>,
+    /// What a delete leaves of the record: the classes it stays in and its number of values. Of any
+    /// write, the nested blank nodes that it unlinks from the record and that stay (`nested`).
+    pub(crate) stays: Option<Value>,
 }
 
 impl Plan {
@@ -607,7 +616,8 @@ pub(crate) fn plan(
     // The triples the write takes away (by graph) and adds.
     let mut removed: Vec<(GraphName, Triple)> = Vec::new();
     let mut added: Vec<Triple> = Vec::new();
-    // The embedded blank nodes whose links the write takes away.
+    // The blank nodes whose links the write takes away, embedded or not (#2412): `goes` holds one
+    // that no read shows only for a DELETE, or a key set to null.
     let mut blanks: Vec<BlankNode> = Vec::new();
     let subject_term: Term = named.clone().into();
     let reading = Reading {
@@ -729,7 +739,7 @@ pub(crate) fn plan(
             if !goes.contains(&held_value(&q, *inverse)) {
                 continue;
             }
-            if let (Term::BlankNode(b), false, Some(_)) = (&q.object, inverse, &field.embed) {
+            if let (Term::BlankNode(b), false) = (&q.object, inverse) {
                 blanks.push(b.clone());
             }
             removed.push((q.graph_name, Triple::new(q.subject, q.predicate, q.object)));
@@ -776,24 +786,42 @@ pub(crate) fn plan(
             &mut added,
         )?;
     }
-    // An embedded blank node goes with its link when nothing else links to it: its triples,
+    // A nested blank node goes with its link when nothing else links to it: its triples,
     // and those of the blank nodes below it that go too.
     let writable = |g: GraphNameRef<'_>| options.writable.as_ref().is_none_or(|w| w.contains(g));
-    let dropped = if blanks.is_empty() {
-        Vec::new()
+    let (mut dropped, nested) = if blanks.is_empty() {
+        (Vec::new(), 0)
     } else {
         orphans(store, &named, &removed, blanks, &|g| {
             readable(g) && writable(g)
         })?
     };
+    let mut stays = None;
     match op.method {
         Method::Delete => {
             for g in type_quads(Some(class_term.as_ref()))? {
                 removed.push((g, Triple::new(named.clone(), rdf::TYPE, set.class.clone())));
             }
+            let may = |g: GraphNameRef<'_>| {
+                readable(g)
+                    && writable(g)
+                    && options.deletable.as_ref().is_none_or(|d| d.contains(g))
+            };
+            let ignored = |g: &GraphName| inferred.as_ref() == Some(g);
+            dropped.extend(own_geometries(store, &named, &removed, &may, &ignored)?);
+            stays = rest_of(store, sets, &named, &mut removed, &may, &|g| {
+                readable(g.as_ref()) && !ignored(g)
+            })?;
         }
         _ if !exists => added.push(Triple::new(named.clone(), rdf::TYPE, set.class.clone())),
         _ => {}
+    }
+    if nested > 0 {
+        let stays = stays.get_or_insert_with(|| match op.method {
+            Method::Delete => json!({ "classes": [], "values": 0 }),
+            _ => json!({}),
+        });
+        stays["nested"] = nested.into();
     }
     // A record that breaks its shapes is written all the same, with the violations flagged
     // in the answer: the shapes describe the data, they do not stand guard over it.
@@ -804,7 +832,8 @@ pub(crate) fn plan(
     } else {
         let mut gone = removed.clone();
         gone.extend(dropped.iter().cloned());
-        violations(state, entry, view, &gone, &added, &[(set, &subject_term)])?
+        let record = [(set, &subject_term)];
+        violations(state, entry, view, &gone, &added, &record, timeout)?
             .pop()
             .unwrap_or_default()
     };
@@ -816,7 +845,138 @@ pub(crate) fn plan(
         added,
         target,
         violations,
+        stays,
     })
+}
+
+/// What a delete leaves of the record `named` beside the quads `removed`: the classes it stays in
+/// and how many values it keeps. When only types are left, in graphs that the caller may write,
+/// they go too (#2212): a record of two classes is one thing, and without values nobody could
+/// tell what it was.
+fn rest_of(
+    store: &tripletrail::store::Dataset,
+    sets: &[ApiSet],
+    named: &NamedNode,
+    removed: &mut Vec<(GraphName, Triple)>,
+    may: &dyn Fn(GraphNameRef<'_>) -> bool,
+    seen: &dyn Fn(&GraphName) -> bool,
+) -> Result<Option<Value>, HttpError> {
+    let gone: HashSet<(&GraphName, &Triple)> = removed.iter().map(|(g, t)| (g, t)).collect();
+    let mut left: Vec<(GraphName, Triple)> = Vec::new();
+    for q in store.quads_for_pattern(Some(named.into()), None, None, None) {
+        let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
+        let t = Triple::new(q.subject, q.predicate, q.object);
+        if seen(&q.graph_name) && !gone.contains(&(&q.graph_name, &t)) {
+            left.push((q.graph_name, t));
+        }
+    }
+    if left
+        .iter()
+        .all(|(g, t)| t.predicate == rdf::TYPE && may(g.as_ref()))
+    {
+        removed.append(&mut left);
+        return Ok(None);
+    }
+    let (types, values): (HashSet<&Triple>, HashSet<&Triple>) = left
+        .iter()
+        .map(|(_, t)| t)
+        .partition(|t| t.predicate == rdf::TYPE);
+    let mut classes: Vec<(String, &str)> = types
+        .iter()
+        .filter_map(|t| match &t.object {
+            Term::NamedNode(c) => Some(c),
+            _ => None,
+        })
+        .map(|c| {
+            let title = sets.iter().find(|s| s.class == *c).map_or_else(
+                || crate::ogc::local_name(c.as_str()).to_owned(),
+                |s| s.title.clone(),
+            );
+            (title, c.as_str())
+        })
+        .collect();
+    classes.sort_unstable();
+    let classes: Vec<Value> = classes
+        .into_iter()
+        .map(|(title, class)| json!({ "class": class, "title": title }))
+        .collect();
+    Ok(Some(json!({ "classes": classes, "values": values.len() })))
+}
+
+const GEO: &str = "http://www.opengis.net/ont/geosparql#";
+const SF: &str = "http://www.opengis.net/ont/sf#";
+
+/// Whether a node is a geometry and nothing else: it has a GeoSPARQL serialization, and no class
+/// of another vocabulary, which would make it a record that a link leads to.
+fn is_geometry(
+    store: &tripletrail::store::Dataset,
+    n: NamedOrBlankNodeRef<'_>,
+) -> Result<bool, HttpError> {
+    let mut written = false;
+    for q in store.quads_for_pattern(Some(n), None, None, None) {
+        let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
+        if q.predicate == rdf::TYPE {
+            let geometry = matches!(&q.object, Term::NamedNode(c)
+                if c.as_str().starts_with(GEO) || c.as_str().starts_with(SF));
+            if !geometry {
+                return Ok(false);
+            }
+        }
+        written |= q
+            .predicate
+            .as_str()
+            .strip_prefix(GEO)
+            .is_some_and(|p| p.starts_with("as") || p == "hasSerialization");
+    }
+    Ok(written)
+}
+
+/// The quads of the geometry nodes with an IRI that only the links `removed` of the record lead
+/// to (#2212), when the caller `may` change all of them. A blank one goes as other nested
+/// objects do ([`orphans`]).
+fn own_geometries(
+    store: &tripletrail::store::Dataset,
+    record: &NamedNode,
+    removed: &[(GraphName, Triple)],
+    may: &dyn Fn(GraphNameRef<'_>) -> bool,
+    ignored: &dyn Fn(&GraphName) -> bool,
+) -> Result<Vec<(GraphName, Triple)>, HttpError> {
+    let quads = |s: Option<NamedOrBlankNodeRef<'_>>, o: Option<TermRef<'_>>| {
+        let mut out = Vec::new();
+        for q in store.quads_for_pattern(s, None, o, None) {
+            let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
+            if !ignored(&q.graph_name) {
+                out.push((q.graph_name, Triple::new(q.subject, q.predicate, q.object)));
+            }
+        }
+        Ok::<_, HttpError>(out)
+    };
+    let gone: HashSet<(&GraphName, &Triple)> = removed.iter().map(|(g, t)| (g, t)).collect();
+    let mut nodes: Vec<&NamedNode> = removed
+        .iter()
+        .filter(|(_, t)| t.subject == NamedOrBlankNode::from(record.clone()))
+        .filter_map(|(_, t)| match &t.object {
+            Term::NamedNode(n) if t.predicate != rdf::TYPE && n != record => Some(n),
+            _ => None,
+        })
+        .collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    let mut out = Vec::new();
+    for n in nodes {
+        if !is_geometry(store, n.into())?
+            || quads(None, Some(n.into()))?
+                .iter()
+                .any(|(g, t)| !gone.contains(&(g, t)))
+        {
+            continue;
+        }
+        let own = quads(Some(n.into()), None)?;
+        if own.iter().all(|(g, _)| may(g.as_ref())) {
+            out.extend(own);
+        }
+    }
+    Ok(out)
 }
 
 /// The values of one key of a record.
@@ -1254,26 +1414,27 @@ pub(crate) fn writer(dataset: u64) -> Arc<Mutex<()>> {
     )
 }
 
-/// The most blank nodes one write looks at below the embedded blank nodes it unlinks.
+/// The most blank nodes one write looks at below the blank nodes it unlinks.
 const MAX_BELOW: usize = 100_000;
 
 /// The quads of the blank nodes that `links` (the record's triples the write removes) leave
 /// unlinked: of `blanks`, and of the blank nodes below them, those that nothing else links
 /// to, in any graph, once those links and the quads of the other unlinked blank nodes are
 /// gone (so a cycle among them goes too). A blank node with a quad in a graph where `may`
-/// says no stays, with the blank nodes it links to.
+/// says no stays, with the blank nodes it links to. Beside the quads, how many of `blanks` stay.
 fn orphans(
     store: &tripletrail::store::Dataset,
     record: &NamedNode,
     links: &[(GraphName, Triple)],
     blanks: Vec<BlankNode>,
     may: &dyn Fn(GraphNameRef<'_>) -> bool,
-) -> Result<Vec<(GraphName, Triple)>, HttpError> {
+) -> Result<(Vec<(GraphName, Triple)>, usize), HttpError> {
     let failed = |e| HttpError::from(tripletrail::Error::from(e));
     let links: HashSet<(&GraphName, &Triple)> = links.iter().map(|(g, t)| (g, t)).collect();
     // The blank nodes below, with their quads out and in.
     let mut out: HashMap<BlankNode, Vec<Quad>> = HashMap::new();
     let mut into: HashMap<BlankNode, Vec<Quad>> = HashMap::new();
+    let unlinked: HashSet<BlankNode> = blanks.iter().cloned().collect();
     let mut next = blanks;
     while let Some(b) = next.pop() {
         if out.contains_key(&b) {
@@ -1283,7 +1444,7 @@ fn orphans(
             return Err(HttpError(
                 413,
                 format!(
-                    "The embedded objects this write unlinks reach more than {MAX_BELOW} blank nodes: change them with SPARQL"
+                    "The nested objects this write unlinks reach more than {MAX_BELOW} blank nodes: change them with SPARQL"
                 ),
             ));
         }
@@ -1340,7 +1501,8 @@ fn orphans(
         })
         .collect();
     dropped.sort_by_cached_key(|(g, t)| (g.to_string(), t.to_string()));
-    Ok(dropped)
+    let stay = unlinked.iter().filter(|b| !going.contains(*b)).count();
+    Ok((dropped, stay))
 }
 
 /// An IRI or blank node as a subject.
@@ -1631,7 +1793,8 @@ const NOT_CHECKED: &str = "notChecked";
 /// The violations of each of `records` (its dataset and the record) as the data would be once
 /// `removed` is taken away and `added` added, against its node shape in the dataset's own
 /// shapes, as errors by key (empty when it conforms; one [`NOT_CHECKED`] item when the shapes
-/// don't compile). The shapes are compiled once for all.
+/// don't compile). The shapes are compiled once for all. A check that takes longer than
+/// `timeout` is the timeout's 503, before anything is written.
 pub(crate) fn violations(
     state: &State,
     entry: &Entry,
@@ -1639,19 +1802,35 @@ pub(crate) fn violations(
     removed: &[(GraphName, Triple)],
     added: &[Triple],
     records: &[(&ApiSet, &Term)],
+    timeout: Option<Duration>,
 ) -> Result<Vec<Vec<Value>>, HttpError> {
     let mut out = vec![Vec::new(); records.len()];
     if records.is_empty() {
         return Ok(out);
     }
-    let projected = crate::shapes::projected(state, entry, Reader::RestApi, view)?;
-    let declared = crate::shapes::declared(state, entry, Reader::RestApi)?.unwrap_or_default();
-    let shapes = own(&projected, &declared);
+    let checks = checks(state, entry, view, || {
+        let projected = crate::shapes::projected(state, entry, Reader::RestApi, view)?;
+        let declared = crate::shapes::declared(state, entry, Reader::RestApi)?.unwrap_or_default();
+        Ok(own(&projected, &declared))
+    })?;
     let mut roots: Vec<Term> = records.iter().map(|(set, _)| set.node.clone()).collect();
     roots.sort_by_key(ToString::to_string);
     roots.dedup();
-    let compiled = match Shapes::compile_with(&shapes, &roots) {
-        Ok(compiled) => compiled,
+    let of: Vec<String> = roots.iter().map(ToString::to_string).collect();
+    let known = checks.compiled().get(&of).cloned();
+    let compiled = match known.map_or_else(
+        || Shapes::compile_with(&checks.shapes, &roots).map(Arc::new),
+        Ok,
+    ) {
+        Ok(compiled) => {
+            let mut kept = checks.compiled();
+            // A batch may ask for any classes together.
+            if kept.len() >= 64 {
+                kept.clear();
+            }
+            kept.insert(of, Arc::clone(&compiled));
+            compiled
+        }
         // Never an empty list, which reads as "conforms" (#1723): the records were not checked.
         Err(e) => {
             for errors in &mut out {
@@ -1701,7 +1880,9 @@ pub(crate) fn violations(
         })
         .collect();
     let edited = Edited::new(&base, removed, graph);
-    let validator = Validator::new(&compiled, &edited);
+    let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
+    let evaluator = engine.shape_evaluator();
+    let validator = Validator::new(&compiled, &edited).with_evaluator(&evaluator);
     for ((set, focus), errors) in records.iter().zip(out.iter_mut()) {
         let Some(shape) = compiled.shape(&set.node) else {
             continue;
@@ -1709,7 +1890,7 @@ pub(crate) fn violations(
         explain(
             &validator,
             &compiled,
-            &shapes,
+            &checks.shapes,
             focus,
             shape,
             &set.fields,
@@ -1719,6 +1900,9 @@ pub(crate) fn violations(
             errors,
         );
         if let Some(e) = validator.take_error() {
+            if engine.is_cancelled() {
+                return Err(HttpError(503, crate::TIMED_OUT.to_owned()));
+            }
             return Err(HttpError(500, format!("Checking the record failed: {e}")));
         }
     }

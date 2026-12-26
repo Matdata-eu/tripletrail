@@ -593,6 +593,14 @@ impl<L: Loader> Loader for DatabaseLoader<L> {
                 None => e.to_string(),
             },
         };
+        // The query ends with the lift it is for.
+        let target = match (&source.database, &self.default) {
+            (Some(d), _) => config_of(d)?,
+            (None, Some(url)) => parse(url, url)?,
+            (None, None) => unreachable!("client() refuses a mapping without a database"),
+        };
+        let sent = Arc::new(AtomicBool::new(false));
+        let deadline = Deadline::new(None, canceller(&client, target, sent));
         // The column types, then the rows as text (one round trip, any type).
         let statement = client.prepare(&sql).map_err(error)?;
         let columns: Vec<(String, Type)> = statement
@@ -601,7 +609,10 @@ impl<L: Loader> Loader for DatabaseLoader<L> {
             .map(|c| (c.name().to_owned(), c.type_().clone()))
             .collect();
         let mut rows = Vec::new();
-        for message in client.simple_query(&sql).map_err(error)? {
+        let messages = client.simple_query(&sql).map_err(error)?;
+        drop(deadline);
+        for message in messages {
+            crate::go_on()?;
             if let SimpleQueryMessage::Row(row) = message {
                 rows.push(
                     columns
@@ -930,7 +941,9 @@ impl<L: Send + Sync> Databases for DatabaseLoader<L> {
                 retire: Some(|| self.retire(url, false)),
             };
             let cancelled = Arc::new(AtomicBool::new(false));
-            let cancel = canceller(&session, url, cancelled.clone()).map_err(fx)?;
+            let cancel = parse(url, url)
+                .map(|target| canceller(&session, target, cancelled.clone()))
+                .map_err(fx)?;
             let result = self.read(&mut session, url, &cancel, query, select, max_rows);
             // What a query left on the session (advisory locks, settings, LISTEN) goes, so
             // the next caller starts clean; a session that cannot be reset is not used again.
@@ -1011,10 +1024,10 @@ fn open(target: Target) -> Result<Client, RmlError> {
 type Cancel = Arc<dyn Fn() + Send + Sync>;
 
 /// `sent` is set before the first request goes out.
-fn canceller(client: &Client, url: &str, sent: Arc<AtomicBool>) -> Result<Cancel, RmlError> {
+fn canceller(client: &Client, target: Target, sent: Arc<AtomicBool>) -> Cancel {
     let token = client.cancel_token();
-    let (_, mode, root_cert) = parse(url, url)?;
-    Ok(Arc::new(move || {
+    let (_, mode, root_cert) = target;
+    Arc::new(move || {
         sent.store(true, Ordering::SeqCst);
         // Best effort: if the cancel request cannot be sent, the query still ends at the
         // statement timeout, and the reader stops at the deadline.
@@ -1026,14 +1039,20 @@ fn canceller(client: &Client, url: &str, sent: Arc<AtomicBool>) -> Result<Cancel
                 Err(_) => return,
             }
         };
-    }))
+    })
 }
 
-/// Cancels the session's query when the time is up, and again every quarter second until
-/// the read ends, so SQL that switches `statement_timeout` off still stops. Dropping it ends
-/// the watch, and waits for it, so no cancel request is sent after.
+/// How often a session's query looks whether what it is for was stopped, and is cancelled again.
+const WATCH_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Cancels the session's query when its time is up, or when the query or lift that reads it was
+/// stopped ([`tripletrail_geo::cancel`]), and again every quarter second until the read ends, so
+/// SQL that switches `statement_timeout` off still stops. Dropping it ends the watch, and waits
+/// for it, so no cancel request is sent after.
 struct Deadline {
+    /// The time was up.
     fired: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
     stop: Option<mpsc::Sender<()>>,
     watch: Option<std::thread::JoinHandle<()>>,
 }
@@ -1048,30 +1067,50 @@ impl Drop for Deadline {
 }
 
 impl Deadline {
-    fn new(timeout: std::time::Duration, cancel: Cancel) -> Self {
+    fn new(timeout: Option<std::time::Duration>, cancel: Cancel) -> Self {
+        let control = tripletrail_geo::cancel::current();
         let fired = Arc::new(AtomicBool::new(false));
-        let (stop, stopped) = mpsc::channel::<()>();
-        let flag = fired.clone();
-        let watch = std::thread::spawn(move || {
-            use mpsc::RecvTimeoutError::Timeout;
-            if let Err(Timeout) = stopped.recv_timeout(timeout) {
-                flag.store(true, Ordering::SeqCst);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (stop, done) = mpsc::channel::<()>();
+        let flags = (fired.clone(), stopped.clone());
+        let watch = (timeout.is_some() || control.is_some()).then(|| {
+            std::thread::spawn(move || {
+                let started = std::time::Instant::now();
                 loop {
-                    cancel();
+                    let left = timeout.map(|t| t.saturating_sub(started.elapsed()));
+                    if left.is_some_and(|left| left.is_zero()) {
+                        flags.0.store(true, Ordering::SeqCst);
+                    } else if control.as_ref().is_some_and(|c| c.says_stop()) {
+                        flags.1.store(true, Ordering::SeqCst);
+                    }
+                    let over = flags.0.load(Ordering::SeqCst) || flags.1.load(Ordering::SeqCst);
+                    if over {
+                        cancel();
+                    }
+                    let wait = match left {
+                        Some(left) if !over => left.min(WATCH_EVERY),
+                        _ => WATCH_EVERY,
+                    };
                     if !matches!(
-                        stopped.recv_timeout(std::time::Duration::from_millis(250)),
-                        Err(Timeout)
+                        done.recv_timeout(wait),
+                        Err(mpsc::RecvTimeoutError::Timeout)
                     ) {
                         break;
                     }
                 }
-            }
+            })
         });
         Self {
             fired,
+            stopped,
             stop: Some(stop),
-            watch: Some(watch),
+            watch,
         }
+    }
+
+    /// Whether the query was cancelled, for either reason.
+    fn is_over(&self) -> bool {
+        self.fired() || self.stopped.load(Ordering::SeqCst)
     }
 
     fn fired(&self) -> bool {
@@ -1096,14 +1135,12 @@ impl<L> DatabaseLoader<L> {
             DatabaseQuery::Table(t) => format!("TABLE {t}"),
             DatabaseQuery::Sql(q) => q.clone(),
         };
-        let deadline = self
-            .statement_timeout
-            .map(|t| (t, Deadline::new(t, cancel.clone())));
-        let timed_out = || deadline.as_ref().is_some_and(|(_, d)| d.fired());
+        let deadline = Deadline::new(self.statement_timeout, cancel.clone());
+        let timed_out = || deadline.is_over();
         let failed = |message: String| {
             FxError::Backend(
-                match &deadline {
-                    Some((t, d)) if d.fired() => format!(
+                match self.statement_timeout {
+                    Some(t) if deadline.fired() => format!(
                         "database query {sql:?}: canceled at the statement timeout ({} ms)",
                         t.as_millis()
                     ),
@@ -1125,7 +1162,7 @@ impl<L> DatabaseLoader<L> {
             .read_only(true)
             .start()
             .map_err(error)?;
-        if let Some((timeout, _)) = &deadline {
+        if let Some(timeout) = self.statement_timeout {
             tx.batch_execute(&format!(
                 "SET LOCAL statement_timeout = {}",
                 timeout.as_millis().max(1)

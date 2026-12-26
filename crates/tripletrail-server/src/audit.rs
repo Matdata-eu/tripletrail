@@ -135,6 +135,9 @@ pub(crate) fn record(
         line.insert("added".into(), added.into());
         line.insert("removed".into(), removed.into());
     }
+    if let Some(change) = context.access_change.to_json() {
+        line.insert("change".into(), change);
+    }
     if context.graph_changes.is_none() {
         // A bulk load, or a write to a store that does not say what changed: what it did is
         // not known, which is not the same as nothing.

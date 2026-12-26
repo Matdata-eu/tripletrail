@@ -126,7 +126,9 @@ tripletrail serve --load network.ttl --ui admin,tools --tools-config tools.yaml
 ```
 
 A tool that a dataset does not list is gone from the header and the links, and its page answers
-as one that does not exist; a dataset that is not listed is not in the app at all. That is
+as one that does not exist; a dataset that is not listed is not in the app at all. A dataset's
+describe pages follow it too: without `map` or `explore` they have no **Open in map** or **Explore**
+button. That is
 presentation, not access control: the dataset's own endpoints answer as before. The app reads
 the result from its config:
 
@@ -298,7 +300,8 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   speed), and a range for numbers (length).
 - **Overview**, at the top left of the map, opens a summary of what the layers shown hold in
   the map's view, under the filters, the area and the time: how many features of each layer,
-  how many per value of its facets (the most frequent first), and the span of its numbers. It
+  how many per value of its facets (the most frequent first), and the span of its numbers and
+  dates. It
   counts again as you pan, zoom, filter or show a layer, from the same facet index as the
   counts beside the layers, so a large layer costs no more than a small one. **GeoJSON** and
   **CSV** under it download the listed features (up to 50,000), each with its layer; the CSV
@@ -326,6 +329,14 @@ geometry says so in its Layers panel and links to the datasets that have layers.
 - **Fresh tiles**: the browser keeps the tiles it has seen, so panning back costs no request.
   After a write to the dataset, the page moves to the new data by itself within 30 seconds
   (at once when you change a filter, or come back to the tab), with no reload.
+- **Refresh**, the round arrows among the map's buttons, loads the tiles, the counts, the
+  Overview and the feature open beside the map again, and leaves the view and the filters as
+  they are. The line at the bottom left says when the data is from ("Data as of 21:35:10"), or
+  that a refresh failed. For data that changes all the time, such as the positions of vehicles,
+  the clock under the button does the same **every 5 seconds**, **every 30 seconds** or **every
+  minute**. It is off at first, rests while the page is hidden, and asks only whether anything
+  changed until something did. The interval is in the page's link (`refresh=5`), so a screen on
+  the wall can open the map with it.
 - **Layers**: the eye beside a layer shows or hides it (**Show all** and **Hide all** do every
   layer). A layer drawn only from a closer zoom is greyed out until then, with a magnifier
   that zooms in to it. The funnel opens the layer's filters and shows how many are on.
@@ -348,8 +359,8 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   OpenStreetMap. Esc or a click elsewhere closes it, and Shift+right-click gives the browser's
   own menu.
 - The feature open beside the map is outlined in navy.
-- The page's link keeps the view, the filters, hidden layers, the base map, the area and the
-  feature open beside the map (`feature=IRI`), so it can be shared: **Share** in the top bar
+- The page's link keeps the view, the filters, hidden layers, the base map, the area, the
+  refresh interval and the feature open beside the map (`feature=IRI`), so it can be shared: **Share** in the top bar
   copies it.
 
 The map fetches its background from OpenStreetMap, which then learns where viewers look. For
@@ -565,11 +576,14 @@ The **filter panel** left of the results has a facet for each property of the cl
   many results it would leave given the other filters. Ticking values keeps the results with any
   of them, and **no value** keeps those without one. A link's facet has a box to find a value by
   name, and **Show more** lists more values.
-- A number or a year has a from and to pair (both ends included), and a date an after and
-  before pair. Above the pair of a number or a year, a small bar chart shows how its values spread among the results the
+- A number, a year, a duration (`PT1H30M`) or a time of day (`07:30`) has a from and to pair, both
+  ends included. A date has a from and until pair that takes in both days, so the same day in both
+  finds that day. When the property holds times as well, each day has a box for a time beside
+  it; leave it empty for the whole day. Times are compared by when they are, also when they are
+  written with different UTC offsets. Above the pair of a number or a year, a small bar chart shows how its values spread among the results the
   other filters leave: click a bar, or drag over several, to set the range to them (an end at
   the lowest or highest value leaves that side open). The bars of the chosen range are
-  highlighted.
+  highlighted. `22,5` is read as 22.5. Text that is no number is flagged at its box, and the results stay.
 - **Where**, the first facet of a class with geometries, keeps the results by where they are:
   see [below](#searching-by-place).
 - **Geometry**, for the same classes, keeps the results by what they are on the map:
@@ -987,8 +1001,9 @@ Above the grid are the class's name and count, **Edit cells**, the **⋯** menu 
   property of the class is in the list, not only the grid's columns, each named as the grid heads
   it: the name first (as the name column, *Station*), then the columns, then *Geometry* and nested
   objects. A number takes `=`, `≠`, `>`, `≥`, `<`, `≤` or
-  *between* (`20..60`), a yes-or-no property *is yes* or *is no*, a date *on*, *before* or
-  *after* (`2026-12-21`), text *contains*, *is* (the exact text) or *starts with*, and a
+  *between* (`20..60`), a yes-or-no property *is yes* or *is no*, a date *on*, *from* or
+  *until* (that day included), *before* or *after* (that day not included), as `2026-12-21` or with
+  a time, `2026-12-21T06:00`, text *contains*, *is* (the exact text) or *starts with*, and a
   reference (*from*, *to*) *contains*, which looks in the linked resource's label and IRI. Every
   property, a geometry too, also takes *has a value* and *has no value*: `Geometry has no value`
   lists the stations still to be put on the map. Text is found case aside, except with *is*. A
@@ -997,7 +1012,8 @@ Above the grid are the class's name and count, **Edit cells**, the **⋯** menu 
   `maxSpeed ≥ 120` and its **×** takes it off. While the search or a filter is on, the count
   says how many of the class's records are left (*6 of 12 records*).
 - The **⋯** menu has **Download CSV** (the filtered records, up to 10,000, read with your token
-  like the grid), **Import CSV…** (for a class that can be written, see
+  like the grid; each with every value of its columns, separated by `|`, also under a filter on
+  that column), **Import CSV…** (for a class that can be written, see
   [below](#edit-a-record)), **Open as SPARQL** (the grid's query on the Query page), **Fit
   columns to the page**, **Fit to content**, **Pages instead of scrolling** (see below), and
   **Columns shown**, a box per column to hide or show it. Esc closes it.
@@ -1134,7 +1150,9 @@ browser's, and you can pick UTC or no zone. The form is headed by the record's n
 (*Edit Brussels-Central*). A reference shows the record it holds by name, `S05` for a section
 without a label, with its IRI when you hover the box. A reference to another record is found by
 its name: type a few letters and pick it from the list. A name typed in full is taken when you
-leave the box, if exactly one record has it (whatever its case); when several do, pick one. A key the dataset's own shapes require
+leave the box, if exactly one record has it (whatever its case); when several do, pick one.
+A link to records of several classes, such as a work order's equipment, finds them by name in any
+class. A key the dataset's own shapes require
 (`sh:minCount`) is marked with `*`. The generated shapes require nothing: that every record has
 a key now does not stop you from removing it (see [The REST API](#the-rest-api) below).
 
@@ -1148,6 +1166,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   the shape's message (its `sh:message`, else "Breaks the shapes") under each value concerned,
   for a record saved that way and for one loaded so. The page runs the edit form's check with
   no change for it (`PATCH {}` with `?dry=true`); a record that breaks nothing shows nothing new.
+- A column has the datatype that your shape gives it, also when some of its values are of
+  another type: "large" in a column of numbers is shown as it is, in a text box, and the number
+  you put in its place is saved as a number.
 - On a dataset that keeps its RDFS or OWL entailment, a value that only follows from another key
   is shown without a box, with where it comes from: "Derived from title: change it there." Save
   a new title, and the label follows.
@@ -1157,7 +1178,11 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
 - A new record takes the IRI you give it, else one from the shape's `tts:iriTemplate`, else a
   `urn:uuid:` IRI.
 - **Delete…** first says how many links from other resources would be left pointing at the
-  record (the links you can see: those you may not read are not counted).
+  record (the links you can see: those you may not read are not counted). A record of two classes,
+  such as a room that is also a space, goes from both, with its geometry. When it has values that
+  the form does not show, those stay, and the dialog says so before you delete.
+  A nested object, such as an address without an IRI of its own, goes with the record; one that
+  another record links to as well stays, and the dialog says that too.
 - The geometry is a WKT box with a map under it. Type the WKT in WGS 84, longitude then
   latitude, and the map follows it; a WKT that cannot be read is named next to the box, and Save
   writes nothing until it can. On the map, **Point**, **Line** and **Polygon** draw a new part
@@ -1169,7 +1194,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
 - **Import CSV…** in the grid's **⋯** menu creates or changes records of the class from a CSV file (`,` or
   `;` between cells, up to 1,000 rows), in three steps. Nothing is written before the last.
   - **File**: drop the file or choose it. The dialog says what it read (rows, columns, the
-    separator, the size) and shows the first rows. **Download an empty CSV for …** gives a file
+    separator, the size, and the encoding when it is not UTF-8 but Windows-1252, as Excel on Windows
+    writes) and shows the first rows. **Download an empty CSV for …** gives a file
     with an `id` column and a column per key, to fill in.
   - **Columns**: each column of the file with its first values, the key it goes to, that key's
     type (with its unit, and whether it is required) and how it was matched. A link column says
@@ -1188,12 +1214,15 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     whose geometry cells are empty keeps the record's geometry.
   - **Review** checks every row against the shapes by itself, and writes nothing. The rows show
     as they will be written: links by their labels, yes/no, numbers with their unit, and a changed
-    value as old → new, and the geometry as the point's latitude and longitude. A cell that cannot
+    value as old → new, where old is everything the record has there and the import replaces, and the geometry as the point's latitude and longitude. A cell that cannot
     be written is outlined, with the reason under the row ("maxSpeed: “fast” is not a whole
     number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). Columns of numbers with a decimal comma (`23,689`)
-    are named above the rows: only the geometry reads them, so write the others with a point. A row that breaks a
-    shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **Needs
-    a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
+    are named above the rows. In a file with `;` between the cells they are read as numbers for a
+    key of numbers, and the rows show them as they will be written (23.689). **Decimal sign of its
+    numbers**, under the file in the first step, changes that; choose *comma* for a file with
+    commas between the cells, where `"1,234"` may also be a thousand. A row that breaks a
+    shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **No
+    change** (when there are any), **Needs a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
     that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves
     them out, or fix the file and choose it again (the columns you matched are kept). The button
     says what it does: **Import 4 records**.
@@ -1203,7 +1232,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     the skipped lines as a CSV, as they were in the file.
 
   A row whose `id` is a record already changes it, and its empty cells leave those keys as they
-  are; any other row is a new record. A key that takes several values takes them in one cell,
+  are. So do cells that say what the record has: a file from **Download CSV**, corrected in a
+  spreadsheet, changes only what you corrected. Any other row is a new record. A key that takes several values takes them in one cell,
   separated by `|`, and a key of texts with a language takes a column per language, mapped as
   `label@nl`.
 - A link with `field` opens a record's form at that field, marked and with the cursor in it:
@@ -1247,7 +1277,9 @@ New**, for a class you may write) turns the grid into a sheet:
   is edited with the form's editor for its key: a number box, a checkbox, a date picker, a
   reference found by its name (type a few letters, or the IRI), and a list of values one per
   line (**Shift+Enter** for the next line; a list of references shows their IRIs). Where your
-  shapes list the values of the key with `sh:in`, you choose from that list.
+  shapes list the values of the key with `sh:in`, you choose from that list. A number may
+  have a decimal comma: `22,5` is read and shown as 22.5. Text that is no number, such as
+  `1.234,5`, is refused with a message, here and in the form.
 - A changed cell is marked with ✎ and a dashed outline, and its tooltip says what it was. The
   bar above the grid counts the changes ("3 changes in 3 records"), with **Save…** and
   **Discard**. The changes stay while you page, sort or filter.
@@ -1270,8 +1302,10 @@ New**, for a class you may write) turns the grid into a sheet:
   first group, and `(?i)` at the start ignores case. **Preview** counts the records it changes
   and shows five, before and after. One save writes at most 1,000 records, those with changes
   already included: narrow the filter when there are more. Both take keys with one value.
-- Geometries, embedded objects, text with a language and keys with ten values or more are
-  edited in the record's form, not in the grid. **Done editing** goes back to opening a record
+- A cell that does not show all the values of a record says so: *N100, N101, … +2 more*. Open the
+  record to see them all.
+- Geometries, embedded objects, text with a language, keys with ten values or more and cells with
+  *+2 more* are edited in the record's form, not in the grid. **Done editing** goes back to opening a record
   with a click; it waits until the changes are saved or discarded.
 
 The save is a [batch of the REST API](#the-rest-api): a `PATCH` per record with the keys you
@@ -1315,7 +1349,8 @@ the box, a chip for each class of the dataset gives its number of instances, the
 named as the dataset's shapes name it (a filter box narrows a long list): click a chip and the
 box lists that class's resources, and words typed then search that class only. A resource
 without a label is listed by the last part of its IRI (`S07` for the sections of the sample
-network), marked "no label", and typing that name finds it. Backspace in the empty box goes back
+network), marked "no label", and typing that name finds it. Labels in several languages are shown
+in your browser's, else in English. Backspace in the empty box goes back
 to all classes.
 
 <http://localhost:7878/$/ui/explore/ds?iri=https://example.org/rail%23BXC> draws the graph
@@ -1657,7 +1692,8 @@ In a browser, the same URLs are HTML pages you can click through, starting from
 A dataset you may write is also editable from QGIS (3.32 or later), through OGC API – Features
 Part 4. Add the layer as above and toggle editing: adding features, moving vertices, changing
 attributes and deleting features are saved to the dataset when you save the layer's edits.
-A reader who may not write gets a read-only layer. QGIS finds out by asking with `OPTIONS`,
+A reader who may not write gets a read-only layer, and the API's conformance page and OpenAPI
+definition then name no writes. QGIS finds out by asking with `OPTIONS`,
 whose `Allow` lists the methods you may use:
 
 <!-- test: run -->
@@ -1841,6 +1877,21 @@ curl -s http://localhost:7878/ds/tiles/style.json | grep -oF "/ds/tiles/all/{z}/
 `v` is not a filter: a tile with it has the same bytes as one without, and an application that
 builds its own tile URLs adds its filters after it with `&`. The map's style, facets and
 search answers carry the token in a `TripleTrail-Tile-Version` header too.
+
+Right after a write, a tile may still be drawn from the data before it, for a moment and also
+under the new token. `/ds/tiles/version` says so with `"tilesBehind":true`. A page that asked for
+tiles meanwhile looks again until it is `false`, and then asks for its tiles once more. The Map
+page does this by itself. Without a write under way it is `false`:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/tiles/version | grep -o '"tilesBehind":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"tilesBehind":false
+```
 
 A tile asked with the current token may be kept for an hour without asking again
 (`--tile-max-age`, see the production chapter): an anonymous caller's tile says so to a CDN or
@@ -2407,7 +2458,8 @@ curl -s -X POST 'http://localhost:7878/ds/api/v1/Station?dry=true' \
 "violations":[]
 ```
 
-A dry `DELETE` also says how many links to the record would be left (`referencedBy`). The
+A dry `DELETE` also says how many links to the record would be left (`referencedBy`), and what
+stays of the record when it has values that its class's keys don't show (`stays`). The
 API's definition (`/ds/api/openapi.json`) lists `dry` and `timeout` on every write, with the
 dry run's 200, so a client generated from it can make dry runs too.
 
@@ -3349,7 +3401,10 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/files/Station.ttl' | grep -c
 A profile is made in the same request that puts a shape in it. Readers then take `profile=`
 to read only that use case's shapes (and those in no profile). Putting a shape in a profile only
 chooses where it shows: a shape file that says no more than `tts:inProfile` about a class keeps
-the class's geometry and properties.
+the class's geometry and properties. So does one that only says something about the class, such
+as its `tts:labelPath` or `tts:color`, and lists no properties itself. A `tts:labelPath` also
+holds for the subclasses, so one shape for the top class of a model is enough to show every
+record by its name instead of its IRI; a subclass with a label path of its own keeps that one.
 
 <!-- test: file profile.json -->
 ```json
@@ -3843,7 +3898,8 @@ The map counts it, filters on it and colours by it like any other facet. The pat
 when the map asks, for each feature it draws or counts, so keep it to the feature and its
 neighbours. Its count gets at most 10 seconds: a computed facet that fails (too slow for the
 data) comes without values while the others still show; after a timeout it is not counted
-again until the data or the shapes change. It is no property of the features in the OGC API, REST or
+again until the server's indexes for the map are ready, which it makes after a start or a change and
+which hold the facet's values, or until the data or the shapes change. It is no property of the features in the OGC API, REST or
 GraphQL: `tts:onlyFor tts:Reader-Map` keeps the other readers from the path it names.
 
 The pattern is checked when the shapes are saved: it must parse, bind `?value`
@@ -4154,7 +4210,7 @@ TripleTrail-Ignored: datetime
 ```
 
 On the Map page, the clock button above the zoom shows the time: two sliders over the span of
-the layers' times, or a date typed, or **One day**. The map, its counts, the OGC API links and
+the layers' times, from the earliest start or end that is known, or a date typed, or **One day**. The map, its counts, the OGC API links and
 the page's link follow it (`datetime=` in the link). Layers without a `tts:time` keep all of
 their features.
 

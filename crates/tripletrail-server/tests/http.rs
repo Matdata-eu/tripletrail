@@ -210,6 +210,52 @@ fn post_appends_n_triples_to_the_default_graph_and_explain_reports() {
 
 /// A .rete file (#505) uploaded to the Graph Store is known by its first bytes, whatever its
 /// Content-Type, alone or as a part of a form; its named graphs keep their names.
+/// #2254: `?base=` gives relative IRIs their address, so that one file has the same IRIs in two
+/// graphs; without it a named graph's IRI is the base, and for the default graph the answer says
+/// what is missing.
+#[test]
+fn graph_store_takes_a_base_address() {
+    let base = start(&["kg"], None);
+    let model = r##"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:e="http://ex/">
+        <e:Breaker rdf:ID="_B1"><e:in rdf:resource="#_F1"/></e:Breaker></rdf:RDF>"##;
+    let put = |to: &str| match ureq::put(&format!("{base}/kg/data?{to}"))
+        .set("Content-Type", "application/rdf+xml")
+        .send_string(model)
+    {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().unwrap()),
+        Err(e) => panic!("{e}"),
+    };
+    let (status, said) = put("default");
+    assert_eq!(status, 400);
+    assert!(
+        said.contains("no base address; give one with ?base="),
+        "{said}"
+    );
+    assert_eq!(put("default&base=http://m/x").0, 204);
+    for graph in ["http://g/1", "http://g/2"] {
+        assert_eq!(put(&format!("graph={graph}&base=http://m/x")).0, 201);
+    }
+    assert_eq!(put("graph=http://g/3").0, 201);
+    assert_eq!(put("default&base=x").0, 400);
+    for (graph, name) in [
+        ("default", "http://m/x#_B1"),
+        ("graph=http://g/1", "http://m/x#_B1"),
+        ("graph=http://g/2", "http://m/x#_B1"),
+        ("graph=http://g/3", "http://g/3#_B1"),
+    ] {
+        let held = ureq::get(&format!("{base}/kg/data?{graph}"))
+            .set("Accept", "application/n-triples")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        assert!(
+            held.contains(&format!("<{name}> <http://ex/in>")),
+            "{graph}: {held}"
+        );
+    }
+}
+
 #[test]
 fn graph_store_takes_rete_files() {
     let base = start(&["kg"], None);
@@ -406,6 +452,72 @@ fn graph_store_and_construct_speak_rdf_json_and_trix() {
             assert!(r.into_string().unwrap().contains("not an object"))
         }
         other => panic!("{other:?}"),
+    }
+}
+
+/// #2052: data that RDF/XML can't write answers 406 with the predicate, and a body that is
+/// already on its way is cut off, not ended as if it were whole.
+#[test]
+fn rdf_xml_answers_say_what_they_cannot_write() {
+    let base = start(&["kg"], None);
+    let put = |graph: &str, data: &str| {
+        ureq::put(&format!("{base}/kg/data?graph={graph}"))
+            .set("Content-Type", "application/n-triples")
+            .send_string(data)
+            .unwrap();
+    };
+    let bad = "<http://e/last> <http://e/12> \"x\" .\n";
+    put("http://e/small", bad);
+    let refused = |r: Result<ureq::Response, ureq::Error>| match r {
+        Err(ureq::Error::Status(status, r)) => (status, body(r)),
+        other => panic!("{other:?}"),
+    };
+    let in_small = "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH <http://e/small> { ?s ?p ?o } }";
+    for (status, message) in [
+        refused(
+            ureq::get(&format!("{base}/kg/data?graph=http://e/small"))
+                .set("Accept", "application/rdf+xml")
+                .call(),
+        ),
+        refused(
+            ureq::get(&format!("{base}/kg/query"))
+                .query("query", in_small)
+                .set("Accept", "application/rdf+xml")
+                .call(),
+        ),
+    ] {
+        assert_eq!(status, 406, "{message}");
+        assert!(
+            message.contains("RDF/XML cannot write the predicate <http://e/12>")
+                && message.contains("another format"),
+            "{message}"
+        );
+    }
+    let mut large = String::new();
+    for i in 0..20_000 {
+        large.push_str(&format!("<http://e/{i}> <http://e/p> \"{i}\" .\n"));
+    }
+    put("http://e/large", &large);
+    #[allow(clippy::result_large_err)]
+    let get = || {
+        ureq::get(&format!("{base}/kg/data?graph=http://e/large"))
+            .set("Accept", "application/rdf+xml")
+            .call()
+    };
+    let whole = |r: ureq::Response| {
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut r.into_reader(), &mut out).map(|_| out)
+    };
+    assert!(whole(get().unwrap()).unwrap().ends_with(b"</rdf:RDF>"));
+    // A new subject is read last. Oxigraph's store reads in the order of its hashes, where it
+    // may be among the first, before anything is sent.
+    put(
+        "http://e/large",
+        &(large + &bad.replace("last", "very-last")),
+    );
+    match get() {
+        Ok(r) => assert!(whole(r).is_err()),
+        refusal => assert_eq!(refused(refusal).0, 406),
     }
 }
 
@@ -725,6 +837,24 @@ fn select_results_as_geoparquet() {
             .unwrap();
         assert_eq!(stats.rows, 1);
     }
+    // #2283: a geometry that is left empty is named, in ASCII.
+    ureq::post(&format!("{base}/ds/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(
+            r#"INSERT DATA { <http://example.com/é> <http://www.opengis.net/ont/geosparql#asWKT>
+                "LINESTRING(1 2)"^^<http://www.opengis.net/ont/geosparql#wktLiteral> }"#,
+        )
+        .unwrap();
+    let r = ureq::get(&format!("{base}/ds/query"))
+        .query("query", &format!("{q} ORDER BY ?s"))
+        .query("format", "parquet")
+        .call()
+        .unwrap();
+    let warning = r.header("TripleTrail-Warning").unwrap();
+    assert!(
+        warning.contains("row 2 (<http://example.com/%C3%A9>) is left empty"),
+        "{warning}"
+    );
 }
 
 #[test]
@@ -1209,6 +1339,8 @@ fn writes_need_the_update_token_and_cors_answers_listed_origins() {
     assert!(allowed.contains("X-API-Key"), "{allowed}");
     // A static bundle of the tools app on another site names itself (#47).
     assert!(allowed.contains("X-TripleTrail-Client"), "{allowed}");
+    // A page may read its own write from a replica (#2099).
+    assert!(allowed.contains("TripleTrail-Min-Version"), "{allowed}");
     let answer = ureq::get(&format!("{base}/ds/query?query=ASK{{}}"))
         .set("Origin", "https://ok.example")
         .call()
@@ -1217,6 +1349,7 @@ fn writes_need_the_update_token_and_cors_answers_listed_origins() {
         .header("Access-Control-Expose-Headers")
         .unwrap_or_default();
     assert!(exposed.contains("X-Result-Incomplete"), "{exposed}");
+    assert!(exposed.contains("TripleTrail-Version"), "{exposed}");
     let other = preflight("https://evil.example");
     assert_eq!(other.header("Access-Control-Allow-Origin"), None);
     assert_eq!(other.header("Access-Control-Allow-Methods"), None);

@@ -7,7 +7,9 @@
 //! A value never becomes query text, so no value can change what the query does. A
 //! sub-select that does not select the variable has a variable of its own by that name, and
 //! is left alone. Where the query selects the variable, it is bound to its value in the
-//! results. The variables are replaced before the rewrites and the checks of graph access
+//! results. A caller may ask for the value in every sub-select too, as RDF4J gives it (#2285);
+//! one that binds the variable itself without selecting it keeps its own. The variables are
+//! replaced before the rewrites and the checks of graph access
 //! run, so they see the values.
 //!
 //! The values are IRIs and literals. A variable the query does not use, a blank node or a
@@ -94,16 +96,19 @@ struct Binder {
     /// Whether the pattern just rewritten binds the variable itself (a `GROUP BY` key), so
     /// a `SELECT` above it needs no `BIND` of its own.
     grouped: bool,
+    /// Whether a sub-select that does not select the variable takes the value too.
+    everywhere: bool,
 }
 
 /// `query` with each variable of `substitutions` replaced by its value.
 pub(crate) fn bind_query(
     query: &mut Query,
     substitutions: &[(Variable, Term)],
+    everywhere: bool,
 ) -> Result<(), Error> {
     check_repeats(substitutions)?;
     for (variable, term) in substitutions {
-        let mut b = Binder::new(variable, term, "query")?;
+        let mut b = Binder::new(variable, term, "query", everywhere)?;
         match query {
             Query::Select { pattern, .. }
             | Query::Describe { pattern, .. }
@@ -130,10 +135,11 @@ pub(crate) fn bind_query(
 pub(crate) fn bind_update(
     update: &mut Update,
     substitutions: &[(Variable, Term)],
+    everywhere: bool,
 ) -> Result<(), Error> {
     check_repeats(substitutions)?;
     for (variable, term) in substitutions {
-        let b = bind_in_update(update, variable, term)?;
+        let b = bind_in_update(update, variable, term, everywhere)?;
         b.used()?;
     }
     Ok(())
@@ -143,12 +149,13 @@ pub(crate) fn bind_update(
 pub(crate) fn keep_used(
     update: &Update,
     substitutions: &mut Vec<(Variable, Term)>,
+    everywhere: bool,
 ) -> Result<(), Error> {
     check_repeats(substitutions)?;
     let mut bound = update.clone();
     let mut kept = Vec::new();
     for (variable, term) in substitutions.drain(..) {
-        if bind_in_update(&mut bound, &variable, &term)?.found {
+        if bind_in_update(&mut bound, &variable, &term, everywhere)?.found {
             kept.push((variable, term));
         }
     }
@@ -156,8 +163,13 @@ pub(crate) fn keep_used(
     Ok(())
 }
 
-fn bind_in_update(update: &mut Update, variable: &Variable, term: &Term) -> Result<Binder, Error> {
-    let mut b = Binder::new(variable, term, "update")?;
+fn bind_in_update(
+    update: &mut Update,
+    variable: &Variable,
+    term: &Term,
+    everywhere: bool,
+) -> Result<Binder, Error> {
+    let mut b = Binder::new(variable, term, "update", everywhere)?;
     for operation in &mut update.operations {
         if let GraphUpdateOperation::DeleteInsert {
             delete,
@@ -201,13 +213,19 @@ fn empty() -> GraphPattern {
 }
 
 impl Binder {
-    fn new(variable: &Variable, term: &Term, what: &'static str) -> Result<Self, Error> {
+    fn new(
+        variable: &Variable,
+        term: &Term,
+        what: &'static str,
+        everywhere: bool,
+    ) -> Result<Self, Error> {
         Ok(Self {
             value: Value::of(variable, term)?,
             variable: variable.clone(),
             found: false,
             what,
             grouped: false,
+            everywhere,
         })
     }
 
@@ -413,6 +431,16 @@ impl Binder {
             GraphPattern::Project { inner, variables } => {
                 if variables.contains(&self.variable) {
                     self.project(*inner, variables)?
+                } else if self.everywhere {
+                    let (found, grouped) = (self.found, self.grouped);
+                    match self.project((*inner).clone(), variables.clone()) {
+                        Ok(bound) => bound,
+                        // It binds a variable of its own by that name.
+                        Err(_) => {
+                            (self.found, self.grouped) = (found, grouped);
+                            GraphPattern::Project { inner, variables }
+                        }
+                    }
                 } else {
                     GraphPattern::Project { inner, variables }
                 }
@@ -641,7 +669,7 @@ mod tests {
 
     fn bound(query: &str, name: &str, value: Term) -> Result<String, Error> {
         let mut q = SparqlParser::new().parse_query(query).unwrap();
-        bind_query(&mut q, &[(Variable::new_unchecked(name), value)])?;
+        bind_query(&mut q, &[(Variable::new_unchecked(name), value)], false)?;
         Ok(q.to_string())
     }
 
@@ -682,6 +710,35 @@ mod tests {
         );
     }
 
+    /// As RDF4J binds (#2285).
+    #[test]
+    fn a_value_reaches_every_sub_select_when_asked() {
+        let bound = |query: &str| {
+            let mut q = SparqlParser::new().parse_query(query).unwrap();
+            let value = [(Variable::new_unchecked("o"), lit("x"))];
+            bind_query(&mut q, &value, true).map(|()| q.to_string())
+        };
+        let out = bound(
+            "SELECT ?s { ?s ?p ?o { SELECT ?s { ?s ?q ?o { SELECT DISTINCT ?s { ?s ?r ?v \
+             FILTER(?v = ?o) } LIMIT 5 } } } }",
+        )
+        .unwrap();
+        assert!(
+            !out.contains("?o") && out.matches("\"x\"").count() == 3,
+            "{out}"
+        );
+        // A sub-select that computes a ?o of its own keeps it; the others take the value.
+        let out = bound(
+            "SELECT ?s { { SELECT ?s { ?s ?q ?v BIND(?v AS ?o) } } { SELECT ?s { ?s ?r ?o } } }",
+        )
+        .unwrap();
+        assert!(
+            out.contains("AS ?o") && out.matches("\"x\"").count() == 1,
+            "{out}"
+        );
+        assert!(bound("SELECT ?s { { SELECT ?s { ?s ?q ?v BIND(?v AS ?o) } } }").is_err());
+    }
+
     #[test]
     fn unused_bound_by_the_query_and_blank_nodes_are_refused() {
         let blank = Term::BlankNode(oxigraph::model::BlankNode::default());
@@ -699,9 +756,11 @@ mod tests {
         let mut update = SparqlParser::new()
             .parse_update("INSERT { ?s ?p ?x } WHERE { ?s ?p ?o BIND(1 AS ?x) }")
             .unwrap();
-        let Err(Error::Request(message)) =
-            bind_update(&mut update, &[(Variable::new_unchecked("x"), lit("a"))])
-        else {
+        let Err(Error::Request(message)) = bind_update(
+            &mut update,
+            &[(Variable::new_unchecked("x"), lit("a"))],
+            false,
+        ) else {
             panic!()
         };
         assert!(message.contains("the update binds ?x"), "{message}");

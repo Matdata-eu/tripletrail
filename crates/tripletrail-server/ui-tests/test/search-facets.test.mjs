@@ -146,6 +146,36 @@ test("Facets: a number range, yes or no, and the keyboard", async (t) => {
   assert.deepEqual(model(page).where[1], { key: "electrified", op: "false" });
 });
 
+test("Facets: text that is no number is flagged at its box, and the results stay (#2268)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/search/ds");
+  await facet(page, "maxSpeed").locator("summary").click();
+  await page.fill('[aria-label="maxSpeed from"]', "200,0");
+  await page.locator('[aria-label="maxSpeed from"]').press("Enter");
+  await count(page).filter({ hasText: "1 of 12 Section" }).waitFor();
+  assert.match(await flat(page.locator("#sb-chips")), /200\.0/);
+  const to = page.locator('[aria-label="maxSpeed to"]');
+  await to.fill("fast");
+  await to.press("Enter");
+  await facet(page, "maxSpeed").getByText("“fast” is not one").waitFor();
+  assert.equal(await to.getAttribute("aria-invalid"), "true");
+  await page.waitForTimeout(400);
+  assert.match(await flat(count(page)), /^1 of 12 Section/);
+  assert.equal(await page.locator("#sb-results .error, .sb-facet-values .error").count(), 0);
+  assert.deepEqual(model(page).where, [{ key: "maxSpeed", op: "ge", value: "200.0" }]);
+  await to.fill("350");
+  await to.press("Enter");
+  await page.locator(".sb-misread").waitFor({ state: "detached" });
+  // A condition: flagged once it is left, and asked when it is a number.
+  await page.goto(link({ class: "Section", where: [{ key: "maxSpeed", op: "gt", value: "x" }] }));
+  await count(page).filter({ hasText: "12 of 12 Section" }).waitFor();
+  const value = page.locator("#sb-builder .sb-row input.sb-value");
+  await page.locator("#sb-builder .sb-misread", { hasText: "“x” is not one" }).waitFor();
+  await value.fill("160,5");
+  await page.locator(".sb-misread").waitFor({ state: "detached" });
+  await count(page).filter({ hasText: "1 of 12 Section" }).waitFor();
+});
+
 test("Facets: an old link round-trips; what no facet shows stays an editable condition", async (t) => {
   const page = await open(t);
   const where = [

@@ -66,7 +66,7 @@
   /** Two body values alike (order of a list kept: it is what the user sees). */
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   /** The end of an IRI, after its last `#` or `/`: how a record without a label is named (#1262). */
-  const shortName = (iri) => String(iri).replace(/^.*[#/]/, "") || String(iri);
+  const shortName = (iri) => { const n = String(iri).replace(/^.*[#/]/, ""); try { return decodeURIComponent(n) || String(iri); } catch (e) { return n || String(iri); } };
 
   /** The keys whose values changed between `before` and `after` (both bodies by key). */
   function changes(before, after) {
@@ -133,6 +133,8 @@
       description: p.description || null,
       kind: p.kind,
       target: p.target || null,
+      // A link whose records are found by name: of its class, or of any when it names none (#2208).
+      byName: !!p.target || (p.kind === "iri" && !p.datatype),
       single: !!p.single,
       required: !!p.required,
       lang: datatype === "langString",
@@ -169,7 +171,7 @@
     const r = await fetch(path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
     const text = await r.text();
     let json = null;
-    try { json = JSON.parse(text); } catch (e) { /* text */ }
+    try { json = window.TripleTrailKit.parseJson(text); } catch (e) { /* text */ }
     if (r.status === 401) ui.openToken("Writing records needs a token that may write.");
     // An error is a problem (RFC 9457): its detail says what is wrong.
     const said = json && typeof json.detail === "string" ? json.detail : text.trim();
@@ -266,6 +268,7 @@
     let answered = {}; // the server's last problems, by key
     let warned = false; // they are the shapes' violations, which do not stop a save
     const unpicked = new Map(); // a reference box whose text names no record: its id → key
+    const misread = new Map(); // a number box whose text is no number: its id → [key, message]
     const pending = new Set(); // the lookups of reference boxes just left (#578)
     const redraw = []; // each field's draw
     /** Asks the server whether the record as edited would be written (`?dry=true`). */
@@ -296,6 +299,7 @@
       else if (refused) show(byServer, false);
       else show(flagged, true);
       status.textContent = unpicked.size ? "Pick the records marked below."
+        : misread.size ? "Fix the fields marked below."
         : refused ? "Fix the fields marked below."
         : r.status === 200 && notChecked(r.json && r.json.violations) ? "Can be saved, but could not be checked against the shapes."
         : r.status === 200 && Object.keys(flagged).length ? "Can be saved, but breaks the shapes as marked below."
@@ -311,6 +315,7 @@
       const byKey = {};
       for (const [k, list] of Object.entries(answered)) byKey[k] = list.map((m) => [m, warned]);
       for (const k of new Set(unpicked.values())) (byKey[k] ||= []).unshift(["Pick a record from the list, or give an IRI.", false]);
+      for (const [k, message] of misread.values()) (byKey[k] ||= []).unshift([message, false]);
       const draw = (node, list) => {
         node.replaceChildren(...list.map(([m, w]) => el("span", w ? { class: "warn" } : {}, m)));
         node.hidden = !list.length;
@@ -324,7 +329,7 @@
     function control(f, i) {
       const list = values[f.key];
       const id = "records-edit-" + f.key + "-" + i;
-      const set = (v) => { list[i] = v; later(); };
+      const set = (v) => { list[i] = v; if (misread.delete(id)) show(); later(); };
       if (f.lang) {
         const row = list[i];
         return el("span", { class: "records-edit-lang" },
@@ -339,7 +344,8 @@
     function free(f, i, set, id) {
       const value = values[f.key][i];
       if (f.kind === "reference" || f.kind === "iri") return picker(f, value, set, id);
-      return Forms.editor(unlisted(f), { el, id, value: value, name: f.label, editable: true, set });
+      return Forms.editor(unlisted(f), { el, id, value: value, name: f.label, editable: true, set,
+        misread: (message) => { misread.set(id, [f.key, message]); show(); status.textContent = "Fix the fields marked below."; } });
     }
 
     /** A reference: the label shown, a box that finds records of the target class by label. */
@@ -347,11 +353,11 @@
       // A record referred to by its name, with its IRI as the box's title (#1420); an IRI as is.
       const iriOf = value && typeof value === "object" ? value.id : value || "";
       const shown = value && typeof value === "object" ? value.label || nameOf(value.id)
-        : value && f.kind === "reference" ? nameOf(value) : value || "";
+        : value && (f.kind === "reference" || names.has(value)) ? nameOf(value) : value || "";
       const listId = id + "-list";
       const options = el("datalist", { id: listId });
       const input = el("input", { type: "text", id, list: listId, "aria-label": f.label, value: shown, size: 30, title: iriOf || null,
-        placeholder: f.target ? "Find by name" : "IRI" });
+        placeholder: f.target ? "Find by name" : f.byName ? "Find by name, or an IRI" : "IRI" });
       let found = [];
       let asking = null;
       /** Takes `hit` as the value, or `text` when it is an IRI; otherwise marks the box. */
@@ -371,10 +377,10 @@
         const same = found.filter((r) => (r.label || r.iri).toLowerCase() === text.toLowerCase());
         return same.length === 1 ? same[0] : null;
       };
-      /** Finds the records of the target class named like `text`, for the list. */
+      /** Finds the records of the target class (of any without one) named like `text`, for the list. */
       async function lookup(text) {
         try {
-          const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: text, class: f.target, limit: "10" } });
+          const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: text, ...(f.target ? { class: f.target } : {}), limit: "10" } });
           if (input.value.trim() !== text) return;
           found = out.results || [];
           // Records of one label are told apart by their IRI.
@@ -388,14 +394,14 @@
         const text = input.value.trim();
         if (take(text, found.find((r) => r.shown === text))) { clearTimeout(asking); return; }
         clearTimeout(asking);
-        if (!f.target || text.length < 2) return;
+        if (!f.byName || text.length < 2) return;
         asking = setTimeout(() => lookup(text), 250);
       });
       // Leaving a box whose text is not yet a record: the text is looked up now, and taken when
       // it is exactly one record's label. Save waits for it.
       input.addEventListener("change", () => {
         const text = input.value.trim();
-        if (!unpicked.has(id) || !f.target || !text) return;
+        if (!unpicked.has(id) || !f.byName || !text) return;
         clearTimeout(asking);
         const done = lookup(text).then(() => {
           if (input.value.trim() === text && unpicked.has(id)) take(text, exact(text));
@@ -424,14 +430,20 @@
       const d = inferred[f.key];
       if (d && d.only) return derivedField(f, d);
       const rows = el("div", { class: "records-edit-values" });
+      // The box of value `i`, else + Add (#2234): a list drawn again has lost the focus.
+      const focus = (i) => {
+        const box = rows.querySelectorAll(":scope > .records-edit-value")[i];
+        const at = (box && box.querySelector("input:not(.records-edit-langtag), select, textarea")) || rows.querySelector(":scope > button");
+        if (at) at.focus();
+      };
       const draw = () => {
         const list = values[f.key]; // replaced after "Keep mine"
-        for (const k of [...unpicked.keys()]) if (k.startsWith("records-edit-" + f.key + "-")) unpicked.delete(k);
+        for (const boxes of [unpicked, misread]) for (const k of [...boxes.keys()]) if (k.startsWith("records-edit-" + f.key + "-")) boxes.delete(k);
         if (!list.length && (f.single || f.lang || f.required)) list.push(f.lang ? { lang: "", text: "" } : f.kind === "boolean" ? null : "");
         rows.replaceChildren(...list.map((_, i) => el("div", { class: "records-edit-value" }, control(f, i),
           f.single && !f.lang ? null : el("button", { type: "button", class: "icon-btn", "aria-label": "Remove this value of " + f.label, title: "Remove",
-            onclick: () => { list.splice(i, 1); draw(); later(); } }, "×"))));
-        if (!f.single || f.lang) rows.append(el("button", { type: "button", class: "btn small", onclick: () => { list.push(f.lang ? { lang: "", text: "" } : ""); draw(); } }, "+ Add"));
+            onclick: () => { list.splice(i, 1); draw(); later(); focus(Math.min(i, list.length - 1)); } }, "×"))));
+        if (!f.single || f.lang) rows.append(el("button", { type: "button", class: "btn small", onclick: () => { list.push(f.lang ? { lang: "", text: "" } : ""); draw(); focus(list.length - 1); } }, "+ Add"));
       };
       draw();
       redraw.push(draw);
@@ -479,6 +491,7 @@
       clearTimeout(checking);
       if (pending.size) await Promise.all([...pending]);
       if (unpicked.size) { show(); status.textContent = "Not saved: pick the records marked below."; return; }
+      if (misread.size) { show(); status.textContent = "Not saved: fix the fields marked below."; return; }
       const body = payload();
       if (geo && geo.error) { show(); status.textContent = "Not saved: fix the geometry."; return; }
       const geometry = geoChanged();
@@ -580,10 +593,13 @@
       const dry = await call("DELETE", api + "/" + enc(ctx.iri) + "?dry=true", undefined, etag ? { "If-Match": etag } : {});
       if (dry.status !== 200) { status.textContent = "Cannot be deleted: " + (dry.text || dry.status); return; }
       const links = (dry.json && dry.json.referencedBy) || 0;
+      const stays = staysText(dry.json && dry.json.stays);
+      const linked = `${links} link${links === 1 ? "" : "s"} you can see from other resources to this record`;
       const answer = await ui.confirmDialog("Delete " + title,
         // Counted under the caller's view: links they cannot read are not in it.
-        links ? `${links} link${links === 1 ? "" : "s"} you can see from other resources to this record will be left pointing at nothing.`
-          : "No link you can see from another resource points to this record.");
+        (stays ? stays + " " : "")
+          + (!links ? "No link you can see from another resource points to this record."
+            : recordStays(dry.json.stays) ? `${linked} will stay.` : `${linked} will be left pointing at nothing.`));
       if (!answer.ok) return;
       const r = await call("DELETE", api + "/" + enc(ctx.iri), undefined, etag ? { "If-Match": etag } : {});
       if (r.status === 204) { ui.toast("Deleted", "ok"); ctx.deleted(); return; }
@@ -603,7 +619,25 @@
     if (!ctx.iri) later();
   }
 
-  const api = { open, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField, listed, unlisted, shortName };
+  /** Whether a delete leaves the record itself, in another class or with values. */
+  const recordStays = (stays) => !!stays && ((stays.classes || []).length > 0 || stays.values > 0);
+
+  /** What a delete leaves of a record (#2212), from its dry run's `stays`; "" when nothing. */
+  function staysText(stays) {
+    if (!stays) return "";
+    const classes = (stays.classes || []).map((c) => c.title);
+    const last = classes.pop();
+    const as = last == null ? "" : `stays in ${classes.length ? classes.join(", ") + " and " : ""}${last}`;
+    const n = stays.values || 0;
+    const values = n ? `${n} value${n === 1 ? "" : "s"} that this form does not show` : "";
+    const m = stays.nested || 0;
+    return [
+      recordStays(stays) ? `Part of the record is not deleted: it ${as && values ? `${as}, with ${values}` : as || `keeps ${values}`}.` : "",
+      m ? `${m} nested object${m === 1 ? "" : "s"} of the record ${m === 1 ? "is" : "are"} not deleted: something else links to ${m === 1 ? "it" : "them"}, or you may not change all of ${m === 1 ? "it" : "them"}.` : "",
+    ].filter(Boolean).join(" ");
+  }
+
+  const api = { open, staysText, recordStays, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField, listed, unlisted, shortName };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);

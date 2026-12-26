@@ -108,6 +108,20 @@ jobs:
           name: notes
           retention-days: ${{ github.event_name == 'push' && 14 || 3 }}
           path: notes.md
+      # The guide and the reference as web pages, for `serve --docs-dir` (#2064).
+      - name: Documentation
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          name=tripletrail-docs-$VERSION
+          node docs/site/build.mjs --out "$RUNNER_TEMP/$name" --ref "v$VERSION"
+          tar -czf "$name.tar.gz" --sort=name --owner=0 --group=0 --numeric-owner \
+            --mtime="@$(git log -1 --format=%ct)" -C "$RUNNER_TEMP" "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs
+          retention-days: ${{ github.event_name == 'push' && 14 || 3 }}
+          path: tripletrail-docs-*.tar.gz
       # One list for every platform, packaged with each binary and published with the release.
       - name: Third-party licenses
         run: |
@@ -124,7 +138,7 @@ jobs:
       # A CycloneDX SBOM of the server binary's dependencies and one of the Python package's,
       # published with the release (#441). From the lock files as committed: the run fails if
       # cargo-cyclonedx would change one, since it resolves without `--locked`.
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-cyclonedx@0.5.10
       - name: SBOMs
@@ -410,7 +424,7 @@ jobs:
       # Only the release's own artifacts, by name.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "{linux,macos,windows,notes,third-party,sbom}"
+          pattern: "{linux,macos,windows,docs,notes,third-party,sbom}"
           path: artifacts
       - name: Checksums
         run: |

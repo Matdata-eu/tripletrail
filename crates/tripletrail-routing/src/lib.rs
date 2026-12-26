@@ -8,6 +8,7 @@
 
 mod alternatives;
 mod analysis;
+mod blockers;
 pub mod cancel;
 mod cch;
 mod ch;
@@ -35,6 +36,7 @@ pub use analysis::{
     biconnected_components, circuits, dominator_tree, make_connected, max_cardinality_matching,
     stoer_wagner, transitive_closure,
 };
+pub use blockers::{Crossed, fewest_left_out};
 pub use cch::{Cch, CchSpace, cch_dijkstra};
 pub use ch::{ChSpace, ContractionHierarchy, ch_dijkstra};
 pub use components::{connected_components, cut_vertices_and_edges, strong_components};

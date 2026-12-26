@@ -131,7 +131,7 @@ behaviour changes in the target state have a note.
 
 | Group | Functions (as in the plan) | Kind | Status | Impl | Target state / issues |
 |---|---|---|---|---|---|
-| B.1 Constructors | `ST_Collect`, `ST_MakeLine` (S + A), `ST_MakeEnvelope`, `ST_MakePoint` (`x, y [, z [, m]]`), `ST_MakePointM` (`x, y, m`), `ST_Point` (`x, y [, srid]`), `ST_PointZ`/`ST_PointM` (`x, y, z or m [, srid]`), `ST_PointZM` (`x, y, z, m [, srid]`), `ST_MakePolygon`, `ST_Polygon`, `ST_LineFromMultiPoint`, `ST_TileEnvelope`, `ST_HexagonGrid`/`ST_SquareGrid` (T), `ST_Hexagon`, `ST_Square`, `ST_Letters` | S, A, T | ✅ | own | |
+| B.1 Constructors | `ST_Collect` (S + A), `ST_MakeLine` (S + A), `ST_MakeEnvelope`, `ST_MakePoint` (`x, y [, z [, m]]`), `ST_MakePointM` (`x, y, m`), `ST_Point` (`x, y [, srid]`), `ST_PointZ`/`ST_PointM` (`x, y, z or m [, srid]`), `ST_PointZM` (`x, y, z, m [, srid]`), `ST_MakePolygon`, `ST_Polygon`, `ST_LineFromMultiPoint`, `ST_TileEnvelope`, `ST_HexagonGrid`/`ST_SquareGrid` (T), `ST_Hexagon`, `ST_Square`, `ST_Letters` | S, A, T | ✅ | own | |
 | B.2 Accessors | `ST_Boundary`, `ST_Envelope`, `ST_Dimension`, `ST_NDims`, `ST_HasZ/M`, `ST_Dump*` (T), `ST_StartPoint`, `ST_PointN`, `ST_NPoints`, rings, `ST_GeometryN`, `ST_Is*`, `ST_X/Y/Z/M`, `ST_MemSize`, `ST_Summary`, curve/patch accessors | S, T | ✅ | own | |
 | B.3 Editors | `ST_AddPoint`, `ST_SetPoint`, `ST_Collection*`, `ST_Multi`, `ST_Force*`, `ST_FlipCoordinates`, `ST_SwapOrdinates`, `ST_Reverse`, `ST_LineExtend`, `ST_Project`, `ST_Segmentize`, `ST_RemoveRepeatedPoints`, `ST_SnapToGrid`, `ST_Snap`, `ST_QuantizeCoordinates`, `ST_ShiftLongitude`, `ST_WrapX`, curve functions | S | ✅ | own, geo | |
 | B.4 Validation | `ST_IsValid`, `ST_IsValidReason`, `ST_IsValidDetail`, `ST_MakeValid` | S | ✅ | own | |
@@ -206,6 +206,7 @@ network built from one. That contract is unchanged in the target state.
 | `tt:routeAt` (time-dependent) | T | ✅ | | |
 | `tt:paretoRoutes` | T | ✅ | | |
 | `tt:alternativeRoutes` | T | ✅ | | ✅ #946 |
+| `tt:routeBlockers` | T | ✅ | | ✅ #945 |
 | `tt:checkTopology`, `tt:conflate` | T | ✅ | | |
 | `tt:materializeRelations` (write `geo:sf*` triples for a whole graph) | Update | ⬜ | Not built; no issue. | none |
 | Route results joined back to the data (`pgr:node`/`pgr:edge` → triples → spatial FILTER) | | ✅ | Service rows look up their triples laterally, so "route, then signals within 50 m" runs in 0.82 s on the large set (17 s before; PostGIS 1.16 s). | ✅ #75 (#64) |
@@ -242,6 +243,10 @@ mean <IRI>?` with the nearest name it knows in the same namespace (case only, or
 most): for a run of updates, that line is the only sign of a typo. An unknown aggregate still
 fails the query.
 
+A `st:`, `geof:` or `tt:` function that is called with a number of arguments it does not take has no
+value either, and the same log says so once for each query: `function st:ST_DWithin called with 2
+arguments, and it takes 3` (#2242).
+
 ### D.1 XPath and Jena functions (#231)
 
 `fn:` = `http://www.w3.org/2005/xpath-functions#`, `math:` =
@@ -259,7 +264,7 @@ need rows: use the property function `apf:strSplit` (D.3).
 | Functions | Status | Notes |
 |---|---|---|
 | `fn:concat`, `substring`, `string-length`, `upper-case`, `lower-case`, `contains`, `starts-with`, `ends-with`, `substring-before`, `substring-after`, `matches`, `replace`, `encode-for-uri`, `string`, `abs`, `ceiling`, `floor`, `round` (1 argument), `not`, `boolean`, `current-dateTime`, `year-`/`month-`/`day-from-date(Time)` (and Jena's `years-from-*`), `hours-`/`minutes-`/`seconds-from-dateTime`/`-time`, `timezone-from-*` | ✅ | Rewritten to the SPARQL built-in. |
-| `fn:normalize-space`, `translate`, `codepoints-to-string`, `compare`, `escape-html-uri`, `iri-to-uri`, `string-join` (strings, then the separator, as in Jena) | ✅ | Code-point collation only. |
+| `fn:normalize-space`, `resolve-uri` (relative, base: a string), `translate`, `codepoints-to-string`, `compare`, `escape-html-uri`, `iri-to-uri`, `string-join` (strings, then the separator, as in Jena) | ✅ | Code-point collation only. |
 | `fn:round` with a precision, `round-half-to-even`, `format-number`, `format-integer`, `min`, `max`, `numeric-mod`, `numeric-integer-divide`, `error` | ✅ | `format-number`: default decimal format, `;` negative sub-picture, `%` and `‰`, no exponent. `format-integer`: digit pictures with grouping, `a`/`A`, `i`/`I`; no words. |
 | `fn:years-`/`months-`/`days-`/`hours-`/`minutes-`/`seconds-from-duration`, `adjust-dateTime-`/`date-`/`time-to-timezone`, `dateTime`, `implicit-timezone` | ✅ | The implicit timezone is UTC. |
 | `fn:format-dateTime`, `format-date`, `format-time` (picture strings) | ✅ | English names, ISO calendar; components `Y M D d F H h P m s f Z z` with digit, name (`N`, `n`, `Nn`) and width (`,*-3`) modifiers. Written with #233 (D.2). |

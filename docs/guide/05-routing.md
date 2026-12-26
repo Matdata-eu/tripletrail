@@ -360,7 +360,8 @@ curl -s -X PUT 'http://localhost:7878/era/data?graph=https://example.org/rail%23
 ```
 
 Each section is an edge, and `tt:focus "c_track"` checks its running track rather than the
-section itself. `tt:route` with the vehicle goes round by Junction:
+section itself. Without it the rules find no gauge anywhere and every train may go everywhere, so
+the Query page then shows a warning. `tt:route` with the vehicle goes round by Junction:
 
 <!-- test: query era -->
 ```sparql
@@ -504,6 +505,46 @@ section,message
 HarbourMarket,"Nominal track gauge: the vehicle needs 1435, the edge has 1668"
 ```
 
+When a train has no route at all, `tt:routeBlockers` says what is in the way. It takes the same
+input as `tt:route` and gives the fewest edges that would have to be allowed for a route to exist,
+each with the rule that leaves it out. The broad gauge train from before got to Market, but not to
+Mill:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:    <https://example.org/rail#>
+PREFIX era:   <http://data.europa.eu/949/>
+PREFIX gauge: <http://data.europa.eu/949/concepts/nominal-track-gauges/>
+PREFIX pgr:   <http://w3id.org/tripletrail/pgr#>
+PREFIX tt:    <http://w3id.org/tripletrail/fn#>
+SELECT ?reason ?section ?from ?message WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:routeBlockers ;
+       pgr:start_vid ex:Harbour ; pgr:end_vid ex:Mill ; pgr:directed false ;
+       tt:rules ex:rinf ; tt:focus "c_track" ;
+       tt:reason ?reason ; pgr:edge ?edge ; pgr:source ?source ; tt:message ?message .
+    VALUES (?v_property ?v_value) { (era:wheelSetGauge gauge:1668) }
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+  BIND(STRAFTER(STR(?source), "#") AS ?from)
+}
+```
+
+<!-- test: output -->
+```text
+reason,section,from,message
+blocked,MarketMill,Market,"Nominal track gauge: the vehicle needs 1668, the edge has 1435"
+```
+
+So Market is where the train has to stop. No rows mean that there is a route, and another
+`tt:reason` means that no rule is to blame: the network itself
+[does not connect the two](../routing.md#why-there-is-no-route-ttrouteblockers).
+
 Data has gaps too. Say the line goes on from Mill to a Quarry, and nobody has recorded the gauge
 of its track. A track without a value passes, unless the rule says otherwise: with
 `compat:whenMissing compat:Fail` it fails, and with `compat:Unknown` the report says that it
@@ -609,7 +650,55 @@ HarbourMarket,fail,"Nominal track gauge: the vehicle needs 1435, the edge has 16
 MillQuarry,fail,"Nominal track gauge: the vehicle needs 1435, the edge has none, which counts as 1668"
 ```
 
-Without a `compat:value`, such a track passes the rule: that is for data which says that a property
+A value may also be recorded one level up, on the section instead of its track. For that a rule
+has a `compat:fallbackPath`, which is read only where the track itself says nothing:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/era/update --data-urlencode 'update=
+  PREFIX ex:     <https://example.org/rail#>
+  PREFIX era:    <http://data.europa.eu/949/>
+  PREFIX compat: <http://w3id.org/tripletrail/compat#>
+  INSERT DATA {
+    ex:MillQuarry era:wheelSetGauge <http://data.europa.eu/949/concepts/nominal-track-gauges/1435> .
+    GRAPH ex:rinf {
+      <http://w3id.org/tripletrail/compat/rinf#wheelSetGauge>
+        compat:fallbackPath ( era:isPartOf era:wheelSetGauge ) .
+    }
+  }'
+```
+
+Now the section says that it has been rebuilt to standard gauge, which goes before what the railway
+implies, so the Quarry is no longer in the report:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX era:  <http://data.europa.eu/949/>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?section ?result WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:compatibilityReport ;
+       tt:vehicle ex:standardGauge ; tt:rules ex:rinf ; tt:focus "c_track" ;
+       pgr:edge ?edge ; tt:result ?result .
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+```
+
+<!-- test: output -->
+```text
+section,result
+HarbourMarket,fail
+```
+
+Without a `compat:value`, a track that `compat:implied` is about passes the rule: that is for data which says that a property
 [does not apply](../routing.md#when-other-data-tells-what-a-missing-value-means).
 
 A rule of your own can also say what a vehicle's value stands for. Here a track may be for quiet
@@ -665,6 +754,106 @@ section,result,value
 HarbourMarket,fail,https://example.org/rail#Always
 MillQuarry,unknown,https://example.org/rail#AtNight
 ```
+
+Both rules can live in one graph, and a call can check only some of them. Put them together, and say
+of each what kind of rule it is, in a property of your own:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/era/update --data-urlencode 'update=
+  PREFIX ex: <https://example.org/rail#>
+  INSERT { GRAPH ex:allRules { ?s ?p ?o } }
+  WHERE { GRAPH ?g { ?s ?p ?o } FILTER(?g IN (ex:rinf, ex:noise)) } ;
+  INSERT DATA { GRAPH ex:allRules {
+    <http://w3id.org/tripletrail/compat/rinf#wheelSetGauge> ex:kind ex:Technical .
+    ex:quietRule ex:kind ex:Operating .
+  } }'
+```
+
+A sub-select that projects `?rule` chooses. Here only the operating rules count, for a loud train of
+standard gauge:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX era:  <http://data.europa.eu/949/>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?section ?result ?broken WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:compatibilityReport ;
+       tt:rules ex:allRules ; tt:focus "c_track" ;
+       pgr:edge ?edge ; tt:result ?result ; tt:rule ?broken .
+    VALUES (?v_property ?v_value) {
+      (ex:noise ex:Loud)
+      (era:wheelSetGauge <http://data.europa.eu/949/concepts/nominal-track-gauges/1435>)
+    }
+    { SELECT ?rule WHERE { GRAPH ex:allRules { ?rule ex:kind ex:Operating } } }
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+ORDER BY ?section
+```
+
+<!-- test: output -->
+```text
+section,result,broken
+HarbourMarket,fail,https://example.org/rail#quietRule
+MillQuarry,unknown,https://example.org/rail#quietRule
+```
+
+Without the sub-select, the gauge of the section from Harbour to Market is in the report as well.
+
+Sometimes no route passes every rule, and the question is which one is the least bad. For a loud
+train of broad gauge there is none from Harbour to Market: the direct section wants quiet trains, and
+the way through Junction has another gauge. A price in `?fail` keeps an edge that fails the rule, and
+makes it dearer: here breaking an operating rule costs half the section's length extra. A technical
+rule has no price, so what fails it is still left out:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX era:  <http://data.europa.eu/949/>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?section ?km ?penalty ?result WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:route ;
+       pgr:start_vid ex:Harbour ; pgr:end_vid ex:Market ; pgr:directed false ;
+       tt:rules ex:allRules ; tt:focus "c_track" ;
+       pgr:edge ?edge ; pgr:cost ?km ; tt:penalty ?penalty ; tt:result ?result .
+    VALUES (?v_property ?v_value) {
+      (ex:noise ex:Loud)
+      (era:wheelSetGauge <http://data.europa.eu/949/concepts/nominal-track-gauges/1668>)
+    }
+    { SELECT ?rule ?fail WHERE {
+        GRAPH ex:allRules { ?rule ex:kind ?kind }
+        VALUES (?kind ?fail) { (ex:Technical UNDEF) (ex:Operating 0.5) } } }
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  FILTER(BOUND(?edge))
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+```
+
+<!-- test: output -->
+```text
+section,km,penalty,result
+HarbourMarket,15,7.5,fail
+```
+
+The length stays the section's own, and `tt:penalty` says what the rules added to it.
+[Penalties](../routing.md#penalties-instead-of-leaving-edges-out) has the rest, also for what the
+data leaves unknown.
 
 A rule with its own `sh:message` gives that instead. See [compatibility](../routing.md#compatibility-shacl) for
 how rules are written and what the profile covers.
@@ -1071,6 +1260,7 @@ named once in the data and used by its IRI (`tt:network`); see
 - The cost decides what "best" means: length, time, or anything you can compute.
 - `pgr_dijkstraCostMatrix` with one set of `pgr:start_vid`s gives the cost between every pair.
 - `tt:alternativeRoutes` returns several routes that differ from each other.
+- `tt:routeBlockers` says which edges and rules are in the way when there is no route.
 - `tt:constraint` on `?c_…` columns keeps a route to the edges a train may use.
 - `pgr:start_vid ?s` with `?s` bound by the pattern before routes from every vertex it finds,
   in one search.
