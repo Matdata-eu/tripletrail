@@ -161,17 +161,54 @@ impl Arrangement {
         LineString::new(pts)
     }
 
+    /// `cycle` cut where it comes back to a point, so that no part passes a point twice. A hole
+    /// that touches the outer ring of its face is in one cycle with it.
+    fn simple_cycles(&self, cycle: &[usize]) -> Vec<Vec<usize>> {
+        let mut out = Vec::new();
+        let mut path: Vec<usize> = Vec::new();
+        // Where in `path` the half-edge from each point is.
+        let mut place: HashMap<usize, usize> = HashMap::new();
+        let from = |h: usize| {
+            let (a, b) = self.edges[h / 2];
+            if h.is_multiple_of(2) { a } else { b }
+        };
+        for &h in cycle {
+            if let Some(&start) = place.get(&from(h)) {
+                let part = path.split_off(start);
+                for &p in &part {
+                    place.remove(&from(p));
+                }
+                out.push(part);
+            }
+            place.insert(from(h), path.len());
+            path.push(h);
+        }
+        out.push(path);
+        out
+    }
+
     /// Bounded faces, each with the outer boundaries of the components directly inside it.
     fn faces(&self) -> Vec<Polygon<f64>> {
         let mut shells: Vec<(LineString<f64>, f64)> = Vec::new();
         let mut holes: Vec<LineString<f64>> = Vec::new();
+        // The holes that touch the ring of their face, by the number of the shell.
+        let mut touching: Vec<(usize, LineString<f64>)> = Vec::new();
         for c in self.cycles() {
-            let r = self.ring(&c);
-            let a = signed_area(&r.0);
-            if a > 0.0 {
-                shells.push((r, a));
-            } else if a < 0.0 {
-                holes.push(r);
+            let mut own: Vec<LineString<f64>> = Vec::new();
+            let mut shell = None;
+            for part in self.simple_cycles(&c) {
+                let r = self.ring(&part);
+                let a = signed_area(&r.0);
+                if a > 0.0 {
+                    shell = Some(shells.len());
+                    shells.push((r, a));
+                } else if a < 0.0 {
+                    own.push(r);
+                }
+            }
+            match shell {
+                Some(shell) => touching.extend(own.into_iter().map(|r| (shell, r))),
+                None => holes.append(&mut own),
             }
         }
         let shell_polys: Vec<Polygon<f64>> = shells
@@ -179,6 +216,9 @@ impl Arrangement {
             .map(|(r, _)| Polygon::new(r.clone(), Vec::new()))
             .collect();
         let mut inner: Vec<Vec<LineString<f64>>> = vec![Vec::new(); shells.len()];
+        for (shell, hole) in touching {
+            inner[shell].push(hole);
+        }
         for h in holes {
             let probe = Point(h.0[0]);
             let owner = shell_polys
@@ -261,56 +301,16 @@ pub(crate) fn build_area(g: &Geometry<f64>) -> Geometry<f64> {
 
 // --- Shared paths and crossing direction ---------------------------------------------------
 
+/// GEOS SharedPaths: the parts of `a` that `b` runs along, first those where both run the same
+/// way and then the others, each part once. Where a line runs over a part more than once, its
+/// first pass says which way it goes.
 fn shared_paths(a: &Geometry<f64>, b: &Geometry<f64>) -> Option<Geometry<f64>> {
     let (la, lb) = (lines_of(a), lines_of(b));
     (!la.is_empty() && !lb.is_empty()).then_some(())?;
-    let sb: Vec<Line<f64>> = lb.iter().flat_map(|l| l.lines()).collect();
-    let mut same: Vec<Vec<Coord<f64>>> = Vec::new();
-    let mut opposite: Vec<Vec<Coord<f64>>> = Vec::new();
-    for l in &la {
-        for s in l.lines() {
-            let d = s.delta();
-            let len2 = d.x * d.x + d.y * d.y;
-            if len2 == 0.0 {
-                continue;
-            }
-            let tol = 1e-12 * len2.sqrt().max(1.0);
-            let mut pieces: Vec<(f64, f64, bool)> = Vec::new();
-            for t in &sb {
-                let side = |p: Coord<f64>| {
-                    ((p.x - s.start.x) * d.y - (p.y - s.start.y) * d.x) / len2.sqrt()
-                };
-                if side(t.start).abs() > tol || side(t.end).abs() > tol {
-                    continue;
-                }
-                let param =
-                    |p: Coord<f64>| ((p.x - s.start.x) * d.x + (p.y - s.start.y) * d.y) / len2;
-                let (u, v) = (param(t.start), param(t.end));
-                let (lo, hi) = (u.min(v).max(0.0), u.max(v).min(1.0));
-                if hi - lo > 1e-12 {
-                    pieces.push((lo, hi, v > u));
-                }
-            }
-            pieces.sort_by(|x, y| x.0.total_cmp(&y.0));
-            for (lo, hi, fwd) in pieces {
-                let at = |t: f64| Coord {
-                    x: s.start.x + d.x * t,
-                    y: s.start.y + d.y * t,
-                };
-                let target = if fwd { &mut same } else { &mut opposite };
-                let (p, q) = (at(lo), at(hi));
-                target.push(vec![p, q]);
-            }
-        }
-    }
-    let ml = |v: Vec<Vec<Coord<f64>>>| {
-        Geometry::MultiLineString(MultiLineString(
-            v.into_iter().map(LineString::new).collect(),
-        ))
-    };
+    let (same, opposite) = crate::segments::shared_paths(&la, &lb);
     Some(Geometry::GeometryCollection(GeometryCollection(vec![
-        ml(same),
-        ml(opposite),
+        Geometry::MultiLineString(MultiLineString(same)),
+        Geometry::MultiLineString(MultiLineString(opposite)),
     ])))
 }
 
@@ -444,14 +444,14 @@ impl Ord for Cell {
     }
 }
 
-/// Quadtree search (polylabel) for the point of `bounds` maximising `value`, where `bound(c)` is
-/// an upper estimate of `value` near `c` before adding the cell radius and `accept` says whether
-/// a point may be the answer.
+/// Quadtree search (polylabel) for the point of `bounds` maximising `value`, which changes by no
+/// more than the distance between two points. `outside` is how far a point is from the area that
+/// the answer must be in, and 0 in it.
 fn best_point(
     bounds: Rect<f64>,
     tolerance: f64,
     value: &dyn Fn(Coord<f64>) -> f64,
-    accept: &dyn Fn(Coord<f64>) -> bool,
+    outside: &dyn Fn(Coord<f64>) -> f64,
     start: Coord<f64>,
 ) -> (Coord<f64>, f64) {
     // The starting cells are squares as wide as the bounds' short side, but no smaller than
@@ -464,19 +464,27 @@ fn best_point(
         .max(bounds.width().max(bounds.height()) / 1024.0);
     let make = |center: Coord<f64>, half: f64| {
         let v = value(center);
+        let radius = half * std::f64::consts::SQRT_2;
+        let away = outside(center);
+        // No part of the cell is in the area: its values, however large, don't count.
+        let bound = if away > radius {
+            f64::NEG_INFINITY
+        } else {
+            v + radius
+        };
         Cell {
             center,
             half,
-            value: v,
-            bound: v + half * std::f64::consts::SQRT_2,
+            value: if away > 0.0 { f64::NEG_INFINITY } else { v },
+            bound,
         }
     };
     let mut best = (
         start,
-        if accept(start) {
-            value(start)
-        } else {
+        if outside(start) > 0.0 {
             f64::NEG_INFINITY
+        } else {
+            value(start)
         },
     );
     if size <= 0.0 {
@@ -501,7 +509,7 @@ fn best_point(
     }
     let mut steps = 0;
     while let Some(cell) = heap.pop() {
-        if accept(cell.center) && cell.value > best.1 {
+        if cell.value > best.1 {
             best = (cell.center, cell.value);
         }
         if cell.bound - best.1 <= tolerance {
@@ -549,7 +557,8 @@ fn maximum_inscribed_circle(
         if mp.contains(&Point(c)) { d } else { -d }
     };
     let start = mp.interior_point()?.0;
-    let (c, d) = best_point(r, tol, &value, &|c| mp.contains(&Point(c)), start);
+    // Outside, the value is below zero.
+    let (c, d) = best_point(r, tol, &value, &|_| 0.0, start);
     Some((c, d))
 }
 
@@ -585,9 +594,16 @@ fn largest_empty_circle(
         }
         d
     };
-    let accept = |c: Coord<f64>| area.contains(&Point(c)) || area.intersects(&Point(c));
+    let edges = segments(&Geometry::MultiPolygon(area.clone()));
+    let outside = |c: Coord<f64>| {
+        if area.intersects(&Point(c)) {
+            0.0
+        } else {
+            distance_to_segments(c, &edges)
+        }
+    };
     let start = area.interior_point()?.0;
-    Some(best_point(r, tol, &value, &accept, start))
+    Some(best_point(r, tol, &value, &outside, start))
 }
 
 // --- Polygon hull simplification -----------------------------------------------------------

@@ -1174,12 +1174,30 @@ fn wrap_x(g: &Geometry<f64>, wrap: f64, shift: f64) -> Geometry<f64> {
         let u = moved.union(&b);
         out.extend(u.0.into_iter().map(Geometry::Polygon));
     }
-    if !lines.is_empty() {
-        let ml = MultiLineString(lines);
-        let a = moving.clip(&ml, false);
-        let b = staying.clip(&ml, false);
-        out.extend(b.0.into_iter().map(Geometry::LineString));
-        out.extend(a.0.into_iter().map(|l| mv(Geometry::LineString(l))));
+    for l in lines {
+        let sides = l.0.iter().fold((false, false), |(moves, stays), c| {
+            let moving = (c.x < wrap) == (shift > 0.0);
+            (
+                moves || (moving && c.x != wrap),
+                stays || (!moving && c.x != wrap),
+            )
+        });
+        match sides {
+            (true, false) => out.push(mv(Geometry::LineString(l))),
+            (_, false) | (false, true) => out.push(Geometry::LineString(l)),
+            (true, true) => {
+                // The parts on both sides together, as PostGIS has it: each part once.
+                let l = MultiLineString(vec![l]);
+                let mut all = staying.clip(&l, false).0;
+                for part in moving.clip(&l, false) {
+                    if let Geometry::LineString(part) = mv(Geometry::LineString(part)) {
+                        all.push(part);
+                    }
+                }
+                let parts = crate::segments::node(&all);
+                out.extend(parts.into_iter().map(Geometry::LineString));
+            }
+        }
     }
     for c in crate::postgis_processing::points_of(g) {
         out.push(if (c.x() < wrap) == (shift > 0.0) {
