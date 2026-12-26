@@ -66,7 +66,7 @@
   /** Two body values alike (order of a list kept: it is what the user sees). */
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   /** The end of an IRI, after its last `#` or `/`: how a record without a label is named (#1262). */
-  const shortName = (iri) => String(iri).replace(/^.*[#/]/, "") || String(iri);
+  const shortName = (iri) => { const n = String(iri).replace(/^.*[#/]/, ""); try { return decodeURIComponent(n) || String(iri); } catch (e) { return n || String(iri); } };
 
   /** The keys whose values changed between `before` and `after` (both bodies by key). */
   function changes(before, after) {
@@ -407,14 +407,20 @@
       const d = inferred[f.key];
       if (d && d.only) return derivedField(f, d);
       const rows = el("div", { class: "records-edit-values" });
+      // The box of value `i`, else + Add (#2234): a list drawn again has lost the focus.
+      const focus = (i) => {
+        const box = rows.querySelectorAll(":scope > .records-edit-value")[i];
+        const at = (box && box.querySelector("input:not(.records-edit-langtag), select, textarea")) || rows.querySelector(":scope > button");
+        if (at) at.focus();
+      };
       const draw = () => {
         const list = values[f.key]; // replaced after "Keep mine"
         for (const boxes of [unpicked, misread]) for (const k of [...boxes.keys()]) if (k.startsWith("records-edit-" + f.key + "-")) boxes.delete(k);
         if (!list.length && (f.single || f.lang || f.required)) list.push(f.lang ? { lang: "", text: "" } : f.kind === "boolean" ? null : "");
         rows.replaceChildren(...list.map((_, i) => el("div", { class: "records-edit-value" }, control(f, i),
           f.single && !f.lang ? null : el("button", { type: "button", class: "icon-btn", "aria-label": "Remove this value of " + f.label, title: "Remove",
-            onclick: () => { list.splice(i, 1); draw(); later(); } }, "×"))));
-        if (!f.single || f.lang) rows.append(el("button", { type: "button", class: "btn small", onclick: () => { list.push(f.lang ? { lang: "", text: "" } : ""); draw(); } }, "+ Add"));
+            onclick: () => { list.splice(i, 1); draw(); later(); focus(Math.min(i, list.length - 1)); } }, "×"))));
+        if (!f.single || f.lang) rows.append(el("button", { type: "button", class: "btn small", onclick: () => { list.push(f.lang ? { lang: "", text: "" } : ""); draw(); focus(list.length - 1); } }, "+ Add"));
       };
       draw();
       redraw.push(draw);
@@ -564,10 +570,13 @@
       const dry = await call("DELETE", api + "/" + enc(ctx.iri) + "?dry=true", undefined, etag ? { "If-Match": etag } : {});
       if (dry.status !== 200) { status.textContent = "Cannot be deleted: " + (dry.text || dry.status); return; }
       const links = (dry.json && dry.json.referencedBy) || 0;
+      const stays = staysText(dry.json && dry.json.stays);
+      const linked = `${links} link${links === 1 ? "" : "s"} you can see from other resources to this record`;
       const answer = await ui.confirmDialog("Delete " + title,
         // Counted under the caller's view: links they cannot read are not in it.
-        links ? `${links} link${links === 1 ? "" : "s"} you can see from other resources to this record will be left pointing at nothing.`
-          : "No link you can see from another resource points to this record.");
+        (stays ? stays + " " : "")
+          + (!links ? "No link you can see from another resource points to this record."
+            : stays ? `${linked} will stay.` : `${linked} will be left pointing at nothing.`));
       if (!answer.ok) return;
       const r = await call("DELETE", api + "/" + enc(ctx.iri), undefined, etag ? { "If-Match": etag } : {});
       if (r.status === 204) { ui.toast("Deleted", "ok"); ctx.deleted(); return; }
@@ -587,7 +596,18 @@
     if (!ctx.iri) later();
   }
 
-  const api = { open, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
+  /** What a delete leaves of a record (#2212), from its dry run's `stays`; "" when nothing. */
+  function staysText(stays) {
+    if (!stays) return "";
+    const classes = (stays.classes || []).map((c) => c.title);
+    const last = classes.pop();
+    const as = last == null ? "" : `stays in ${classes.length ? classes.join(", ") + " and " : ""}${last}`;
+    const n = stays.values || 0;
+    const values = n ? `${n} value${n === 1 ? "" : "s"} that this form does not show` : "";
+    return `Part of the record is not deleted: it ${as && values ? `${as}, with ${values}` : as || `keeps ${values}`}.`;
+  }
+
+  const api = { open, staysText, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -22,6 +22,7 @@ mod by_time;
 pub(crate) mod graphql;
 mod import;
 mod import_geometry;
+pub(crate) mod kept;
 pub(crate) mod search;
 mod shown;
 mod write;
@@ -130,6 +131,8 @@ struct Field {
     /// `sh:minCount` of 1 or more (#82), in a shape that is not generated (#576): a key a
     /// write that leaves it out is flagged for.
     required: bool,
+    /// Its property shape is a generated one: records of the class have the key.
+    generated: bool,
     /// `tts:inferred`: every value the data has is a kept entailment's (#1773).
     inferred: bool,
     datatype: Option<NamedNode>,
@@ -310,7 +313,7 @@ pub(crate) fn route(
             Ok(Reply::bytes(200, OPENAPI_YAML, out.into_bytes()))
         }
         ["v1", slug] => {
-            let sets = sets(state, entry, view)?;
+            let (sets, _) = kept::record_sets(state, entry, view)?;
             let set = find(&sets, slug)?;
             let mut allowed = LIST_PARAMS.to_vec();
             allowed.extend(set.fields.iter().map(|f| f.key.as_str()));
@@ -352,7 +355,7 @@ pub(crate) fn route(
         // segments, so `http://…` unencoded would lose a slash.
         ["v1", slug, id] => {
             only(&["f", "timeout"])?;
-            let sets = sets(state, entry, view)?;
+            let (sets, _) = kept::record_sets(state, entry, view)?;
             let set = find(&sets, slug)?;
             let iri = percent_decode(id)
                 .and_then(|s| NamedNode::new(s).ok())
@@ -1327,6 +1330,7 @@ fn fields_of(
             predicate,
             single: text(p, &sh("maxCount")).is_some_and(|n| n.trim() == "1"),
             required,
+            generated: p.to_string().starts_with("<urn:tripletrail:shape:"),
             inferred: text(p, &tts("inferred")).is_some_and(|b| b == "true"),
             datatype: common_datatype(&datatypes),
             several: if datatypes.len() > 1 {
@@ -2411,6 +2415,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "created": { "type": "boolean" },
             "violations": { "type": "array", "items": { "type": "object" } },
             "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the record it leaves" },
+            "stays": { "type": "object", "description": "With dry=true, for a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values" },
         },
     } } } });
     let forbidden = json!({ "description": "The write changes a graph the caller may not write, or row-level rules limit what the caller sees of the dataset (RFC 9457)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
@@ -2760,6 +2765,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "record": { "type": "object", "description": "The record as written (not for a DELETE)" },
             "violations": { "type": "array", "items": { "type": "object" }, "description": "Shape results of the record as written: flagged, not refused" },
             "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the record it leaves" },
+            "stays": { "type": "object", "description": "With dry=true, for a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values" },
             "message": { "type": "string" },
             "errors": { "type": "array", "items": { "type": "object" }, "description": "What is wrong per key (422)" },
         },

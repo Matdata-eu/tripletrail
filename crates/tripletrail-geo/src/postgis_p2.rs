@@ -78,7 +78,7 @@ fn alpha_shape(tris: &[(Polygon<f64>, f64)], alpha: f64, holes: bool) -> Vec<Pol
         .filter(|(_, r)| *r <= alpha)
         .map(|(p, _)| p.clone())
         .collect();
-    let u: MultiPolygon<f64> = geo::algorithm::unary_union(&kept);
+    let u: MultiPolygon<f64> = crate::setops::dissolve(&kept);
     u.0.into_iter()
         .map(|p| {
             if holes {
@@ -153,7 +153,7 @@ fn minkowski(a: &Geometry<f64>, b: &Geometry<f64>) -> Vec<Polygon<f64>> {
             }
         }
     }
-    let u: MultiPolygon<f64> = geo::algorithm::unary_union(&pieces);
+    let u: MultiPolygon<f64> = crate::setops::dissolve(&pieces);
     u.0
 }
 
@@ -534,7 +534,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn coverage_union(parts: &[Geometry<f64>]) -> Geometry<f64> {
     let p: Vec<Polygon<f64>> = parts.iter().flat_map(polygons_of).collect();
-    let u: MultiPolygon<f64> = geo::algorithm::unary_union(&p);
+    let u: MultiPolygon<f64> = crate::setops::dissolve(&p);
     polys(u.0)
 }
 

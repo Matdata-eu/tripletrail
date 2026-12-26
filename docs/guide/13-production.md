@@ -380,7 +380,8 @@ tripletrail serve --keep-alive-timeout=-1
 - `--query-memory 2G` bounds the memory of one query. `queryMemory` in the limits file sets
   a lower limit for one dataset, and a request may ask for less with `query-memory`. A map
   tile, facet count or OGC API page holds that limit for all of its queries together (1 GiB
-  without either), and the paths and rows of a routing function have the same limit. A query
+  without either), and the paths and rows of a routing function have the same limit. The
+  network that a routing function reads has to fit in the limit you set. A query
   whose joins, sorts and groups together would hold more fails with 503 instead of taking the
   server's memory, and so does a spatial join of two large sides that would not fit even read
   in parts. Long texts that a query computes count too, and one computed value may take a
@@ -849,8 +850,7 @@ that does have access, all of the same [release](https://github.com/Matdata-eu/t
 - the archive for your platform, or the Docker image as a file
   (`docker save ghcr.io/matdata-eu/tripletrail:<version> -o tripletrail.tar`, then
   `docker load -i tripletrail.tar` on the server);
-- the release's source archive: its `docs` folder is this guide and the reference, as Markdown
-  (`SHA256SUMS` does not list it);
+- `tripletrail-docs-<version>.tar.gz`, this guide and the reference as web pages;
 - `SHA256SUMS`. [Check its signature](01-install.md#check-a-download) before you carry it over, as
   that needs the internet; on the server, `sha256sum --check --ignore-missing SHA256SUMS` then
   shows that the files are the ones you checked;
@@ -860,15 +860,16 @@ that does have access, all of the same [release](https://github.com/Matdata-eu/t
   Python version and platform), and the JavaScript client (`npm pack @matdata/tripletrail-client`
   gives a file that `npm install` takes).
 
-Start the server without the map's background:
+Unpack the guide and name its folder when you start the server:
 
 ```sh
-tripletrail serve --location data --map-tiles none
+tar -xzf tripletrail-docs-<version>.tar.gz
+tripletrail serve --location data --docs-dir tripletrail-docs-<version> --map-tiles none
 ```
 
-With a tile server on your own network, give its address instead of `none`. If you have the pages of
-the documentation site as files, add `--docs-dir` with their folder: the guide is then at
-`http://localhost:7878/$/docs/`, and every documentation link of the web UI opens it there.
+The guide is then at `http://localhost:7878/$/docs/`, with its search, and every documentation link
+of the web UI opens it there. `--map-tiles none` leaves the map without a background; with a tile
+server on your own network, give its address instead.
 
 ## Upgrading and rolling back
 
@@ -1614,7 +1615,8 @@ site could use that.
 Changes (updates, uploads, admin requests) sent by a page of another site are refused,
 whatever the user signed in with. Clients that are not browsers, such as curl or scripts, send
 no `Origin` and work as before. To let the pages of your own application change data, list
-its origin with `--cors https://app.example.org`.
+its origin with `--cors https://app.example.org`. For a SPARQL editor on another site that only
+sends queries, `--cors` without an origin is enough.
 
 <!-- test: serve -->
 ```sh

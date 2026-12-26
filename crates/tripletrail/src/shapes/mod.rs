@@ -96,10 +96,12 @@ pub fn old_names(files: &[SetFile], place: &str) -> Vec<String> {
 }
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
-/// Map colours, in turn per class with a geometry.
-const PALETTE: [&str; 12] = [
+/// Map colours, in turn per class with a geometry. Each of the second twelve is as far as it
+/// can be, to the eye (Oklab), from the ones before it, so two layers never look the same (#2255).
+pub const PALETTE: [&str; 24] = [
     "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf",
-    "#bcbd22", "#7f7f7f", "#393b79", "#637939",
+    "#bcbd22", "#7f7f7f", "#393b79", "#637939", "#004400", "#0000ee", "#660000", "#cc00ee",
+    "#880088", "#cc0088", "#aaaaee", "#6644ee", "#22cc00", "#006666", "#aa8800", "#220088",
 ];
 
 fn sh(local: &str) -> NamedNode {
@@ -202,6 +204,34 @@ fn local_name(iri: &str) -> &str {
         .next()
         .filter(|s| !s.is_empty())
         .unwrap_or(iri)
+}
+
+/// The end of an IRI as people read it, for a name that nothing else gives (#2232): of
+/// `…#In%20dienst` it is *In dienst*. What is no valid encoding stays as it is.
+pub fn shown_name(iri: &str) -> String {
+    decoded(local_name(iri))
+}
+
+/// `name`, percent-decoded when it is encoded.
+pub fn decoded(name: &str) -> String {
+    let decode = || {
+        let mut bytes = name.bytes();
+        let mut out = Vec::with_capacity(name.len());
+        while let Some(b) = bytes.next() {
+            out.push(match b {
+                b'%' => {
+                    let mut digit = || char::from(bytes.next()?).to_digit(16);
+                    let (high, low) = (digit()?, digit()?);
+                    (high * 16 + low) as u8
+                }
+                b => b,
+            });
+        }
+        String::from_utf8(out).ok()
+    };
+    decode()
+        .filter(|n| !n.trim().is_empty() && !n.chars().any(char::is_control))
+        .unwrap_or_else(|| name.to_owned())
 }
 
 /// The key of a property without `tts:key`: its local name as written, with a `_` for what is
@@ -458,7 +488,7 @@ fn node_shape<'a>(
     let name = class
         .label
         .clone()
-        .unwrap_or_else(|| local_name(class.class.as_str()).to_owned());
+        .unwrap_or_else(|| shown_name(class.class.as_str()));
     add(graph, rdf::TYPE.into_owned(), sh("NodeShape").into());
     add(graph, sh("targetClass"), class.class.clone().into());
     add(graph, sh("name"), Literal::new_simple_literal(&name).into());
@@ -581,8 +611,8 @@ fn property_names(properties: &[&PropertyProfile]) -> Vec<(String, String)> {
             }
             let iri = p.property.as_str();
             let key = key(local_name(iri), &mut keys);
-            let plain = p.label.as_deref().unwrap_or(local_name(iri));
-            let mut name = plain.to_owned();
+            let plain = p.label.clone().unwrap_or_else(|| shown_name(iri));
+            let mut name = plain.clone();
             if names.contains(&name) {
                 let of = vocabulary(iri);
                 let derived = if inferred { ", derived" } else { "" };
@@ -1073,7 +1103,20 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
                 }
             }
         }
+        // The property shapes that give the datatype of a path, of the class's own and then of
+        // its superclasses, but for the generated ones (#2243).
+        let mut typed: Vec<(NamedOrBlankNode, Term)> = Vec::new();
+        let mut note = |p: &NamedOrBlankNode| {
+            if !is_generated(p.as_ref())
+                && let Some(path @ Term::NamedNode(_)) = path_of(p)
+                && !typed.iter().any(|(_, known)| *known == path)
+                && !datatypes_of(shapes, p.as_ref()).is_empty()
+            {
+                typed.push((p.clone(), path));
+            }
+        };
         if reader.is_some_and(|r| r != Reader::Validation) {
+            own.iter().for_each(&mut note);
             let paths: HashSet<Term> = own.iter().filter_map(path_of).collect();
             let keys: HashSet<String> = own.iter().filter_map(key_of).collect();
             // A class whose generated property shapes are here has one for each property its
@@ -1097,6 +1140,7 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
                     }
                     for parent in by_class.get(&superclass).into_iter().flatten() {
                         for p in properties_of(parent.as_ref()) {
+                            note(&p);
                             if path_of(&p).is_none_or(|path| !paths.contains(&path))
                                 && key_of(&p).is_none_or(|key| !keys.contains(&key))
                                 && !(profiled && is_generated(p.as_ref()))
@@ -1137,6 +1181,12 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
         for p in own {
             out.insert(&Triple::new((*node).clone(), property.clone(), p.clone()));
             copy(shapes, &mut out, p.as_ref(), &all_properties, &mut copied);
+            if is_generated(p.as_ref())
+                && let Some(path) = path_of(&p)
+                && let Some((by, _)) = typed.iter().find(|(_, of)| *of == path)
+            {
+                take_datatype(shapes, &mut out, p.as_ref(), by.as_ref());
+            }
         }
     }
     // Everything else about named resources: the set, the class hierarchy, groups.
@@ -1150,6 +1200,59 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
         }
     }
     out
+}
+
+/// Gives the generated property shape `p` in `out` the datatype that `by`, a written one of the
+/// same path, declares. What the generator found in the data counts only where no shape says
+/// it: one wrong value would otherwise make a column of numbers text for every reader, so that
+/// no value could be corrected (#2243).
+///
+/// A superclass's generated property shape is one node that its subclasses' readers share, so a
+/// datatype that only a subclass's written shape declares is then seen by the superclass's
+/// readers too.
+fn take_datatype(
+    shapes: &Graph,
+    out: &mut Graph,
+    p: NamedOrBlankNodeRef<'_>,
+    by: NamedOrBlankNodeRef<'_>,
+) {
+    let datatypes = datatypes_of(shapes, by);
+    if datatypes_of(out, p) == datatypes {
+        return;
+    }
+    let (facet, values) = (tts("facet"), tts("Facet-Values"));
+    let listed = out.contains(TripleRef::new(p, &facet, &values));
+    let mut gone = vec![sh("datatype"), sh("nodeKind"), sh("class"), sh("group")];
+    if !listed {
+        gone.push(facet.clone());
+    }
+    let old: Vec<Triple> = out
+        .triples_for_subject(p)
+        .filter(|t| gone.iter().any(|g| t.predicate == g.as_ref()))
+        .map(TripleRef::into_owned)
+        .collect();
+    for t in &old {
+        out.remove(t);
+    }
+    let kind = datatypes.first().and_then(|d| {
+        if is_range_datatype(d.as_ref()) {
+            Some("Facet-Range")
+        } else {
+            is_text_datatype(d.as_ref()).then_some("Facet-Text")
+        }
+    });
+    if let Some(kind) = kind
+        && !listed
+    {
+        out.insert(TripleRef::new(p, &facet, &tts(kind)));
+    }
+    out.insert(TripleRef::new(p, &sh("nodeKind"), &sh("Literal")));
+    out.insert(TripleRef::new(p, &sh("group"), &tts("Group-Attributes")));
+    let given = match datatypes.as_slice() {
+        [one] => one.clone().into(),
+        several => list(out, several.iter().cloned().map(Term::from)),
+    };
+    out.insert(TripleRef::new(p, &sh("datatype"), &given));
 }
 
 /// Copies the triples of `subject`, and of the blank nodes it reaches (lists, geometries),

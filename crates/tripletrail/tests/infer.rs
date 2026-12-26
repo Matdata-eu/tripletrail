@@ -1,8 +1,8 @@
 //! SHACL-AF rule inference on the store.
 
 use tripletrail::Engine;
-use tripletrail::oxigraph::io::RdfFormat;
-use tripletrail::oxigraph::model::{GraphNameRef, NamedNode, NamedNodeRef};
+use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
+use tripletrail::oxigraph::model::{Graph, GraphNameRef, NamedNode, NamedNodeRef, Triple};
 use tripletrail::oxigraph::sparql::QueryResults;
 
 const SHAPES: &str = r#"
@@ -506,4 +506,98 @@ ex:S a sh:NodeShape ; sh:targetNode ex:none ;
         t.elapsed().as_secs_f64(),
         started.get().unwrap_or_default().as_secs_f64()
     );
+}
+
+/// A rule that routes reads its network from the graph that is validated or inferred on, not
+/// from the default graph (#2306).
+#[test]
+fn a_rule_routes_on_the_data_graph() {
+    let shapes_ttl = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.org/> .
+ex:Reach a sh:NodeShape ; sh:targetClass ex:Depot ;
+  sh:rule [ a sh:SPARQLRule ; sh:construct """
+    PREFIX ex: <http://example.org/>
+    PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+    PREFIX tt: <http://w3id.org/tripletrail/fn#>
+    CONSTRUCT { $this ex:reaches ?n } WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
+      [] tt:function pgr:pgr_drivingDistance ; pgr:start_vid $this ; pgr:distance 3 ; pgr:node ?n .
+      { SELECT ?id ?source ?target ?cost {
+          ?id ex:from ?source ; ex:to ?target ; ex:cost ?cost } } } }""" ] ;
+  sh:property [ sh:path ex:reaches ; sh:minCount 2 ] .
+"#;
+    let network = |cost: u32| {
+        format!(
+            "@prefix ex: <http://example.org/> . ex:A a ex:Depot .
+             ex:s1 ex:from ex:A ; ex:to ex:B ; ex:cost {cost} ."
+        )
+    };
+    let (g, edges) = (
+        NamedNode::new("urn:g").unwrap(),
+        NamedNode::new("urn:edges").unwrap(),
+    );
+    let shapes = NamedNode::new("urn:shapes").unwrap();
+    // The graph's own network, the one of the default graph, and whether the graph conforms.
+    for (own, other, conforms) in [(1, None, true), (1, Some(9), true), (9, Some(1), false)] {
+        let engine = Engine::new_tripletrail();
+        let load = |graph: &NamedNode, ttl: &str| {
+            engine
+                .load_into(graph.clone(), RdfFormat::Turtle, ttl.as_bytes())
+                .unwrap();
+        };
+        load(&g, &network(own));
+        load(&shapes, shapes_ttl);
+        if let Some(cost) = other {
+            engine
+                .load(RdfFormat::Turtle, network(cost).as_bytes())
+                .unwrap();
+        }
+        let case = format!("{own} {other:?}");
+        let mut results = 0;
+        engine
+            .validate_results(&shapes, g.as_ref().into(), &mut |_| results += 1)
+            .unwrap();
+        assert_eq!(results == 0, conforms, "{case}");
+        let inferred = engine
+            .infer(&shapes, g.as_ref().into(), None, 64)
+            .unwrap()
+            .iter()
+            .count();
+        assert_eq!(inferred, if conforms { 2 } else { 1 }, "{case}");
+        // Shapes of a request, on one graph of the store.
+        let set = Graph::from_iter(
+            RdfParser::from_format(RdfFormat::Turtle)
+                .for_reader(shapes_ttl.as_bytes())
+                .map(|q| Triple::from(q.unwrap())),
+        );
+        let mut results = 0;
+        engine
+            .validate_graphs_results_in(&[g.as_ref().into()], &[&set], None, &mut |_, _| {
+                results += 1;
+            })
+            .unwrap();
+        assert_eq!(results == 0, conforms, "{case}");
+    }
+    // With a lookup graph, which the rest of the shapes read as part of the data graph.
+    let engine = Engine::new_tripletrail();
+    engine
+        .load_into(
+            g.clone(),
+            RdfFormat::Turtle,
+            "<http://example.org/A> a <http://example.org/Depot> .".as_bytes(),
+        )
+        .unwrap();
+    engine
+        .load_into(edges.clone(), RdfFormat::Turtle, network(1).as_bytes())
+        .unwrap();
+    engine
+        .load_into(shapes.clone(), RdfFormat::Turtle, shapes_ttl.as_bytes())
+        .unwrap();
+    let mut results = 0;
+    engine
+        .validate_counted_with(&shapes, g.as_ref().into(), &[edges], false, &mut |_| {
+            results += 1;
+        })
+        .unwrap();
+    assert_eq!(results, 0);
 }

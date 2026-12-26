@@ -598,7 +598,7 @@ pub(crate) fn alpha_shape(g: &Geometry<f64>, alpha: f64) -> Option<Geometry<f64>
         .map(|t| t.to_polygon())
         .collect();
     (!kept.is_empty()).then_some(())?;
-    let union: geo::MultiPolygon<f64> = geo::algorithm::unary_union(&kept);
+    let union: geo::MultiPolygon<f64> = crate::setops::dissolve(&kept);
     (!union.0.is_empty()).then(|| polygons(union.0))
 }
 
