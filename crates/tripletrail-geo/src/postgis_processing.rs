@@ -6,6 +6,7 @@ use crate::functions::{Func, ST, boolean, double, func, geom, integer, num, one_
 use crate::heights::moved;
 use crate::literal::{Crs, Geom, Zm, geom_literal};
 use crate::postgis::{collect, crs_of_srid, envelope, int, line, out, parts, srid, string};
+use crate::vertical::Part;
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::line_measures::{Distance, Euclidean, InterpolateLine, Length};
 use geo::{
@@ -116,6 +117,28 @@ pub(crate) fn remove_repeated(c: &[Coord<f64>], tol: f64, ring: bool) -> Vec<Coo
             }
             _ => out.push(p),
         }
+    }
+    out
+}
+
+/// PostGIS `ST_RemoveRepeatedPoints` for a line or ring: without the points that are `close` to
+/// the one before. The first and the last point stay, and at least `least` points.
+fn thinned<T: Copy>(points: &[T], least: usize, close: impl Fn(T, T) -> bool) -> Vec<T> {
+    let mut out: Vec<T> = Vec::with_capacity(points.len());
+    for (i, &p) in points.iter().enumerate() {
+        if let Some(&before) = out.last()
+            && points.len() - i + out.len() > least
+            && close(before, p)
+        {
+            if i + 1 < points.len() {
+                continue;
+            }
+            // The last point takes the place of the one before it.
+            if out.len() > 1 {
+                out.pop();
+            }
+        }
+        out.push(p);
     }
     out
 }
@@ -291,27 +314,6 @@ fn crossings(a: &[Line<f64>], b: &[Line<f64>]) -> Vec<Coord<f64>> {
                     out.push(intersection.end);
                 }
                 None => {}
-            }
-        }
-    }
-    out
-}
-
-/// PostGIS ST_Node: the lines cut wherever they cross or touch, duplicates removed.
-pub(crate) fn node(lines: &[LineString<f64>]) -> Vec<LineString<f64>> {
-    let segs: Vec<Vec<Line<f64>>> = lines.iter().map(|l| l.lines().collect()).collect();
-    let all: Vec<Line<f64>> = segs.iter().flatten().copied().collect();
-    let mut out: Vec<LineString<f64>> = Vec::new();
-    for (l, own) in lines.iter().zip(&segs) {
-        let mut cuts = crossings(own, &all);
-        // A line's own vertices are not cuts unless another line meets them.
-        cuts.retain(|c| {
-            !l.0.contains(c) || all.iter().filter(|s| s.start == *c || s.end == *c).count() > 2
-        });
-        for piece in split_line(l, &cuts, 1e-9) {
-            let reversed: Vec<Coord<f64>> = piece.0.iter().rev().copied().collect();
-            if !out.iter().any(|o| o.0 == piece.0 || o.0 == reversed) {
-                out.push(piece);
             }
         }
     }
@@ -1195,6 +1197,9 @@ fn snap(g: &Geometry<f64>, to: &Geometry<f64>, tol: f64) -> Geometry<f64> {
 }
 
 fn snap_to(g: &Geometry<f64>, targets: &[Coord<f64>], tol: f64) -> Geometry<f64> {
+    if g.is_empty() {
+        return g.clone();
+    }
     let point = |p: &Point<f64>| {
         let mut c = vec![p.0];
         snap_line(&mut c, targets, tol, false);
@@ -1221,6 +1226,9 @@ fn snap_to(g: &Geometry<f64>, targets: &[Coord<f64>], tol: f64) -> Geometry<f64>
 /// the tolerance. Then each target that is no vertex yet becomes one, in the nearest segment
 /// within the tolerance. `closed` lines stay closed.
 fn snap_line(line: &mut Vec<Coord<f64>>, targets: &[Coord<f64>], tol: f64, closed: bool) {
+    if line.is_empty() {
+        return;
+    }
     let nearest = |distances: &mut dyn Iterator<Item = f64>| {
         distances
             .enumerate()
@@ -1827,10 +1835,27 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             };
             (tol >= 0.0).then_some(())?;
             let g = geom(a)?;
-            out(
-                map_lines(&g.geometry, &|c, ring| remove_repeated(c, tol, ring)),
-                &g.crs,
-            )
+            let least = |ring| if ring { 4 } else { 2 };
+            let vertical = crate::vertical::rewritten(&g, |points, part| {
+                let least = if part == Part::Points {
+                    1
+                } else {
+                    least(part == Part::Ring)
+                };
+                thinned(points, least, |a, b| {
+                    a == b || (tol > 0.0 && (a[0] - b[0]).hypot(a[1] - b[1]) <= tol)
+                })
+            });
+            if vertical.is_some() {
+                return vertical;
+            }
+            if let Geometry::MultiPoint(_) = &g.geometry {
+                let points = map_lines(&g.geometry, &|c, _| remove_repeated(c, tol, false));
+                return out(points, &g.crs);
+            }
+            let close = |a, b| a == b || Euclidean.distance(a, b) <= tol;
+            let thinner = map_lines(&g.geometry, &|c, ring| thinned(c, least(ring), close));
+            out(thinner, &g.crs)
         }),
     );
     add(
@@ -1868,7 +1893,11 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 _ => return None,
             };
             let g = geom(a)?;
-            let (snapped, zm) = move_keeping_zm(&g, |c| snap_coord(c, origin, size));
+            let snap = |c| snap_coord(c, origin, size);
+            if let Some(vertical) = crate::vertical::moved(&g, snap) {
+                return Some(vertical);
+            }
+            let (snapped, zm) = move_keeping_zm(&g, snap);
             out_zm(snapped, g.crs.clone(), zm)
         }),
     );
@@ -2185,7 +2214,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let lines = lines_of(&g.geometry);
             (!lines.is_empty()).then_some(())?;
             out(
-                Geometry::MultiLineString(MultiLineString(node(&lines))),
+                Geometry::MultiLineString(MultiLineString(crate::segments::node(&lines))),
                 &g.crs,
             )
         }),
@@ -2199,42 +2228,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 _ => return None,
             };
             let g = geom(a)?;
-            let polys = polygons_of(&g.geometry);
-            let area: MultiPolygon<f64> = crate::setops::dissolve(&polys);
-            let mut out_parts: Vec<Geometry<f64>> =
-                area.0.iter().cloned().map(Geometry::Polygon).collect();
-            let lines = lines_of(&g.geometry);
-            if !lines.is_empty() {
-                let noded = node(&lines);
-                let kept = if area.0.is_empty() {
-                    noded
-                } else {
-                    MultiPolygon(area.0.clone())
-                        .clip(&MultiLineString(noded), true)
-                        .0
-                };
-                out_parts.extend(kept.into_iter().map(Geometry::LineString));
-            }
-            let mut seen: Vec<Coord<f64>> = Vec::new();
-            for p in points_of(&g.geometry) {
-                let covered = area
-                    .0
-                    .iter()
-                    .any(|a| a.contains(&p) || a.relate(&p).is_covers())
-                    || out_parts
-                        .iter()
-                        .any(|g| matches!(g, Geometry::LineString(l) if l.relate(&p).is_covers()));
-                if !covered && !seen.contains(&p.0) {
-                    seen.push(p.0);
-                    out_parts.push(Geometry::Point(p));
-                }
-            }
-            let result = match out_parts.len() {
-                0 => empty_collection(),
-                1 => out_parts.remove(0),
-                _ => collect(out_parts),
-            };
-            out(result, &g.crs)
+            out(crate::setops::unary_union(&g.geometry), &g.crs)
         }),
     );
     add(

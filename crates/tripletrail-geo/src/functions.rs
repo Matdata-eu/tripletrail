@@ -1,11 +1,12 @@
 use crate::crs::is_measured_on_the_ground;
 use crate::geosparql11::literal_like;
 use crate::literal::{Crs, Geom, parse_wkt_literal, wkt_literal};
+use crate::vertical::Part;
 use geo::algorithm::dimensions::Dimensions;
 use geo::line_measures::{Distance, Euclidean, Geodesic, InterpolateLine, Length};
 use geo::{
     Area, BoundingRect, Buffer, Centroid, Closest, ClosestPoint, ConvexHull, Coord, GeodesicArea,
-    Geometry, HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Relate, Simplify,
+    Geometry, HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Simplify,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, Term};
@@ -584,9 +585,6 @@ const TANGENT_EXACT: f64 = 50.0;
 /// is found in the plane tangent at the point, and its distance measured on the ellipsoid
 /// (Karney's geodesic), as PostGIS does for `geography` on the spheroid.
 fn point_metric_distance(p: Point<f64>, g: &Geometry<f64>) -> Option<f64> {
-    if let Geometry::Point(q) = g {
-        return Some(Geodesic.distance(p, *q));
-    }
     let plane = Tangent::at(p.0);
     let projected = plane.forward(g);
     match projected.closest_point(&Point::new(0.0, 0.0)) {
@@ -676,8 +674,17 @@ pub(crate) fn metric_distance(a: &Geom, b: &Geom) -> Option<f64> {
     if !a.crs.is_geographic() {
         return planar_distance(a, b);
     }
-    match (&a.geometry, &b.geometry) {
-        (Geometry::Point(p), g) | (g, Geometry::Point(p)) => point_metric_distance(*p, g),
+    if let (Geometry::Point(p), Geometry::Point(q)) = (&a.geometry, &b.geometry) {
+        return Some(Geodesic.distance(*p, *q));
+    }
+    // A point first: the second may come back as a collection.
+    let (a, b) = match &b.geometry {
+        Geometry::Point(_) => (&b.geometry, &a.geometry),
+        other => (&a.geometry, other),
+    };
+    let (a, b) = crate::date_line::side_by_side(a, b);
+    match (&*a, &*b) {
+        (Geometry::Point(p), g) => point_metric_distance(*p, g),
         (a, b)
             if !has_area(a) && !has_area(b) && boundary(a).is_some() && boundary(b).is_some() =>
         {
@@ -1196,7 +1203,11 @@ pub fn function_table() -> FunctionTable {
             };
             let (a, b) = (geom(a)?, geom(b)?);
             let b = aligned(&a, &b)?;
-            boolean(a.geometry.relate(&b.geometry).matches(p.value()).ok()?)
+            boolean(
+                crate::fast::matrix_of(&a.geometry, &b.geometry)
+                    .matches(p.value())
+                    .ok()?,
+            )
         }),
     );
 
@@ -1462,9 +1473,12 @@ pub fn function_table() -> FunctionTable {
             func(move |args| {
                 let [a] = args else { return None };
                 let g = geom(a)?;
-                let l = as_linestring(&g.geometry)?;
-                let c = if last { l.0.last()? } else { l.0.first()? };
-                Some(wkt_literal(&Geometry::Point(Point(*c)), &g.crs))
+                if !last {
+                    // The first point of any geometry, as in PostGIS; only a line has a last.
+                    return crate::vertical::vertex(&g, 0);
+                }
+                let n = as_linestring(&g.geometry)?.0.len().checked_sub(1)?;
+                crate::vertical::vertex(&g, n)
             }),
         );
     }
@@ -1538,11 +1552,7 @@ pub fn function_table() -> FunctionTable {
     let hull: Func = func(|args| {
         let [a] = args else { return None };
         let g = geom(a)?;
-        Some(literal_like(
-            &Geometry::Polygon(hull_ring_order(g.geometry.convex_hull())),
-            &g.crs,
-            a,
-        ))
+        Some(literal_like(&convex_hull(&g.geometry), &g.crs, a))
     });
     add(GEOF, "convexHull", Arc::clone(&hull));
     add(ST, "ST_ConvexHull", hull);
@@ -1620,7 +1630,7 @@ pub fn function_table() -> FunctionTable {
                 } else {
                     one_space(&a, &b).then_some(Aligned::Same(&b))?
                 };
-                let r = crate::setops::set_operation(op, &a, &b)?;
+                let r = crate::setops::set_operation(op, &a, &b);
                 Some(literal_like(&r, &a.crs, &args[0]))
             });
             if geosparql {
@@ -1637,6 +1647,21 @@ pub fn function_table() -> FunctionTable {
             let [a, tol] = args else { return None };
             let g = geom(a)?;
             let tol = num(tol)?;
+            // Seen from above, as other lines are. A ring that would collapse stays.
+            let simplified = crate::vertical::rewritten(&g, |line, part| {
+                if part == Part::Points {
+                    return line.to_vec();
+                }
+                let flat: geo::LineString<f64> = line.iter().map(|p| (p[0], p[1])).collect();
+                let kept = geo::SimplifyIdx::simplify_idx(&flat, tol);
+                if part == Part::Ring && kept.len() < 4 {
+                    return line.to_vec();
+                }
+                kept.into_iter().map(|i| line[i]).collect()
+            });
+            if simplified.is_some() {
+                return simplified;
+            }
             let out = match &g.geometry {
                 Geometry::LineString(l) => Geometry::LineString(l.simplify(tol)),
                 Geometry::MultiLineString(l) => Geometry::MultiLineString(l.simplify(tol)),
@@ -1653,9 +1678,14 @@ pub fn function_table() -> FunctionTable {
         func(|args| {
             let [a] = args else { return None };
             let g = geom(a)?;
-            let mut l = as_linestring(&g.geometry)?.clone();
-            l.0.reverse();
-            Some(wkt_literal(&Geometry::LineString(l), &g.crs))
+            let vertical = crate::vertical::rewritten(&g, |points, part| match part {
+                Part::Points => points.to_vec(),
+                _ => points.iter().rev().copied().collect(),
+            });
+            if vertical.is_some() {
+                return vertical;
+            }
+            Some(wkt_literal(&crate::postgis::reversed(&g.geometry), &g.crs))
         }),
     );
     add(
@@ -1665,15 +1695,9 @@ pub fn function_table() -> FunctionTable {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            let Geometry::Point(p) = b.geometry else {
-                return None;
-            };
-            match a.geometry.closest_point(&p) {
-                Closest::Intersection(c) | Closest::SinglePoint(c) => {
-                    Some(wkt_literal(&Geometry::Point(c), &a.crs))
-                }
-                Closest::Indeterminate => None,
-            }
+            let line = crate::postgis::shortest_line(&a.geometry, &b.geometry)?;
+            let closest = Geometry::Point(Point(line.start));
+            Some(wkt_literal(&closest, &a.crs))
         }),
     );
 
@@ -1840,7 +1864,10 @@ fn zm_aware(f: Func) -> Func {
 /// holes clockwise.
 pub(crate) fn geodesic_area(g: &Geometry<f64>) -> f64 {
     use geo::orient::{Direction, Orient};
-    let polygon = |p: &geo::Polygon<f64>| p.orient(Direction::Default).geodesic_area_unsigned();
+    let polygon = |p: &geo::Polygon<f64>| {
+        crate::date_line::area(p)
+            .unwrap_or_else(|| p.orient(Direction::Default).geodesic_area_unsigned())
+    };
     match g {
         Geometry::Polygon(p) => polygon(p),
         Geometry::MultiPolygon(m) => m.0.iter().map(polygon).sum(),
@@ -1851,9 +1878,32 @@ pub(crate) fn geodesic_area(g: &Geometry<f64>) -> f64 {
     }
 }
 
+/// PostGIS `ST_ConvexHull`: a polygon, or the point or line that the geometry lies on.
+pub(crate) fn convex_hull(g: &Geometry<f64>) -> Geometry<f64> {
+    if geo::HasDimensions::is_empty(g) {
+        return g.clone();
+    }
+    hull_geometry(hull_ring_order(g.convex_hull()))
+}
+
+/// A hull that has no area as the point or line that it is: a ring needs four points.
+pub(crate) fn hull_geometry(hull: geo::Polygon<f64>) -> Geometry<f64> {
+    let mut points = hull.exterior().0.clone();
+    points.dedup();
+    if points.len() > 1 && points.first() == points.last() {
+        points.pop();
+    }
+    match points[..] {
+        [] => Geometry::Polygon(hull),
+        [p] => Geometry::Point(geo::Point(p)),
+        [_, _] => Geometry::LineString(LineString(points)),
+        _ => Geometry::Polygon(hull),
+    }
+}
+
 /// A convex hull's ring as JTS and GEOS write it: clockwise, from its lowest point (the
 /// leftmost of the lowest), so results compare with theirs (GeoSPARQL benchmark R19).
-fn hull_ring_order(p: geo::Polygon<f64>) -> geo::Polygon<f64> {
+pub(crate) fn hull_ring_order(p: geo::Polygon<f64>) -> geo::Polygon<f64> {
     use geo::orient::{Direction, Orient};
     let p = p.orient(Direction::Reversed);
     let (exterior, interiors) = p.into_inner();

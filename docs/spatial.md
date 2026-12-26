@@ -18,10 +18,18 @@
   The four set operations take points, lines and polygons in any combination, with the
   PostGIS semantics: the intersection of a line and a polygon is the part of the line inside
   it, a difference keeps the parts of the first geometry outside the second, and a union of
-  geometries of different dimensions is a collection.
+  geometries of different dimensions is a collection. Collections are arguments as any other
+  geometry. An intersection has everything the two share, also where they only touch: two
+  parcels with a common border give that border as a line, and two that also overlap elsewhere
+  a collection of polygons and lines (`ST_CollectionExtract(…, 3)` keeps the polygons). Two
+  polygons are laid on one grid of about a billionth of their extent; for an intersection or a
+  difference that is the extent of the smaller one, or of the first.
 - Serialisation: `asWKT`, `asGeoJSON`, `asGML` (GML 3.2), `asKML`, `asDGGS` (H3 cells, below).
 - Aggregates: `aggBoundingBox`, `aggBoundingCircle`, `aggCentroid`, `aggConcaveHull`,
-  `aggConvexHull`, `aggUnion`.
+  `aggConvexHull`, `aggUnion`. The union of a group is what `st:ST_UnaryUnion` gives for the
+  group as one collection: polygons are merged, lines are cut where they meet with a stretch that
+  several share kept once, equal points are one, and what a polygon covers is left out. The union,
+  the hulls and `st:ST_CollectAgg` keep the heights of a group in which every geometry has them.
 
 The CRS argument of `geof:transform` may be an IRI, or an `xsd:anyURI` or string literal holding
 one (as Jena accepts).
@@ -100,9 +108,13 @@ More PostGIS functions:
   `ST_BoundingDiagonal`, `ST_LineMerge`, `ST_ShortestLine`, `ST_ClipByBox2D`, `ST_Segmentize`
   (no value when it would add more than 10 million points),
   `ST_SimplifyVW`, `ST_ChaikinSmoothing`, `ST_ForcePolygonCW`, `ST_ForcePolygonCCW`,
-  `ST_Force2D`, `ST_FlipCoordinates`.
+  `ST_Force2D`, `ST_FlipCoordinates`. A hull without an area is the line or the point that it
+  is, as in PostGIS; so is `geof:convexHull`.
 - Editing and affine transforms: `ST_AddPoint`, `ST_RemovePoint`, `ST_SetPoint`, `ST_Translate`,
-  `ST_Scale`, `ST_Rotate` (radians, counter-clockwise), `ST_Expand`.
+  `ST_Scale` (by two or three factors, or by a point, about the origin or a second point),
+  `ST_Rotate` (radians, counter-clockwise), `ST_Expand`. The point that `ST_Scale` and `ST_Rotate`
+  work about is in the geometry's coordinate system; the system of a point with factors does not
+  count.
 - An empty geometry is near nothing, as in PostGIS: the distances to it (`ST_Distance`,
   `ST_DistanceSphere`, `ST_MaxDistance`, `ST_HausdorffDistance`, `geof:distance`) have no value, and
   `ST_DWithin`, `ST_DWithinSphere` and `ST_DFullyWithin` are false (#2276). `ST_Length` measures lines
@@ -124,8 +136,9 @@ More PostGIS functions:
 - More accessors and relations: `ST_Z`, `ST_M`, `ST_Zmflag`, `ST_HasArc`, `ST_NRings`,
   `ST_IsPolygonCW`, `ST_IsPolygonCCW`, `ST_ContainsProperly`, `ST_RelateMatch`,
   `ST_PointInsideCircle`, `ST_Angle`, `ST_LongestLine`, `ST_Length2D`, `ST_Perimeter2D`.
-- More editors: `ST_ForceCollection`, `ST_ForceRHR`, `ST_SwapOrdinates` (x and y),
-  `ST_RemoveRepeatedPoints`, `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
+- More editors: `ST_ForceCollection`, `ST_ForceRHR`, `ST_SwapOrdinates` (x and y, or
+  the two that a second argument names, such as `"xz"`),
+  `ST_RemoveRepeatedPoints` (a line keeps its first and last point), `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
   collection), `ST_Snap` (vertices, then segments, which get a
   vertex, to the vertices of the other geometry, as GEOS),
   `ST_Affine` (the 2-D part of the 3-D form), `ST_TransScale`, `ST_ShiftLongitude`.
@@ -184,7 +197,8 @@ More PostGIS functions:
   `ST_LineExtend`, `ST_RemoveSmallParts`, `ST_RemoveIrrelevantPointsForView`,
   `ST_QuantizeCoordinates`, `ST_ReducePrecision` (X and Y, keeping Z and M; a vertex added to
   keep the result valid leaves it without them), `ST_WrapX`.
-- More formats and accessors: `ST_AsTWKB`, `ST_GeomFromTWKB`, `ST_PointFromWKB`,
+- More formats and accessors: `ST_AsTWKB` (without a precision: 5 decimals in degrees, about a
+  metre, and none on a projected CRS, as in PostGIS), `ST_GeomFromTWKB`, `ST_PointFromWKB`,
   `ST_LineFromWKB`, `ST_LinestringFromWKB`, `ST_GeogFromWKB`, `ST_GeogFromText`,
   `ST_GeographyFromText`, `ST_NumInteriorRing`, `ST_MemSize`, `ST_Summary`, and `geof:latitude`,
   `geof:longitude`, `geof:metricDistance`, `geof:metricBuffer` (QLever and GeoSPARQL draft
@@ -245,6 +259,11 @@ vertices at one (x, y) but different Z (a vertical edge or face, points above ea
 also kept in 3-D, since the (x, y)-keyed Z below cannot hold it; this is how `ST_PatchN` of a
 vertical face, the vertical line `ST_Extrude` makes of a point, or a stack of points for
 `ST_3DConvexHull` round-trip.
+The 3-D measures use every height of such a geometry: `ST_3DLength` of a mast is its height, and
+`ST_3DDistance` and `ST_3DIntersects` see a wall as a face. Functions that rewrite or pick
+vertices (`ST_Force3D`, `ST_Reverse`, `ST_Simplify`, `ST_Segmentize`, `ST_RemoveRepeatedPoints`,
+`ST_SnapToGrid`, `ST_PointN`, `ST_MakeLine`, `ST_LocateBetweenElevations` and the like) keep them.
+Two things are not kept in 3-D: a collection with such a member, and a geometry that also has M.
 
 `ST_3DConvexHull` builds the hull incrementally with Shewchuk's exact `orient3d` and `orient2d`
 predicates (the `robust` crate) for every visibility, coplanarity and collinearity test, so it
@@ -290,13 +309,57 @@ result with a vertex found on no input is 2-D: the buffers, `ST_OffsetCurve`,
 bounding, inscribed and largest empty circles, `ST_OrientedEnvelope` and `ST_GeneratePoints`, and
 where they find a new point `ST_PointOnSurface` and `ST_GeometricMedian`. So are `ST_Centroid`,
 `ST_Envelope`, `ST_Expand`, `ST_AsMVTGeom` and `ST_Force2D`, as in PostGIS. `nan` ordinates are read (GeoPackage writes an unknown M that way); a
-geometry with a NaN X or Y (`nan`, `+nan` or `-nan`) is invalid.
+geometry with a NaN X or Y (`nan`, `+nan` or `-nan`) is invalid: `ST_IsValid` is false for it, and
+other functions have no value.
 
 GeoJSON, GML and KML are read and written with their heights: a third number in each GeoJSON
 position and KML coordinate, and `srsDimension="3"` in GML. These formats have no M, so it is not
 written. A geometry in which some positions have a height and others don't is read as 2-D.
 `ST_AsText` writes every ordinate (`POINT Z (1 2 3)`), and `ST_AsEWKT` writes them as PostGIS does
 (`POINT(1 2 3)`, `POINTM(1 2 3)`), which `ST_GeomFromEWKT` and `ST_GeomFromText` also read.
+
+### Geometry types
+
+A function of one geometry has a value for every type, except where it asks for something that
+only some types have. Then it is unbound for the others:
+
+- of points: `ST_X`, `ST_Y`, `ST_AsLatLonText`;
+- of lines: `ST_EndPoint`, `ST_PointN`, `ST_IsRing`, `ST_LineExtend`, `ST_RemovePoint`,
+  `ST_AsEncodedPolyline`, `ST_NumCurves`, and of lines and multi-lines `ST_OffsetCurve`; `ST_Node` also
+  takes collections;
+- of polygons: `ST_ExteriorRing`, `ST_NumInteriorRing(s)`, `ST_Orientation`; of geometries with an
+  area: `ST_ApproximateMedialAxis`, `ST_StraightSkeleton` (PostGIS: empty), `ST_GeneratePoints`;
+- `ST_LineFromMultiPoint` of multi-points, `ST_MinimumClearance` and the Voronoi functions of more
+  than one point, `ST_GeometryN` where there is such a member, and the typed constructors
+  (`ST_PointFromText`, `ST_MPolyFromText` and the like) of their type.
+
+### Differences from PostGIS
+
+The tests compare the `st:` functions with the answers of PostGIS 3.4
+([how](../crates/tripletrail-geo/tests/postgis/README.md)). Most answers are the same. These
+differ on purpose, or not yet:
+
+- **Empty geometries** have no box, centre, distance or part, so the value is unbound where PostGIS
+  gives an empty geometry, 0 or false. `ST_Dimension` is -1 for them. `POINT EMPTY` is read as a
+  `MULTIPOINT` without points.
+- **Not every type:** `ST_NumPoints` counts the points of any geometry, as `ST_NPoints`. `ST_ZMin`
+  and `ST_ZMax` are unbound without Z, where PostGIS says 0. `ST_MinimumClearance` is unbound for one
+  point, where PostGIS says Infinity.
+- **Curves** become lines (`ST_ForceCurve`).
+- **On the ellipsoid:** `ST_DistanceSphere` measures on the ellipsoid, not on a sphere, and edges are
+  straight on the map, not great circles as those of PostGIS's `geography`.
+- **Simplifying:** `ST_Simplify` keeps a polygon that falls together as a triangle or as it was;
+  PostGIS gives NULL. `ST_OffsetCurve` has square corners.
+- **Cutting:** `ST_ClipByBox2D` keeps what lies on the edge of the box. `ST_Split` takes lines only.
+  `ST_Subdivide` cuts through the middle, which can give more pieces.
+- **Hulls and circles:** `ST_ConcaveHull` of polygons is the hull of their points. Cells of
+  `ST_VoronoiPolygons` reach less far around the points. Where several places are as good, such as
+  the closest point of two geometries that overlap, the answer may be another one of them.
+- **Collections:** predicates of a `GEOMETRYCOLLECTION` can be wrong
+  ([#2391](https://github.com/Matdata-eu/tripletrail/issues/2391)): test its members one by one.
+- **Polygons that cross themselves** have no right answer. Repair them with `ST_MakeValid` first.
+
+The [whole list](../crates/tripletrail-geo/tests/postgis/differences.txt) names each call.
 
 ## Jena (`spatialf:`)
 
@@ -309,7 +372,12 @@ nearest points in longitude and latitude; on a projected one, the planar distanc
 
 CRS: CRS84 (default) and EPSG:4326 (axis order handled) are geographic; metric functions on them
 are geodesic for points and lengths, and use a local projection for distance between other
-geometries. A `geof:buffer` in metres is made in a transverse Mercator projection centred on the
+geometries. An edge between two longitudes more than 180 degrees apart goes the short way round, over
+the 180 degree meridian, as in PostGIS's `geography`: a polygon from 179.9 to -179.9 is a narrow one,
+and one from -170 to 170 is 20 degrees wide. With a point halfway its long edges, such as
+`(-170 -80,0 -80,170 -80,…)`, it is the wide one. A box from -180 to 180 is the whole world. Distances
+go over the meridian where that is shorter (#2348). Relations (`geof:sfWithin` and the others), planar
+measures, and the server's `bbox` and `area` filters take every geometry as it is drawn. A `geof:buffer` in metres is made in a transverse Mercator projection centred on the
 geometry, so its edge lies at the distance `geof:distance` measures, to about 0.1 % for a geometry
 up to 500 km wide (#1797); past 90 degrees of longitude it is a rough one. Its round corners are drawn
 with straight pieces whose ends are at the distance, so a point just inside a rounding can be within

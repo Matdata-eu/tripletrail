@@ -1031,6 +1031,68 @@ version by name. No change to the store format is planned between this candidate
 - The limits on how deep a query nests and how large it is hold wherever a query is read: also in
   shapes, import mappings, the MCP tools, the explanation of an empty answer and the edge queries
   and constraints of routing.
+- `geof:intersection` and `ST_Intersection` have what two geometries share where they only touch: the
+  common border of two parcels is a line, and a corner they share a point, where the answer was
+  empty. An intersection of polygons that overlap in one place and touch in another is now a
+  collection of polygons and lines, as in PostGIS; `ST_CollectionExtract(…, 3)` keeps the polygons
+  (#2345).
+- The four set operations take a `GEOMETRYCOLLECTION` as an argument, which gave no value (#2349),
+  and a part of a line that is there twice counts once.
+- An intersection or a difference of a small polygon with a very large one is as exact as between
+  polygons of one size, and a new corner is where two edges cross to the last digit, `1.6` where it
+  was `1.5999999940395355` (#2360).
+- The union of a group (`geof:aggUnion`, `st:ST_UnionAgg`, `st:ST_MemUnion`) also merges lines and
+  points, as PostGIS does: a stretch that several lines share counts once, equal points are one,
+  and the part of a line inside a polygon is left out. Lengths over the result were too large.
+  `st:ST_UnaryUnion` and `st:ST_Node` are much faster for many lines, and `st:ST_UnaryUnion` no
+  longer keeps a stretch of a line that runs along a merged polygon's edge (#2347).
+- The aggregates `geof:aggUnion`, `geof:aggConvexHull`, `geof:aggConcaveHull`, `st:ST_UnionAgg`,
+  `st:ST_MemUnion`, `st:ST_CollectAgg`, `st:ST_PolygonizeAgg` and `st:ST_ClusterIntersecting`
+  keep the heights (Z) of their input (#2352).
+- Geometries with vertices above each other, such as a mast, a shaft or a wall, keep every height in
+  the 3-D functions: `st:ST_3DLength`, `ST_3DPerimeter`, `ST_3DDistance`, `ST_3DMaxDistance`,
+  `ST_3DDWithin`, `ST_3DDFullyWithin`, `ST_3DIntersects`, `ST_3DClosestPoint`, `ST_3DShortestLine`,
+  `ST_3DLongestLine`, `ST_3DLineInterpolatePoint` and `ST_LocateBetweenElevations` gave a wrong
+  answer. A polygon is a face for them whatever its direction. The functions that rewrite or pick
+  vertices, among them `st:ST_Force3D`, `ST_Reverse`, `ST_Simplify`, `ST_Segmentize`,
+  `ST_SnapToGrid`, `ST_EndPoint` and `ST_MakeLine`, keep the heights too. `ST_3DLength` and
+  `ST_3DPerimeter` of a collection measure its lines and its polygons (#2346).
+- `st:ST_AsTWKB` without a precision keeps 5 decimals of a geometry in degrees, as PostGIS does. It
+  rounded to whole degrees (#2350).
+- `st:ST_RemoveRepeatedPoints` with a tolerance keeps the first and the last point of a line. It
+  dropped a line shorter than the tolerance, and the last point next to the one before it (#2354).
+- Measures across 180 degrees: `geof:metricArea` of a polygon that crosses the meridian was that of
+  the rest of the earth, and `geof:distance` from a point to a polygon on the other side of it was
+  too large. An edge between two longitudes more than 180 degrees apart now goes the short way
+  round, as in PostGIS's `geography`. Relations, `bbox` and `area` filters still take a wide box as it
+  is drawn (#2348).
+- An update may declare prefixes and a base again after each `;`, as SPARQL and Fuseki allow. It was
+  a syntax error (#2175).
+- `st:ST_LargestEmptyCircle` finds the largest circle where a larger one would fit outside the hull:
+  the search looked for it there and gave a smaller one (#2355).
+- `st:ST_BuildArea` keeps a hole that touches the outer ring in a point. The hole was filled.
+  `st:ST_Polygonize` writes such a hole as a ring of its own (#2356).
+- `st:ST_SharedPaths` and `st:ST_WrapX` count a part of a line that runs back over itself once, as
+  PostGIS does. `st:ST_Node` and `st:ST_UnaryUnion` already do since #2347 (#2358).
+- The convex and concave hull of points on one line is that line, and of one point that point, as in
+  PostGIS. They were polygons with a ring of two or three points, which other programs refuse. This
+  covers `geof:convexHull`, `geof:concaveHull`, their `st:` functions and the aggregates.
+  `st:ST_SimplifyVW` keeps four points in an outer ring, leaves out holes that have fewer left, and
+  now also simplifies the members of a collection (#2353).
+- `st:ST_IsSimple` and `geof:isSimple` are false for lines where one ends in the middle of another,
+  and no longer false for polygons that share an edge. `st:ST_IsValid` is false for a polygon whose
+  ring is flat. `st:ST_Relate` and `geof:relate` give no boundary to lines that close a ring together
+  (#2357).
+- `st:ST_Snap` of an empty geometry gives that geometry instead of an error (#2359).
+- Functions that gave nothing for geometry types that PostGIS takes now have a value for them:
+  `st:ST_Reverse`, `ST_StartPoint` and `ST_MaximumInscribedCircle` for every type,
+  `ST_ClosestPoint` and `ST_FrechetDistance` between any two geometries, `ST_ClipByBox2D` for points
+  and collections, `ST_FilterByM` without M, `ST_CollectionExtract` without a dimension,
+  `ST_SwapOrdinates` with the names of two ordinates, `ST_Scale` by a point, about a point or with
+  a third factor, and `ST_Translate` with a third distance. `ST_IsValid` is false for a point that is
+  not a number. `ST_ChaikinSmoothing` also smooths the members of a collection and, as PostGIS
+  does, adds no points next to the ends of a line. `ST_ShortestLine` of two lines that cross is
+  the point where they do. `ST_LargestEmptyCircle` may lie inside a polygon, as in PostGIS (#2351).
 
 ## 0.7.0 - 2026-12-23
 

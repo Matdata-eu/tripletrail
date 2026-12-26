@@ -1013,6 +1013,7 @@ function http://www.w3.org/2005/xpath-functions#not
 function http://www.w3.org/2005/xpath-functions#numeric-integer-divide
 function http://www.w3.org/2005/xpath-functions#numeric-mod
 function http://www.w3.org/2005/xpath-functions#replace
+function http://www.w3.org/2005/xpath-functions#resolve-uri
 function http://www.w3.org/2005/xpath-functions#round
 function http://www.w3.org/2005/xpath-functions#round-half-to-even
 function http://www.w3.org/2005/xpath-functions#seconds-from-dateTime

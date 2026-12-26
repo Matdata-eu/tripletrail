@@ -9,6 +9,7 @@
 
 mod crs;
 mod csg;
+mod date_line;
 mod dggs;
 mod fast;
 mod file_crs;
@@ -36,12 +37,14 @@ mod postgis_shapes;
 mod postgis_zm;
 mod predicate;
 pub mod rail;
+mod segments;
 mod setops;
 pub mod sets;
 mod skeleton;
 mod solid;
 pub mod srs;
 pub mod sync;
+mod vertical;
 mod voronoi;
 mod wkt_out;
 /// Cooperative cancellation, shared with the routing algorithms.
@@ -54,6 +57,7 @@ pub use crs::{
     stamp_is_current, transform, transform_geom, transform_stamp, transform_stamp_for,
     uses_bd72_grid,
 };
+pub use date_line::as_drawn;
 pub use dggs::H3_LITERAL;
 pub use file_crs::{crs_of_name, crs_of_prj};
 pub use functions::{

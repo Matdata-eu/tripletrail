@@ -7,6 +7,8 @@
 //! parsed geometry ([`Geom::prepared`]), so a polygon met by many candidates is prepared once.
 
 use crate::literal::Geom;
+use geo::coordinate_position::CoordPos;
+use geo::dimensions::Dimensions;
 use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::relate::IntersectionMatrix;
 use geo::{BoundingRect, Coord, Geometry, Intersects, Line, LineString, Point, Relate};
@@ -184,6 +186,25 @@ impl Prepared {
         })
     }
 
+    /// Calls `f` with the edges in the bands of `s`: every edge that meets `s` is among them,
+    /// some more than once.
+    pub(crate) fn edges_near(&self, s: Line<f64>, mut f: impl FnMut(Line<f64>)) {
+        let (lo, hi) = (s.start.y.min(s.end.y), s.start.y.max(s.end.y));
+        if hi < self.min.y
+            || lo > self.max.y
+            || s.start.x.max(s.end.x) < self.min.x
+            || s.start.x.min(s.end.x) > self.max.x
+        {
+            return;
+        }
+        let (b0, b1) = self.bands_of(lo, hi);
+        for band in b0..=b1 {
+            for [a, b] in self.edges_in(band) {
+                f(Line::new(*a, *b));
+            }
+        }
+    }
+
     /// Whether some edge of the polygon meets some edge of `other`.
     fn edges_meet(&self, other: &Prepared) -> bool {
         let (small, large) = if self.edges.len() <= other.edges.len() {
@@ -312,6 +333,55 @@ fn point_matrix(p: Point<f64>, other: &Geom) -> Option<IntersectionMatrix> {
         }
         _ => return None,
     })
+}
+
+/// The DE-9IM matrix of two geometries. For two that lie apart, `geo` gives lines a boundary
+/// even where every end is shared by two of them, and an end counts only when an odd number of
+/// lines have it.
+pub(crate) fn matrix_of(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMatrix {
+    use IntersectionMatrix as Matrix;
+    let m = a.relate(b);
+    if !m.is_disjoint() {
+        return m;
+    }
+    let closed = |g: &Geometry<f64>| {
+        let Geometry::MultiLineString(lines) = g else {
+            return false;
+        };
+        let mut odd = std::collections::HashSet::new();
+        for l in &lines.0 {
+            for c in [l.0.first(), l.0.last()].into_iter().flatten() {
+                let end = [(c.x + 0.0).to_bits(), (c.y + 0.0).to_bits()];
+                if !odd.insert(end) {
+                    odd.remove(&end);
+                }
+            }
+        }
+        odd.is_empty()
+    };
+    let without_boundary = |m: Matrix| {
+        // Only the boundary against the outside can be there when the two lie apart.
+        let cell = |i, j| match m.get(i, j) {
+            Dimensions::Empty => 'F',
+            Dimensions::ZeroDimensional => '0',
+            Dimensions::OneDimensional => '1',
+            Dimensions::TwoDimensional => '2',
+        };
+        let places = [CoordPos::Inside, CoordPos::OnBoundary, CoordPos::Outside];
+        let mut cells: Vec<char> = places
+            .iter()
+            .flat_map(|i| places.iter().map(move |j| (*i, *j)))
+            .map(|(i, j)| cell(i, j))
+            .collect();
+        cells[5] = 'F';
+        cells.into_iter().collect::<String>().parse().unwrap_or(m)
+    };
+    let m = if closed(a) { without_boundary(m) } else { m };
+    if closed(b) {
+        transpose(without_boundary(transpose(m)))
+    } else {
+        m
+    }
 }
 
 /// `a.relate(b)`, through a fast path when one side is a point.

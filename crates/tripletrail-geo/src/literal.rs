@@ -180,7 +180,8 @@ impl Geom {
         if area.is_nan() {
             crate::crs::metres_or_note(&self.crs)?;
         }
-        Some(area)
+        // Never "-0", which a whole turn around the earth gives.
+        Some(area + 0.0)
     }
 
     /// A 3-D geometry, with its footprint and the Z of the footprint's vertices.
@@ -289,6 +290,25 @@ pub(crate) fn with_zm_sources<R>(sources: Vec<Arc<Geom>>, f: impl FnOnce() -> R)
         ZM_SOURCES.with(|s| std::mem::replace(&mut *s.borrow_mut(), sources)),
     ));
     f()
+}
+
+/// The Z and M of all `sources` as one, so that a vertex is looked up once however many there
+/// are.
+fn one_zm_source(sources: &[Arc<Geom>]) -> Geom {
+    let mut values = HashMap::new();
+    for zm in sources.iter().filter_map(|g| g.zm.as_deref()) {
+        for (at, v) in &zm.values {
+            values.entry(*at).or_insert(*v);
+        }
+    }
+    let all = sources.iter().map(|g| g.geometry.clone()).collect();
+    let all = Geometry::GeometryCollection(geo::GeometryCollection(all));
+    let mut one = Geom::new(all, sources[0].crs.clone());
+    one.zm = Some(Arc::new(Zm {
+        values,
+        ..Zm::default()
+    }));
+    one
 }
 
 /// Whether a geometry literal may have Z or M ordinates: a `Z`/`M`/`ZM` tag, or more than two
@@ -461,6 +481,28 @@ fn geometry_parser(term: &Term) -> Option<(Parser, &str)> {
 /// Stands for a `NaN` ordinate while the WKT parser, which does not read `nan`, runs.
 const NAN_MARK: f64 = f64::MIN;
 
+/// Whether `t` is WKT that says where its points are, and a place is not a finite number: no
+/// geometry here, and one that is not valid in PostGIS.
+pub(crate) fn has_a_place_that_is_no_number(t: &Term) -> bool {
+    let Term::Literal(l) = t else { return false };
+    if l.datatype() != WKT_LITERAL {
+        return false;
+    }
+    let text = l.value().trim();
+    let wkt = match text.strip_prefix('<') {
+        Some(rest) => rest.split_once('>').map_or("", |(_, wkt)| wkt),
+        None => text,
+    };
+    let finite =
+        |c: &wkt::types::Coord<f64>| [c.x, c.y].iter().all(|v| v.is_finite() && *v != NAN_MARK);
+    let parsed: Result<wkt::Wkt<f64>, _> = mark_nan(wkt).parse();
+    parsed.is_ok_and(|w| {
+        let mut all = true;
+        coords(&w, &mut |c| all &= finite(c));
+        !all
+    })
+}
+
 fn parse_wkt(value: &str) -> Option<Geom> {
     let value = value.trim();
     let (crs, wkt) = if let Some(rest) = value.strip_prefix('<') {
@@ -597,34 +639,36 @@ fn ordinates(w: &wkt::Wkt<f64>, has_nan: bool) -> Option<Option<(bool, bool, Vec
         ok &= c.x() != NAN_MARK && c.y() != NAN_MARK;
         all.push((c.z.map_or(f64::NAN, unmark), c.m.map_or(f64::NAN, unmark)));
     };
-    fn coords(w: &wkt::Wkt<f64>, f: &mut dyn FnMut(&wkt::types::Coord<f64>)) {
-        use wkt::Wkt::*;
-        match w {
-            Point(p) => p.coord().into_iter().for_each(&mut *f),
-            LineString(l) => l.coords().iter().for_each(&mut *f),
-            Polygon(p) => p.rings().iter().flat_map(|r| r.coords()).for_each(&mut *f),
-            MultiPoint(m) => m
-                .points()
-                .iter()
-                .filter_map(|p| p.coord())
-                .for_each(&mut *f),
-            MultiLineString(m) => m
-                .line_strings()
-                .iter()
-                .flat_map(|l| l.coords())
-                .for_each(&mut *f),
-            MultiPolygon(m) => m
-                .polygons()
-                .iter()
-                .flat_map(|p| p.rings())
-                .flat_map(|r| r.coords())
-                .for_each(&mut *f),
-            GeometryCollection(c) => c.geometries().iter().for_each(|g| coords(g, f)),
-        }
-    }
     coords(w, &mut see);
     ok.then_some(())?;
     Some((has_z || has_m).then_some((has_z, has_m, all)))
+}
+
+/// Calls `f` with every coordinate, in order.
+fn coords(w: &wkt::Wkt<f64>, f: &mut dyn FnMut(&wkt::types::Coord<f64>)) {
+    use wkt::Wkt::*;
+    match w {
+        Point(p) => p.coord().into_iter().for_each(&mut *f),
+        LineString(l) => l.coords().iter().for_each(&mut *f),
+        Polygon(p) => p.rings().iter().flat_map(|r| r.coords()).for_each(&mut *f),
+        MultiPoint(m) => m
+            .points()
+            .iter()
+            .filter_map(|p| p.coord())
+            .for_each(&mut *f),
+        MultiLineString(m) => m
+            .line_strings()
+            .iter()
+            .flat_map(|l| l.coords())
+            .for_each(&mut *f),
+        MultiPolygon(m) => m
+            .polygons()
+            .iter()
+            .flat_map(|p| p.rings())
+            .flat_map(|r| r.coords())
+            .for_each(&mut *f),
+        GeometryCollection(c) => c.geometries().iter().for_each(|g| coords(g, f)),
+    }
 }
 
 /// GeoJSON (RFC 7946): always CRS84; a third coordinate is the height.
@@ -699,7 +743,8 @@ fn swap_axes(g: &Geometry<f64>) -> Geometry<f64> {
 /// Serialises a geometry as a `geo:wktLiteral` in the given CRS. Inside a function call
 /// whose inputs have Z or M, the result gets them back where its vertices allow (see [`Zm`]).
 pub fn wkt_literal(geometry: &Geometry<f64>, crs: &Crs) -> Term {
-    write_wkt(geometry, crs, recovered_zm(geometry).as_ref())
+    let vertical = ZM_SOURCES.with(|s| crate::vertical::in_order(geometry, crs, &s.borrow()));
+    vertical.unwrap_or_else(|| write_wkt(geometry, crs, recovered_zm(geometry).as_ref()))
 }
 
 /// The Z and M a function's result takes from its inputs.
@@ -900,8 +945,18 @@ const MAX_INTERPOLATED: usize = 1024;
 /// Z and M for the vertices of `geometry` from the input geometries, or `None` if some
 /// vertex matches none of them.
 fn recover_zm(geometry: &Geometry<f64>, sources: &[Arc<Geom>]) -> Option<Zm> {
-    let first = sources.iter().find_map(|s| s.zm.as_deref())?;
-    let (has_z, has_m) = (first.has_z, first.has_m);
+    // What every input has.
+    let zms = || sources.iter().filter_map(|g| g.zm.as_deref());
+    zms().next()?;
+    let (has_z, has_m) = (zms().all(|z| z.has_z), zms().all(|z| z.has_m));
+    (has_z || has_m).then_some(())?;
+    let one;
+    let sources = if sources.len() > 2 {
+        one = [Arc::new(one_zm_source(sources))];
+        &one[..]
+    } else {
+        sources
+    };
     let mut values = HashMap::new();
     let mut misses = 0;
     for c in geometry.coords_iter() {
@@ -939,6 +994,10 @@ fn interpolate(source: &Geom, c: Coord<f64>) -> Option<(f64, f64)> {
         .iter()
         .flat_map(|l| l.0.windows(2).map(|w| (w[0], w[1])))
     {
+        let apart = |v: f64, a: f64, b: f64| v < a.min(b) - tolerance || v > a.max(b) + tolerance;
+        if apart(c.x, a.x, b.x) || apart(c.y, a.y, b.y) {
+            continue;
+        }
         let d = b - a;
         let len2 = d.x * d.x + d.y * d.y;
         if len2 == 0.0 {

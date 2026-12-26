@@ -325,7 +325,7 @@ fn shapes() {
                 ),
             ),
             (
-                format!("st:ST_AsTWKB({})", wkt("LINESTRING(1 1,5 5)")),
+                format!("st:ST_AsTWKB({}, 0)", wkt("LINESTRING(1 1,5 5)")),
                 Some("02000202020808"),
             ),
             (
