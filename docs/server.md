@@ -366,7 +366,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   the write, with `"stale": true`, and starts the map's warm-up again at once in the
   background; the request after it ends is answered the new counts. One warm-up of a
   dataset runs at a time, whichever started it (#476). Counts with a computed facet that
-  timed out are kept too, with its error, as it would time out again on the same data. So is
+  timed out are kept too, with its error, as it would time out again on the same data, until
+  the collection's facet index is ready: that has its values (#2193). So is
   a new `bbox` alone (#501): each collection keeps its facet index of the data before the write
   until the warm-up has made the new one, and a box is answered from it with `"stale": true`
   (on RINF's eight countries, after a `PUT` of one country's graph: 12 to 37 ms for the
@@ -5724,8 +5725,9 @@ contain (generated for other plain and language-tagged strings, such as names):
   query page. A computed facet (`tts:select`) whose query fails, such as one too slow for the
   data, comes with no values and its `error`, and the others still answer. Its queries, and
 every count and tile filtered or coloured by it, get at most 10 seconds (less under a shorter `--timeout`), and a timeout is remembered per caller,
-filter and data version: until the data or the shapes change, the same request answers the
-same error at once. Other failures (a memory limit) are tried again on the next request. Facets are counted
+filter and data version: until the collection's facet index is ready (it is made after a start or a
+change, and holds most computed facets' values), or the data or the shapes change, the same request
+answers the same error at once. Other failures (a memory limit) are tried again on the next request. Facets are counted
   in parallel, a query each (those counted in memory, below, on the request's own thread, #490); values tied at the 50th place come in the store's order. On RINF's DE+FR running
   tracks (234,811, 44 facets) this takes about 0.5 s unfiltered and 0.8 to 1.7 s under a
   filter, and repeats come from the result cache in milliseconds. A facet's own pattern

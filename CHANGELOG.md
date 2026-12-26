@@ -750,6 +750,8 @@ version by name. No change to the store format is planned between this candidate
 - A read replica logs a warning when its leader has a shape pack or own shapes, which a replica
   does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
   place that a replica takes its leader's shapes; it now says how to put them on the new leader.
+- A computed facet of the map (`tts:select`) that took too long while the facet indexes were being made
+  has its values once they are ready, without a write or a restart (#2193).
 
 ## 0.7.0 - 2026-12-23
 
