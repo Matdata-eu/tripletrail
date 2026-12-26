@@ -1181,6 +1181,9 @@ version by name. No change to the store format is planned between this candidate
 - Reasoning on a workspace, on request or as a pipeline's `reason` step, keeps to
   `--query-memory` and ends sooner after `--timeout`. When more would be inferred than there is
   memory for, the request answers `503` and the step fails, with the reason.
+- A distance or relation between two geometries that a sub-select, an inner group or a `UNION` gives
+  is tested on its rows, or in the join that it makes. Before, it was a second join of all
+  geometries of the dataset.
 
 ## 0.7.0 - 2026-12-23
 

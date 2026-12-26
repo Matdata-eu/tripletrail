@@ -1394,6 +1394,109 @@ fn tests_below_binds(
     (expr, inner, above)
 }
 
+/// Takes the tests between two geometries into the sub-select, inner group or `UNION` that gives
+/// both of them: `{ SELECT ?a ?b { … FILTER(sfIntersects(?a, ?b)) } }
+/// FILTER(distance(?a, ?b) < 1)` is planned as one join with both tests, rather than as a second
+/// join of every two geometries of the store (enterprise #320). The same rows: a test drops the
+/// same ones there as after it. The tests that stay outside are returned.
+fn tests_into_groups(expr: Expression, inner: &mut GraphPattern) -> Option<Expression> {
+    let mut tests = Vec::new();
+    split_and(expr, &mut tests);
+    tests.retain(|test| {
+        let mut used = HashSet::new();
+        !(joins_two(test)
+            && same_each_time(test)
+            && expression_variables(test, &mut used)
+            && test_into_group(test, inner, &used))
+    });
+    all_of(tests)
+}
+
+/// Puts `test`, which reads `used`, into the group of `p` that gives all of them; whether there
+/// is one. Not into a sub-select with a `LIMIT` or `OFFSET`, which counts its rows before the
+/// test.
+fn test_into_group(test: &Expression, p: &mut GraphPattern, used: &HashSet<Variable>) -> bool {
+    use GraphPattern as G;
+    match p {
+        G::Project { inner, variables } => {
+            let mut under = &mut **inner;
+            while let G::OrderBy { inner, .. } = under {
+                under = inner;
+            }
+            let given = used.iter().all(|v| variables.contains(v))
+                && !matches!(under, G::Group { .. } | G::Slice { .. });
+            if given {
+                add_test(test, under, used);
+            }
+            given
+        }
+        G::Distinct { inner } | G::Reduced { inner } => test_into_group(test, inner, used),
+        // The FILTER of a group inside this one.
+        G::Filter { inner, .. } => {
+            if !test_into_group(test, inner, used) {
+                add_test(test, p, used);
+            }
+            true
+        }
+        G::Union { left, right } => {
+            for branch in [left, right] {
+                if !test_into_group(test, branch, used) {
+                    add_test(test, branch, used);
+                }
+            }
+            true
+        }
+        G::Extend {
+            inner, variable, ..
+        } => !used.contains(variable) && test_into_group(test, inner, used),
+        // A side that leaves one of them unbound gets it from the other.
+        G::Join { left, right } => [left, right]
+            .into_iter()
+            .any(|p| certain(p).is_superset(used) && test_into_group(test, p, used)),
+        G::LeftJoin { left, .. } => {
+            certain(left).is_superset(used) && test_into_group(test, left, used)
+        }
+        _ => false,
+    }
+}
+
+/// `p` with `test`, which reads `used`, in one FILTER with the tests that are there, below the
+/// `BIND`s of other variables, so that one join answers them all.
+fn add_test(test: &Expression, p: &mut GraphPattern, used: &HashSet<Variable>) {
+    use GraphPattern as G;
+    match p {
+        G::Extend {
+            inner, variable, ..
+        } if !used.contains(variable) => add_test(test, inner, used),
+        G::Filter { expr, .. } => {
+            let there = std::mem::replace(expr, Literal::from(true).into());
+            *expr = Expression::And(Box::new(there), Box::new(test.clone()));
+        }
+        p => {
+            let inner = std::mem::replace(p, bgp(Vec::new()));
+            *p = G::Filter {
+                expr: test.clone(),
+                inner: Box::new(inner),
+            };
+        }
+    }
+}
+
+/// Whether a sub-select among the join operands of `p` gives both `a` and `b`: it is evaluated by
+/// itself and its rows are the pairs, so a test of them needs no join.
+fn sub_select_gives(p: &GraphPattern, a: &Variable, b: &Variable) -> bool {
+    match p {
+        GraphPattern::Join { left, right } => {
+            sub_select_gives(left, a, b) || sub_select_gives(right, a, b)
+        }
+        p if is_sub_select(p) => {
+            let given = certain(p);
+            given.contains(a) && given.contains(b)
+        }
+        _ => false,
+    }
+}
+
 /// Whether `e` gives the same value each time for the same row: no `RAND()`, `UUID()`,
 /// `STRUUID()` or `BNODE()`, no `EXISTS`, and of the functions with an IRI only the geometry
 /// functions and casts (a user-defined function may call any of those).
@@ -4420,6 +4523,7 @@ impl<'a> Rewriter<'a> {
                         known.insert(var, set);
                     }
                 }
+                Some(Shape::Join { a, b }) if sub_select_gives(&inner, &a, &b) => {}
                 Some(Shape::Join { a, b }) if binds(&a) && binds(&b) => {
                     let inner = split.as_ref().unwrap_or(&inner);
                     // A join after another (a chain, or the relation closing a cycle, #1478):
@@ -5084,7 +5188,11 @@ impl<'a> Rewriter<'a> {
                         *n += 1;
                     }
                 }
-                let inner = self.walk(*inner);
+                let mut inner = *inner;
+                let Some(expr) = tests_into_groups(expr, &mut inner) else {
+                    return self.walk(inner);
+                };
+                let inner = self.walk(inner);
                 // A FILTER applies to its whole group, BINDs included. The tests that do not
                 // read a BIND are applied before it, so that the spatial ones see the group's
                 // join itself (and its two sides apart) rather than an opaque BIND over it.
