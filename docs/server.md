@@ -5175,7 +5175,8 @@ none) opens on the largest class's results (#1265). Its classes are tabs with th
 own condition left out by `at`, and the number without a value from a `missing` search with
 `limit=1`) whose ticks make an `is` condition or an `any` group of them (`true`/`false` for
 booleans, `missing` for no value), and from/to pairs that make `between`, `ge` or `le` for numbers
-and `after` and `before` for dates. A number's pair has a bar chart above it (#1270,
+and `after` and `before` for dates. A number may have a decimal comma; other text in a number's box
+is flagged there and not searched (#2268). A number's pair has a bar chart above it (#1270,
 `/search/values?buckets=12` with `at`): a click or a drag over bars sets the pair, and a failed
 call only leaves the chart out. Four facets are open at first; a folded one asks nothing
 until it is opened. A class with `geometry` has a **Where** facet first (#1669): a place found
@@ -5392,7 +5393,8 @@ reader's shapes, and a limited caller sees only what it can read.
   - `"q": "text"`: the records whose label (or IRI, when they have none) contains the text,
     case aside.
   - the `offset` parameter: the rows after the first `offset` (0 to 1,000,000), and the answer
-    says `offset`.
+    says `offset`. A number has all the digits it is stored with (#2270), as in the REST API; many
+    JSON libraries round one of more than 15.
   - `f=csv`: the rows as CSV (`text/csv`, as a download named after the class): `iri`,
     `label`, then a column per key, a resource as its IRI and several values joined with
     ` | `. `limit` is then 10,000 by default and at most (#1789); the JSON answer's `count` says

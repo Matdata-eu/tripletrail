@@ -10,7 +10,7 @@
 // Conditions hold together ("and"); "or" makes a group of which any may hold. The server turns the
 // model into SPARQL and runs it (/{ds}/search/results), shown as a table that links each row to
 // its describe page; /{ds}/search/sparql gives the query to open on the Query page.
-import { pointed } from "../core/kit.js";
+import { isNumber, pointed } from "../core/kit.js";
 import * as Facets from "./search-facets.js";
 import * as SearchMap from "./search-map.js";
 import * as Sort from "./search-sort.js";
@@ -283,7 +283,37 @@ function said(c, w) {
   return [p ? p.title : w.key, op, NO_VALUE.has(w.op) ? "" : w.label || (iriOk(String(w.value)) ? short(String(w.value)) : w.value)].filter(Boolean).join(" ");
 }
 const complete = (x) => Array.isArray(x.any) ? x.any.some(complete) : NO_VALUE.has(x.op) || String(x.value ?? "").trim() !== "";
-/** The model as the server is asked it: conditions still being typed are left out. */
+/** Whether the value of `w`, a condition on class `c`, is a number where it has to be one: the
+ *  server refuses other text, and the page has said so at its box (#2268). */
+function takes(c, w) {
+  const p = propOf(c, w.key);
+  if (!p || !Facets.numeric(p) || NO_VALUE.has(w.op)) return true;
+  const parts = String(w.value).split("..");
+  return parts.length === (w.op === "between" ? 2 : 1) && parts.every(isNumber);
+}
+/** The conditions `where` on class `c` that a search can ask. */
+const ready = (c, where) => where.map((w) => Array.isArray(w.any) ? { any: ready(c, w.any) } : w)
+  .filter((w) => Array.isArray(w.any) ? w.any.length : complete(w) && takes(c, w));
+/** Says at `input` what is wrong with its text, or takes that away again (`text` empty). */
+function flag(input, text) {
+  const box = input.parentElement;
+  box.querySelector(".sb-misread")?.remove();
+  if (!text) {
+    for (const x of box.querySelectorAll("[aria-invalid]")) { x.removeAttribute("aria-invalid"); x.removeAttribute("aria-describedby"); }
+    return;
+  }
+  const id = "sb-misread-" + ++flags;
+  input.setAttribute("aria-invalid", "true");
+  input.setAttribute("aria-describedby", id);
+  box.append(el("span", { class: "error small sb-misread", id, role: "alert" }, text));
+}
+let flags = 0;
+/** What a box for the numbers of `p` says of text that is none, or "". */
+const misread = (p, op, text) => op === "between"
+  ? `${p.title} takes two numbers, such as 10..20.` : `${p.title} takes a number, such as 22.5: “${String(text).trim()}” is not one.`;
+
+/** The model as the server is asked it: conditions still being typed, and
+ *  numbers that are none, are left out. */
 function sentModel() {
   const c = classOf(model.class);
   // A number may have a decimal comma (#2226), also at both ends of 10,5..20.
@@ -291,13 +321,12 @@ function sentModel() {
     const p = propOf(c, w.key);
     return p && Facets.numeric(p) && !NO_VALUE.has(w.op) ? { ...w, value: String(w.value).split("..").map(pointed).join("..") } : w;
   };
-  const where = model.where.map((w) => Array.isArray(w.any) ? { any: w.any.filter(complete).map(read) } : w).filter(complete)
-    .map((w) => Array.isArray(w.any) ? w : read(w));
+  const where = ready(c, model.where).map((w) => Array.isArray(w.any) ? { any: w.any.map(read) } : read(w));
   const { view, mode, area, near, ...rest } = model;
   return { ...rest, where, area: Where.sent(area), near: sentNear() };
 }
 /** The complete conditions of the other class the results are near, as a search of it. */
-const nearWhere = () => model.near.where.filter((w) => (Array.isArray(w.any) ? w.any.length && w.any.every(complete) : complete(w)));
+const nearWhere = () => ready(classOf(model.near.class), model.near.where.filter((w) => (Array.isArray(w.any) ? w.any.length && w.any.every(complete) : complete(w))));
 const sentNear = () => model.near && { class: model.near.class, dist: model.near.dist, where: nearWhere() };
 /** What the results are near, as its chip reads. */
 function nearSaid() {
@@ -314,7 +343,7 @@ function chips() {
     el("button", { type: "button", class: "sb-x", "aria-label": "Remove " + name, title: "Remove", onclick: () => { remove(); draw(); changed(); } }, "×"));
   const list = [];
   if (model.q && model.q.trim()) list.push(chip("Name: “" + model.q.trim() + "”", "the search text", () => { model.q = undefined; document.getElementById("sb-q").value = ""; }));
-  model.where.forEach((w, i) => { if (complete(w)) { const t = said(c, w); list.push(chip(t, t, () => model.where.splice(i, 1))); } });
+  model.where.forEach((w, i) => { if (ready(c, [w]).length) { const t = said(c, w); list.push(chip(t, t, () => model.where.splice(i, 1))); } });
   if (model.area) list.push(chip(Where.sentence(model.area), Where.isBox(model.area) ? "the map area" : Where.sentence(model.area), () => { model.area = undefined; }));
   if (model.near) list.push(chip(nearSaid(), nearSaid(), () => { model.near = undefined; }));
   if (list.length > 1) {
@@ -510,6 +539,10 @@ function rangeInputs(p, s = main) {
   const type = p.kind === "date" ? "date" : "text";
   // The facets are not drawn again, so the focus stays where Tab took it.
   const set = () => {
+    // Text that is no number changes nothing, and says so (#2268).
+    const wrong = Facets.numeric(p) && [from, to].find((x) => x.value.trim() && !isNumber(x.value));
+    flag(from, "");
+    if (wrong) { flag(wrong, misread(p, "", wrong.value)); return; }
     Facets.setRange(s.model(), p, from.value, to.value);
     markFacet(p, s);
     s.changed();
@@ -518,7 +551,11 @@ function rangeInputs(p, s = main) {
     "aria-label": p.title + (p.kind === "date" ? " after" : " from"), placeholder: p.kind === "date" ? null : "from", onchange: set });
   const to = el("input", { type, class: "sb-range", value: r.to, inputmode: Facets.numeric(p) ? "decimal" : null,
     "aria-label": p.title + (p.kind === "date" ? " before" : " to"), placeholder: p.kind === "date" ? null : "to", onchange: set });
-  return el("div", { class: "sb-range-pair" }, from, el("span", { class: "muted small" }, p.kind === "date" ? "to" : "–"), to);
+  const pair = el("div", { class: "sb-range-pair" }, from, el("span", { class: "muted small" }, p.kind === "date" ? "to" : "–"), to);
+  // An old link may hold text that is none.
+  const wrong = Facets.numeric(p) && [from, to].find((x) => x.value && !isNumber(x.value));
+  if (wrong) flag(wrong, misread(p, "", wrong.value));
+  return pair;
 }
 
 /** Loads the values of every open facet again (after a change elsewhere). */
@@ -683,6 +720,18 @@ function facetsCount() {
   if (btn) btn.textContent = active ? `Filters (${active})` : "Filters";
 }
 
+/** Takes the word at `input` away while condition `w` is typed; whether the search can ask it. */
+function typed(c, w, input) {
+  flag(input, "");
+  return !complete(w) || takes(c, w);
+}
+/** Says at `input` that the value of `w` is no number, when it has to be one and isn't. */
+function flagged(c, p, w, input) {
+  const wrong = complete(w) && !takes(c, w);
+  flag(input, wrong ? misread(p, w.op, w.value) : "");
+  return wrong;
+}
+
 /** A new condition on property `key` (else the first one). */
 function blank(c, key) {
   const p = propOf(c, key) || c.properties[0];
@@ -705,14 +754,18 @@ function condition(c, w, wordText, at, set, remove, or, changed, alt) {
     onclick: () => { remove(); redo(); } }, "×");
   let value = null;
   if (!NO_VALUE.has(w.op)) {
-    if (p.kind === "reference" || p.kind === "iri") value = picker(p, w, at, changed, true);
+    if (p.kind === "reference" || p.kind === "iri") value = picker(c, p, w, at, changed, true);
     else if (p.kind === "date") {
       value = el("input", { type: "date", class: "sb-value", value: w.value || "", "aria-label": "Value",
         oninput: (e) => { w.value = e.target.value; changed(); }, onkeydown: (e) => { if (e.key === "Enter") run(); } });
     } else if (w.op === "between") {
-      value = el("input", { type: "text", class: "sb-value", value: w.value || "", "aria-label": "Value", placeholder: p.kind === "year" ? "1900..1950" : "10..20",
-        oninput: (e) => { w.value = e.target.value; changed(); }, onkeydown: (e) => { if (e.key === "Enter") run(); } });
-    } else value = picker(p, w, at, changed, false);
+      const input = el("input", { type: "text", class: "sb-value", value: w.value || "", "aria-label": "Value", placeholder: p.kind === "year" ? "1900..1950" : "10..20" });
+      value = el("span", { class: "sb-pick" }, input);
+      input.addEventListener("input", () => { w.value = input.value; if (typed(c, w, input)) changed(); });
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !flagged(c, p, w, input)) run(); });
+      input.addEventListener("change", () => flagged(c, p, w, input));
+      if (w.value) flagged(c, p, w, input);
+    } else value = picker(c, p, w, at, changed, false);
   }
   return el("div", { class: "sb-line sb-row" + (alt ? " sb-alt" : "") }, word, prop, op, value, orBtn, del);
 }
@@ -720,7 +773,7 @@ function condition(c, w, wordText, at, set, remove, or, changed, alt) {
 /** A value, typed or picked from the values the property takes among the resources the
  *  other conditions find, with how many have each (/search/values). For a reference the
  *  pick is its IRI, shown by its label. */
-function picker(p, w, at, changed, ref) {
+function picker(c, p, w, at, changed, ref) {
   const wrap = el("span", { class: "sb-pick" });
   const list = el("div", { class: "top-search-list", role: "listbox", hidden: true });
   const input = el("input", { type: "search", class: "sb-value", value: ref ? (w.label || w.value || "") : (w.value || ""),
@@ -733,6 +786,7 @@ function picker(p, w, at, changed, ref) {
     if (ref) w.label = x.label || undefined;
     input.value = ref ? (x.label || x.value) : x.value;
     list.hidden = true;
+    flag(input, "");
     changed();
   };
   const suggest = async () => {
@@ -758,7 +812,7 @@ function picker(p, w, at, changed, ref) {
   input.addEventListener("input", () => {
     const q = input.value.trim();
     if (ref) { w.value = iriOk(q) ? q : ""; w.label = undefined; } else w.value = input.value;
-    changed();
+    if (typed(c, w, input)) changed();
     clearTimeout(timer);
     timer = setTimeout(suggest, 150);
   });
@@ -766,11 +820,13 @@ function picker(p, w, at, changed, ref) {
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       const first = list.querySelector(".top-search-item");
-      if (ref && !list.hidden && first && !w.value) { e.preventDefault(); first.click(); } else { list.hidden = true; run(); }
+      if (ref && !list.hidden && first && !w.value) { e.preventDefault(); first.click(); } else { list.hidden = true; if (!flagged(c, p, w, input)) run(); }
     } else if (e.key === "Escape") list.hidden = true;
   });
+  input.addEventListener("change", () => flagged(c, p, w, input));
   input.addEventListener("blur", () => setTimeout(() => { list.hidden = true; }, 150));
   wrap.append(input, list);
+  if (w.value) flagged(c, p, w, input);
   return wrap;
 }
 
@@ -845,6 +901,10 @@ function results() {
   const box = document.getElementById("sb-results");
   if (!box || !found) return;
   const { r, rows, c, sent } = found;
+  // The Columns list stays as it is, open and with the focus, while its ticks are searched (#2269).
+  const old = box.querySelector(".sb-columns");
+  const columns = old && old.open && old.dataset.class === c.id
+    ? { top: old.lastElementChild.scrollTop, key: old.contains(document.activeElement) ? document.activeElement.value || "" : null } : null;
   const views = c.geometry && c.map ? [...VIEWS, ["map", "Map"]] : VIEWS;
   const view = views.some(([v]) => v === model.view) ? model.view : "table";
   if (view !== "map") dropMap();
@@ -893,6 +953,12 @@ function results() {
     body.before(tools, saveForm);
     if (foot) body.after(foot);
   } else box.replaceChildren(tools, saveForm, body, ...(foot ? [foot] : []));
+  if (columns) {
+    const now = box.querySelector(".sb-columns");
+    now.open = true;
+    now.lastElementChild.scrollTop = columns.top;
+    if (columns.key != null) ([...now.querySelectorAll("input")].find((x) => x.value === columns.key) || now.firstElementChild).focus();
+  }
   if (sortFocus === "menu") { document.getElementById("sb-sort").focus(); sortFocus = null; }
   if (sortFocus) {
     [...box.querySelectorAll("thead th")].find((th) => th.dataset.key === sortFocus)?.querySelector(".sb-sort")?.focus();
@@ -912,14 +978,18 @@ function sortMenu(r, c) {
 function columnsMenu(c) {
   const props = c.properties.filter((p) => p.kind !== "geometry" && p.kind !== "object");
   const show = model.show || [];
-  return el("details", { class: "sb-columns" },
+  const list = el("details", { class: "sb-columns", "data-class": c.id },
     el("summary", { class: "btn small" }, `Columns (${show.length})`),
     el("div", { class: "sb-columns-list", role: "group", "aria-label": "Columns" },
       props.length ? props.map((p) => el("label", { class: "sb-fv" },
-        el("input", { type: "checkbox", checked: show.includes(p.key), onchange: (e) => {
+        el("input", { type: "checkbox", value: p.key, checked: show.includes(p.key), onchange: (e) => {
+          // As they are now: another tick may have come since this list was drawn.
+          const show = model.show || [];
           model.show = e.target.checked ? [...show.filter((k) => k !== p.key), p.key] : show.filter((k) => k !== p.key);
           changed();
         } }), el("span", {}, p.title))) : el("p", { class: "muted small" }, "No properties to show.")));
+  list.addEventListener("keydown", (e) => { if (e.key === "Escape" && list.open) { list.open = false; list.firstElementChild.focus(); } });
+  return list;
 }
 
 /** A value of a result: a resource links to its describe page; several are listed, the first
