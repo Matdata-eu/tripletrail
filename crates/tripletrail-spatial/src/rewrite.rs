@@ -1662,6 +1662,38 @@ fn virtual_function(t: &TriplePattern) -> Option<(&'static str, &'static str)> {
     VIRTUAL.iter().copied().find(|(n, _)| *n == name)
 }
 
+/// The patterns beside a computed triple (`?f a ex:Class`): VALUES of the group and its other
+/// triples, with the variables they bind.
+struct Near {
+    seeds: Option<GraphPattern>,
+    patterns: Vec<TriplePattern>,
+    scope: HashSet<Variable>,
+}
+
+impl Near {
+    fn new(seeds: Option<GraphPattern>, patterns: Vec<TriplePattern>) -> Self {
+        let mut scope = in_scope(&bgp(patterns.clone()));
+        scope.extend(seeds.iter().flat_map(in_scope));
+        Self {
+            seeds,
+            patterns,
+            scope,
+        }
+    }
+}
+
+/// The triples `patterns`, joined to `near`.
+fn near_bgp(near: Option<&Near>, patterns: Vec<TriplePattern>) -> GraphPattern {
+    let Some(near) = near else {
+        return bgp(patterns);
+    };
+    let all = bgp(near.patterns.iter().cloned().chain(patterns).collect());
+    match &near.seeds {
+        Some(seeds) => join(seeds.clone(), all),
+        None => all,
+    }
+}
+
 fn triple(s: TermPattern, p: &str, o: TermPattern) -> TriplePattern {
     TriplePattern {
         subject: s,
@@ -4347,7 +4379,17 @@ impl<'a> Rewriter<'a> {
     /// own, a feature's default geometry, or, for a feature without one, its geometries. With
     /// `one`, only the geometry [`Self::chosen`] picks of those (#526), so that a value
     /// computed from a feature's geometry (a virtual property) is one value, not one per CRS.
-    fn geometry_of(&mut self, node: &TermPattern, w: &Variable, one: bool) -> GraphPattern {
+    ///
+    /// With `near`, the patterns beside it are part of each lookup, so that it starts from the
+    /// nodes they leave rather than from every geometry (#2287).
+    fn geometry_of(
+        &mut self,
+        node: &TermPattern,
+        w: &Variable,
+        one: bool,
+        near: Option<&Near>,
+    ) -> GraphPattern {
+        let bgp = |patterns| near_bgp(near, patterns);
         let wv = TermPattern::Variable(w.clone());
         let gvar = self.fresh();
         let g = TermPattern::Variable(gvar.clone());
@@ -4483,9 +4525,36 @@ impl<'a> Rewriter<'a> {
             let virtuals = self.blank_nodes_named(virtuals, &mut blank);
             (virtuals, self.blank_nodes_named(patterns, &mut blank))
         };
-        let mut out = self.relation_bgp(patterns, seeds);
-        for t in virtuals {
-            out = join(out, self.virtual_property(&t));
+        // Without relation triples, the group is a set of rows: joined into the lookups of each
+        // computed triple, it gives the same rows as beside them. Inside EXISTS, the outer row
+        // binds the subject already.
+        let near = (self.exists == 0
+            && !virtuals.is_empty()
+            && (seeds.is_some() || !patterns.is_empty())
+            && !patterns
+                .iter()
+                .any(|t| is_relation(t) || has_triple_term(t)))
+        .then(|| Near::new(seeds.clone(), patterns.clone()));
+        let (near_ones, others): (Vec<_>, Vec<_>) = virtuals.into_iter().partition(|t| {
+            let has = |x: &TermPattern| {
+                matches!((&near, x), (Some(n), TermPattern::Variable(v)) if n.scope.contains(v))
+            };
+            has(&t.subject) && !has(&t.object)
+        });
+        let mut out = None;
+        for t in near_ones {
+            let p = self.virtual_property(&t, near.as_ref());
+            out = Some(match out {
+                None => p,
+                Some(o) => join(o, p),
+            });
+        }
+        let mut out = match out {
+            Some(p) => p,
+            None => self.relation_bgp(patterns, seeds),
+        };
+        for t in others {
+            out = join(out, self.virtual_property(&t, None));
         }
         out
     }
@@ -4518,8 +4587,10 @@ impl<'a> Rewriter<'a> {
 
     /// A virtual property triple (`?g geo:hasMetricLength ?l`): the value is computed from the
     /// subject's geometry (its default geometry, for a feature), unless the data asserts the
-    /// property for that subject, in which case the asserted value is used.
-    fn virtual_property(&mut self, t: &TriplePattern) -> GraphPattern {
+    /// property for that subject, in which case the asserted value is used. With `near`, joined
+    /// to those patterns.
+    fn virtual_property(&mut self, t: &TriplePattern, near: Option<&Near>) -> GraphPattern {
+        let bgp = |patterns| near_bgp(near, patterns);
         let Some((property, function)) = virtual_function(t) else {
             return bgp(vec![t.clone()]);
         };
@@ -4531,7 +4602,7 @@ impl<'a> Rewriter<'a> {
             ))),
             vec![Expression::Variable(w.clone())],
         );
-        let geometry = self.geometry_of(&t.subject, &w, true);
+        let geometry = self.geometry_of(&t.subject, &w, true, near);
         let computed = match &t.object {
             TermPattern::Variable(v) => GraphPattern::Extend {
                 inner: Box::new(geometry),
@@ -4557,7 +4628,9 @@ impl<'a> Rewriter<'a> {
                 TermPattern::Variable(v) => Some(v.clone()),
                 _ => None,
             })
+            .chain(near.into_iter().flat_map(|n| n.scope.iter().cloned()))
             .collect();
+        visible.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         visible.dedup();
         let computed = GraphPattern::Project {
             inner: Box::new(computed),
@@ -4633,8 +4706,8 @@ impl<'a> Rewriter<'a> {
             // the lookups below write them.
             self.mentions.insert(wa.as_str().to_owned(), 2);
             self.mentions.insert(wb.as_str().to_owned(), 2);
-            inner = join(inner, self.geometry_of(&t.subject, &wa, false));
-            inner = join(inner, self.geometry_of(&t.object, &wb, false));
+            inner = join(inner, self.geometry_of(&t.subject, &wa, false, None));
+            inner = join(inner, self.geometry_of(&t.object, &wb, false, None));
             let call = Self::relation_call(&name, &wa, &wb);
             test = Some(match test {
                 None => call,
@@ -4706,7 +4779,8 @@ impl<'a> Rewriter<'a> {
         for op in ops {
             match op {
                 GraphPattern::Bgp { patterns }
-                    if patterns.iter().any(is_relation) || !patterns.iter().any(has_blank_node) =>
+                    if patterns.iter().any(|t| is_relation(t) || is_virtual(t))
+                        || !patterns.iter().any(has_blank_node) =>
                 {
                     triples.extend(patterns);
                 }
@@ -4964,7 +5038,10 @@ impl<'a> Rewriter<'a> {
                     }
                 }
                 G::Join { left, right }
-                    if self.exists == 0 && (has_relation(&left) || has_relation(&right)) =>
+                    if self.exists == 0
+                        && [&left, &right]
+                            .iter()
+                            .any(|p| has_triple(p, |t| is_relation(t) || is_virtual(t))) =>
                 {
                     self.relation_group(G::Join { left, right })
                 }
@@ -5098,11 +5175,26 @@ fn distinct_bound_rows(rows: &[Vec<Option<GroundTerm>>]) -> bool {
 
 /// Whether `p`'s join operands hold a GeoSPARQL relation triple.
 fn has_relation(p: &GraphPattern) -> bool {
+    has_triple(p, is_relation)
+}
+
+/// Whether `p`'s join operands hold a triple that is `wanted`.
+fn has_triple(p: &GraphPattern, wanted: fn(&TriplePattern) -> bool) -> bool {
     match p {
-        GraphPattern::Join { left, right } => has_relation(left) || has_relation(right),
-        GraphPattern::Bgp { patterns } => patterns.iter().any(is_relation),
+        GraphPattern::Join { left, right } => has_triple(left, wanted) || has_triple(right, wanted),
+        GraphPattern::Bgp { patterns } => patterns.iter().any(wanted),
         _ => false,
     }
+}
+
+/// Whether the value of `t` is computed from a geometry when the data has none.
+fn is_virtual(t: &TriplePattern) -> bool {
+    virtual_function(t).is_some()
+}
+
+/// Whether `t` has a triple term, which may hold a blank node of its own.
+fn has_triple_term(t: &TriplePattern) -> bool {
+    matches!(t.subject, TermPattern::Triple(_)) || matches!(t.object, TermPattern::Triple(_))
 }
 
 /// Whether `t` is a GeoSPARQL relation triple.

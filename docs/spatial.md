@@ -61,7 +61,10 @@ order: a source geometry before one with `prov:wasDerivedFrom`, the smaller
 `geo:hasMetricSpatialAccuracy` (one without it last), the most coordinates, then the text of its
 literal and its IRI. So a feature kept in several CRSs is not answered once per CRS. The pick
 costs about 40 % more on such a query over features without a default geometry (about 1 µs per
-feature); a feature with `geo:hasDefaultGeometry` skips it. The OGC API items keep their own
+feature); a feature with `geo:hasDefaultGeometry` skips it. The other
+triples and `VALUES` of the same group come first: `?f a ex:Dike ; geo:hasMetricLength ?m` looks up
+the geometries of the dikes only (#2287). In a sub-select of its own the property is computed for
+every geometry. The OGC API items keep their own
 choice, the most detailed geometry.
 
 ## PostGIS (`st:`)
