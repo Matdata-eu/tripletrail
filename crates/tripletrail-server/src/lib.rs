@@ -5822,7 +5822,7 @@ const SLOW_BODY: &str = "The request body came too slowly (see --keep-alive-time
 
 /// Whether the body is gzipped, by its `Content-Encoding`. Any other encoding is a 415: its
 /// bytes would only fail to parse, with an error that doesn't say why.
-fn gzip_encoded(request: &Request) -> Result<bool, HttpError> {
+pub(crate) fn gzip_encoded(request: &Request) -> Result<bool, HttpError> {
     let mut gzip = false;
     let headers = request.headers().iter();
     for coding in headers
@@ -5884,11 +5884,11 @@ fn gunzip(body: impl Read, limit: Option<usize>) -> std::io::Result<Unzipped> {
 }
 
 /// The bytes that a gzipped body may unpack to when no limit is set (see [`gunzip`]).
-const UNZIPPED_MAX: usize = 1 << 30;
+pub(crate) const UNZIPPED_MAX: usize = 256 << 20;
 
 /// How many times its size a gzipped body may unpack to past [`UNZIPPED_MAX`]: RDF text packs
 /// to between a tenth and a fiftieth.
-const UNZIPPED_RATIO: usize = 100;
+pub(crate) const UNZIPPED_RATIO: usize = 100;
 
 /// A view of the store without what the caller's row rules hide (#202), when they apply:
 /// compiled within the dataset's query timeout, as a query would be.
