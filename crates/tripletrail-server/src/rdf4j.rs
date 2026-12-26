@@ -89,7 +89,45 @@ struct Transaction {
     operations: Vec<BoundUpdate>,
     /// Bytes of `operations`, held to the upload limit.
     size: usize,
+    stage: Stage,
     touched: Instant,
+}
+
+/// Where a transaction is. RDF4J's client rolls back after a commit that failed, and its
+/// connection is of no more use when that is refused (#2284): the transaction stays until then.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Open,
+    Committing,
+    /// Nothing of it was written, and only a rollback is left.
+    Failed,
+}
+
+/// Marks a transaction whose commit ends as failed, unless the commit removed it.
+struct FailsUnlessRemoved<'a> {
+    state: &'a State,
+    id: &'a str,
+}
+
+impl Drop for FailsUnlessRemoved<'_> {
+    fn drop(&mut self) {
+        let mut transactions = self.state.rdf4j.transactions.lock_unpoisoned();
+        if let Some(t) = transactions.get_mut(self.id) {
+            (t.stage, t.touched) = (Stage::Failed, Instant::now());
+        }
+    }
+}
+
+/// The refusal of a request that `stage` does not take.
+fn wrong_stage(stage: Stage) -> HttpError {
+    HttpError(
+        409,
+        match stage {
+            Stage::Committing => "The transaction is being committed",
+            _ => "The transaction failed and nothing of it was written: roll it back",
+        }
+        .to_owned(),
+    )
 }
 
 /// Whether the path is the RDF4J API's; `rest` is then the part after `repositories` or
@@ -127,7 +165,9 @@ pub(crate) fn route(
             // statement writes and transactions go through the checks of updates under row
             // rules.
             let reads = reads_only(&method, more);
-            let rows_ok = reads || row_writes(more);
+            // One graph at a time, with the checks of `/{ds}/data`.
+            let graph_store = matches!(more, ["rdf-graphs", _]);
+            let rows_ok = reads || graph_store || row_writes(more);
             crate::check_access(state, context, &[id, entry.name.as_str()], true, rows_ok)?;
             // A caller who reads only some graphs (#203) gets the reads, kept to those graphs,
             // and no writes, not even graph by graph; nor does a caller who may write only
@@ -136,7 +176,7 @@ pub(crate) fn route(
             let limited = context.readable.is_some() || context.limited_write();
             // Tests reach the store's own check at commit past this refusal (DR 0020).
             let unchecked = state.options.unchecked_route_writes && context.readable.is_none();
-            if limited && !reads && !unchecked {
+            if limited && !reads && !graph_store && !unchecked {
                 let why = if context.row_rules.is_some() {
                     "Row-level rules limit what you see of"
                 } else if context.readable.is_some() {
@@ -154,11 +194,11 @@ pub(crate) fn route(
                     caller,
                     &format!(
                         "{why} {id}: the RDF4J API answers you queries, statements, \
-                         contexts, size and namespaces only"
+                         contexts, size, namespaces and rdf-graphs only"
                     ),
                 ));
             }
-            if limited {
+            if limited && !graph_store {
                 context.writable = None;
                 context.deletable = None;
             }
@@ -415,6 +455,21 @@ fn repository(
                 other => Err(HttpError(405, format!("{other} is not allowed here"))),
             }
         }
+        // The Graph Store Protocol as RDF4J's server has it (#2286): `service` names the graph
+        // in a parameter, any other name is the graph whose IRI is the address asked for.
+        ["rdf-graphs", graph] => {
+            if *graph != "service" {
+                let path = request.url().split('?').next().unwrap_or_default();
+                let iri = format!("{}{path}", crate::public_origin(state, request));
+                params.0.retain(|(k, _)| k != "graph" && k != "default");
+                params.0.push(("graph".to_owned(), iri));
+            } else if !params.has("graph") && !params.has("default") {
+                return Err(HttpError::bad_request(
+                    "Name the graph with ?graph= or ?default".to_owned(),
+                ));
+            }
+            crate::graph_store_service(state, request, params, context, engine, read_only)
+        }
         ["transactions"] if method == Method::Post => {
             context.operation = Some(Operation::Update);
             if read_only {
@@ -434,6 +489,7 @@ fn repository(
                     agent: context.caller.as_ref().and_then(|c| c.agent.clone()),
                     operations: Vec::new(),
                     size: 0,
+                    stage: Stage::Open,
                     touched: Instant::now(),
                 },
             );
@@ -512,6 +568,9 @@ fn transaction(
         let t = transactions
             .get_mut(id)
             .ok_or_else(|| HttpError(404, format!("Unknown transaction: {id}")))?;
+        if t.stage != Stage::Open {
+            return Err(wrong_stage(t.stage));
+        }
         t.size += operation.0.len()
             + operation
                 .1
@@ -521,11 +580,12 @@ fn transaction(
         if let Some(limit) = limits.max_upload
             && t.size > limit
         {
-            transactions.remove(id);
+            (t.operations, t.size, t.stage) = (Vec::new(), 0, Stage::Failed);
             return Err(HttpError(
                 413,
                 format!(
-                    "The transaction's changes exceed the upload limit of {limit} bytes; it was rolled back"
+                    "The transaction's changes exceed the upload limit of {limit} bytes; nothing \
+                     of it is written"
                 ),
             ));
         }
@@ -632,25 +692,38 @@ fn transaction(
                             .all(|(u, _)| tripletrail::Engine::update_only_removes(u))
                     })
             })?;
-            let t = state
-                .rdf4j
-                .transactions
-                .lock_unpoisoned()
-                .remove(id)
-                .ok_or_else(|| HttpError(404, format!("Unknown transaction: {id}")))?;
-            if !t.operations.is_empty() {
-                run_update(
-                    &limits,
-                    params,
-                    engine,
-                    &t.operations,
-                    context.row_rules.as_ref(),
-                )?;
+            let operations = {
+                let mut transactions = state.rdf4j.transactions.lock_unpoisoned();
+                let t = transactions
+                    .get_mut(id)
+                    .ok_or_else(|| HttpError(404, format!("Unknown transaction: {id}")))?;
+                if t.stage != Stage::Open {
+                    return Err(wrong_stage(t.stage));
+                }
+                (t.stage, t.size) = (Stage::Committing, 0);
+                std::mem::take(&mut t.operations)
+            };
+            // Without an end, also after a panic, only a rollback is left.
+            let _failed = FailsUnlessRemoved { state, id };
+            let done = if operations.is_empty() {
+                Ok(())
+            } else {
+                let rules = context.row_rules.as_ref();
+                run_update(&limits, params, engine, &operations, rules)
+            };
+            if done.is_ok() {
+                state.rdf4j.transactions.lock_unpoisoned().remove(id);
             }
-            Ok(Reply::empty(200))
+            done.map(|()| Reply::empty(200))
         }
         "ROLLBACK" => {
-            state.rdf4j.transactions.lock_unpoisoned().remove(id);
+            let mut transactions = state.rdf4j.transactions.lock_unpoisoned();
+            if let Some(t) = transactions.get(id)
+                && t.stage == Stage::Committing
+            {
+                return Err(wrong_stage(t.stage));
+            }
+            transactions.remove(id);
             Ok(Reply::empty(204))
         }
         other => Err(HttpError::bad_request(format!(
@@ -1106,21 +1179,10 @@ fn prepare_update(
     let update = with_prologue(state, entry, params, update);
     tripletrail::complexity::check_nesting(&update)
         .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
-    // Virtuoso's DEFINE clauses are read by the engine (#238): checked without them.
-    let defined = tripletrail::without_defines(&update)
-        .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
-    let _ = tripletrail::oxigraph::sparql::SparqlEvaluator::new()
-        .parse_update(
-            defined
-                .as_ref()
-                .map_or(update.as_str(), |(rest, _)| rest.as_str()),
-        )
-        .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
+    // Also a LOAD, which the commit would refuse (#2284).
     let mut values = bindings(params)?;
-    if !values.is_empty() {
-        tripletrail::Engine::check_bound_update(&update, &mut values, true)
-            .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
-    }
+    tripletrail::Engine::check_bound_update(&update, &mut values, true)
+        .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
     Ok((update, values))
 }
 

@@ -20,12 +20,30 @@ use tiny_http::{Method, Request};
 /// (`Sec-Fetch-Site: same-origin`) or from the user (`none`), an `Origin` that is the
 /// server's own (its `Host` or `X-Forwarded-Host`, or an exact `--allowed-host` name: not `*`
 /// or `.domain`), an origin listed
-/// with `--cors`, and with `--cors` for every origin, a body a form cannot send. Without
+/// with `--cors`, and with `--cors` for every origin, a body a form cannot send or a query
+/// (`segments` is the path: `/{ds}/query` or `/{ds}/sparql`). Without
 /// `Origin` and `Sec-Fetch-Site`, the request is not from a browser page and passes.
 pub(crate) fn cross_site_change(
     state: &State,
     request: &Request,
     method: &Method,
+    segments: &[&str],
+) -> Result<(), HttpError> {
+    change_from(state, request, method, segments)
+}
+
+/// Refuses an update in a form that [`cross_site_change`] took for a query, as it is read
+/// before the body: `POST /{ds}/sparql` takes both.
+pub(crate) fn cross_site_update(state: &State, request: &Request) -> Result<(), HttpError> {
+    change_from(state, request, request.method(), &[])
+}
+
+/// [`cross_site_change`]; without `segments`, of a form that is a change for certain.
+fn change_from(
+    state: &State,
+    request: &Request,
+    method: &Method,
+    segments: &[&str],
 ) -> Result<(), HttpError> {
     if matches!(method, Method::Get | Method::Head | Method::Options) {
         return Ok(());
@@ -57,6 +75,14 @@ pub(crate) fn cross_site_change(
     // a request the browser asks about first and then sends without credentials. A form (or
     // a "simple" fetch) is sent with them, unasked: those stay refused.
     if state.options.cors && !form_body(request) {
+        return Ok(());
+    }
+    // SPARQL editors send a query as a form (#2223). It changes nothing, as the same query sent
+    // with `GET`: `cross_site_update` refuses the form if it holds an update.
+    if state.options.cors
+        && matches!(segments, [_, "query" | "sparql"])
+        && crate::content_type(request).as_deref() == Some("application/x-www-form-urlencoded")
+    {
         return Ok(());
     }
     refuse(origin)

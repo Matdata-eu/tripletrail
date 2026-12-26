@@ -35,11 +35,11 @@ use crate::changes::NetChanges;
 use crate::dict::{Dictionary, SavedIndex, index_check, index_slots};
 use crate::geobin::{Saved, SavedBoxes, SavedPart};
 use crate::index::{GRAPH_FIRST, PERM_NAMES, QuadIndex};
+use crate::log_text;
 /// Quad permutations in checkpoints written before PSOG and GPSO.
 const OLD_PERMS: usize = 6;
 use crate::segment::{Key, Segment};
 use memmap2::Mmap;
-use oxigraph::io::{RdfFormat, RdfParser};
 use oxigraph::model::Quad;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -1185,6 +1185,7 @@ pub(crate) fn raise_format(
 ) -> Result<(), StoreError> {
     let n = current_generation(dir)?;
     let (from_dir, from_log) = generation_paths(dir, n);
+    check_log(dir, n)?;
     if fs::metadata(&from_log).is_ok_and(|m| m.len() > 0) {
         return Err(StoreError::Unsupported(format!(
             "{} holds transactions not in a checkpoint: they are folded in first",
@@ -1243,6 +1244,14 @@ fn newer(
 fn corrupt(path: &Path) -> StoreError {
     StoreError::Corrupt(path.display().to_string())
 }
+
+/// The error of a log at `path` whose line `line` (from 1) can't be read.
+fn corrupt_line(path: &Path, line: u64, why: &str) -> StoreError {
+    StoreError::Corrupt(format!("{}, line {line}: {why}", path.display()))
+}
+
+/// Why a line of a log that is of no kind it has can't be read.
+const NO_LINE: &str = "not a line of a log";
 
 /// How long [`lock`] waits for a conflicting lock to go.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -1349,6 +1358,7 @@ pub(crate) fn open(
         Err(e) => return Err(e.into()),
     };
     check_generations(dir, generation).map_err(|()| corrupt(&current))?;
+    check_log(dir, generation)?;
     let timeline = timeline(dir)?;
     let (dict, quads, saved, dict_pieces) = if generation == 0 {
         (Dictionary::new(), QuadIndex::default(), None, Vec::new())
@@ -1521,6 +1531,23 @@ fn check_generations(dir: &Path, current: u64) -> Result<(), ()> {
     Ok(())
 }
 
+/// Refuses a store whose current log is gone (#2218): the commits since the checkpoint were in
+/// it, and without a word the store would open without them. Every checkpoint is made current
+/// only once its log is on disk, empty or not; a store without a checkpoint (generation 0) can
+/// be one whose creation a crash stopped before its log was made.
+fn check_log(dir: &Path, generation: u64) -> Result<(), StoreError> {
+    let log = wal_path(dir, generation);
+    if generation == 0 || log.exists() {
+        return Ok(());
+    }
+    Err(StoreError::Unsupported(format!(
+        "{} is missing: it holds every write since checkpoint {generation}. Put the file back, \
+         or restore a backup; to open the store without those writes, create an empty file with \
+         that name",
+        log.display()
+    )))
+}
+
 /// Removes checkpoints and logs other than generation `keep` (left by a crash, or retired by a
 /// checkpoint). With `archive`, the logs older than `keep` are archived there first; those of
 /// generation `keep_from` on are left in place (archived too).
@@ -1681,6 +1708,10 @@ fn archive_log(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// What an error calls a part of a log read on its own, as a follower does: a line's number is then
+/// its place in that part.
+pub(crate) const LOG_PART: &str = "a part of a write-ahead log";
+
 /// What a write-ahead log holds, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogEntry {
@@ -1714,8 +1745,10 @@ pub(crate) fn log_extent(path: &Path) -> Result<(u64, u64), StoreError> {
     let (mut pos, mut committed, mut transactions) = (0u64, 0u64, 0u64);
     // Changes since the last complete entry.
     let mut pending = false;
+    let mut at = 0;
     loop {
         line.clear();
+        at += 1;
         let n = r.read_until(b'\n', &mut line)?;
         if n == 0 || line.last() != Some(&b'\n') {
             break; // the end, or a line cut short by a crash
@@ -1724,18 +1757,18 @@ pub(crate) fn log_extent(path: &Path) -> Result<(u64, u64), StoreError> {
         let line = &line[..n - 1];
         match line.first() {
             Some(b'C') => {
-                log_time(line, path)?;
+                log_time(line, path, at)?;
                 committed = pos;
                 transactions += 1;
                 pending = false;
             }
             Some(b'L') => {
-                log_time(line, path)?;
+                log_time(line, path, at)?;
                 committed = pos;
             }
             Some(b'+' | b'-') => {
                 if line.len() < 2 {
-                    return Err(corrupt(path));
+                    return Err(corrupt_line(path, at, NO_LINE));
                 }
                 pending = true;
             }
@@ -1744,7 +1777,7 @@ pub(crate) fn log_extent(path: &Path) -> Result<(u64, u64), StoreError> {
                     committed = pos;
                 }
             }
-            _ => return Err(corrupt(path)),
+            _ => return Err(corrupt_line(path, at, NO_LINE)),
         }
     }
     Ok((committed, transactions))
@@ -1777,9 +1810,11 @@ pub(crate) fn log_changes(
     path: PathBuf,
 ) -> impl Iterator<Item = Result<(bool, Quad), StoreError>> {
     let mut line = Vec::new();
+    let mut at = 0;
     std::iter::from_fn(move || {
         loop {
             line.clear();
+            at += 1;
             match r.read_until(b'\n', &mut line) {
                 Ok(0) => return None,
                 Ok(_) => {}
@@ -1788,7 +1823,7 @@ pub(crate) fn log_changes(
             match line.first() {
                 Some(b'C') => skip = skip.saturating_sub(1),
                 Some(&op @ (b'+' | b'-')) if skip == 0 => {
-                    return Some(log_quad(&line, &path).map(|q| (op == b'+', q)));
+                    return Some(log_quad(&line, &path, at).map(|q| (op == b'+', q)));
                 }
                 _ => {}
             }
@@ -1803,8 +1838,9 @@ pub(crate) fn log_changes(
 pub struct LogScan {
     /// The start of a line whose end has not come in yet.
     cut: Vec<u8>,
-    /// How far the complete lines go.
+    /// How far the complete lines go, and how many there are.
     pos: u64,
+    lines: u64,
     /// Changes since the last complete entry.
     pending: bool,
     complete: u64,
@@ -1835,18 +1871,20 @@ impl LogScan {
 
     /// A whole line, its newline included.
     fn line(&mut self, line: &[u8]) -> Result<(), StoreError> {
-        let path = Path::new("a write-ahead log");
+        let path = Path::new(LOG_PART);
         self.pos += line.len() as u64;
+        self.lines += 1;
+        let at = self.lines;
         let line = &line[..line.len() - 1];
         match line.first() {
             Some(b'C') => {
-                self.last_commit = log_time(line, path)?.or(self.last_commit);
+                self.last_commit = log_time(line, path, at)?.or(self.last_commit);
                 self.transactions += 1;
                 self.complete = self.pos;
                 self.pending = false;
             }
             Some(b'L') => {
-                log_time(line, path)?;
+                log_time(line, path, at)?;
                 self.load = true;
             }
             Some(b'+' | b'-') => self.pending = true,
@@ -1855,7 +1893,7 @@ impl LogScan {
                     self.complete = self.pos;
                 }
             }
-            _ => return Err(corrupt(path)),
+            _ => return Err(corrupt_line(path, at, NO_LINE)),
         }
         Ok(())
     }
@@ -1881,24 +1919,23 @@ impl LogScan {
     }
 }
 
-/// The quad of a `+ <quad> .` or `- <quad> .` line of the log at `path`.
-fn log_quad(line: &[u8], path: &Path) -> Result<Quad, StoreError> {
-    RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(line.get(2..).ok_or_else(|| corrupt(path))?)
-        .next()
-        .ok_or_else(|| corrupt(path))?
-        .map_err(|_| corrupt(path))
+/// The quad of a `+ <quad> .` or `- <quad> .` line of the log at `path`, its line `at`.
+fn log_quad(line: &[u8], path: &Path, at: u64) -> Result<Quad, StoreError> {
+    let quad = line
+        .get(2..)
+        .ok_or_else(|| corrupt_line(path, at, NO_LINE))?;
+    log_text::read(quad).map_err(|why| corrupt_line(path, at, &why))
 }
 
-/// The time of a `C [millis]` or `L [millis]` line of the log at `path`.
-fn log_time(line: &[u8], path: &Path) -> Result<Option<u64>, StoreError> {
+/// The time of a `C [millis]` or `L [millis]` line of the log at `path`, its line `at`.
+fn log_time(line: &[u8], path: &Path, at: u64) -> Result<Option<u64>, StoreError> {
     match line.get(1..) {
         None | Some([]) => Ok(None),
         Some(rest) => std::str::from_utf8(rest)
             .ok()
             .and_then(|r| r.trim().parse().ok())
             .map(Some)
-            .ok_or_else(|| corrupt(path)),
+            .ok_or_else(|| corrupt_line(path, at, "not a time")),
     }
 }
 
@@ -1941,19 +1978,21 @@ pub(crate) fn scan_log_bytes(
     path: &Path,
     mut f: impl FnMut(LogEntry) -> bool,
 ) -> Result<u64, StoreError> {
-    let time = |line: &[u8]| log_time(line, path);
+    let time = |line: &[u8], at| log_time(line, path, at);
     let mut pending = Vec::new();
     let mut committed = 0;
     let mut pos = 0;
+    let mut at = 0;
     while pos < text.len() {
         let Some(len) = text[pos..].iter().position(|&b| b == b'\n') else {
             break; // a line cut short by a crash
         };
         let line = &text[pos..pos + len];
         pos += len + 1;
+        at += 1;
         match line.first() {
             Some(b'C') => {
-                let entry = LogEntry::Transaction(time(line)?, std::mem::take(&mut pending));
+                let entry = LogEntry::Transaction(time(line, at)?, std::mem::take(&mut pending));
                 committed = pos as u64;
                 if !f(entry) {
                     return Ok(committed);
@@ -1961,12 +2000,12 @@ pub(crate) fn scan_log_bytes(
             }
             Some(b'L') => {
                 committed = pos as u64;
-                if !f(LogEntry::Load(time(line)?)) {
+                if !f(LogEntry::Load(time(line, at)?)) {
                     return Ok(committed);
                 }
             }
             Some(&op @ (b'+' | b'-')) => {
-                pending.push((op == b'+', log_quad(line, path)?));
+                pending.push((op == b'+', log_quad(line, path, at)?));
             }
             // Information a reader may go without (#513): skipped, by name or not.
             Some(b'X') => {
@@ -1974,7 +2013,7 @@ pub(crate) fn scan_log_bytes(
                     committed = pos as u64;
                 }
             }
-            _ => return Err(corrupt(path)),
+            _ => return Err(corrupt_line(path, at, NO_LINE)),
         }
     }
     Ok(committed)
@@ -2257,19 +2296,19 @@ impl Disk {
         const PIECE: usize = 16_384;
         let group = PIECE * rayon::current_num_threads().max(1) * 2;
         for quads in log.signed().chunks(group) {
-            let parts: Vec<String> = quads
+            let parts: Vec<io::Result<String>> = quads
                 .par_chunks(PIECE)
                 .map(|chunk| {
                     let mut text = String::new();
                     for &(q, sign) in chunk {
                         let sign = if sign > 0 { '+' } else { '-' };
-                        text.push_str(&format!("{sign} {} .\n", decode(q)));
+                        log_text::write(&mut text, sign, &decode(q))?;
                     }
-                    text
+                    Ok(text)
                 })
                 .collect();
-            for part in &parts {
-                self.write_log(part)?;
+            for part in parts {
+                self.write_log(&part?)?;
             }
         }
         self.write_log(&format!("C {}\n", now_millis()))
@@ -2853,18 +2892,19 @@ pub(crate) fn open_read_only(
     let current = dir.join("CURRENT");
     let generation = match fs::read_to_string(&current) {
         Ok(s) => s.trim().parse::<u64>().map_err(|_| corrupt(&current))?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            if dir.is_dir() {
-                0
-            } else {
-                return Err(StoreError::Io(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("no store at {}", dir.display()),
-                )));
-            }
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
         Err(e) => return Err(e.into()),
     };
+    check_generations(dir, generation).map_err(|()| corrupt(&current))?;
+    // A store without a checkpoint yet has its `FORMAT`, or, written before there was one, its
+    // log.
+    if generation == 0 && !dir.join(FORMAT_FILE).is_file() && !wal_path(dir, 0).is_file() {
+        return Err(StoreError::Io(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no store at {}", dir.display()),
+        )));
+    }
+    check_log(dir, generation)?;
     let (dict, quads, saved) = if generation == 0 {
         (Dictionary::new(), QuadIndex::default(), None)
     } else {

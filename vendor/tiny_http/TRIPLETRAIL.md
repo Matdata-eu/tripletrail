@@ -75,3 +75,18 @@ must be answered at once. Now:
 - `src/request.rs`, `src/client.rs`: a request that offers to upgrade the connection is read as
   any other, by its `Content-Length` or its chunks, and the connection stays open after it.
   `Request::upgrade` is gone: the server upgrades no connection.
+
+Issue ent#280: the rest of a body that the server did not read is dropped in small pieces:
+
+- `src/util/equal_reader.rs`: through a buffer of 8 KiB.
+
+Issue ent#275: a client that was slow within a request had no time limit. Now:
+
+- `src/util/paced.rs`, `src/client.rs`, `src/request.rs`: a body that brings too little over the
+  idle time of `Server::from_listener_with_idle` fails with `TimedOut`, and no further request is
+  read from its connection.
+- `src/util/equal_reader.rs`: the rest of an unread body is waited for 30 seconds at most.
+- `src/lib.rs`, `src/connection.rs`: the idle time is also the write timeout of the socket.
+- `src/client.rs`: a request line and its headers have at most 1 MiB, else a 431.
+- `src/lib.rs`, `src/util/refined_tcp_stream.rs`: `on_client_wait(f)` names a function told when
+  a thread starts and stops waiting for a client.

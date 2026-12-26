@@ -136,12 +136,12 @@ impl RefinedTcpStream {
         }
     }
 
-    /// tripletrail (#549): closes the connection both ways, from another handle on it.
-    pub(crate) fn closer(&self) -> IoResult<std::sync::Arc<dyn Fn() + Send + Sync>> {
+    /// tripletrail (#549, ent#275): shuts the connection down, from another handle on it.
+    pub(crate) fn closer(&self) -> IoResult<std::sync::Arc<dyn Fn(Shutdown) + Send + Sync>> {
         let stream = std::sync::Mutex::new(self.stream.try_clone()?);
-        Ok(std::sync::Arc::new(move || {
+        Ok(std::sync::Arc::new(move |how| {
             if let Ok(mut s) = stream.lock() {
-                s.shutdown(Shutdown::Both).ok();
+                s.shutdown(how).ok();
             }
         }))
     }
@@ -161,12 +161,14 @@ impl Drop for RefinedTcpStream {
 
 impl Read for RefinedTcpStream {
     fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
+        let _waiting = crate::ClientWait::start();
         self.stream.read(buf)
     }
 }
 
 impl Write for RefinedTcpStream {
     fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+        let _waiting = crate::ClientWait::start();
         self.stream.write(buf)
     }
 
