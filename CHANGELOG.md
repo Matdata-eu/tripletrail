@@ -766,6 +766,7 @@ version by name. No change to the store format is planned between this candidate
   `OPTIONS` and the OpenAPI definition no longer name `PUT` and `DELETE` (#2199).
 - A computed facet of the map (`tts:select`) that took too long while the facet indexes were being made
   has its values once they are ready, without a write or a restart (#2193).
+- A request body that the server leaves unread is dropped in small pieces.
 
 ## 0.7.0 - 2026-12-23
 
