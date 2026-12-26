@@ -299,7 +299,9 @@ geometry says so in its Layers panel and links to the datasets that have layers.
 - **Overview**, at the top left of the map, opens a summary of what the layers shown hold in
   the map's view, under the filters, the area and the time: how many features of each layer,
   how many per value of its facets (the most frequent first), and the span of its numbers and
-  dates. It
+  dates. A filter on a property counts for that property too: with a length from 20 km, its
+  span starts there. The numbers in the filter list leave out the property's own filter instead,
+  to show what another value would give. The Overview
   counts again as you pan, zoom, filter or show a layer, from the same facet index as the
   counts beside the layers, so a large layer costs no more than a small one. **GeoJSON** and
   **CSV** under it download the listed features (up to 50,000), each with its layer; the CSV

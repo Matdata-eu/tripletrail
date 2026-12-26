@@ -4120,7 +4120,8 @@ addresses, so it is asked for at once after an upgrade (#2430).
   `features` of `/{ds}/tiles/facets?collection=…` for all layers at once, under the filters,
   the area and the time shown (#464), with its `unlocated` shown apart under the layer. Its
   Overview (#1214) asks the same request with the map's view as `bbox`, and lists each layer
-  shown with its count, its facets' values with their counts and its ranges; its downloads page
+  shown with its count, its facets' values with their counts and its ranges, each under its own
+  filter too (`filtered=true`, #2423); its downloads page
   through `/{ds}/ogc/collections/{id}/items` (`limit=10000`, `bbox`, the filters as CQL2) and
   write one GeoJSON FeatureCollection or CSV in the browser, at most 50,000 features (the CSV's
   `id` is the feature's IRI, the GeoJSON's the id of the OGC API, #1635); a layer
@@ -5861,6 +5862,9 @@ answers the same error at once. Other failures (a memory limit) are tried again 
   comes after the other facets' filters and the check that a feature is drawn, so that it
   (a computed facet's above all) is evaluated only for the features they keep (#256; RINF FR+BE running tracks, 40,143, RINF Atlas's shapes, a country
   and a minimum speed, first request: 1.0 to 1.1 s → 0.1 to 0.45 s).
+- `filtered=true` on `/{ds}/tiles/facets` (#2423; another value is `400`) counts each facet under
+  its own filters too: the values, `min` and `max` are then those of the features the filters
+  keep, a summary of what the map draws. A feature with several values counts under each.
 - `missing=true` on `/{ds}/tiles/facets` (#591; another value is `400`) adds to each values
   and range facet `missing`: `count`, the features its own filters keep that have no value of
   it (in the facet index: none; in a query: none bound by its pattern). `measure=` takes a
