@@ -192,6 +192,10 @@ version by name. No change to the store format is planned between this candidate
 - Rust: `Engine::validate` and the other `validate…` methods give an error when the shapes graph or
   the data graph does not exist, instead of saying that the data conforms.
   `validate_report_checked` and `validate_checked` still answer, and say what they checked (#2240).
+- **Python, a change in behaviour:** `Engine.load` and `bulk_load` give each document its own blank
+  nodes, as pyoxigraph, `tripletrail load` and the server's uploads do. Before, `_:b0` of two files
+  became one node, and counts and sums over them were too large. Pass `rename_blank_nodes=False` to
+  keep the labels, for example to load a dump in parts (#2424).
 
 ### Deprecated
 
@@ -1131,10 +1135,6 @@ version by name. No change to the store format is planned between this candidate
   of SHACL rules, no longer makes writes to the dataset, and the reads after them, wait for it.
 - `geof:asDGGS` and `st:ST_H3Cells` keep to the timeout and the memory of a query for many areas that
   overlap.
-- **Python, a change in behaviour:** `Engine.load` and `bulk_load` give each document its own blank
-  nodes, as pyoxigraph, `tripletrail load` and the server's uploads do. Before, `_:b0` of two files
-  became one node, and counts and sums over them were too large. Pass `rename_blank_nodes=False` to
-  keep the labels, for example to load a dump in parts (#2424).
 - **Python:** with the rdflib store, a `Dataset(default_union=True)` or `ConjunctiveGraph` gives a
   triple that is in several graphs once, as rdflib's own store does, so sums over `objects()` are
   right (#2427).
