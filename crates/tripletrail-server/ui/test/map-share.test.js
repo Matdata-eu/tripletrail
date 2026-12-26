@@ -9,6 +9,10 @@ test("the slider's span is the union of the extents", () => {
     { from: "2025-06-01", to: "2026-11-21", days: 538 });
   assert.deepStrictEqual(m.span([[null, "2026-03-01T00:00:00Z"]], "2026-11-21"), { from: "2025-03-01", to: "2026-03-01", days: 365 });
   assert.strictEqual(m.span([], "2026-11-21"), null);
+  // Both sides open: from the earliest to the latest time known, today when that is later (#2257).
+  const known = ["2026-12-20T00:00:00Z", "2026-12-26T00:00:00Z"];
+  assert.deepStrictEqual(m.span([[null, null, known]], "2026-12-28"), { from: "2026-12-20", to: "2026-12-28", days: 8 });
+  assert.deepStrictEqual(m.span([[null, null, known]], "2026-12-22"), { from: "2026-12-20", to: "2026-12-26", days: 6 });
 });
 
 test("days become a datetime and back", () => {

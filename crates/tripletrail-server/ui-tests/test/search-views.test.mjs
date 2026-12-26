@@ -139,6 +139,27 @@ test("Results: 50 at a time, and Show 50 more adds the next ones", async (t) => 
   assert.equal(await rows(page).count(), 10);
 });
 
+test("Results: Columns stays open, and takes ticks made faster than the search (#2269)", async (t) => {
+  const page = await open(t);
+  await page.goto(link({ class: "Station" }));
+  await count(page).filter({ hasText: "10 of 10 Station" }).waitFor();
+  await page.locator(".sb-columns summary").click();
+  // Both in one go: no search answers between them.
+  const keys = await page.evaluate(() => {
+    const boxes = [...document.querySelectorAll(".sb-columns-list input")].slice(0, 2);
+    boxes[1].focus();
+    for (const b of boxes) b.click();
+    return boxes.map((b) => b.value);
+  });
+  assert.equal(keys.length, 2);
+  await page.locator(".sb-columns summary", { hasText: "Columns (2)" }).waitFor();
+  assert.deepEqual((await model(page)).show, keys);
+  assert.equal(await page.locator(".sb-columns").evaluate((d) => d.open), true);
+  assert.equal(await page.evaluate(() => document.activeElement.value), keys[1], "the focus stays on the tick");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator(".sb-columns").evaluate((d) => d.open), false);
+});
+
 test("Results: Columns picks the shown properties, and Cards shows them per result", async (t) => {
   const page = await open(t);
   await page.goto(link({ class: "Station" }));

@@ -206,15 +206,18 @@ fn cut_hashes(text: &str) -> String {
     out
 }
 
+/// A file that a restore wrote: its name, its text before (`None`: there was none) and after.
+pub(crate) type FileChange = (String, Option<String>, String);
+
 /// Puts the access files back as they were in `version` (keeping the current API keys), and
-/// keeps that as a new version.
+/// keeps that as a new version. Answers what it did to each file.
 pub(crate) fn restore(
     auth: &Auth,
     version: u64,
     by: Option<&str>,
     options: &crate::Options,
     change: &str,
-) -> Result<(), HttpError> {
+) -> Result<Vec<FileChange>, HttpError> {
     let value = read(&folder(auth), version)?;
     let files = files_of(&value);
     // A restore that changes row rules is a change of row-level policies (#818).
@@ -231,6 +234,21 @@ pub(crate) fn restore(
             crate::row_policies::check_change(options, &now, "").map_err(|e| HttpError(403, e))?;
         }
     }
+    let text = |path: &PathBuf| std::fs::read_to_string(path).ok();
+    let before: Vec<Option<String>> = files.iter().map(|(p, _)| text(p)).collect();
     auth.restore(&files).map_err(|e| HttpError(422, e))?;
-    record(auth, by, change)
+    record(auth, by, change)?;
+    // As they are now: the configuration keeps its current keys.
+    Ok(files
+        .iter()
+        .zip(before)
+        .map(|((path, _), before)| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            (
+                name.to_string_lossy().into_owned(),
+                before,
+                text(path).unwrap_or_default(),
+            )
+        })
+        .collect())
 }

@@ -108,14 +108,52 @@ name,metres
 Brussels-North,4072
 ```
 
+For the nearest one of each of many things, `LATERAL` runs a sub-select once for every row before
+it. Here it finds the nearest other station of each station:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX uom:  <http://www.opengis.net/def/uom/OGC/1.0/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?name ?nearest ?metres WHERE {
+  ?station a ex:Station ; rdfs:label ?name ; geo:hasGeometry/geo:asWKT ?here .
+  LATERAL {
+    SELECT ?station ?here ?nearest ?metres WHERE {
+      ?other a ex:Station ; rdfs:label ?nearest ; geo:hasGeometry/geo:asWKT ?wkt .
+      FILTER(?other != ?station)
+      BIND(ROUND(geof:distance(?wkt, ?here, uom:metre)) AS ?metres)
+    }
+    ORDER BY ?metres
+    LIMIT 1
+  }
+}
+ORDER BY ?name
+LIMIT 3
+```
+
+<!-- test: output -->
+```text
+name,nearest,metres
+Antwerp-Central,Mechelen,22611
+Brussels-Central,Brussels-North,1654
+Brussels-North,Brussels-Central,1654
+```
+
+The sub-select sees only the outer variables that it selects itself, here `?station` and
+`?here`. Without `?here` in its `SELECT` the query still answers, with any station and no
+distance. The Query page then shows a warning that names the variable to add.
+
 The point may be in another coordinate system than the stations. `geof:distance` transforms the
 second geometry into the first's system and measures there, so the Atomium given in Belgian
 Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. National
 grids and the UTM zones measure true to within a few metres in a kilometre in their own area.
-Mercator, such as the system of web maps (EPSG:3857) and World Mercator (EPSG:3395), and
-equidistant cylindrical (EPSG:4087) have no true metres to measure in: a distance in metres from
-a geometry in one of them is taken on the ground. The other systems of a continent or the world
-are measured in their plane, which can be some percent off: 3 % in EPSG:3034 near Belgium. The `st:` functions refuse two systems instead,
+The projections of the whole world, such as Mercator (EPSG:3857, the system of web maps, and
+EPSG:3395), equidistant cylindrical (EPSG:4087) and equal-area (EPSG:6933), have no true metres to
+measure in: a distance in metres from a geometry in one of them is taken on the ground. The systems
+of a continent are measured in their plane, which can be some percent off: 3 % in EPSG:3034 near Belgium. The `st:` functions refuse two systems instead,
 as PostGIS does (the row is left out, and the Query page shows a warning that names the two
 systems), and `tripletrail serve --strict-crs` makes the `geof:` ones refuse them too:
 
@@ -276,6 +314,32 @@ https://example.org/rail#S12,60,54
 They differ because the sample's sections are straight lines between stations, while the
 stated lengths follow the real tracks.
 
+`st:ST_Union` with one argument joins the geometries of a group into one, as in PostGIS. The area
+within 5 km of a station, where the circles that overlap count once, in square kilometres:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX st:   <http://w3id.org/tripletrail/st#>
+PREFIX uom:  <http://www.opengis.net/def/uom/OGC/1.0/>
+SELECT (COUNT(?station) AS ?stations)
+       (ROUND(geof:metricArea(st:ST_Union(?around)) / 1000000) AS ?km2) WHERE {
+  ?station a ex:Station ; geo:hasGeometry/geo:asWKT ?wkt .
+  BIND(geof:buffer(?wkt, 5000, uom:metre) AS ?around)
+}
+```
+
+<!-- test: output -->
+```text
+stations,km2
+10,659
+```
+
+With two geometries, `st:ST_Union(?a, ?b)` is their union in each row. A call with a number of
+arguments that a function does not take has no value, and the server's log says how many it takes.
+
 A client that binds variables instead of writing values into the query, as RDF4J's and
 GraphDB's clients do with `$name` parameters, gets the same computed properties and relations.
 The measured length of one section:
@@ -324,7 +388,9 @@ metres, and `geof:transform` takes the system's IRI. Besides WGS 84, Web Mercato
 and ETRS89-LAEA, TripleTrail knows 65 national grids, with their datum shifts: Belgian Lambert 72
 and 2008 (31370, 3812), Lambert-93, RD New, Gauss-Krüger, LV95, the British National Grid and
 more (the list is in [the spatial reference](../spatial.md#jena-spatialf)), and most other projected
-coordinate systems of the EPSG registry by their code. The midpoint above in
+coordinate systems of the EPSG registry by their code. A geometry in a system it does not know has no
+length or area in metres, and heights are copied, not transformed: the Query page shows a warning
+for both. The midpoint above in
 Belgian Lambert 72 and 2008, rounded to the centimetre:
 
 <!-- test: query -->
@@ -613,7 +679,9 @@ Brussels-North,1651
 
 The `st:` functions refuse two systems in one call, as PostGIS does, and `tripletrail serve
 --strict-crs` makes the `geof:` ones refuse them too. A query that mixes systems then drops the
-rows that mix them, so transform one side first (`geof:transform`, `st:ST_Transform`).
+rows that mix them, so transform one side first (`geof:transform`, `st:ST_Transform`). The
+Query page shows a warning above such an answer, `tripletrail query` writes it to standard error,
+and Python gives it as a `UserWarning`.
 
 ### A feature without a default geometry
 
@@ -701,6 +769,9 @@ tripletrail export --data network.ttl --split-crs stations.parquet --query '
 ```text
 10 rows, geometry columns: geometry_crs84, geometry_epsg31370
 ```
+
+A line of one point or a ring of fewer than four, with which GeoPandas and QGIS cannot open the
+file, is left empty, and a warning names its row.
 
 The file is GeoParquet 2.0: each geometry column has Parquet's own `GEOMETRY` type with its
 system (`EPSG:31370` here), which DuckDB and other readers take as the column's type, and the

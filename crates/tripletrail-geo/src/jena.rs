@@ -208,7 +208,7 @@ pub(crate) fn add_functions(table: &mut FunctionTable) {
         let g = geom(a)?;
         // Jena writes the transformed X and Y with 6 decimals (Fuseki 5.6: "POINT Z(60.430484
         // 9.476223 154.748)"); the rail KG mints coordinate IRIs from them.
-        Some(geom_literal(&crs::transform_geom_rounded(
+        Some(geom_literal(&crs::transform_for_query(
             &g,
             &crs_arg(srs)?,
             Some(6),

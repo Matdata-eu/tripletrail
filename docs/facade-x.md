@@ -312,7 +312,9 @@ in a mapping is an error unless `yaml.allow-duplicate-keys=true`, which keeps th
 Merge keys (`<<: *base`, from YAML 1.1) are not merged: `<<` is a key like any other, as in
 SPARQL Anything. Infinities and NaN are `"INF"`, `"-INF"` and `"NaN"` as `xsd:double`.
 Aliases may make at most `yaml.max-alias-nodes` nodes in all (100,000 by default), so a
-small file of nested aliases cannot grow into millions of triples.
+small file of nested aliases cannot grow into millions of triples. A long text counts as one node
+more for each 256 bytes. The other YAML files that TripleTrail reads (configuration, pipelines,
+tests, YARRRML mappings) have the same limit, which cannot be raised there.
 
 Archives and folders, as SPARQL Anything: `archive.matches` keeps only the names a regular
 expression matches in full (look-around and back-references are not supported and give an
@@ -350,7 +352,19 @@ data cells from the row's first cell, as SPARQL Anything does, so a header row a
 starting in different columns do not line up: a row whose first cell is empty has its other
 values one column off. `spreadsheet.align-headers=true` (not in SPARQL Anything) counts a row's
 cells from column A too, so that each value is under its own header. Numbers are `xsd:double` written as Java does
-(`1.0`, `1.5E10`); dates are `2020-01-31T00:00:00Z` as plain strings.
+(`1.0`, `1.5E10`); dates are `2020-01-31T00:00:00Z` as plain strings. With
+`spreadsheet.typed-dates=true` (not in SPARQL Anything) they are typed by what the sheet holds,
+without a time zone, as a sheet has none: a time of day is an `xsd:time` (`07:30:00`, which is
+`1899-12-31T07:30:00Z` without the option), a date an `xsd:date`, and a date in a column where some
+date has a time of day an `xsd:dateTime` (`2026-12-26T13:15:00`).
+`spreadsheet.typed-numbers=true` (not in SPARQL Anything) gives the numbers of a column that are all
+whole as `xsd:integer` (`10000001`, not `1.0000001E7`), those of a column with fractions as
+`xsd:decimal`, and as `xsd:double` only where a decimal would lose digits; a header `2026` is then
+`xyz:2026`. It does not change the cells of `spreadsheet.composite-values`.
+
+With `spreadsheet.evaluate-formulas=true`, a formula cell for which the file holds no value is an
+empty cell, and the reader says in which columns there are any: a program that writes a workbook
+without calculating it leaves them so.
 
 `spreadsheet.composite-values=true` makes each cell a container, as SPARQL Anything does:
 the row links to it (by its header key, or by its slot), it is typed by the cell's kind
@@ -464,7 +478,7 @@ is refused with an error.
 
 General options: `location`, `content`, `media-type`, `triplifier` (matched on `csv`,
 `json`, `xml`, `yaml`, `spreadsheet` or `xls`, `text`, `html`, `markdown` or `md`, `shapefile` or `shp`, `kml`, `gpx`, `zip`, `tar` or `archive`), `root`, `namespace`, `blank-nodes`,
-`null-string`, `trim-strings`, `charset` (UTF-8 only, except for [Shapefiles](#shapefiles); a byte order mark is skipped),
+`null-string`, `trim-strings`, `charset` (UTF-8, and for CSV and text files also `windows-1252`, which holds `ISO-8859-1`; for [Shapefiles](#shapefiles) any encoding; a byte order mark is skipped),
 `slice`. Others are ignored.
 
 `slice=true`, for CSV: the pattern runs on the root with `slice.rows` rows at a time (10,000

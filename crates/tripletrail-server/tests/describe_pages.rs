@@ -1124,7 +1124,7 @@ ex:g3 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(172000 1730
         page.contains("<div class=\"live-map\" id=\"mg-live-map\" hidden></div>"),
         "{page}"
     );
-    assert!(page.contains("<script type=\"module\" src=\"/$/ui/describe-map.js\">"));
+    let map_script = script_of(&page, "describe-map.js").to_owned();
     // Both geometries, the projected one in longitude/latitude, with their box.
     let start = page.find("id=\"mg-map-data\">").unwrap() + "id=\"mg-map-data\">".len();
     let end = start + page[start..].find("</script>").unwrap();
@@ -1148,8 +1148,7 @@ ex:g3 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(172000 1730
         "{page}"
     );
     assert!(page.contains("href=\"/$/ui/explore/kg?iri=http%3A%2F%2Fexample.com%2Fst\""));
-    assert!(page.contains("<script type=\"module\" src=\"/$/ui/describe.js\">"));
-    let js = ureq::get(&format!("{base}/$/ui/describe.js"))
+    let js = ureq::get(&format!("{base}{}", script_of(&page, "describe.js")))
         .call()
         .unwrap();
     assert_eq!(js.content_type(), "text/javascript");
@@ -1165,17 +1164,16 @@ ex:g3 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(172000 1730
     );
     assert!(!far.contains("/$/ui/map/") && far.contains("/$/ui/explore/kg"));
     // The script and MapLibre are served by the web UI.
-    let js = ureq::get(&format!("{base}/$/ui/describe-map.js"))
-        .call()
-        .unwrap();
+    let js = ureq::get(&format!("{base}{map_script}")).call().unwrap();
     assert_eq!(js.content_type(), "text/javascript");
+    let assets = map_script.trim_end_matches("describe-map.js");
     for f in [
         "maplibre-gl.mjs",
         "maplibre-gl-worker.mjs",
         "maplibre-gl.css",
         "LICENSE.txt",
     ] {
-        let r = ureq::get(&format!("{base}/$/ui/vendor/maplibre/{f}"))
+        let r = ureq::get(&format!("{base}{assets}vendor/maplibre/{f}"))
             .call()
             .unwrap();
         assert_eq!(r.status(), 200, "{f}");
@@ -2459,4 +2457,14 @@ fn a_page_after_a_write_does_not_wait_for_the_profile() {
             .any(|c| c["class"] == "http://example.com/Yard"),
         "{profile}"
     );
+}
+
+/// The path of the script `name` in `page`, at the address of this version's files (#2430).
+fn script_of<'a>(page: &'a str, name: &str) -> &'a str {
+    let end = page.find(&format!("/{name}\"")).unwrap() + name.len() + 1;
+    let start = page[..end].rfind('"').unwrap() + 1;
+    let path = &page[start..end];
+    let version = concat!("/$/ui/assets/", env!("CARGO_PKG_VERSION"), "-");
+    assert!(path.contains(version), "{path}");
+    path
 }

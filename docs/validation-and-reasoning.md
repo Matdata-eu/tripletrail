@@ -258,6 +258,29 @@ that is not targeted); the server's JSON answer has `shapeIri`, `distinctFocusNo
 `failingFocusNodes` and `validationMilliseconds` (`null` for a shape that is not targeted).
 In Rust it is `ShapeCount::validation_time`.
 
+### Limits of a validation
+
+A validation stops when its request does: at the timeout, with a `503`, or when its client
+closes the connection. That holds for the SHACL service, `validate` and `infer`, the preview of
+a shapes edit, the check of a record written over REST or GraphQL (nothing is written then),
+the check of a write that shapes may refuse, and shapes that filter a route.
+
+Shapes may refer to one another in any way. A node is judged by a nested shape once at each
+depth, however many shapes lead there, and a recursive shape does not conform 64 shapes down.
+Past 4,096 property shapes explained for one focus node, the report leaves out results it
+already has. Two sizes are refused as shapes that do not compile (`422`), as they only occur
+when paths or blank nodes share their parts many times over: a path of more than 10,000 steps,
+and blank node shapes and node expressions of more than 1,000,000 parts in total.
+
+### The report of a refused write
+
+A server dataset can [refuse the writes that break its
+shapes](server.md#refusing-writes-that-break-the-shapes). The report it answers has the
+violations the write would have added. `ttsh:judgedNode` on a result is the node that the shape
+was judged for, when that is not the result's `sh:focusNode`: a shape of a station that looks at
+its location gives a result on the location, and the station is the judged node. A node that the
+caller may not read is left out.
+
 ### Run summary and cell index
 
 With `--stats`, the report also sums up the run, counted while the results are found rather
@@ -419,7 +442,24 @@ commit, so a query never sees data without its entailment:
 - removed data goes by delete and rederive: what the removed triples led to is set aside, and
   what another triple still leads to comes back;
 - a change of the schema (`rdfs:subClassOf`, `rdfs:subPropertyOf`, `rdfs:domain`,
-  `rdfs:range`), a write into the inferred graph itself, and a bulk load entail again.
+  `rdfs:range`), a write into the inferred graph itself, and a load of more than 100,000
+  triples entail again.
+
+**What a write may lead to.** A write that leads to too much is refused, and leaves the data and
+the inferred graph as they were (enterprise #295). This holds under RDFS and OWL 2 RL:
+- At most 10 million triples may be inferred, plus 3 for each quad the dataset already holds
+  (the inferred ones too) and 10 for each triple the write adds. Past that the server answers
+  `422`.
+- On a server, the entailment of a write of up to 100,000 triples may take as long as a query
+  may (`--timeout`, or the dataset's timeout), and answers `503` after that. A shorter
+  `?timeout=` doesn't shorten it. A larger load has the time it needs.
+- A `PUT` that replaces data and a body of several files are written as one transaction, of any
+  size, so a refusal leaves nothing half done. This holds more memory than a bulk load.
+- Entailing the first time (`--rdfs`, `--owl-rl`, the admin API) has neither limit, and a replica
+  takes what its leader took.
+
+In Rust, such a write fails with `StoreError::EntailmentTooLarge` or
+`StoreError::EntailmentStopped`; `store::entail::limit_writes` sets the time.
 
 Moved to another graph, the old one is emptied. Stopped (`None`), the graph stays as it is,
 as data that no longer follows writes.
@@ -481,7 +521,7 @@ entailment as `--rdfs` keeps the RDFS one:
   transitive, functional or inverse functional, a class or property declaration, a list
   cell), a write that adds `owl:sameAs` or leads to it (through a functional property or a
   key, say), a write about a resource in an `owl:sameAs` class, a write into the inferred
-  graph and a bulk load entail the whole dataset again.
+  graph and a load of more than 100,000 triples entail the whole dataset again.
 
 OWL 2 RL has no delete and rederive here: on a large dataset, keep removals for batches.
 Reads do not wait for such a removal: they answer from the commit before it (see Reads during

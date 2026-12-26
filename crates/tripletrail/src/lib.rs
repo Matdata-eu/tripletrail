@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod aggregate;
+mod argument_counts;
 mod bind;
 mod bindings;
 pub use bind::{ParallelBindStats, parallel_bind_stats};
@@ -21,6 +22,7 @@ pub use cache::{CacheStatus, ResultCacheStats};
 pub use direct::IdSolutions;
 #[doc(hidden)]
 pub use direct::with_answer_cells;
+pub use graph_use::graphs_named;
 pub use hints::{Hints, without_defines};
 pub mod bind_join;
 mod count;
@@ -33,6 +35,7 @@ mod idstring;
 mod idtree;
 mod idvalue;
 pub mod language;
+mod lateral_scope;
 mod measures;
 mod misspelt;
 #[doc(hidden)]
@@ -57,6 +60,7 @@ pub mod statagg;
 mod statistics;
 pub mod temporal;
 pub mod text;
+mod text_build;
 mod topk;
 pub mod ttfn;
 pub mod udf;
@@ -73,10 +77,10 @@ pub use profile::{
 };
 pub use statistics::{DatasetStatistics, GraphStatistics, PropertyStatistics};
 pub use validate::InferOptions;
-pub use write_check::{AddedViolation, AddedViolations, WriteRefused};
+pub use write_check::{AddedViolation, AddedViolations, SeenViolation, WriteRefused, WriteShapes};
 
 pub use path::{PATH_SERVICE, PathError, PathService};
-pub use st_service::{ST_SERVICE, StError, StService};
+pub use st_service::{ST_SERVICE, ST_SERVICE_FUNCTIONS, StError, StService};
 pub use window::{WINDOW_SERVICE, WindowError, WindowService};
 
 use oxigraph::io::RdfParser;
@@ -141,6 +145,8 @@ pub fn set_lookup_joins(on: bool) {
     spareval::set_lookup_joins(on);
 }
 pub use oxigraph;
+#[doc(hidden)]
+pub use row_rules::set_background_row_rules_limit;
 pub use row_rules::{
     ANONYMOUS, NEEDS_ENTERPRISE, REQUESTING_AGENT, ResourceExplained, RowCompiler, RowRule,
     RowRules, RowShapes, check_row_shapes, depends_on_agent, install_row_compiler,
@@ -191,6 +197,9 @@ pub struct QueryOptions {
     /// replaced by its value wherever the query reads it, and a selected one returns it. A
     /// variable the query does not use, or binds itself, is an error (#1522).
     pub substitutions: Vec<(Variable, Term)>,
+    /// Whether `substitutions` also reach a sub-select that does not select the variable, as
+    /// on RDF4J (#2285). Without it such a sub-select has a variable of its own by that name.
+    pub substitute_in_sub_selects: bool,
     /// The base IRI relative IRIs in the query resolve against (the query's own `BASE` still
     /// wins).
     pub base_iri: Option<String>,
@@ -479,6 +488,27 @@ pub struct UpdateOptions {
     /// literals), as [`QueryOptions::substitutions`], in their templates too (#1522). The
     /// checks of `readable`, `writable` and `deletable` see the values.
     pub substitutions: Vec<(Variable, Term)>,
+    /// As [`QueryOptions::substitute_in_sub_selects`], for [`Engine::update_all`]'s values too.
+    pub substitute_in_sub_selects: bool,
+}
+
+/// Refuses an update with a `LOAD`: the request's fault, told before anything is written
+/// (#2067). With `SILENT` it goes on, as SPARQL has it.
+fn refuse_load(update: &spargebra::Update) -> Result<(), Error> {
+    if update.operations.iter().any(|o| {
+        matches!(
+            o,
+            spargebra::GraphUpdateOperation::Load { silent: false, .. }
+        )
+    }) {
+        return Err(Error::Request(
+            "LOAD is not supported: nothing is fetched from an address. Fetch the file and \
+             send it to the Graph Store (POST /{dataset}/data?graph=IRI), or use the Import \
+             page or tripletrail load"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Why a caller with access to only some graphs may not call a user-defined function whose
@@ -919,13 +949,29 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Shacl(#[from] validate::ShaclError),
+    /// A search that could not wait for the full-text index, which is still being built.
+    #[error("the full-text index is still being built: try again soon")]
+    IndexBuilding,
     /// A GeoParquet file that cannot be read or written (feature `geoparquet`).
     #[error("GeoParquet: {0}")]
     GeoParquet(String),
 }
 
-const MAKE_LINE: &str = "http://w3id.org/tripletrail/st#ST_MakeLine";
-const MAKE_LINE_AGG: &str = "http://w3id.org/tripletrail/st#ST_MakeLineAgg";
+/// The most bytes of terms that the rows of one side of a spatial join are read into.
+const MAX_ROWS_BYTES: usize = 256 << 20;
+
+/// The `st:` names that are an aggregate with one argument, as in PostGIS, and a function of two
+/// geometries otherwise, each with the name that is always the aggregate.
+pub(crate) const BOTH: [(&str, &str); 3] = [
+    ("ST_MakeLine", "ST_MakeLineAgg"),
+    ("ST_Union", "ST_UnionAgg"),
+    ("ST_Collect", "ST_CollectAgg"),
+];
+
+/// The IRI of a name of [`BOTH`].
+fn st_name(name: &str) -> NamedNode {
+    NamedNode::new_unchecked(format!("{}{name}", tripletrail_geo::ST))
+}
 
 /// The custom functions [`Engine::evaluator`] registers, by IRI: every function of
 /// [`tripletrail_geo::function_table`]. The SPARQL Service Description lists these, so a new
@@ -959,13 +1005,13 @@ pub fn extension_functions() -> Vec<NamedNode> {
 }
 
 /// The custom aggregates [`Engine::evaluator`] registers, by IRI: the aggregates of
-/// [`tripletrail_geo::aggregate_functions`] and `st:ST_MakeLine` with one argument.
+/// [`tripletrail_geo::aggregate_functions`], and those of [`BOTH`] with one argument.
 pub fn extension_aggregates() -> Vec<NamedNode> {
     let mut names: Vec<NamedNode> = tripletrail_geo::aggregate_functions()
         .into_iter()
         .map(|(name, _)| name)
         .collect();
-    names.push(NamedNode::new_unchecked(MAKE_LINE));
+    names.extend(BOTH.iter().map(|(name, _)| st_name(name)));
     names.extend(statagg::aggregates().into_iter().map(|(name, _)| name));
     names
 }
@@ -1096,7 +1142,7 @@ pub struct Engine {
     /// query's time (#186). Each query clones it and adds its services.
     functions: Arc<OnceLock<SparqlEvaluator>>,
     /// The full-text index of `tt:search` (#188), built on the first search after a change.
-    text: Arc<Mutex<Option<Arc<text::TextIndex>>>>,
+    text: text_build::Kept,
     /// The properties the full-text indexes cover: [`text::INDEXED`] and the dataset's own.
     text_properties: Arc<Mutex<Arc<[NamedNode]>>>,
     /// Full-text indexes of what callers limited to some graphs or rows see (#203), by
@@ -1529,7 +1575,8 @@ impl Engine {
         Self::from_store(tripletrail_store::Store::new())
     }
 
-    /// An engine on the tripletrail store kept in directory `dir` (created if needed).
+    /// An engine on the tripletrail store kept in directory `dir` (created if needed). `dir`
+    /// is the directory of one dataset: for a server's `--location`, `<location>/<name>`.
     pub fn open_tripletrail(dir: impl AsRef<std::path::Path>) -> Result<Self, Error> {
         let store = tripletrail_store::Store::open(dir).map_err(DatasetError::from)?;
         Ok(Self::from_store(store))
@@ -1538,7 +1585,8 @@ impl Engine {
     /// An engine on the tripletrail store in directory `dir`, opened for reading only: the
     /// checkpoint files are memory-mapped, nothing in `dir` changes, and updates and loads
     /// fail with [`tripletrail_store::StoreError::ReadOnly`]. For datasets that are published once
-    /// and only queried, e.g. a directory written by [`Engine::save`].
+    /// and only queried, e.g. a directory written by [`Engine::save`]. `dir` is the directory of
+    /// one dataset, as for [`Engine::open_tripletrail`]; any other is an error.
     pub fn open_read_only(dir: impl AsRef<std::path::Path>) -> Result<Self, Error> {
         let store = tripletrail_store::Store::open_read_only(dir).map_err(DatasetError::from)?;
         Ok(Self::from_store(store))
@@ -1609,6 +1657,8 @@ impl Engine {
     }
 
     fn with_cache(store: Dataset, networks: NetworkCache) -> Self {
+        // Here, as a query on ids compares times without making an evaluator (#2241).
+        spareval::set_undecided_times_handler(tripletrail_geo::undecided_times);
         let networks = Arc::new(networks);
         let pgr = PgrService::new(store.clone(), Arc::clone(&networks), geo_evaluator);
         let st = StService::new(store.clone(), geo_evaluator);
@@ -1662,7 +1712,7 @@ impl Engine {
             #[cfg(feature = "remote-service")]
             remote: None,
             functions: Arc::default(),
-            text: Arc::default(),
+            text: text_build::Kept::default(),
             text_properties: Arc::new(Mutex::new(text::default_properties())),
             text_views: Arc::default(),
             service_dataset: None,
@@ -1876,6 +1926,12 @@ impl Engine {
         &self.networks
     }
 
+    /// Counts what a result keeps besides the query's own rows, against the limit of this
+    /// engine's queries.
+    pub fn held_rows(&self) -> pgr::held::HeldRows {
+        pgr::held::HeldRows::new(self.cancellation.as_ref())
+    }
+
     /// Timings of the most recent routing call.
     pub fn last_routing_stats(&self) -> tripletrail_pgr::QueryStats {
         self.pgr.last_stats()
@@ -1898,25 +1954,20 @@ impl Engine {
             }));
         });
         let functions = self.functions.get_or_init(|| {
-            #[allow(
-                clippy::expect_used,
-                reason = "tripletrail_geo's aggregates always hold it"
-            )]
-            let make_line = tripletrail_geo::aggregate_functions()
-                .into_iter()
-                .find(|(n, _)| n.as_str() == MAKE_LINE_AGG)
-                .map(|(_, f)| f)
-                .expect("ST_MakeLineAgg is registered");
             // On the tripletrail store, functions read the geometries it keeps parsed by term
             // id. They stop with the query that calls them, whichever it is.
             let cancel: tripletrail_geo::cancel::Check =
                 Arc::new(spareval::custom_function_call_cancelled);
-            let evaluator = tripletrail_geo::register_with(
+            let mut evaluator = tripletrail_geo::register_with(
                 SparqlEvaluator::new(),
                 self.geometry_source(),
                 Some(cancel),
-            )
-            .with_custom_aggregate_function(NamedNode::new_unchecked(MAKE_LINE), make_line);
+            );
+            for (name, make) in tripletrail_geo::aggregate_functions() {
+                if let Some((both, _)) = BOTH.iter().find(|(_, agg)| st_name(agg) == name) {
+                    evaluator = evaluator.with_custom_aggregate_function(st_name(both), make);
+                }
+            }
             let mut evaluator = tripletrail_fx::register_functions(evaluator);
             let temporal = temporal::functions(Arc::clone(&self.time_offset));
             for (name, f) in xfn::functions()
@@ -1940,6 +1991,7 @@ impl Engine {
             fx: self.fx.clone(),
             #[cfg(feature = "remote-service")]
             remote: self.remote.clone(),
+            cancellation: self.cancellation.clone(),
         };
         let mut evaluator = functions.clone();
         for f in self.udf.iter() {
@@ -2072,16 +2124,18 @@ impl Engine {
         }))
     }
 
-    /// A SPARQL parser that knows the custom aggregates; with `make_line`, `st:ST_MakeLine`
-    /// with one argument is the aggregate (as in PostGIS) rather than the two-argument function.
-    fn parser(make_line: bool) -> spargebra::SparqlParser {
+    /// A SPARQL parser that knows the custom aggregates. Bit `i` of `aggregates` says that name
+    /// `i` of [`BOTH`] is the aggregate of one argument rather than the function.
+    fn parser(aggregates: usize) -> spargebra::SparqlParser {
         // Built once (#971): the registries of custom aggregates took 8 % of a small query.
-        static PARSERS: std::sync::LazyLock<[spargebra::SparqlParser; 2]> =
-            std::sync::LazyLock::new(|| [Engine::build_parser(false), Engine::build_parser(true)]);
-        PARSERS[usize::from(make_line)].clone()
+        static PARSERS: [std::sync::OnceLock<spargebra::SparqlParser>; 1 << BOTH.len()] =
+            [const { std::sync::OnceLock::new() }; 1 << BOTH.len()];
+        PARSERS[aggregates]
+            .get_or_init(|| Self::build_parser(aggregates))
+            .clone()
     }
 
-    fn build_parser(make_line: bool) -> spargebra::SparqlParser {
+    fn build_parser(aggregates: usize) -> spargebra::SparqlParser {
         let mut parser = spargebra::SparqlParser::new().with_aggregate_arguments(
             NamedNode::new_unchecked(statagg::ARGUMENTS),
             statagg::taking_arguments(),
@@ -2092,14 +2146,42 @@ impl Engine {
         for (name, _) in statagg::aggregates() {
             parser = parser.with_custom_aggregate_function(name);
         }
-        if make_line {
-            parser = parser.with_custom_aggregate_function(NamedNode::new_unchecked(MAKE_LINE));
+        for (i, (name, _)) in BOTH.iter().enumerate() {
+            if aggregates & (1 << i) != 0 {
+                parser = parser.with_custom_aggregate_function(st_name(name));
+            }
         }
         parser
     }
 
-    /// Parses with `st:ST_MakeLine` as an aggregate, or as the function if that fails (a
-    /// SPARQL name is either an aggregate or a function in one query).
+    /// Parses `text` with the names of [`BOTH`] as aggregates. If that fails, those it uses are
+    /// tried as functions, as few as possible (a SPARQL name is either an aggregate or a
+    /// function in one query, but each name has its own answer).
+    fn parse_as<T>(
+        text: &str,
+        base: Option<&str>,
+        parse: impl Fn(spargebra::SparqlParser, &str) -> Result<T, spargebra::SparqlSyntaxError>,
+    ) -> Result<T, Error> {
+        let all = (1_usize << BOTH.len()) - 1;
+        let error = match parse(Self::parser_with_base(all, base)?, text) {
+            Ok(parsed) => return Ok(parsed),
+            Err(e) if e.is_too_large() => return Err(e.into()),
+            Err(e) => e,
+        };
+        // An IRI may spell a name with escapes.
+        let used = |i: usize| text.contains(BOTH[i].0) || text.contains('\\');
+        let used: usize = (0..BOTH.len()).filter(|&i| used(i)).map(|i| 1 << i).sum();
+        let mut functions: Vec<usize> = (1..=all).filter(|f| f & !used == 0).collect();
+        functions.sort_by_key(|f| f.count_ones());
+        for functions in functions {
+            if let Ok(parsed) = parse(Self::parser_with_base(all & !functions, base)?, text) {
+                return Ok(parsed);
+            }
+        }
+        Err(error.into())
+    }
+
+    /// Parses a query; see [`Engine::parse_as`] for the names that are an aggregate or a function.
     ///
     /// Calls of XPath, Jena and `tt:` functions that rewrite to built-ins, and property
     /// functions, are rewritten here (see [`xfn`]), before the other rewrites read the
@@ -2112,15 +2194,7 @@ impl Engine {
         let defined = hints::without_defines(query).map_err(Error::Request)?;
         let query = defined.as_ref().map_or(query, |(rest, _)| rest.as_str());
         let query_text = query;
-        complexity::check_nesting(query)?;
-        let query = match Self::parser_with_base(true, base)?.parse_query(query) {
-            Ok(q) => q,
-            Err(e) => Self::parser_with_base(false, base)?
-                .parse_query(query)
-                .map_err(|_| Error::from(e))?,
-        };
-        complexity::check_query(&query)?;
-        let mut query = query;
+        let mut query = Self::parse_as(query, base, |parser, text| parser.parse_query(text))?;
         if query_text.contains(hints::BLAZEGRAPH) {
             hints::strip_query(&mut query);
         }
@@ -2128,10 +2202,10 @@ impl Engine {
     }
 
     fn parser_with_base(
-        make_line: bool,
+        aggregates: usize,
         base: Option<&str>,
     ) -> Result<spargebra::SparqlParser, Error> {
-        let parser = Self::parser(make_line);
+        let parser = Self::parser(aggregates);
         match base {
             Some(base) => parser
                 .with_base_iri(base)
@@ -2151,15 +2225,7 @@ impl Engine {
         let defined = hints::without_defines(update).map_err(Error::Request)?;
         let update = defined.as_ref().map_or(update, |(rest, _)| rest.as_str());
         let update_text = update;
-        complexity::check_nesting(update)?;
-        let update = match Self::parser_with_base(true, base)?.parse_update(update) {
-            Ok(u) => u,
-            Err(e) => Self::parser_with_base(false, base)?
-                .parse_update(update)
-                .map_err(|_| Error::from(e))?,
-        };
-        complexity::check_update(&update)?;
-        let mut update = update;
+        let mut update = Self::parse_as(update, base, |parser, text| parser.parse_update(text))?;
         if update_text.contains(hints::BLAZEGRAPH) {
             hints::strip_update(&mut update);
         }
@@ -2179,13 +2245,17 @@ impl Engine {
 
     /// As [`Engine::check_update`], with values for its variables
     /// ([`UpdateOptions::substitutions`]). Those of variables the update does not have are
-    /// taken out of `substitutions`, for a protocol that ignores them.
+    /// taken out of `substitutions`, for a protocol that ignores them. A `LOAD`, which running
+    /// the update would refuse, is an error here too. `in_sub_selects` is
+    /// [`UpdateOptions::substitute_in_sub_selects`].
     pub fn check_bound_update(
         update: &str,
         substitutions: &mut Vec<(Variable, Term)>,
+        in_sub_selects: bool,
     ) -> Result<(), Error> {
         let update = Self::parse_update(update)?;
-        bindings::keep_used(&update, substitutions)
+        refuse_load(&update)?;
+        bindings::keep_used(&update, substitutions, in_sub_selects)
     }
 
     /// Whether every operation of `update` only removes data: `DELETE DATA`, `DELETE WHERE`,
@@ -2439,7 +2509,14 @@ impl Engine {
     ) -> Result<(QueryResults<'static>, CacheStatus), Error> {
         // The caller's values in place of their variables (#1522), before the checks and
         // rewrites below read the query: they see the values, and the shortcuts apply.
-        bindings::bind_query(&mut query, &std::mem::take(&mut options.substitutions))?;
+        let values = std::mem::take(&mut options.substitutions);
+        bindings::bind_query(&mut query, &values, options.substitute_in_sub_selects)?;
+        // An outer variable that a sub-select under LATERAL does not see (#1997), for who asks.
+        if let Some(notes) = tripletrail_geo::mixed_crs_notes()
+            && let Some(text) = lateral_scope::warning(&query)
+        {
+            notes.note_query(text);
+        }
         // A misspelt TripleTrail function or property function is refused, naming the
         // nearest one (#723), rather than matching nothing or failing as unsupported.
         misspelt::check(
@@ -3052,36 +3129,20 @@ impl Engine {
     }
 
     /// The full-text index of the store's current data: built on the first call, brought up
-    /// to date with the changes since on a later one.
+    /// to date with the changes since on a later one, both on a thread of its own. An engine
+    /// that is cancelled while it waits gets [`Error::IndexBuilding`], and the build goes on.
     pub fn text_index(&self) -> Result<Arc<text::TextIndex>, Error> {
         let Dataset::TripleTrail(store) = &self.store else {
             return Err(Error::Request(
                 "tt:search needs the tripletrail store".to_owned(),
             ));
         };
-        let properties = self.text_properties();
-        let mut index = self.text.lock_unpoisoned();
-        if let Some(i) = &*index
-            && i.generation == store.generation()
-            && *i.properties() == properties
-        {
-            return Ok(Arc::clone(i));
-        }
-        let source = text::Source {
-            properties,
-            ..text::Source::store(store)
+        let cancelled = || self.is_cancelled();
+        let cancelled: Option<&dyn Fn() -> bool> = match self.cancellation {
+            Some(_) => Some(&cancelled),
+            None => None,
         };
-        let unstopped = || Ok(());
-        // Patched in place unless a search still holds it, then on a copy.
-        let updated = match index.take() {
-            Some(mut i) => {
-                Arc::make_mut(&mut i).update_from(&source, &unstopped)?;
-                i
-            }
-            None => Arc::new(text::TextIndex::build_from(&source, &unstopped)?),
-        };
-        *index = Some(Arc::clone(&updated));
-        Ok(updated)
+        self.text.get(store, &self.text_properties(), cancelled)
     }
 
     /// What `tt:search` reads for a query on `dataset` (#203): the quads of `snapshot` (a view
@@ -4227,6 +4288,20 @@ impl Engine {
         Ok(())
     }
 
+    /// Runs work outside the query engine, such as reading a body, within this engine's limits:
+    /// [`tripletrail_geo::cancel::stopped`] says so in `f` once the engine's cancellation token
+    /// fires, or once `f` holds more than the query memory. What a stopped `f` made is dropped.
+    pub fn within_limits<T>(&self, f: impl FnOnce() -> T) -> Result<T, Error> {
+        use oxigraph::sparql::QueryEvaluationError;
+        use tripletrail_pgr::held::{Ended, within_limits};
+        within_limits(self.cancellation.as_ref(), f).map_err(|ended| {
+            Error::Query(match ended {
+                Ended::Cancelled => QueryEvaluationError::Cancelled,
+                Ended::Memory(limit) => QueryEvaluationError::MemoryLimit(limit),
+            })
+        })
+    }
+
     /// Whether the cancellation token of this engine (a deadline, a client gone) has fired.
     pub fn is_cancelled(&self) -> bool {
         self.cancellation
@@ -4280,7 +4355,11 @@ impl Engine {
                     let mut update =
                         Self::parse_update_with_base(text, options.base_iri.as_deref())?;
                     if !substitutions.is_empty() {
-                        bindings::bind_update(&mut update, substitutions)?;
+                        bindings::bind_update(
+                            &mut update,
+                            substitutions,
+                            options.substitute_in_sub_selects,
+                        )?;
                     }
                     all.base_iri = update.base_iri.or(all.base_iri);
                     all.operations.append(&mut update.operations);
@@ -4296,21 +4375,7 @@ impl Engine {
         mut update: spargebra::Update,
         options: &UpdateOptions,
     ) -> Result<Option<UpdateCounts>, Error> {
-        // The request's fault, before anything is written (#2067). With SILENT it goes on, as
-        // SPARQL has it.
-        if update.operations.iter().any(|o| {
-            matches!(
-                o,
-                spargebra::GraphUpdateOperation::Load { silent: false, .. }
-            )
-        }) {
-            return Err(Error::Request(
-                "LOAD is not supported: nothing is fetched from an address. Fetch the file and \
-                 send it to the Graph Store (POST /{dataset}/data?graph=IRI), or use the Import \
-                 page or tripletrail load"
-                    .into(),
-            ));
-        }
+        refuse_load(&update)?;
         if let Some((default, named)) = &options.using {
             for operation in &mut update.operations {
                 if let spargebra::GraphUpdateOperation::DeleteInsert { using, .. } = operation {
@@ -4331,7 +4396,11 @@ impl Engine {
         // The caller's values in place of their variables (#1522), before the access
         // checks and rewrites see the update.
         if !options.substitutions.is_empty() {
-            bindings::bind_update(&mut update, &options.substitutions)?;
+            bindings::bind_update(
+                &mut update,
+                &options.substitutions,
+                options.substitute_in_sub_selects,
+            )?;
         }
         // A misspelt TripleTrail property function in a WHERE matched nothing, so the update
         // wrote nothing; it is refused as in a query (#723).
@@ -4713,9 +4782,11 @@ impl Engine {
         let (count, changes) = store
             .transaction_with_changes(|t| {
                 _reading = self.reading();
-                Ok::<_, tripletrail_store::StoreError>(
-                    t.entail_until(into, regime, &|| self.is_cancelled()),
-                )
+                Ok::<_, tripletrail_store::StoreError>(t.entail_until(
+                    into,
+                    regime,
+                    &tripletrail_store::entail::Bounds::new(&|| self.is_cancelled()),
+                ))
             })
             .map_err(DatasetError::from)?;
         self.refresh_changes(&changes);
@@ -4865,7 +4936,7 @@ impl Engine {
             self.spatial.writes.fetch_add(1, Ordering::SeqCst);
             non_geometry.retain(|p, _| !predicates.contains(p.as_str()));
         }
-        self.networks.invalidate_for(predicates);
+        self.networks.invalidate_for(predicates, generation);
         let Some(geometries) = geometries else {
             return;
         };
@@ -5007,8 +5078,15 @@ impl Engine {
     /// map. The indexes are built again on the next search.
     pub fn set_text_properties(&self, extra: &[NamedNode]) {
         *self.text_properties.lock_unpoisoned() = text::properties_with(extra);
-        *self.text.lock_unpoisoned() = None;
+        self.text.clear();
         self.text_views.lock_unpoisoned().clear();
+    }
+
+    /// At most this many searches with a cancellation token wait longer than a moment while the
+    /// full-text index is built; the others fail with [`Error::IndexBuilding`]. All wait when it
+    /// is not set.
+    pub fn set_text_waiting(&self, most: usize) {
+        self.text.set_waiting(most);
     }
 
     /// The properties full-text search indexes: [`text::INDEXED`], then the dataset's own
@@ -5118,10 +5196,30 @@ impl Engine {
         let QueryResults::Solutions(solutions) = self.execute_in(query, dataset, rows)? else {
             return None;
         };
+        // Each row holds its own text of its terms: a large geometry that many rows share would
+        // take the memory of all of them. Past the limit the caller reads the geometries alone.
+        let most = self
+            .query_memory()
+            .map_or(MAX_ROWS_BYTES, |b| (b / 4).min(MAX_ROWS_BYTES));
+        let mut bytes = 0usize;
         let mut out = Vec::new();
         for solution in solutions {
             let solution = solution.ok()?;
-            out.push(variables.iter().map(|v| solution.get(v).cloned()).collect());
+            let row: Vec<Option<oxigraph::model::Term>> =
+                variables.iter().map(|v| solution.get(v).cloned()).collect();
+            bytes += row
+                .iter()
+                .flatten()
+                .map(|t| match t {
+                    oxigraph::model::Term::NamedNode(n) => n.as_str().len(),
+                    oxigraph::model::Term::Literal(l) => l.value().len(),
+                    _ => 0,
+                })
+                .sum::<usize>();
+            if bytes > most {
+                return None;
+            }
+            out.push(row);
         }
         Some(out)
     }
@@ -5670,9 +5768,7 @@ impl Engine {
             spatial.extend(views.iter().map(|v| Arc::clone(&v.3)));
         }
         let mut text: Vec<Arc<text::TextIndex>> = Vec::new();
-        if let Ok(i) = self.text.try_lock() {
-            text.extend(i.iter().cloned());
-        }
+        text.extend(self.text.current());
         if let Ok(views) = self.text_views.try_lock() {
             for (_, slot) in views.iter() {
                 if let Ok(i) = slot.try_lock() {
@@ -5743,7 +5839,7 @@ impl Engine {
             }
             match part {
                 "textIndex" => {
-                    *self.text.lock_unpoisoned() = None;
+                    self.text.clear();
                     self.text_views.lock_unpoisoned().clear();
                 }
                 "spatialIndex" => {
@@ -6715,6 +6811,8 @@ struct Services {
     fx: Option<FxService>,
     #[cfg(feature = "remote-service")]
     remote: Option<remote::RemoteService>,
+    /// The calls end with the query.
+    cancellation: Option<CancellationToken>,
 }
 
 /// A SERVICE call that failed.
@@ -6726,6 +6824,23 @@ impl oxigraph::sparql::DefaultServiceHandler for Services {
     type Error = ServiceError;
 
     fn handle(
+        &self,
+        service_name: &NamedNode,
+        pattern: &spargebra::algebra::GraphPattern,
+        base_iri: Option<&oxiri::Iri<String>>,
+    ) -> Result<oxigraph::sparql::QuerySolutionIter<'static>, ServiceError> {
+        use tripletrail_geo::cancel;
+
+        let control = self.cancellation.clone().map(|token| {
+            let stopped: cancel::Check = Arc::new(move || token.is_cancelled());
+            cancel::Control::new(stopped)
+        });
+        cancel::scope(control, || self.call(service_name, pattern, base_iri))
+    }
+}
+
+impl Services {
+    fn call(
         &self,
         service_name: &NamedNode,
         pattern: &spargebra::algebra::GraphPattern,
@@ -7031,6 +7146,19 @@ mod background_index_tests {
         engine.spatial_index_ready()
     }
 
+    /// Whether a thread that builds the index again comes, or ends, within a minute: on a busy
+    /// machine it may take a while (#2161).
+    fn retrying_is(engine: &Engine, expected: bool) -> bool {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while engine.spatial.retrying.load(Ordering::SeqCst) != expected {
+            if std::time::Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
     /// #1082: after the last write of a load, a warm engine's background build that fails is
     /// tried again, so the index comes back without a spatial query asking for it.
     #[test]
@@ -7082,7 +7210,7 @@ mod background_index_tests {
             engine.invalidate();
             std::thread::sleep(Duration::from_millis(30));
         }
-        assert!(engine.spatial.retrying.load(Ordering::SeqCst));
+        assert!(retrying_is(&engine, true), "a failed build is tried again");
         let spatial = Arc::downgrade(&engine.spatial);
         drop(engine);
         let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -7107,10 +7235,10 @@ mod background_index_tests {
             .failing_builds
             .store(usize::MAX, Ordering::SeqCst);
         engine.invalidate();
-        std::thread::sleep(Duration::from_millis(50));
+        assert!(retrying_is(&engine, true), "a failed build is tried again");
         engine.spatial.evictions.fetch_add(1, Ordering::SeqCst);
         engine.spatial.failing_builds.store(0, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(500));
+        assert!(retrying_is(&engine, false), "the retries end");
         assert!(!engine.spatial_index_ready());
     }
 }

@@ -10,12 +10,13 @@
 use crate::network::{Filter, FilterReads, Grades, Network, RuleResult, RuleResults};
 use crate::request::{PgrFunction, Request};
 use crate::service::PgrError;
-use crate::tables::Row;
+use crate::tables::{Row, Rows, go_on};
 use oxigraph::model::{Graph, GraphNameRef, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use oxigraph::sparql::SparqlEvaluator;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use tripletrail_routing::Crossed;
+use tripletrail_routing::cancel::{self, Control};
 use tripletrail_shacl::compat::Unknown;
 use tripletrail_shacl::{
     DataGraph, Edited, Inference, Inferred, Path, ShapeId, Shapes, StoreGraph, Union,
@@ -32,7 +33,10 @@ const BATCH: usize = 4096;
 pub(crate) type Evaluator = dyn Fn() -> SparqlEvaluator + Send + Sync;
 
 fn shacl(e: tripletrail_shacl::ShaclError) -> PgrError {
-    PgrError::Request(e.to_string())
+    match e {
+        tripletrail_shacl::ShaclError::Cancelled => PgrError::Cancelled,
+        e => PgrError::Request(e.to_string()),
+    }
 }
 
 /// Shapes to check every focus node against: those named (all of them), or else those whose
@@ -112,12 +116,29 @@ impl Check {
     }
 }
 
-/// An [`tripletrail_shacl::Evaluator`] from the service's evaluator factory.
-struct Ev<'a>(&'a Evaluator);
+/// An [`tripletrail_shacl::Evaluator`] from the service's evaluator factory, which stops with
+/// the algorithms of the thread that made it, on every thread it is used from.
+struct Ev<'a> {
+    evaluator: &'a Evaluator,
+    control: Option<Control>,
+}
+
+impl<'a> Ev<'a> {
+    fn new(evaluator: &'a Evaluator) -> Self {
+        Self {
+            evaluator,
+            control: cancel::current(),
+        }
+    }
+}
 
 impl tripletrail_shacl::Evaluator for Ev<'_> {
     fn evaluator(&self) -> SparqlEvaluator {
-        (self.0)()
+        (self.evaluator)()
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.control.as_ref().is_some_and(Control::says_stop)
     }
 }
 
@@ -231,14 +252,12 @@ fn infer(
     data: &StoreGraph,
     evaluator: &Evaluator,
 ) -> Result<Inferred, PgrError> {
-    let ev = Ev(evaluator);
-    data.read(|g| {
-        Inference::new(shapes, g)
-            .with_evaluator(&ev)
-            .with_shapes_graph(name, shapes_graph)
-            .run()
-    })
-    .map_err(shacl)
+    let ev = Ev::new(evaluator);
+    Inference::new(shapes, data)
+        .with_evaluator(&ev)
+        .with_shapes_graph(name, shapes_graph)
+        .run()
+        .map_err(shacl)
 }
 
 /// Which edges the request's filter rejects, what it reads and, when the request needs to know
@@ -716,35 +735,31 @@ fn validate(
     evaluator: &Evaluator,
     foci: &[&Term],
 ) -> Result<Vec<bool>, PgrError> {
-    // In batches, each read with the store's dictionary locked once (writers wait for a
-    // batch, not for the whole validation).
+    let ev = Ev::new(evaluator);
+    let with_inferred = Union(vec![data, inferred]);
+    let g: &dyn DataGraph = if inferred.is_empty() {
+        data
+    } else {
+        &with_inferred
+    };
     let run = |part: &[&Term]| -> Result<Vec<bool>, PgrError> {
-        let ev = Ev(evaluator);
         let mut out = Vec::with_capacity(part.len());
         for batch in part.chunks(BATCH) {
-            data.read(|g| {
-                let with_inferred = Union(vec![g, inferred]);
-                let g: &dyn DataGraph = if inferred.is_empty() {
-                    g
-                } else {
-                    &with_inferred
-                };
-                let validators: Vec<Validator<'_>> =
-                    checks.iter().map(|c| c.validator(g, &ev)).collect();
-                for (c, v) in checks.iter().zip(&validators) {
-                    c.prefetch(v, batch);
-                }
-                out.extend(batch.iter().map(|f| {
-                    checks
-                        .iter()
-                        .zip(&validators)
-                        .all(|(c, v)| c.conforms(v, f))
-                }));
-                validators
+            let validators: Vec<Validator<'_>> =
+                checks.iter().map(|c| c.validator(g, &ev)).collect();
+            for (c, v) in checks.iter().zip(&validators) {
+                c.prefetch(v, batch);
+            }
+            out.extend(batch.iter().map(|f| {
+                checks
                     .iter()
-                    .find_map(Validator::take_error)
-                    .map_or(Ok(()), |e| Err(shacl(e)))
-            })?;
+                    .zip(&validators)
+                    .all(|(c, v)| c.conforms(v, f))
+            }));
+            validators
+                .iter()
+                .find_map(Validator::take_error)
+                .map_or(Ok(()), |e| Err(shacl(e)))?;
         }
         Ok(out)
     };
@@ -1108,44 +1123,40 @@ impl<'a> Reporter<'a> {
         if checks.is_empty() {
             return Ok(found);
         }
-        let ev = Ev(self.evaluator);
-        self.data.read(|g| {
-            let with_inferred = Union(vec![g, inferred]);
-            let g: &dyn DataGraph = if inferred.is_empty() {
-                g
-            } else {
-                &with_inferred
-            };
-            let validators: Vec<Validator<'_>> =
-                checks.iter().map(|c| c.validator(g, &ev)).collect();
-            for (c, v) in checks.iter().zip(&validators) {
-                c.prefetch(v, batch);
-                let rules = compiled.as_ref().filter(|_| c.rules);
-                for (k, focus) in batch.iter().enumerate() {
-                    c.report(v, focus, &mut |r| {
-                        result_rows(&r, rules, g, "fail", &mut found[k]);
-                    });
-                }
+        let ev = Ev::new(self.evaluator);
+        let with_inferred = Union(vec![&self.data, inferred]);
+        let g: &dyn DataGraph = if inferred.is_empty() {
+            &self.data
+        } else {
+            &with_inferred
+        };
+        let validators: Vec<Validator<'_>> = checks.iter().map(|c| c.validator(g, &ev)).collect();
+        for (c, v) in checks.iter().zip(&validators) {
+            c.prefetch(v, batch);
+            let rules = compiled.as_ref().filter(|_| c.rules);
+            for (k, focus) in batch.iter().enumerate() {
+                c.report(v, focus, &mut |r| {
+                    result_rows(&r, rules, g, "fail", &mut found[k]);
+                });
             }
-            if let Some((check, compiled)) = &self.strict {
-                let v = check.validator(g, &ev);
-                check.prefetch(&v, batch);
-                for (k, focus) in batch.iter().enumerate() {
-                    let failed: HashSet<Term> =
-                        found[k].iter().filter_map(|r| r[2].clone()).collect();
-                    check.report(&v, focus, &mut |r| {
-                        let rule = compiled.source_of(&r).map(|s| &s.rule);
-                        if !rule.is_some_and(|rule| failed.contains(rule)) {
-                            result_rows(&r, Some(compiled), g, "unknown", &mut found[k]);
-                        }
-                    });
-                }
+        }
+        if let Some((check, compiled)) = &self.strict {
+            let v = check.validator(g, &ev);
+            check.prefetch(&v, batch);
+            for (k, focus) in batch.iter().enumerate() {
+                let failed: HashSet<Term> = found[k].iter().filter_map(|r| r[2].clone()).collect();
+                check.report(&v, focus, &mut |r| {
+                    let rule = compiled.source_of(&r).map(|s| &s.rule);
+                    if !rule.is_some_and(|rule| failed.contains(rule)) {
+                        result_rows(&r, Some(compiled), g, "unknown", &mut found[k]);
+                    }
+                });
             }
-            validators
-                .iter()
-                .find_map(Validator::take_error)
-                .map_or(Ok(()), |e| Err(shacl(e)))
-        })?;
+        }
+        validators
+            .iter()
+            .find_map(Validator::take_error)
+            .map_or(Ok(()), |e| Err(shacl(e)))?;
         Ok(found)
     }
 }
@@ -1250,6 +1261,17 @@ pub(crate) enum Blocked<'a> {
     Edges(Vec<Crossed>, &'a [Term]),
 }
 
+impl Blocked<'_> {
+    /// About the bytes it takes, with the two terms it is kept with.
+    pub(crate) fn bytes(&self) -> usize {
+        let crossed = match self {
+            Self::Edges(crossed, _) => size_of_val(crossed.as_slice()),
+            Self::Reason(_) => 0,
+        };
+        size_of::<(&Term, &Term, Self)>() + crossed
+    }
+}
+
 /// `tt:routeBlockers`: for each start and end without a route, one row per result that leaves
 /// out an edge of the route that crosses the fewest left-out edges, or one row with the reason.
 pub(crate) fn blockers_table(
@@ -1289,8 +1311,9 @@ pub(crate) fn blockers_table(
             why.insert(*edge, rows);
         }
     }
-    let mut out = Vec::new();
+    let mut out = Rows::default();
     for (start, end, blocked) in pairs {
+        go_on()?;
         let own = |source: Option<Term>, target: Option<Term>, reason: &str| {
             [
                 source,
@@ -1320,7 +1343,7 @@ pub(crate) fn blockers_table(
             }
         }
     }
-    Ok(out)
+    Ok(out.into_vec())
 }
 
 /// The rows of one failing or unknown result (without the edge): one per value of the edge and of the

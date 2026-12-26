@@ -31,6 +31,8 @@ test("a regular expression is a matches condition, with groups and (?i)", () => 
 test("Set value reads what was typed as the key's kind", () => {
   const number = { key: "maxSpeed", kind: "number", single: true };
   assert.strictEqual(bulk.valueOf(number, " 120 "), 120);
+  assert.strictEqual(bulk.valueOf(number, "22,5"), 22.5);
+  assert.throws(() => bulk.valueOf(number, "1.234,5"), /takes a number/);
   assert.strictEqual(bulk.valueOf(number, ""), null, "an empty box removes the value");
   assert.throws(() => bulk.valueOf(number, "fast"), /takes a number/);
   const flag = { key: "electrified", kind: "boolean", single: true };

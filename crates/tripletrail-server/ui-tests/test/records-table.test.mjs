@@ -213,3 +213,34 @@ test("in edit mode, Ctrl+click and Ctrl+Enter on the cell picked describe its IR
   await page.waitForFunction((was) => { const i = new URL(location.href).searchParams.get("iri"); return i && i !== was; }, first);
   assert.match(iri(), /rail#[A-Z]{3}$/);
 });
+
+test("a search right after the grid is made anew reads it once it is built (#2147)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await open(base, "/$/ui/records/ds?class=Section");
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await rows(page).first().waitFor();
+  // Tabulator builds a grid in the task after the one that makes it: search between the two.
+  await page.evaluate(() => {
+    const Made = window.Tabulator;
+    window.Tabulator = class extends Made {
+      constructor(...args) {
+        super(...args);
+        window.Tabulator = Made;
+        Promise.resolve().then(() => {
+          const search = document.querySelector("#records-search");
+          search.value = "S0";
+          search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+          window.searchedAt = this.initialized;
+        });
+      }
+    };
+  });
+  await page.click(".records-more summary");
+  await page.check("#records-paging");
+  await page.waitForFunction(() => document.querySelector("#records-count").textContent === "9 of 12 records");
+  assert.equal(await page.evaluate(() => window.searchedAt), false, "searched before the grid was built");
+  await page.waitForFunction(() => document.querySelectorAll("#records-table .tabulator-row").length === 9);
+});

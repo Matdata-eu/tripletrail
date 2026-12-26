@@ -4,6 +4,7 @@ use crate::options::slot_index;
 use crate::tree::escape_iri;
 use crate::{FX, RDF};
 use oxigraph::model::{BlankNode, Literal, NamedNode, Term};
+use spareval::custom_function_value_fits;
 use std::sync::Arc;
 
 /// A custom function as the SPARQL evaluators take it.
@@ -167,7 +168,9 @@ fn entity(args: &[Term]) -> Option<Term> {
     }
     let mut iri = String::new();
     for a in args {
-        escape_iri(&text(a), &mut iri);
+        let text = text(a);
+        custom_function_value_fits(iri.len() + text.len()).then_some(())?;
+        escape_iri(&text, &mut iri);
     }
     NamedNode::new(iri).ok().map(Into::into)
 }
@@ -251,9 +254,10 @@ fn substring(args: &[Term]) -> Option<Term> {
 
 fn replace(args: &[Term]) -> Option<Term> {
     let [s, from, to] = args else { return None };
-    Some(plain(
-        string_arg(s)?.replace(&string_arg(from)?, &string_arg(to)?),
-    ))
+    let (s, from, to) = (string_arg(s)?, string_arg(from)?, string_arg(to)?);
+    let bytes = s.matches(&*from).count().checked_mul(to.len())?;
+    custom_function_value_fits(bytes.checked_add(s.len())?).then_some(())?;
+    Some(plain(s.replace(&*from, &to)))
 }
 
 fn remove_tags(s: &str) -> String {

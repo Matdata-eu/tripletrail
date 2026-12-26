@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::sync::Arc;
 
 /// FxHash (rustc's hasher): much faster than SipHash for interning terms, and DoS resistance
 /// does not matter for edge sets built from the store's own data.
@@ -30,8 +31,10 @@ impl Hasher for FxHasher {
     }
 }
 
-pub(crate) type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
-pub(crate) type FxSet<K> = std::collections::HashSet<K, BuildHasherDefault<FxHasher>>;
+/// A map with [`FxHasher`].
+pub type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+/// A set with [`FxHasher`].
+pub type FxSet<K> = std::collections::HashSet<K, BuildHasherDefault<FxHasher>>;
 
 /// One row of a pgRouting `edges_sql` result, with ids already made dense.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -419,9 +422,9 @@ impl<K: Hash + Eq + Clone> GraphBuilder<K> {
         }
         InternedGraph {
             graph,
-            vertex_ids: self.vertex_ids,
-            vertices: self.vertices,
-            edges: self.edges,
+            vertex_ids: Arc::new(self.vertex_ids),
+            vertices: Arc::new(self.vertices),
+            edges: Arc::new(self.edges),
             rows: self.rows,
         }
     }
@@ -431,9 +434,10 @@ impl<K: Hash + Eq + Clone> GraphBuilder<K> {
 #[derive(Debug)]
 pub struct InternedGraph<K> {
     pub graph: Graph,
-    pub vertex_ids: FxMap<K, u32>,
-    pub vertices: Vec<K>,
-    pub edges: Vec<K>,
+    /// The keys are shared with the graphs made from this one that have the same.
+    pub vertex_ids: Arc<FxMap<K, u32>>,
+    pub vertices: Arc<Vec<K>>,
+    pub edges: Arc<Vec<K>>,
     /// The edge-set rows the graph was built from.
     pub rows: Vec<EdgeRow>,
 }
@@ -451,8 +455,8 @@ impl<K: Hash + Eq + Clone> InternedGraph<K> {
     /// its costs in proportion to its length fraction. Points on unknown edges, with a
     /// fraction outside 0..=1, or whose key is already a vertex are ignored.
     pub fn with_points(&self, points: &[(K, u32, f64)], directed: bool) -> Self {
-        let mut vertex_ids = self.vertex_ids.clone();
-        let mut vertices = self.vertices.clone();
+        let mut vertex_ids = FxMap::clone(&self.vertex_ids);
+        let mut vertices = Vec::clone(&self.vertices);
         let mut coords = self.graph.coords.clone();
         // Points per edge id, by fraction.
         let mut on_edge: FxMap<u32, Vec<(f64, u32)>> = FxMap::default();
@@ -504,9 +508,9 @@ impl<K: Hash + Eq + Clone> InternedGraph<K> {
         }
         Self {
             graph,
-            vertex_ids,
-            vertices,
-            edges: self.edges.clone(),
+            vertex_ids: Arc::new(vertex_ids),
+            vertices: Arc::new(vertices),
+            edges: Arc::clone(&self.edges),
             rows,
         }
     }

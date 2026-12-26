@@ -17,6 +17,7 @@ use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, Term};
 use oxsdatatypes::{Decimal, Double};
 use spareval::AggregateFunctionAccumulator;
+use std::collections::HashMap;
 use std::str::FromStr;
 
 /// The function that packs an aggregate's value with its constant arguments.
@@ -48,7 +49,9 @@ pub fn aggregates() -> Vec<(NamedNode, Factory)> {
         Box::new(Accumulator {
             kind,
             numbers: Vec::new(),
-            terms: Vec::new(),
+            term: None,
+            counts: HashMap::new(),
+            text_bytes: 0,
             argument: None,
             failed: false,
         })
@@ -218,7 +221,12 @@ impl IntoTerm for Double {
 struct Accumulator {
     kind: Kind,
     numbers: Vec<Number>,
-    terms: Vec<Term>,
+    /// The value of `tt:first` and `tt:last`.
+    term: Option<Term>,
+    /// For `tt:mode`, each different term: how often it came, and its place among them.
+    counts: HashMap<Term, (usize, usize)>,
+    /// The bytes of the texts of `counts`.
+    text_bytes: usize,
     /// The constant argument (`p` of a percentile, `k` of top-k), from the first value.
     argument: Option<Term>,
     failed: bool,
@@ -244,16 +252,21 @@ impl AggregateFunctionAccumulator for Accumulator {
             None => element,
         };
         match self.kind {
-            Kind::Mode => self.terms.push(element),
-            Kind::First => {
-                if self.terms.is_empty() {
-                    self.terms.push(element);
+            Kind::Mode => {
+                if let Some((n, _)) = self.counts.get_mut(&element) {
+                    *n += 1;
+                } else {
+                    self.text_bytes += tripletrail_pgr::held::text_bytes(&element);
+                    let place = self.counts.len();
+                    self.counts.insert(element, (1, place));
                 }
             }
-            Kind::Last => {
-                self.terms.clear();
-                self.terms.push(element);
+            Kind::First => {
+                if self.term.is_none() {
+                    self.term = Some(element);
+                }
             }
+            Kind::Last => self.term = Some(element),
             _ => match number(&element) {
                 Some(n) => self.numbers.push(n),
                 None => self.failed = true,
@@ -266,8 +279,8 @@ impl AggregateFunctionAccumulator for Accumulator {
             return None;
         }
         match self.kind {
-            Kind::First | Kind::Last => self.terms.first().cloned(),
-            Kind::Mode => mode(&self.terms),
+            Kind::First | Kind::Last => self.term.clone(),
+            Kind::Mode => mode(&self.counts),
             Kind::Median => percentile(&mut self.numbers, Decimal::from_str("0.5").ok()?),
             Kind::Percentile => {
                 let p = match number(self.argument.as_ref()?)? {
@@ -288,21 +301,21 @@ impl AggregateFunctionAccumulator for Accumulator {
             Kind::TopK => top_k(&mut self.numbers, self.argument.as_ref()?),
         }
     }
+
+    fn held_bytes(&self) -> usize {
+        self.numbers.capacity() * size_of::<Number>()
+            // A slot and its control byte, in a table at most seven eighths full.
+            + self.counts.capacity() * 8 / 7 * (size_of::<(Term, (usize, usize))>() + 1)
+            + self.text_bytes
+    }
 }
 
 /// The most frequent term; of equally frequent ones the first seen.
-fn mode(terms: &[Term]) -> Option<Term> {
-    let mut counts: Vec<(&Term, usize)> = Vec::new();
-    let mut index = std::collections::HashMap::new();
-    for t in terms {
-        let i = *index.entry(t).or_insert_with(|| {
-            counts.push((t, 0));
-            counts.len() - 1
-        });
-        counts[i].1 += 1;
-    }
-    let max = counts.iter().map(|c| c.1).max()?;
-    counts.into_iter().find(|c| c.1 == max).map(|c| c.0.clone())
+fn mode(counts: &HashMap<Term, (usize, usize)>) -> Option<Term> {
+    counts
+        .iter()
+        .max_by_key(|(_, (n, place))| (*n, std::cmp::Reverse(*place)))
+        .map(|(term, _)| term.clone())
 }
 
 fn to_usize(d: Decimal) -> Option<usize> {

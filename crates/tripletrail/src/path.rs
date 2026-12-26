@@ -49,6 +49,10 @@ use spargebra::algebra::GraphPattern;
 use spargebra::term::TermPattern;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use tripletrail_geo::cancel;
+use tripletrail_pgr::bound::{self, Table, Tables};
+use tripletrail_pgr::held::HeldRows;
+use tripletrail_pgr::held::{self, Ended};
 use tripletrail_store::Dataset;
 
 pub const PATH_SERVICE: &str = "http://w3id.org/tripletrail/path";
@@ -64,6 +68,11 @@ pub enum PathError {
     Input(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("path: the query was cancelled")]
     Cancelled,
+    #[error(
+        "path: the paths need more memory than its limit of {0} bytes (the query memory): give \
+         fewer sources and targets, or a path:maxLength"
+    )]
+    Memory(usize),
 }
 
 fn bad(msg: impl Into<String>) -> PathError {
@@ -142,7 +151,8 @@ impl PathService {
     }
 
     fn cancelled(&self) -> bool {
-        self.cancellation.as_ref().is_some_and(|t| t.is_cancelled())
+        // Its token was cancelled, or its results take more than the query memory.
+        cancel::stopped_now()
     }
 }
 
@@ -194,6 +204,11 @@ impl Found {
                 "the paths have more than {MAX_EDGES} edges: \
                  set a path:target, path:maxLength or path:maxPaths"
             )));
+        }
+        let texts = path.iter().flat_map(|(a, label, b)| [a, label, b]);
+        let texts: usize = texts.map(held::text_bytes).sum();
+        if !cancel::hold(size_of::<Vec<Step>>() + size_of_val(path.as_slice()) + texts) {
+            return Err(PathError::Cancelled);
         }
         self.paths.push(path);
         Ok(())
@@ -367,6 +382,20 @@ impl ServiceHandler for PathService {
         pattern: &GraphPattern,
         _base_iri: Option<&Iri<String>>,
     ) -> Result<QuerySolutionIter<'static>, PathError> {
+        match held::within_limits(self.cancellation.as_ref(), || self.answer_bound(pattern)) {
+            Ok(answer) => answer,
+            Err(Ended::Cancelled) => Err(PathError::Cancelled),
+            Err(Ended::Memory(limit)) => Err(PathError::Memory(limit)),
+        }
+    }
+}
+
+impl PathService {
+    /// The answers of the call in `pattern`, with the values of its variables.
+    fn answer_bound(
+        &self,
+        pattern: &GraphPattern,
+    ) -> Result<QuerySolutionIter<'static>, PathError> {
         // `path:source ?s` and `path:target ?t` with `?s`, `?t` bound by a `VALUES` block or a
         // sub-select in the pattern (the engine's bind join puts the values of the pattern
         // before the SERVICE there): one search from all of them, joined with their rows
@@ -375,24 +404,25 @@ impl ServiceHandler for PathService {
             "http://w3id.org/tripletrail/path#source",
             "http://w3id.org/tripletrail/path#target",
         ];
-        let parameters = tripletrail_pgr::bound::parameter_variables(pattern, &iris);
-        let (rest, bindings) = tripletrail_pgr::bound::take(pattern, &parameters);
+        let parameters = bound::parameter_variables(pattern, &iris);
+        let (rest, bindings) = bound::take(pattern, &parameters);
         if bindings.values.is_empty() && bindings.selects.is_empty() {
             return self.answer(pattern);
         }
         let mut tables = bindings.values;
+        let held = HeldRows::new(self.cancellation.as_ref());
         for select in &bindings.selects {
-            tables.push(self.select(select)?);
+            tables.push(self.select(select, &held)?);
         }
-        let table = tripletrail_pgr::bound::table(tables);
-        if table.rows.is_empty() {
+        let tables = Tables::new(tables);
+        if tables.is_empty() {
             // No values: no paths, and no search.
             return Ok(QuerySolutionIter::new(
-                table.variables.into(),
+                tables.variables().into(),
                 std::iter::empty::<Result<QuerySolution, QueryEvaluationError>>(),
             ));
         }
-        let triples = tripletrail_pgr::bound::parameter_triples(&rest, &iris);
+        let triples = bound::parameter_triples(&rest, &iris);
         let run = |constants: Vec<spargebra::term::TriplePattern>| {
             let answers = self.answer(&GraphPattern::Join {
                 left: Box::new(rest.clone()),
@@ -404,45 +434,43 @@ impl ServiceHandler for PathService {
             let rows = answers
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| PathError::Input(Box::new(e)))?;
-            Ok::<_, PathError>(tripletrail_pgr::bound::join(&variables, rows, &table))
+            Ok::<_, PathError>((variables, rows))
         };
         let bound_one = |name: &str| {
             triples
                 .iter()
-                .find(|(p, v)| p.as_str() == name && table.variables.contains(v))
+                .find(|(p, v)| p.as_str() == name && tables.binds(v))
         };
         // A source and a target variable bound together are pairs: one search per source,
         // for its own targets only.
         let (variables, rows) = match (bound_one(iris[0]), bound_one(iris[1])) {
-            (Some((sp, sv)), Some((tp, tv)))
-                if let Some(pairs) = tripletrail_pgr::bound::pairs(&table, sv, tv) =>
-            {
+            (Some((sp, sv)), Some((tp, tv))) if tables.are_pairs(sv, tv) => {
+                let none = tables.variables();
                 let mut variables = None;
                 let mut all = Vec::new();
-                for (source, targets) in pairs {
-                    let mut constants = vec![tripletrail_pgr::bound::triple(sp, source)];
-                    constants.extend(
-                        targets
-                            .into_iter()
-                            .map(|t| tripletrail_pgr::bound::triple(tp, t)),
-                    );
+                for mut pairs in tables.pairs(sv, tv) {
+                    let ends = std::mem::take(&mut pairs.ends);
+                    let mut constants = vec![bound::triple(sp, pairs.start.clone())];
+                    constants.extend(ends.into_iter().map(|t| bound::triple(tp, t)));
                     let (vars, rows) = run(constants)?;
+                    let (vars, rows) = pairs.join(&vars, rows);
+                    if self.cancelled() {
+                        return Err(PathError::Cancelled);
+                    }
                     variables = Some(vars);
                     all.extend(rows);
                 }
-                (
-                    variables.unwrap_or_else(|| table.variables.clone().into()),
-                    all,
-                )
+                (variables.unwrap_or_else(|| none.into()), all)
             }
             _ => {
                 let mut constants = Vec::new();
                 for (predicate, variable) in &triples {
-                    for value in table.values_of(variable) {
-                        constants.push(tripletrail_pgr::bound::triple(predicate, value));
+                    for value in tables.values_of(variable) {
+                        constants.push(bound::triple(predicate, value));
                     }
                 }
-                run(constants)?
+                let (vars, rows) = run(constants)?;
+                tables.join(&vars, rows)
             }
         };
         Ok(QuerySolutionIter::new(
@@ -453,8 +481,8 @@ impl ServiceHandler for PathService {
 }
 
 impl PathService {
-    /// A sub-select's rows.
-    fn select(&self, input: &GraphPattern) -> Result<tripletrail_pgr::bound::Table, PathError> {
+    /// A sub-select's rows. `held` counts their memory.
+    fn select(&self, input: &GraphPattern, held: &HeldRows) -> Result<Table, PathError> {
         let query = spargebra::Query::Select {
             dataset: None,
             pattern: input.clone(),
@@ -480,9 +508,12 @@ impl PathService {
         let mut rows = Vec::new();
         for s in solutions {
             let s = s.map_err(|e| PathError::Input(Box::new(e)))?;
-            rows.push(s.values().to_vec());
+            let row = s.values().to_vec();
+            held.add_row(&row)
+                .map_err(|e| PathError::Input(Box::new(e)))?;
+            rows.push(row);
         }
-        Ok(tripletrail_pgr::bound::Table { variables, rows })
+        Ok(Table { variables, rows })
     }
 
     fn answer(&self, pattern: &GraphPattern) -> Result<QuerySolutionIter<'static>, PathError> {
@@ -651,7 +682,7 @@ impl PathService {
                      the SERVICE (up to {} distinct rows of the variables the SERVICE shares \
                      with it), or inside the SERVICE with VALUES or with a sub-select that \
                      projects ?{v}",
-                    tripletrail_pgr::bound::MAX_VALUES,
+                    bound::MAX_VALUES,
                     v = v.as_str()
                 )));
             }
@@ -820,6 +851,7 @@ impl PathService {
         };
         let mut next: HashMap<Term, Vec<(Term, Term)>> = HashMap::new();
         let mut seen = HashSet::new();
+        let held = HeldRows::new(self.cancellation.as_ref());
         for s in solutions {
             let s = s.map_err(|e| PathError::Input(Box::new(e)))?;
             let (Some(a), Some(b)) = (s.get(&from), s.get(&to)) else {
@@ -833,6 +865,10 @@ impl PathService {
             if !seen.insert((a.clone(), l.clone(), b.clone())) {
                 continue;
             }
+            // In `seen` and in `next`.
+            let terms = [a, &l, b].map(Some);
+            held.add(terms.into_iter().chain(terms), 0)
+                .map_err(|e| PathError::Input(Box::new(e)))?;
             if edges.direction != Direction::In {
                 next.entry(a.clone())
                     .or_default()
@@ -1133,7 +1169,9 @@ fn rows(found: Found, outputs: &[(Output, Variable)]) -> QuerySolutionIter<'stat
                     Output::To => step.map(|(_, s)| s.2.clone()),
                 })
                 .collect();
-            solutions.push(QuerySolution::from((Arc::clone(&variables), values)));
+            if cancel::hold(bound::row_bytes(&values)) {
+                solutions.push(QuerySolution::from((Arc::clone(&variables), values)));
+            }
         };
     let mut id = 0;
     for node in &found.empty {

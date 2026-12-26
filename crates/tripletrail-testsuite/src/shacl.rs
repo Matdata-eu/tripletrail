@@ -62,9 +62,10 @@ pub fn validate(files: &Files, test: &Test, token: CancellationToken) -> Result<
         writer = writer.with_conformance_disallows(disallows);
     }
     let validated = engine
-        .validate_counted(
+        .validate_checked(
             &shapes,
             GraphNameRef::NamedNode(data.as_ref()),
+            &[],
             false,
             &mut |r| writer.result(&r, &mut sink),
         )

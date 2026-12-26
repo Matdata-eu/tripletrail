@@ -189,9 +189,35 @@ function operation(kind, text, bindings) {
 
 const CLIENT_OPTIONS = ["dataset", "token", "apiKey", "headers", "fetch"];
 const QUERY_OPTIONS = [
-  "bindings", "defaultGraphs", "namedGraphs", "timeout", "maxRows", "partial", "accept", "signal",
+  "bindings", "defaultGraphs", "namedGraphs", "timeout", "maxRows", "partial", "minVersion", "accept",
+  "signal",
 ];
 const UPDATE_OPTIONS = ["bindings", "usingGraphs", "usingNamedGraphs", "timeout", "signal"];
+
+/**
+ * Where a write stands, as its answer says (#2099): `version`, to give as `minVersion` to a read
+ * from a replica, and `replicas`, how many hold it already. Only what the server told.
+ */
+function writeOf(response) {
+  const version = response.headers.get("TripleTrail-Version");
+  const replicas = response.headers.get("TripleTrail-Replicas");
+  return {
+    ...(version === null ? {} : { version }),
+    ...(replicas === null ? {} : { replicas: Number(replicas) }),
+  };
+}
+
+/** Of two versions (`timeline:generation:length`) the one further along; `b` on another timeline. */
+function later(a, b) {
+  if (!a) return b;
+  const [[s, g, l], [t, h, m]] = [a.split(":"), b.split(":")];
+  return s === t && (Number(g) - Number(h) || Number(l) - Number(m)) > 0 ? a : b;
+}
+
+/** The header for a read that must see the write of `minVersion`. */
+function atLeast(minVersion) {
+  return minVersion ? { "TripleTrail-Min-Version": minVersion } : {};
+}
 
 function join(base, path) {
   return base.replace(/\/+$/, "") + "/" + path.replace(/^\/+/, "");
@@ -222,6 +248,8 @@ export class TripleTrail {
     this.datasetName = options.dataset ?? "ds";
     this.options = options;
     this.graphs = new GraphStore(this);
+    /** The version of the newest write made with this object, once the server gave one. */
+    this.lastVersion = undefined;
   }
 
   /** The same server, for another dataset. */
@@ -254,12 +282,16 @@ export class TripleTrail {
         { timedOut: response.status === 503 && /timeout|cancelled/i.test(text) },
       );
     }
+    const { version } = writeOf(response);
+    if (version) this.lastVersion = later(this.lastVersion, version);
     return response;
   }
 
   /**
    * A SPARQL query, answered as the raw response in the `accept` format. `bindings` gives values
    * to its variables without writing them into the text: `{ code: literal(userInput) }` for `?code`.
+   * With `minVersion`, the `version` of a write, a replica answers once it holds that write, or
+   * refuses with a 503 when it doesn't in time.
    * @param {string} query
    * @param {QueryOptions} [options]
    */
@@ -277,6 +309,7 @@ export class TripleTrail {
       headers: {
         "Content-Type": type,
         Accept: options.accept ?? "application/sparql-results+json",
+        ...atLeast(options.minVersion),
       },
       body,
       signal: options.signal,
@@ -334,10 +367,13 @@ export class TripleTrail {
    * A SPARQL update. Resolves to what it changed, net, over the whole request:
    * `{added, removed}`, the quads added and removed. `null` when the server does not tell: the
    * caller may not read the whole dataset, or the dataset is on Oxigraph's store. `bindings` gives
-   * values to its variables, as for a query.
+   * values to its variables, as for a query. For a dataset on disk the answer also has the
+   * write's `version`, for the `minVersion` of a read from a replica, and `replicas` when the
+   * server waits for them (`--sync-replicas`). `lastVersion` has the version also when this is
+   * `null`.
    * @param {string} update
    * @param {UpdateOptions} [options]
-   * @returns {Promise<{added: number, removed: number} | null>}
+   * @returns {Promise<{added: number, removed: number, version?: string, replicas?: number} | null>}
    */
   async update(update, options = {}) {
     known("An update", options, UPDATE_OPTIONS);
@@ -354,7 +390,9 @@ export class TripleTrail {
     });
     if (!(response.headers.get("Content-Type") ?? "").startsWith("application/json")) return null;
     const counts = await response.json().catch(() => ({}));
-    return typeof counts.added === "number" ? { added: counts.added, removed: counts.removed } : null;
+    return typeof counts.added === "number"
+      ? { added: counts.added, removed: counts.removed, ...writeOf(response) }
+      : null;
   }
 
   /** The admin API (`/$/…`). */
@@ -382,11 +420,11 @@ export class GraphStore {
 
   /** A graph (`null` for the default graph) as RDF text, N-Triples unless `accept` says. */
   async get(graph, options = {}) {
-    known("graphs.get", options, ["accept", "signal"]);
-    const { accept = "application/n-triples", signal } = options;
+    known("graphs.get", options, ["accept", "minVersion", "signal"]);
+    const { accept = "application/n-triples", minVersion, signal } = options;
     const response = await this.client.request("GET", this.path(), {
       params: graphParams(graph),
-      headers: { Accept: accept },
+      headers: { Accept: accept, ...atLeast(minVersion) },
       signal,
     });
     return textOf(response, { signal });
@@ -395,36 +433,39 @@ export class GraphStore {
   /**
    * Replaces a graph with `data` (RDF text in `contentType`, Turtle by default). In Node, `data`
    * may be a stream, such as `fs.createReadStream(path)`, which loads a file without reading it
-   * into memory first.
+   * into memory first. Resolves to the write's `version` and `replicas`, as `update` gives them.
    */
   async put(graph, data, options = {}) {
     known("graphs.put", options, ["contentType", "signal"]);
     const { contentType = "text/turtle", signal } = options;
-    await this.client.request("PUT", this.path(), {
+    const response = await this.client.request("PUT", this.path(), {
       params: graphParams(graph),
       headers: { "Content-Type": contentType },
       body: data,
       signal,
     });
+    return writeOf(response);
   }
 
   /** Adds `data` to a graph. */
   async post(graph, data, options = {}) {
     known("graphs.post", options, ["contentType", "signal"]);
     const { contentType = "text/turtle", signal } = options;
-    await this.client.request("POST", this.path(), {
+    const response = await this.client.request("POST", this.path(), {
       params: graphParams(graph),
       headers: { "Content-Type": contentType },
       body: data,
       signal,
     });
+    return writeOf(response);
   }
 
   /** Removes a graph (empties the default graph). */
   async delete(graph, options = {}) {
     known("graphs.delete", options, ["signal"]);
     const { signal } = options;
-    await this.client.request("DELETE", this.path(), { params: graphParams(graph), signal });
+    const params = graphParams(graph);
+    return writeOf(await this.client.request("DELETE", this.path(), { params, signal }));
   }
 }
 
@@ -449,7 +490,10 @@ export class Admin {
     return (await response.text()).trim() === "ok";
   }
 
-  /** `/$/ready`: whether every dataset is open, per dataset (does not throw on 503). */
+  /**
+   * `/$/ready`: whether every dataset is open, per dataset that the caller may see (does not
+   * throw on 503).
+   */
   async ready() {
     try {
       return { ready: true, ...(await this.json("GET", "ready")) };

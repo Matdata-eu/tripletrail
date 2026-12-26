@@ -2247,6 +2247,18 @@ pub(crate) fn before(
         .map(|(k, (i, _))| (k.1, Arc::clone(i)))
 }
 
+/// Whether the default view still has an index of a data version [`before`] `now` that the
+/// warm-up has not made for `now` yet: a tile may then be drawn from it (#2184).
+pub(crate) fn behind(entry: &Entry, now: DataVersion) -> bool {
+    let kept = entry.map.facets.lock();
+    kept.keys().any(|k| {
+        k.0.is_none()
+            && k.1.1 == now.1
+            && k.1.0 < now.0
+            && !kept.contains_key(&(None, now, k.2.clone()))
+    })
+}
+
 /// Forgets the index of `collection` for `version`, made from collections that turned out to
 /// differ from those made for it.
 pub(crate) fn forget(entry: &Entry, view: &View, version: DataVersion, collection: &str) {
@@ -2319,6 +2331,12 @@ pub(crate) fn keep(
             kept.retain(|k, _| k.0 != Some(oldest));
         }
     }
+    drop(kept);
+    // Once it is found: a request that fails from now on sees it (`remember_failure`).
+    entry
+        .map
+        .tiles
+        .forget_failures(view.fingerprint(), version, collection);
 }
 
 #[cfg(test)]

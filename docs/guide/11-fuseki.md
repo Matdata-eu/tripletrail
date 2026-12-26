@@ -98,6 +98,39 @@ sparql.setReturnFormat(JSON)
 print(sparql.queryAndConvert())
 ```
 
+As on Fuseki, `/ds/query` and `/ds/sparql` take queries only. Send updates to `/ds/update`, or to
+the dataset itself, `/ds`:
+
+<!-- test: run -->
+```sh
+curl -s -w '\n%{http_code}\n' http://localhost:7878/ds/sparql \
+  --data-urlencode 'update=DELETE DATA { <urn:example:a> <urn:example:b> 1 }'
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:7878/ds \
+  --data-urlencode 'update=DELETE DATA { <urn:example:a> <urn:example:b> 1 }'
+```
+
+<!-- test: output -->
+```text
+/ds/sparql takes queries only: send updates to /ds/update, or to /ds, which takes both
+400
+200
+```
+
+These addresses can change a dataset, when the caller may write and the dataset is not read-only:
+
+| Address | What it writes |
+|---|---|
+| `/ds/update`, `/ds` | SPARQL updates |
+| `/ds/data`, `/ds` | the Graph Store: `PUT`, `POST` and `DELETE` |
+| `/ds/patch` | RDF Patch |
+| `/ds/api/…`, `/ds/ogc/…`, `/ds/graphql` | records through the REST API, OGC API Features and GraphQL mutations |
+| `/ds/import/…`, `/ds/data-shape` | the CSV import, and shapes kept in the data |
+| `/repositories/ds/…` | the RDF4J API: `statements`, `transactions`, `rdf-graphs`, `namespaces` |
+| `/$/…` | the admin API |
+
+A proxy that offers queries only lets through `/ds/query` and `/ds/sparql`, and no other address.
+To decide who may write on the server itself, see [chapter 12](12-access-control.md).
+
 ## What maps to what
 
 | Fuseki | TripleTrail |
@@ -564,6 +597,29 @@ curl -s http://localhost:7878/ds/query -H 'Accept: application/ld+json' \
 [{"@id":"https://example.org/rail#ANT","https://example.org/rail#code":[{"@value":"ANT"}]}]
 ```
 
+RDF/XML (`.rdf`) writes each predicate as an element, so it can't hold a predicate such as
+`https://example.org/12`: the command or the server then says which one it is, instead of writing
+a file that no tool reads.
+
+A large file goes over the network faster gzipped. Send it with `Content-Encoding: gzip`, as to
+Fuseki, and the server unpacks it:
+
+<!-- test: run -->
+```sh
+echo '<https://example.org/rail#ANT> <https://example.org/rail#platforms> 24 .' | gzip > platforms.ttl.gz
+curl -s -o /dev/null -w '%{http_code}\n' -X PUT -H 'Content-Type: text/turtle' \
+  -H 'Content-Encoding: gzip' --data-binary @platforms.ttl.gz \
+  'http://localhost:7878/ds/data?graph=https://example.org/platforms'
+curl -s -o /dev/null -w '%{http_code}\n' -X DELETE \
+  'http://localhost:7878/ds/data?graph=https://example.org/platforms'
+```
+
+<!-- test: output -->
+```text
+201
+204
+```
+
 Jena's RDF/JSON (`.rj`, `application/rdf+json`), TriX (`.trix`, `application/trix`), RDF
 Thrift (`.trdf`) and RDF Protobuf (`.prdf`) are read and written too, by these commands, by
 `tripletrail load` and by the server's Graph Store and CONSTRUCT answers; SELECT answers come as
@@ -878,6 +934,35 @@ v
 2020-01-01T02:00:00+02:00
 2020-01-01T03:00:00
 ```
+
+A `FILTER` is stricter, also in Jena: a time without a timezone and one with it that are less
+than 14 hours apart have no order, so the comparison has no value and the row is left out,
+whichever way it is written. This happens easily with local times and `NOW()`, which has a
+timezone. `ADJUST` gives the times that have none a timezone, and leaves the instant of the others
+as it is. `PT1H` is one hour east of UTC, and `PT0S` is UTC:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/kg/sparql -H 'Accept: text/csv' \
+  --data-urlencode 'query=PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?t (?t > ?now AS ?plain) (ADJUST(?t, "PT1H"^^xsd:dayTimeDuration) > ?now AS ?adjusted) WHERE {
+  VALUES ?now { "2026-12-26T06:00:00Z"^^xsd:dateTime }
+  VALUES ?t { "2026-12-25T06:00:00"^^xsd:dateTime "2026-12-26T06:30:00"^^xsd:dateTime
+              "2026-12-26T08:00:00"^^xsd:dateTime "2026-12-27T08:00:00"^^xsd:dateTime }
+}'
+```
+
+<!-- test: output -->
+```text
+t,plain,adjusted
+2026-12-25T06:00:00,false,false
+2026-12-26T06:30:00,,false
+2026-12-26T08:00:00,,true
+2026-12-27T08:00:00,true,true
+```
+
+When a comparison has no value for this reason, the answer has a `TripleTrail-Warning` header, the
+server's log has the same line, and the Query page shows it above the results.
 
 Language tags come back as Fuseki gives them, in the usual form of RFC 5646, however the data
 writes them: `en-GB`, `zh-Hant-TW`. `LANG()` gives that form too, so compare with `"en-GB"`, or

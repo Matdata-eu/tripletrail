@@ -2495,10 +2495,27 @@ fn the_web_ui_and_its_embedded_matgui() {
         .unwrap()
         .into_string()
         .unwrap();
-    assert!(
-        page.contains("/$/ui/vendor/matgui/yasgui.min.js")
-            || page.contains("data-matgui=\"/$/ui/vendor/matgui/\"")
-    );
+    // The files of the vendor folder are at an address of this version, which a browser keeps
+    // (#2430); at the address that names none, and at another version's, it asks each time.
+    let start = page.find("data-assets=\"").unwrap() + "data-assets=\"".len();
+    let assets = &page[start..start + page[start..].find('"').unwrap()];
+    assert!(assets.starts_with(concat!("/$/ui/assets/", env!("CARGO_PKG_VERSION"), "-")));
+    assert!(page.contains(&format!("data-matgui=\"{assets}vendor/matgui/\"")));
+    assert!(!page.contains("/$/ui/vendor/"));
+    for (path, cache) in [
+        (
+            format!("{assets}vendor/matgui/yasgui.min.js"),
+            "public, max-age=31536000, immutable",
+        ),
+        (
+            "/$/ui/assets/0.7.1-0/vendor/matgui/yasgui.min.js".to_owned(),
+            "no-cache",
+        ),
+        ("/$/ui/vendor/matgui/yasgui.min.js".to_owned(), "no-cache"),
+    ] {
+        let r = get(&base, &path).unwrap();
+        assert_eq!(r.header("Cache-Control"), Some(cache), "{path}");
+    }
     // The tour, About and What's new; the newest release notes are for this version, so a
     // release without an entry in ui/whats-new.json fails here.
     assert!(page.contains("/$/ui/guide.js") && page.contains("id=\"about-btn\""));
@@ -2673,7 +2690,7 @@ fn the_web_ui_and_its_embedded_matgui() {
         "127.0.0.1:0",
         Vec::new(),
         Options {
-            matgui_url: Some("https://cdn.example/matgui@6.15.0/build".to_owned()),
+            matgui_url: Some("https://cdn.example/matgui@6.19.0/build".to_owned()),
             ..Options::default()
         },
     )
@@ -2681,7 +2698,7 @@ fn the_web_ui_and_its_embedded_matgui() {
     let cdn = format!("http://{}", server.address());
     server.spawn();
     let page = get(&cdn, "/$/ui/").unwrap().into_string().unwrap();
-    assert!(page.contains("https://cdn.example/matgui@6.15.0/build/yasgui.min.css"));
+    assert!(page.contains("https://cdn.example/matgui@6.19.0/build/yasgui.min.css"));
 
     let server = Server::bind(
         "127.0.0.1:0",

@@ -355,7 +355,7 @@ impl Csg {
             let merged: MultiPolygon<f64> = if parts.len() == 1 {
                 MultiPolygon(parts)
             } else {
-                geo::algorithm::unary_union(&parts)
+                crate::setops::dissolve(&parts)
             };
             let lift = |c: &Coord<f64>| -> P3 {
                 let mut q = [0.0; 3];

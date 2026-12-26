@@ -33,6 +33,12 @@ pub fn is_name_start_char(c: char) -> bool {
         | '\u{10000}'..='\u{EFFFF}')
 }
 
+/// tripletrail: whether XML 1.0 allows this character at all.
+pub fn is_xml_char(c: char) -> bool {
+    // #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]
+    matches!(c, '\t' | '\n' | '\r' | ' '..='\u{FFFD}' | '\u{10000}'..)
+}
+
 pub fn is_name_char(c: char) -> bool {
     // NameStartChar | "-" | "." | [0-9] | #xB7 | [#x0300-#x036F] | [#x203F-#x2040]
     is_name_start_char(c)

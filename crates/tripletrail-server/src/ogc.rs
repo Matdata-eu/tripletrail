@@ -26,7 +26,7 @@ mod cql2;
 mod html;
 mod joined;
 pub(crate) mod write;
-pub(crate) use write::{Edit, allow, write};
+pub(crate) use write::{Edit, Writes, allow, write};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 pub(crate) const TTS: &str = "http://w3id.org/tripletrail/shapes#";
@@ -46,6 +46,13 @@ const JSON_FG_CORE: &str = "http://www.opengis.net/spec/json-fg-1/1.0/conf/core"
 const JSON: &str = "application/json";
 const OPENAPI: &str = "application/vnd.oai.openapi+json;version=3.0";
 
+/// The conformance classes of Part 4 (#1087), named to a caller who may do all it asks (#2199).
+const CONFORMANCE_WRITES: &[&str] = &[
+    "http://www.opengis.net/spec/ogcapi-features-4/1.0/conf/create-replace-delete",
+    "http://www.opengis.net/spec/ogcapi-features-4/1.0/conf/update",
+];
+
+/// The conformance classes every caller gets.
 const CONFORMANCE: &[&str] = &[
     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/core",
     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/geojson",
@@ -53,8 +60,6 @@ const CONFORMANCE: &[&str] = &[
     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/html",
     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/oas30",
     "http://www.opengis.net/spec/ogcapi-features-2/1.0/conf/crs",
-    "http://www.opengis.net/spec/ogcapi-features-4/1.0/conf/create-replace-delete",
-    "http://www.opengis.net/spec/ogcapi-features-4/1.0/conf/update",
     "http://www.opengis.net/spec/ogcapi-features-3/1.0/conf/queryables",
     "http://www.opengis.net/spec/ogcapi-features-3/1.0/conf/filter",
     "http://www.opengis.net/spec/ogcapi-features-3/1.0/conf/features-filter",
@@ -406,6 +411,14 @@ pub(crate) struct Facet {
 }
 
 impl Facet {
+    /// Whether a range's numbers are years (`xsd:gYear`), which are written without a separator
+    /// for thousands (#2210).
+    pub(crate) fn is_year(&self) -> bool {
+        self.range && self.datatype.as_deref().and_then(|d| d.strip_prefix(XSD)) == Some("gYear")
+    }
+}
+
+impl Facet {
     /// A pattern that binds the facet's values of `f` to `v` (both `?name`): the path as a
     /// triple pattern, or the facet's `tts:select` with its other variables renamed so that
     /// they meet nothing outside it. It goes where `f` is bound, so that an `OPTIONAL` in it
@@ -564,7 +577,8 @@ fn add_views(shapes: &Graph, collections: &mut [Collection]) {
             }
             c.views.push(ViewPart {
                 key: key.clone(),
-                title: text(view, &rdfs::LABEL.into_owned()).unwrap_or_else(|| key.clone()),
+                title: text(view, &rdfs::LABEL.into_owned())
+                    .unwrap_or_else(|| tripletrail::shapes::decoded(&key)),
                 description: text(view, &rdfs::COMMENT.into_owned()),
                 order: text(view, &sh("order")).and_then(|o| o.trim().parse().ok()),
                 filters: chosen,
@@ -632,6 +646,46 @@ struct Time {
 impl Time {
     fn is_empty(&self) -> bool {
         self.instant.is_none() && self.start.is_none() && self.end.is_none()
+    }
+
+    /// Takes `path`, that of the property shape `p`, when `tts:time` marks it.
+    fn mark(&mut self, shapes: &Graph, p: NamedOrBlankNodeRef<'_>, path: &str) {
+        let time = NamedNode::new_unchecked(format!("{TTS}time"));
+        let Some(TermRef::NamedNode(role)) = shapes.object_for_subject_predicate(p, &time) else {
+            return;
+        };
+        let slot = match role.as_str().strip_prefix(TTS) {
+            Some("Time-Instant") => &mut self.instant,
+            Some("Time-Start") => &mut self.start,
+            Some("Time-End") => &mut self.end,
+            _ => return,
+        };
+        slot.get_or_insert_with(|| path.to_owned());
+    }
+
+    /// The marks on the shapes that target `class`: `datetime` reads those of a shape without
+    /// a geometry too (#2257).
+    fn of_class(shapes: &Graph, class: &NamedNode) -> Time {
+        let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
+        let mut nodes: Vec<_> = shapes
+            .subjects_for_predicate_object(&sh("targetClass"), class)
+            .collect();
+        nodes.sort_by_key(ToString::to_string);
+        let mut time = Time::default();
+        for node in nodes {
+            for p in shapes
+                .objects_for_subject_predicate(node, &sh("property"))
+                .filter_map(subject)
+            {
+                if let Some(path) = shapes
+                    .object_for_subject_predicate(p, &sh("path"))
+                    .and_then(|path| sparql_path(shapes, path))
+                {
+                    time.mark(shapes, p, &path);
+                }
+            }
+        }
+        time
     }
 }
 
@@ -753,7 +807,7 @@ pub(crate) fn route(
     fg_first: bool,
     view: &View,
     lang: &str,
-    may_write: bool,
+    writes: Writes,
     security: Security,
 ) -> Result<Reply, HttpError> {
     let as_html = match params.get("f") {
@@ -765,7 +819,7 @@ pub(crate) fn route(
         None => fg_first && !html_first,
     };
     let mut reply = answer(
-        state, entry, rest, params, base, timeout, fg, view, lang, may_write, security,
+        state, entry, rest, params, base, timeout, fg, view, lang, writes, security,
     )?;
     if as_html {
         reply = html::page(rest, params, base, reply, &state.options.branding)?;
@@ -776,8 +830,8 @@ pub(crate) fn route(
 
 /// The JSON document of `GET /{ds}/ogc/{rest}`. `view`: the graphs the caller may read,
 /// when not all (#203); everything is then read from those graphs only. `fg`: features in
-/// JSON-FG rather than GeoJSON. `may_write`: whether the caller may write the dataset, which
-/// adds the writes to the OpenAPI definition.
+/// JSON-FG rather than GeoJSON. `writes`: what the caller may write, which the conformance
+/// classes and the OpenAPI definition name.
 #[allow(clippy::too_many_arguments)]
 fn answer(
     state: &State,
@@ -789,7 +843,7 @@ fn answer(
     fg: bool,
     view: &View,
     lang: &str,
-    may_write: bool,
+    writes: Writes,
     security: Security,
 ) -> Result<Reply, HttpError> {
     let format = params.get("f");
@@ -823,7 +877,11 @@ fn answer(
         ["conformance"] => {
             only_params(&["f"])?;
             json_only(&["json"])?;
-            Ok(json(JSON, &json!({ "conformsTo": CONFORMANCE })))
+            let mut classes = CONFORMANCE.to_vec();
+            if writes == Writes::All {
+                classes.extend(CONFORMANCE_WRITES);
+            }
+            Ok(json(JSON, &json!({ "conformsTo": classes })))
         }
         ["api"] => {
             only_params(&["f"])?;
@@ -832,7 +890,7 @@ fn answer(
             // The Part 4 writes of the collections the caller may write (#1429), as `OPTIONS`
             // lists them.
             let mut writable = Vec::new();
-            if may_write {
+            if writes != Writes::None {
                 for c in collections.iter() {
                     if write::writable(state, entry, view, c)? {
                         writable.push(c.id.clone());
@@ -841,7 +899,7 @@ fn answer(
             }
             Ok(json(
                 OPENAPI,
-                &openapi(entry, base, &collections, &writable, security),
+                &openapi(entry, base, &collections, writes, &writable, security),
             ))
         }
         ["collections"] => {
@@ -1083,8 +1141,14 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
     let title = match (names_of(shapes, p).into_iter().next(), &inverse) {
         (Some((_, name)), _) => name,
         // The direction of an inverse path, as Explore shows it (#1735).
-        (None, Some(n)) => format!("← {}", local_name(n.as_str())),
-        (None, None) => key.to_owned(),
+        (None, Some(n)) => format!("← {}", shown_name(n.as_str())),
+        // A key made from the path's IRI has a `_` for what its encoding holds.
+        (None, None) => match shapes.object_for_subject_predicate(p, &sh("path")) {
+            Some(TermRef::NamedNode(n)) if tripletrail::shapes::property_key(n.as_str()) == key => {
+                shown_name(n.as_str())
+            }
+            _ => key.to_owned(),
+        },
     };
     out.insert("title".into(), title.into());
     if let Some(TermRef::Literal(l)) = shapes.object_for_subject_predicate(p, &sh("description")) {
@@ -1200,13 +1264,17 @@ fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Val
             value.insert("spatial".into(), json!({ "bbox": [bbox], "crs": CRS84 }));
         }
         if let Some((start, end)) = &extent.interval {
-            value.insert(
-                "temporal".into(),
-                json!({
-                    "interval": [[start, end]],
-                    "trs": "http://www.opengis.net/def/uom/ISO-8601/0/Gregorian",
-                }),
-            );
+            let mut temporal = json!({
+                "interval": [[start, end]],
+                "trs": "http://www.opengis.net/def/uom/ISO-8601/0/Gregorian",
+            });
+            // Where the times that are known lie, for the map's sliders (#2257).
+            if let Some((first, last)) = &extent.known
+                && (start.is_none() || end.is_none())
+            {
+                temporal["tripletrail:known"] = json!([first, last]);
+            }
+            value.insert("temporal".into(), temporal);
         }
         if !value.is_empty() {
             out["extent"] = value.into();
@@ -1221,6 +1289,9 @@ fn describe(collection: &Collection, base: &str, extent: Option<&Extent>) -> Val
 pub(crate) struct Extent {
     bbox: Option<[f64; 4]>,
     interval: Option<(Option<String>, Option<String>)>,
+    /// The earliest and the latest time any feature has, whether it is a start, an end or an
+    /// instant.
+    known: Option<(String, String)>,
     /// The coordinate system all the geometries are in, when it is one.
     crs: Option<Crs>,
 }
@@ -1404,11 +1475,11 @@ fn extent_of(
     let members = collection.members("?f");
     let (bbox, crs) = bbox_of(engine, collection, stale, view)?;
     let time = &collection.time;
-    let interval = if time.is_empty() {
-        None
+    let (interval, known) = if time.is_empty() {
+        (None, None)
     } else {
         // The earliest start (or instant) and the latest end (or instant); a feature with a
-        // start and no end leaves the span open. Each value is cast in a BIND: an error in an
+        // start and no end leaves the span's end open, one with an end and no start its start. Each value is cast in a BIND: an error in an
         // aggregate's input would void the whole aggregate.
         let dt = xsd::DATE_TIME.as_str();
         // RFC 3339 wants an offset: a value without one is UTC, as `datetime` reads it.
@@ -1439,12 +1510,12 @@ fn extent_of(
                 branches.join(" UNION ")
             )))
         };
-        let first = bound("MIN", &[&time.instant, &time.start]);
-        let open = match (&time.start, &time.end) {
-            (Some(start), Some(end)) => {
+        // Whether a feature has a value for `side` and none for `other`.
+        let open = |side: &Option<String>, other: &Option<String>| match (side, other) {
+            (Some(side), Some(other)) => {
                 let (engine, _deadline) = crate::with_deadline(engine, Some(EXTENT_TIMEOUT));
                 let query = format!(
-                    "ASK {{ {members} ?f {start} ?s . FILTER NOT EXISTS {{ ?f {end} ?e }} }}"
+                    "ASK {{ {members} ?f {side} ?s . FILTER NOT EXISTS {{ ?f {other} ?e }} }}"
                 );
                 // When it cannot tell, the span is left open.
                 !matches!(
@@ -1455,16 +1526,23 @@ fn extent_of(
             (Some(_), None) => true,
             _ => false,
         };
-        let last = if open {
-            None
+        let first = bound("MIN", &[&time.instant, &time.start]);
+        let last = bound("MAX", &[&time.instant, &time.end]);
+        let (open_start, open_end) = (open(&time.end, &time.start), open(&time.start, &time.end));
+        let known = if open_start || open_end {
+            let all = [&time.instant, &time.start, &time.end];
+            bound("MIN", &all).zip(bound("MAX", &all))
         } else {
-            bound("MAX", &[&time.instant, &time.end])
+            None
         };
-        (first.is_some() || last.is_some()).then_some((first, last))
+        let interval = (first.is_some() || last.is_some())
+            .then(|| (first.filter(|_| !open_start), last.filter(|_| !open_end)));
+        (interval, known)
     };
     (!stale.load(Ordering::Acquire)).then_some(Extent {
         bbox,
         interval,
+        known,
         crs,
     })
 }
@@ -1726,7 +1804,8 @@ fn collection_bytes(c: &Collection) -> usize {
 /// write (a new store generation, the same shapes), the collections made before it are
 /// answered while [`refresh_collections`] makes new ones in the background: making them
 /// profiles the data, seconds on a large dataset, which every request after every write
-/// would otherwise pay. A class that a write adds or removes shows up once they are made.
+/// would otherwise pay. A class that a write adds or removes shows up once they are made;
+/// the lists of collections wait a moment for that ([`wait_for_change`]).
 /// A change of the shapes makes them again at once. If a rebuild fails or panics, the next
 /// request after it starts another and the kept collections keep answering meanwhile, so its
 /// error is not shown to clients (a failure without kept collections is).
@@ -1880,6 +1959,32 @@ pub(crate) fn refresh_collections(state: &Arc<State>, entry: &Arc<Entry>, reader
             keep_collections(&entry, reader, version, &Arc::new(collections), empty);
         }
     });
+}
+
+/// How long a request for the list of collections waits for the ones of a write just before it.
+const COLLECTIONS_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Lets a request that a write just before it may change the answer of wait for the rebuild that
+/// [`refresh_collections`] started (#2280), [`COLLECTIONS_WAIT`] at most: the lists of collections,
+/// the map's style, and any request for a collection that the kept ones don't have. Tiles,
+/// and the features of a known collection, are answered from the kept ones at once. `path` is what follows
+/// `/{ds}/ogc` or `/{ds}/tiles` (`service`).
+pub(crate) fn wait_for_change(entry: &Entry, reader: Reader, service: &str, path: &[&str]) {
+    if !rebuilding(entry, reader) {
+        return;
+    }
+    let named = match (service, path) {
+        ("tiles", ["style.json"]) => None,
+        ("tiles", _) => return,
+        (_, ["collections", name, _, ..]) => Some(*name),
+        _ => None,
+    };
+    if named.is_some_and(|name| {
+        kept_collections(entry, reader).is_some_and(|(_, all)| all.iter().any(|c| c.id == name))
+    }) {
+        return;
+    }
+    wait_for_collections(entry, reader, std::time::Instant::now() + COLLECTIONS_WAIT);
 }
 
 /// Waits until the rebuild of the collections of `reader` that [`refresh_collections`] started
@@ -2040,14 +2145,15 @@ fn make_collections_in(
 
 /// Has the dataset's full-text index cover the last property of each `tts:Facet-Text` path of
 /// the map's collections, besides `--text-properties` (#820), so that the map's `q` finds a
-/// feature by those values too ([`text_facet_step`]). The index is made again on the next
+/// feature by those values too ([`text_facet_step`]), and the properties that the node shapes name
+/// their records by (`tts:labelPath`, #2253). The index is made again on the next
 /// search only when that list changes: a new shape set takes effect without a restart.
 ///
 /// Only the facets of the shape set the dataset was given count (its pack and its own set,
 /// [`crate::shapes::declared`]), not those of the shapes generated from the data: those come
 /// from every graph, and which properties the index holds changes its scores, also for a
 /// caller who may read only some graphs (the leak suite, #402).
-fn index_text_facets(state: &State, entry: &Entry) {
+pub(crate) fn index_text_facets(state: &State, entry: &Entry) {
     let declared = match crate::shapes::declared(state, entry, Reader::Map) {
         Ok(Some(shapes)) => collections_of(&shapes).unwrap_or_default(),
         Ok(None) | Err(_) => Vec::new(),
@@ -2058,6 +2164,18 @@ fn index_text_facets(state: &State, entry: &Entry) {
         .filter_map(text_facet_step)
         .map(|(_, last)| last)
         .collect();
+    // The names of records by the shapes' label paths (#2253), of classes without a geometry too.
+    if let Ok(Some(shapes)) = crate::shapes::declared(state, entry, Reader::Search) {
+        let label = NamedNode::new_unchecked(format!("{}labelPath", tripletrail::shapes::TTS));
+        wanted.extend(
+            shapes
+                .triples_for_predicate(&label)
+                .filter_map(|t| match t.object {
+                    TermRef::NamedNode(p) => Some(p.into_owned()),
+                    _ => None,
+                }),
+        );
+    }
     wanted.sort_unstable();
     wanted.dedup();
     let mut set = lock(&entry.map.ogc.text_facets);
@@ -2348,19 +2466,7 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
             if path == drawn || path == first_step {
                 continue;
             }
-            if let Some(TermRef::NamedNode(role)) =
-                shapes.object_for_subject_predicate(p, &tts("time"))
-            {
-                let slot = match role.as_str().strip_prefix(TTS) {
-                    Some("Time-Instant") => Some(&mut time.instant),
-                    Some("Time-Start") => Some(&mut time.start),
-                    Some("Time-End") => Some(&mut time.end),
-                    _ => None,
-                };
-                if let Some(slot) = slot.filter(|s| s.is_none()) {
-                    *slot = Some(path.clone());
-                }
-            }
+            time.mark(shapes, p, &path);
             let key = text(p, &tts("key")).unwrap_or_else(|| match path_term {
                 TermRef::NamedNode(n) => local_name(n.as_str()).to_owned(),
                 _ => path.clone(),
@@ -2374,9 +2480,10 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
                     filters.push(key.clone());
                     let names = names_of(shapes, p);
                     facets.push(Facet {
-                        title: names
-                            .first()
-                            .map_or_else(|| key.clone(), |(_, name)| name.clone()),
+                        title: names.first().map_or_else(
+                            || tripletrail::shapes::decoded(&key),
+                            |(_, name)| name.clone(),
+                        ),
                         names,
                         key: key.clone(),
                         path: path.clone(),
@@ -2425,6 +2532,9 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
                 schemas.insert(key.clone(), property_schema(shapes, p, &key));
                 properties.push((key, path));
             }
+        }
+        if time.is_empty() {
+            time = Time::of_class(shapes, class);
         }
         out.push(Collection {
             id_base: None,
@@ -2636,6 +2746,8 @@ pub(crate) fn local_name(iri: &str) -> &str {
         .filter(|s| !s.is_empty())
         .unwrap_or(iri)
 }
+
+pub(crate) use tripletrail::shapes::shown_name;
 
 /// A SHACL path as a SPARQL property path; `None` for what SPARQL cannot say.
 pub(crate) fn sparql_path(shapes: &Graph, path: TermRef<'_>) -> Option<String> {
@@ -4175,11 +4287,12 @@ pub(crate) fn percent_decode(s: &str) -> Option<String> {
 
 /// A minimal OpenAPI 3.0 definition of the API, with a path per collection.
 /// The OpenAPI definition of the OGC API (#367, #659): the reads of every collection, and the
-/// Part 4 writes (#1429) of those in `writable`.
+/// Part 4 `writes` (#1429) of those in `writable`.
 fn openapi(
     entry: &Entry,
     base: &str,
     collections: &[Collection],
+    writes: Writes,
     writable: &[String],
     security: Security,
 ) -> Value {
@@ -4363,7 +4476,7 @@ fn openapi(
         paths.insert(format!("/collections/{id}/items"), json!({ "get": { "summary": format!("Features of {id}"), "operationId": format!("getFeatures_{id}"), "parameters": items_params, "responses": ok_features("A page of features") } }));
         paths.insert(format!("/collections/{id}/items/{{featureId}}"), json!({ "get": { "summary": format!("One feature of {id}"), "operationId": format!("getFeature_{id}"), "parameters": std::iter::once(param("featureId", "path", json!({ "type": "string" }), "The feature's IRI (or, with a base IRI, its local part), percent-encoded")).chain(feature_params(c)).collect::<Vec<_>>(), "responses": ok_feature("The feature") } }));
         if writable.contains(id) {
-            add_writes(&mut paths, c, &param, &problem);
+            add_writes(&mut paths, c, writes, &param, &problem);
         }
     }
     // A tag per collection (and one for the rest), and a description per operation, as
@@ -4410,11 +4523,13 @@ fn openapi(
 }
 
 /// The Part 4 operations of a collection the caller may write (#1087, #1429): `POST` on its
-/// items, `PUT`, `PATCH` and `DELETE` on a feature, with the methods [`write::methods`] lists
+/// items, `PUT`, `PATCH` and `DELETE` on a feature: the methods [`write::methods`] lists for
+/// `writes`,
 /// and the parameters [`write::PARAMS`] holds, as [`write::write`] answers them.
 fn add_writes(
     paths: &mut Map<String, Value>,
     c: &Collection,
+    writes: Writes,
     param: &dyn Fn(&str, &str, Value, &str) -> Value,
     problem: &Value,
 ) {
@@ -4558,7 +4673,7 @@ fn add_writes(
         let Some(ops) = paths.get_mut(&path).and_then(Value::as_object_mut) else {
             continue;
         };
-        for method in write::methods(true, item) {
+        for method in write::methods(writes, item) {
             if let Some(op) = operation(method) {
                 ops.insert(method.to_ascii_lowercase(), op);
             }
@@ -4797,5 +4912,15 @@ mod tests {
         let iri = "http://example.com/a b#c/d?e";
         assert_eq!(percent_decode(&percent_encode(iri)).unwrap(), iri);
         assert!(percent_decode("%zz").is_none());
+    }
+
+    #[test]
+    fn a_name_from_an_iri_is_decoded_when_it_can_be() {
+        let name = |local: &str| shown_name(&format!("http://example.org/ns#{local}"));
+        assert_eq!(name("In%20dienst"), "In dienst");
+        assert_eq!(name("Vermogen%20%28kW%29"), "Vermogen (kW)");
+        for as_is in ["label", "100%", "a%2", "a%zz", "a%FF", "a%0Ab", "%20"] {
+            assert_eq!(name(as_is), as_is);
+        }
     }
 }

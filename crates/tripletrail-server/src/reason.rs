@@ -71,15 +71,18 @@ pub(crate) fn rdf_reply(format: RdfFormat, triples: &[Triple]) -> Result<Reply, 
 }
 
 /// A shapes graph that does not compile is a `422` saying why (the shape lint of #401: compile
-/// errors such as pre-binding refusals, with the shape); a cancelled run is the timeout's `503`.
+/// errors such as pre-binding refusals, with the shape); a cancelled run is the timeout's `503`,
+/// and one that needs too much memory has that of a query.
 pub(crate) fn shacl_error(e: tripletrail::Error) -> HttpError {
     shacl_error_as(e, "The shapes do not compile")
 }
 
 pub(crate) fn shacl_error_as(e: tripletrail::Error, what: &str) -> HttpError {
+    let message = e.to_string();
+    let limited = ["cancelled", "more memory than its limit"];
     match &e {
-        tripletrail::Error::Shacl(_) if !e.to_string().contains("cancelled") => {
-            HttpError(422, format!("{what}: {e}"))
+        tripletrail::Error::Shacl(_) if !limited.iter().any(|l| message.contains(l)) => {
+            HttpError(422, format!("{what}: {message}"))
         }
         _ => e.into(),
     }
@@ -106,7 +109,7 @@ pub(crate) fn validate(
     if let Some(format) = rdf_wanted(request, params)? {
         let mut triples = Vec::new();
         engine
-            .validate_report(&target.shapes, data, true, &mut |t| triples.push(t))
+            .validate_report_checked(&target.shapes, data, &[], true, &mut |t| triples.push(t))
             .map_err(shacl_error)?;
         return rdf_reply(format, &triples);
     }
@@ -116,8 +119,8 @@ pub(crate) fn validate(
     // Results of a severity that makes the data not conform (all but sh:Debug and sh:Trace).
     let mut disallowed = 0usize;
     let mut cells = tripletrail::shacl::Cells::default();
-    let counts = engine
-        .validate_counted(&target.shapes, data, true, &mut |r| {
+    let (counts, _) = engine
+        .validate_checked(&target.shapes, data, &[], true, &mut |r| {
             total += 1;
             if tripletrail::shacl::disallows_conformance(r.severity) {
                 disallowed += 1;
@@ -437,9 +440,10 @@ fn entailment(
     engine: &Engine,
     skip: &[&str],
     regime: tripletrail::store::entail::Regime,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Entailment, HttpError> {
     use tripletrail::store::Dataset;
+    use tripletrail::store::entail::Bounds;
     let Dataset::TripleTrail(store) = engine.store() else {
         return Err(HttpError::bad_request(
             "Reasoning needs the tripletrail store",
@@ -455,7 +459,11 @@ fn entailment(
     let into = tripletrail::oxigraph::model::NamedNodeRef::new_unchecked(ENTAILED_GRAPH);
     let done = fork
         .transaction(|t| {
-            Ok::<_, tripletrail::store::StoreError>(t.entail_until(into, regime, cancelled))
+            Ok::<_, tripletrail::store::StoreError>(t.entail_until(
+                into,
+                regime,
+                &Bounds::new(cancelled),
+            ))
         })
         .map_err(|e| HttpError::internal_error(e.to_string()))?;
     if done.is_none() {

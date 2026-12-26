@@ -13,7 +13,7 @@ encryption at rest. Each section is a starting point; the [server reference](../
 - HTTPS, from a reverse proxy or the server itself.
 - The addresses of a reverse proxy or ingress in the auth configuration: see
   [behind a reverse proxy](#behind-a-reverse-proxy-or-an-ingress).
-- `--timeout` so that no query holds the server for long, and limits per dataset or caller
+- `--timeout` so that no query or SHACL validation holds the server for long, and limits per dataset or caller
   if many people share it.
 - Backups on a schedule, kept somewhere else.
 - The data, backups, write-ahead log archive, temporary files and logs on an encrypted
@@ -68,9 +68,9 @@ The **Tasks & backups** page of the web UI does the same by hand. It says what e
 and links to this chapter, as the Access pages link to [Access control](12-access-control.md);
 the book button in the top bar opens the guide where it shows the page you are on (the Map page
 opens [The Map page](10-maps-and-apis.md#the-map-page)). Those links go to docs.tripletrail.eu: a
-server whose users cannot reach it, or that serves its own copy of the guide, points them
-elsewhere with `--docs-url` (an http(s) URL, or a path on the server such as `/docs`). See
-[backups](../server.md#backups).
+server whose users cannot reach it serves [its own copy](#without-internet-access) with
+`--docs-dir`, or points them elsewhere with `--docs-url` (an http(s) URL, or a path on the server
+such as `/docs`). See [backups](../server.md#backups).
 
 ## New data without downtime
 
@@ -252,6 +252,12 @@ tripletrail serve --location /replica --follow rail=http://leader:7878/rail --fo
 
 The replica's log has a warning when it lets more people read than its leader does.
 
+A shape pack and the shapes that you made on the Shapes page
+([chapter 6](06-validation-and-reasoning.md)) stay on the leader too, and the replica's log says so.
+Keep their files somewhere else as well: after a promotion you
+put them on the new leader, with `PUT /$/datasets/rail/shapes/pack` and
+`PUT /$/datasets/rail/shapes/files`.
+
 A replica answers queries only. `/$/status` shows how far behind it is. Leave room in its
 `--location` for the largest transaction the leader commits: the replica collects a long one in a
 file there before it applies it.
@@ -266,6 +272,9 @@ version=$(curl -s -D - -o /dev/null --data-urlencode 'update=INSERT DATA { <x:a>
 curl -H "TripleTrail-Min-Version: $version" --data-urlencode 'query=ASK { <x:a> <x:b> <x:c> }' \
   http://replica:7878/rail/query
 ```
+
+The JavaScript client and the Python package have this built in: see
+[reading your own writes](14-high-availability.md#stale-reads-and-reading-your-own-writes).
 
 To lose no answered write when the leader's machine dies, start the leader with
 `--sync-replicas 1`: each write then answers only once a replica holds it too (a millisecond or
@@ -351,7 +360,9 @@ See [read replicas](../server.md#read-replicas).
 - `--keep-alive-timeout 60` (the default) closes a connection that sends nothing for 60
   seconds, between requests or in the middle of one, so that clients that keep connections
   open and forget them do not pile up: each open connection holds a thread. An answer that
-  takes longer is still sent whole, and the connection closes after it. `0` keeps connections open until the client
+  takes longer is still sent whole, and the connection closes after it. A client that takes
+  nothing of its answer for that long, or sends next to nothing of its request, is cut off
+  too; a slow line that keeps moving is not. `0` keeps connections open until the client
   closes them, which suits a reverse proxy with a pool of its own; a negative number stops
   the server at start:
 
@@ -369,10 +380,12 @@ tripletrail serve --keep-alive-timeout=-1
 - `--query-memory 2G` bounds the memory of one query. `queryMemory` in the limits file sets
   a lower limit for one dataset, and a request may ask for less with `query-memory`. A map
   tile, facet count or OGC API page holds that limit for all of its queries together (1 GiB
-  without either), and the paths and rows of a routing function have the same limit. A query
+  without either), and the paths and rows of a routing function have the same limit. The
+  network that a routing function reads has to fit in the limit you set. A query
   whose joins, sorts and groups together would hold more fails with 503 instead of taking the
   server's memory, and so does a spatial join of two large sides that would not fit even read
-  in parts:
+  in parts. Long texts that a query computes count too, and one computed value may take a
+  quarter of the limit (at least 16 MiB and at most 256 MiB): a longer one fails with 400:
 
 <!-- test: run -->
 ```sh
@@ -498,7 +511,9 @@ below instead.
   builds the spatial index again by itself, so `/$/ready` turns `200` without a spatial query
   asking for it. A script or dashboard that shows
   the state rather than routing traffic asks `/$/ready?report`, which answers `200` either
-  way, with `ready` in its body. The Docker image's health check calls `tripletrail health`.
+  way, with `ready` in its body. The body names the datasets to callers who may see them; a closed
+  server tells a probe without a key only how many there are. The Docker image's health check calls
+  `tripletrail health`.
 
 <!-- test: run -->
 ```sh
@@ -595,6 +610,27 @@ tripletrail_budget_trips_total{dataset="rail_v1",budget="rows"} 1
 tripletrail_budget_trips_total{dataset="rail_v1",budget="partial"} 0
 ```
 
+- On an Enterprise server, `tripletrail_license_expiry_timestamp_seconds` is when the licence
+  ends. Administrators see the same on the Server page, and a warning over every page from 30 days
+  before. This Prometheus rule tells you two months ahead, and when the server has no licence that
+  it accepts (`job="tripletrail"` is the name of your scrape job):
+
+```yaml
+groups:
+  - name: tripletrail-licence
+    rules:
+      - alert: TripleTrailLicenceEnds
+        expr: tripletrail_license_expiry_timestamp_seconds - time() < 60 * 86400
+        for: 1h
+        annotations:
+          summary: "The TripleTrail licence of {{ $labels.instance }} ends in {{ $value | humanizeDuration }}"
+      - alert: TripleTrailLicenceMissing
+        expr: up{job="tripletrail"} == 1 unless on (instance) tripletrail_license_expiry_timestamp_seconds
+        for: 1h
+        annotations:
+          summary: "{{ $labels.instance }} has no TripleTrail licence that it accepts"
+```
+
 - For Grafana, import [`deploy/grafana/tripletrail.json`](../../deploy/grafana/tripletrail.json)
   (Dashboards → New → Import) and pick your Prometheus data source: requests, errors,
   latency, timeouts, limits and memory per dataset, commits, checkpoints and the
@@ -625,6 +661,15 @@ tripletrail serve --location /data --dataset rail \
 ```
 
 ## Behind a reverse proxy or an ingress
+
+A server that strangers can reach belongs behind a proxy that limits how many connections one
+address may hold (`limit_conn` in nginx) and how long the body of a request may take
+(`read_body` among Caddy's `timeouts`): many clients that each send slowly could else keep the
+server busy.
+
+Let the proxy speak HTTP/1.1 to the server (`proxy_http_version 1.1` in nginx). A client of
+HTTP/1.0, which such a proxy can be, gets an answer of 64 MiB at most, and only once it is whole;
+a larger one is refused with a 503.
 
 To the server, every request that a reverse proxy or a Kubernetes ingress passes on comes from
 one address: the proxy's. The server counts failed sign-ins and the limits of anonymous callers
@@ -798,6 +843,37 @@ proxy auto-config (PAC) file, is not supported: run a local helper such as
 [px](https://github.com/genotrance/px) or [cntlm](https://cntlm.sourceforge.net/) that does the
 Windows sign-in, and point `--outbound-proxy` at it. See
 [outbound proxy](../server.md#outbound-proxy) for every setting.
+
+## Without internet access
+
+TripleTrail runs on a server that reaches no other host: it asks for no licence or update, and the
+web UI is in the binary. Two things come from the internet unless you say otherwise, the map's
+background and the guide that the documentation links open. Carry these files over from a machine
+that does have access, all of the same [release](https://github.com/Matdata-eu/tripletrail/releases):
+
+- the archive for your platform, or the Docker image as a file
+  (`docker save ghcr.io/matdata-eu/tripletrail:<version> -o tripletrail.tar`, then
+  `docker load -i tripletrail.tar` on the server);
+- `tripletrail-docs-<version>.tar.gz`, this guide and the reference as web pages;
+- `SHA256SUMS`. [Check its signature](01-install.md#check-a-download) before you carry it over, as
+  that needs the internet; on the server, `sha256sum --check --ignore-missing SHA256SUMS` then
+  shows that the files are the ones you checked;
+- for scripts, the Python package with what it needs
+  (`pip download tripletrail==<version> -d wheels`, then
+  `pip install --no-index --find-links wheels tripletrail` on the server; both with the same
+  Python version and platform), and the JavaScript client (`npm pack @matdata/tripletrail-client`
+  gives a file that `npm install` takes).
+
+Unpack the guide and name its folder when you start the server:
+
+```sh
+tar -xzf tripletrail-docs-<version>.tar.gz
+tripletrail serve --location data --docs-dir tripletrail-docs-<version> --map-tiles none
+```
+
+The guide is then at `http://localhost:7878/$/docs/`, with its search, and every documentation link
+of the web UI opens it there. `--map-tiles none` leaves the map without a background; with a tile
+server on your own network, give its address instead.
 
 ## Upgrading and rolling back
 
@@ -1228,7 +1304,9 @@ tail -n 1 audit.jsonl
 ```
 
 `graphs` says how many quads the update added to and removed from each graph (`null` is the
-default graph).
+default graph). The line of an access change has a `change` instead: the id, groups and datasets
+of a key that was made or revoked, or the hash of a dataset's policies before and after. The key
+itself is never in the log.
 
 Each line carries the hash of the line before it, so a line that is removed, changed or moved
 breaks the chain, and `tripletrail audit verify` finds it:
@@ -1541,7 +1619,8 @@ site could use that.
 Changes (updates, uploads, admin requests) sent by a page of another site are refused,
 whatever the user signed in with. Clients that are not browsers, such as curl or scripts, send
 no `Origin` and work as before. To let the pages of your own application change data, list
-its origin with `--cors https://app.example.org`.
+its origin with `--cors https://app.example.org`. For a SPARQL editor on another site that only
+sends queries, `--cors` without an origin is enough.
 
 <!-- test: serve -->
 ```sh

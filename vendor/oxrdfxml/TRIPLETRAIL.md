@@ -23,9 +23,36 @@ itself (#1444); these changes are what it still lacks:
    `oxttl::language`, #2073): `xml:lang="en-GB"`, not `en-gb`. The crate depends on the vendored
    oxttl for it.
 
+4. **An XML literal is read in exclusive canonical form** (`LiteralNamespaces` in
+   `src/parser.rs`, #2081): each element declares the namespaces its own name and attributes use,
+   not every one the document around it declares. Attributes are sorted, and quotes in text stay
+   as they are.
+
+5. **Blank node labels are written as XML names** (`node_id` in `src/serializer.rs`, #2086), a
+   different one for each label: `rdf:nodeID="03c2"` is not valid.
+
+6. **What RDF/XML can't write is an error** (`check_triple` in `src/serializer.rs`, #2052): a
+   predicate without an XML name at its end, or a literal with a character XML doesn't allow. A
+   class without such a name is written as an `rdf:type` property.
+
+7. **An unknown `rdf:parseType` is read as `Literal`** (#2272), as section 7.2.20 of RDF/XML
+   says, with a warning on standard error for each value (10 at most). Upstream leaves the
+   property out without a word.
+
+8. **An XML literal may be empty** (#2251), and **`xml:lang=""` switches the language off**
+   (#2259). Upstream refuses both.
+
+9. **Elements nest at most 1,024 deep** (`MAX_ELEMENT_NESTING`, `parse_start_event` in
+   `src/parser.rs`): each element is read with what those around it declare, so the time grew
+   with the square of the depth.
+
+10. **Names may not be written out to too much** (`written` in `src/parser.rs`): namespaces, base
+    addresses, languages and entities are in a document once and in each name made from them again.
+    They count each time, as in Turtle (`oxttl::written`), also where an XML literal declares them.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxrdfxml: copy it over `src/`, apply the `tripletrail:` changes again (drop
-this copy and the patch once a release has both), and run
+this copy and the patch once a release has them all), and run
 `cargo test -p tripletrail --test xml_parsers` and the W3C RDF/XML suites
 (`tripletrail-testsuite --suite rdf11-xml --suite rdf12-xml`).
