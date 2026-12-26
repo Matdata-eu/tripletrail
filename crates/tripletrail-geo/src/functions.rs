@@ -1494,11 +1494,7 @@ pub fn function_table() -> FunctionTable {
         "ST_AsText",
         func(|args| {
             let [a] = args else { return None };
-            let g = geom(a)?;
-            if let Some(s) = &g.surface {
-                return Some(Literal::from(crate::literal::surface_wkt(s, &g.crs, true)).into());
-            }
-            Some(Literal::from(crate::wkt_out::string(&g.geometry)).into())
+            Some(Literal::from(crate::literal::postgis_text(&*geom(a)?, false)).into())
         }),
     );
 

@@ -1325,6 +1325,7 @@ fn geometric_median(pts: &[Coord<f64>], tol: f64, max_iter: usize) -> Option<Coo
 /// The geometry of a WKT text, of one of the types `expected` (any for none), in the CRS of
 /// `srid_arg`. SRID 0 is PostGIS's "not given": the text's own CRS, or CRS84.
 pub(crate) fn typed_text(text: &str, expected: &[&str], srid_arg: Option<&Term>) -> Option<Term> {
+    let text = crate::literal::with_dimension(text);
     let t: Term = Literal::new_typed_literal(text, crate::literal::WKT_LITERAL).into();
     let g = geom(&t)?;
     let kind = crate::postgis::postgis_type(&g.geometry);
@@ -1388,10 +1389,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a] = args else { return None };
             let g = geom(a)?;
-            let body = match &g.surface {
-                Some(s) => crate::literal::surface_wkt(s, &g.crs, true),
-                None => crate::wkt_out::string(&g.geometry),
-            };
+            let body = crate::literal::postgis_text(&g, true);
             string(match srid(&g.crs) {
                 0 => body,
                 s => format!("SRID={s};{body}"),

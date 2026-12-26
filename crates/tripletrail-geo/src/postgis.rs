@@ -540,8 +540,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                     return None;
                 };
                 let t: Term = Literal::new_typed_literal(l.value(), datatype).into();
-                let g = geom(&t)?;
-                out(g.geometry.clone(), &g.crs)
+                Some(crate::literal::geom_literal(&*geom(&t)?))
             }),
         );
     }

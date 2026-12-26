@@ -20,6 +20,7 @@ mod gml;
 mod grid;
 mod hash;
 mod hausdorff;
+mod heights;
 mod hull3d;
 mod jena;
 mod letters;
