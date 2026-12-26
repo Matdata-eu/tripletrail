@@ -65,6 +65,7 @@ pub fn validate(files: &Files, test: &Test, token: CancellationToken) -> Result<
         .validate_checked(
             &shapes,
             GraphNameRef::NamedNode(data.as_ref()),
+            &[],
             false,
             &mut |r| writer.result(&r, &mut sink),
         )
