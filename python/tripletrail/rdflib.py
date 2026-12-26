@@ -15,7 +15,8 @@ It needs only rdflib (`pip install tripletrail[rdflib]`). It is adapted from oxr
 """
 
 import shutil
-from typing import Any, Callable, Dict, Generator, Iterable, Iterator, Mapping, Optional, Tuple, Union, cast
+from itertools import groupby
+from typing import Any, Callable, Dict, Generator, Iterable, Iterator, List, Mapping, Optional, Tuple, Union, cast
 
 from rdflib import Graph
 from rdflib.graph import DATASET_DEFAULT_GRAPH_ID
@@ -184,12 +185,30 @@ class TripleTrailStore(Store):
             pattern = _pattern(triple_pattern, context)
         except (TypeError, ValueError):
             return iter(())
+        quads = self._inner.quads_for_pattern(*pattern)
+        if context is not None:
+            return (
+                (
+                    (from_tripletrail(q.subject), from_tripletrail(q.predicate), from_tripletrail(q.object)),
+                    iter((self._graph(q.graph_name),)),
+                )
+                for q in quads
+            )
+        # Over every graph, a triple comes once, with all its graphs (#2427).
+        groups: Iterable[Tuple[Any, Iterable[Any]]]
+        if self._inner._groups_triples:
+            groups = groupby(quads, key=lambda q: q.triple)
+        else:
+            by_triple: Dict[Any, List[Any]] = {}
+            for q in quads:
+                by_triple.setdefault(q.triple, []).append(q)
+            groups = by_triple.items()
         return (
             (
-                (from_tripletrail(q.subject), from_tripletrail(q.predicate), from_tripletrail(q.object)),
-                iter((self._graph(q.graph_name),)),
+                (from_tripletrail(t.subject), from_tripletrail(t.predicate), from_tripletrail(t.object)),
+                iter([self._graph(q.graph_name) for q in of]),
             )
-            for q in self._inner.quads_for_pattern(*pattern)
+            for t, of in groups
         )
 
     def __len__(self, context: Optional[Graph] = None) -> int:
