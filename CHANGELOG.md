@@ -942,6 +942,13 @@ version by name. No change to the store format is planned between this candidate
   a narrow screen (#2271).
 - RDF/XML: a property with an `rdf:parseType` that is not a standard value is read as an XML
   literal, with a warning, instead of being left out without a word (#2272).
+- `st:ST_VoronoiPolygons` gives one cell for every distinct point. It left cells out for some points
+  on a raster, without a message, and gave no value for two points or points in a row.
+  `st:ST_VoronoiLines` no longer gives a line without a length for the corners of a square. With a
+  third argument the diagram fills at least the area it fills without one, as in PostGIS (#2206).
+- `st:ST_HausdorffDistance` measures from each vertex to the nearest point of the other geometry, as
+  PostGIS does. It measured to the nearest vertex only, so the same shape drawn with one more vertex
+  was at a distance. It takes PostGIS's optional third argument, `densifyFrac` (#2213).
 
 ## 0.7.0 - 2026-12-23
 
