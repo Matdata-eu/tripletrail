@@ -607,6 +607,18 @@ fn make_schema(sets: &Sets) -> Result<Schema, async_graphql::dynamic::SchemaErro
         mutation = mutations(mutation, set, &type_name);
     }
     let any_set = !sets.is_empty();
+    // GraphQL has no type without fields: a dataset with no class yet still answers
+    // introspection and `__typename`, so that clients and the web UI can connect (#2222).
+    if !any_set {
+        query = query.field(
+            GqlField::new("_empty", TypeRef::named(TypeRef::BOOLEAN), |_| {
+                FieldFuture::new(async { Ok(Some(async_graphql::Value::from(true))) })
+            })
+            .description(
+                "The dataset has no class with records yet: it gets its fields with its first typed data",
+            ),
+        );
+    }
     let mut builder = Schema::build("Query", any_set.then_some("Mutation"), None)
         .register(query)
         .register(Scalar::new("JSON").description(
