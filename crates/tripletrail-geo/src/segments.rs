@@ -299,6 +299,75 @@ pub(crate) fn apart(lines: &[LineString<f64>]) -> Vec<LineString<f64>> {
     out.finish()
 }
 
+/// The part of `s` that `t` runs along, in the direction of `t`.
+fn runs_along(s: Line<f64>, t: Line<f64>) -> Option<Stretch> {
+    let d = s.delta();
+    let len2 = d.x * d.x + d.y * d.y;
+    let tolerance = 1e-12 * len2.sqrt().max(1.0);
+    let off = |p: Coord<f64>| ((p.x - s.start.x) * d.y - (p.y - s.start.y) * d.x) / len2.sqrt();
+    if off(t.start).abs() > tolerance || off(t.end).abs() > tolerance {
+        return None;
+    }
+    let along = |p: Coord<f64>| ((p.x - s.start.x) * d.x + (p.y - s.start.y) * d.y) / len2;
+    // In the direction of `t`, and no further than `s` goes.
+    let cut = |p: Coord<f64>| match along(p) {
+        t if t <= 1e-12 => Cut {
+            t: 0.0,
+            at: s.start,
+        },
+        t if t >= 1.0 - 1e-12 => Cut { t: 1.0, at: s.end },
+        t => Cut { t, at: p },
+    };
+    let (from, to) = (cut(t.start), cut(t.end));
+    (from.t != to.t).then_some((from, to))
+}
+
+/// The parts of the lines `a` that the lines `b` run along, each once: where both run the same
+/// way, and where they run opposite ways. The first pass of a line over a part counts.
+pub(crate) fn shared_paths(
+    a: &[LineString<f64>],
+    b: &[LineString<f64>],
+) -> (Vec<LineString<f64>>, Vec<LineString<f64>>) {
+    let segments = |lines: &[LineString<f64>]| -> Vec<Line<f64>> {
+        let all = lines.iter().flat_map(LineString::lines);
+        all.filter(has_length).collect()
+    };
+    let (a, b) = (segments(a), segments(b));
+    let (mut same, mut opposite) = (Vec::new(), Vec::new());
+    for (i, &s) in a.iter().enumerate() {
+        let theirs: Vec<Stretch> = b.iter().filter_map(|&t| runs_along(s, t)).collect();
+        if theirs.is_empty() {
+            continue;
+        }
+        let own: Vec<(usize, Stretch)> = a
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .filter_map(|(j, &t)| Some((j, runs_along(s, t)?)))
+            .collect();
+        let mut cuts: Vec<Cut> = theirs.iter().flat_map(|x| [x.0, x.1]).collect();
+        cuts.extend(own.iter().flat_map(|(_, x)| [x.0, x.1]));
+        cuts.sort_by(|x, y| x.t.total_cmp(&y.t));
+        cuts.dedup_by(|y, x| y.t - x.t <= 1e-12);
+        for w in cuts.windows(2) {
+            let middle = (w[0].t + w[1].t) / 2.0;
+            let over = |x: &Stretch| x.0.t.min(x.1.t) < middle && middle < x.0.t.max(x.1.t);
+            if own.iter().any(|(j, x)| *j < i && over(x)) {
+                continue;
+            }
+            if let Some(first) = theirs.iter().find(|x| over(x)) {
+                let part = LineString(vec![w[0].at, w[1].at]);
+                if first.0.t < first.1.t {
+                    same.push(part);
+                } else {
+                    opposite.push(part);
+                }
+            }
+        }
+    }
+    (same, opposite)
+}
+
 /// Lines that do not run along each other, cut where they cross or touch. Both get the same
 /// point.
 pub(crate) fn cut_at_crossings(lines: &[LineString<f64>]) -> Vec<LineString<f64>> {

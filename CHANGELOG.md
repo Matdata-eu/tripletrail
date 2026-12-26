@@ -1022,6 +1022,12 @@ version by name. No change to the store format is planned between this candidate
   is drawn (#2348).
 - An update may declare prefixes and a base again after each `;`, as SPARQL and Fuseki allow. It was
   a syntax error (#2175).
+- `st:ST_LargestEmptyCircle` finds the largest circle where a larger one would fit outside the hull:
+  the search looked for it there and gave a smaller one (#2355).
+- `st:ST_BuildArea` keeps a hole that touches the outer ring in a point. The hole was filled.
+  `st:ST_Polygonize` writes such a hole as a ring of its own (#2356).
+- `st:ST_SharedPaths` and `st:ST_WrapX` count a part of a line that runs back over itself once, as
+  PostGIS does. `st:ST_Node` and `st:ST_UnaryUnion` already do since #2347 (#2358).
 
 ## 0.7.0 - 2026-12-23
 
