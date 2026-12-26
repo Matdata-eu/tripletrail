@@ -205,6 +205,17 @@ function skipLink() {
  *  reads it. Other text is left as it is, "1.234,5" too. */
 const pointed = (text) => String(text ?? "").trim().replace(/^([-+]?\d+),(\d+)$/, "$1.$2");
 
+/** Why classes of `/search/classes` have no records on a page of dataset `ds`: they are only in
+ *  named graphs, which the pages do not read (#2209). Null when none of `classes` is so. */
+function elsewhere(classes, ds) {
+  const away = classes.filter((c) => c.graphs && c.graphs.length);
+  if (!away.length) return null;
+  const graphs = [...new Set(away.flatMap((c) => c.graphs))];
+  const of = away.length === 1 ? away[0].title : away.length === 2 ? `${away[0].title} and ${away[1].title}` : `${away.length} classes`;
+  return `The records of ${of} are in the named graph${graphs.length === 1 ? "" : "s"} ${graphs.slice(0, 3).join(", ")}, and this page shows the default graph. `
+    + `To see them here, add them to it with the update ADD <${graphs[0]}> TO DEFAULT, or start the server with --union-default-graph ${ds}.`;
+}
+
 /** Whether `text` is a number as a person types it, with a decimal comma too. */
 const isNumber = (text) => /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(pointed(text));
 
@@ -233,4 +244,4 @@ function parseJson(text) {
   return JSON.parse(exact, (k, v) => ((k === "coordinates" || k === "bbox") && Array.isArray(v) && v.length && !v.some((x) => typeof x === "string" && !isNumber(x)) ? numbers(v) : v));
 }
 
-export { isNumber, exactNumber, parseJson, pointed, skipLink, gridRoles, showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };
+export { elsewhere, isNumber, exactNumber, parseJson, pointed, skipLink, gridRoles, showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };
