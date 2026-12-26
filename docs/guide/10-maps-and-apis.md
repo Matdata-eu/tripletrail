@@ -1167,7 +1167,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
 - A new record takes the IRI you give it, else one from the shape's `tts:iriTemplate`, else a
   `urn:uuid:` IRI.
 - **Delete…** first says how many links from other resources would be left pointing at the
-  record (the links you can see: those you may not read are not counted).
+  record (the links you can see: those you may not read are not counted). A record of two classes,
+  such as a room that is also a space, goes from both, with its geometry. When it has values that
+  the form does not show, those stay, and the dialog says so before you delete.
 - The geometry is a WKT box with a map under it. Type the WKT in WGS 84, longitude then
   latitude, and the map follows it; a WKT that cannot be read is named next to the box, and Save
   writes nothing until it can. On the map, **Point**, **Line** and **Polygon** draw a new part
@@ -2438,7 +2440,8 @@ curl -s -X POST 'http://localhost:7878/ds/api/v1/Station?dry=true' \
 "violations":[]
 ```
 
-A dry `DELETE` also says how many links to the record would be left (`referencedBy`). The
+A dry `DELETE` also says how many links to the record would be left (`referencedBy`), and what
+stays of the record when it has values that its class's keys don't show (`stays`). The
 API's definition (`/ds/api/openapi.json`) lists `dry` and `timeout` on every write, with the
 dry run's 200, so a client generated from it can make dry runs too.
 
