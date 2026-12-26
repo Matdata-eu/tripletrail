@@ -989,6 +989,9 @@ version by name. No change to the store format is planned between this candidate
   `OFFSET`, and an update with one fails. It gave no rows, or too few, and that answer was kept in the
   result cache. An error inside `EXISTS`, `NOT EXISTS` or `MINUS` (such as a limit, or a `SERVICE`
   that fails) now ends the query too.
+- A GraphQL request whose brackets nest more than 200 levels deep answers `400` with a message
+  that names the limit. A GML or KML literal whose elements nest more than 128 deep is not a
+  geometry.
 
 ## 0.7.0 - 2026-12-23
 
