@@ -1833,7 +1833,8 @@ fn order_pair<T: Hash>(a: T, b: T) -> (T, T) {
 }
 
 fn order_vec<T: Hash>(mut vec: Vec<T>) -> Vec<T> {
-    vec.sort_unstable_by_key(|a| hash(a));
+    // Each hash once: a branch of a UNION can hold a long VALUES.
+    vec.sort_by_cached_key(|a| hash(a));
     vec
 }
 
