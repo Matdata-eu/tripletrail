@@ -1044,9 +1044,6 @@ impl AggregateFunctionAccumulator for Accumulator {
         }
         let crs = self.crs.clone()?;
         let sources = std::mem::take(&mut self.zm_sources);
-        if let Aggregate::Extent3D = self.kind {
-            return extent_3d(&self.geometries, &sources, &crs);
-        }
         if let Aggregate::MakeLine = self.kind {
             let mut coords: Vec<geo::Coord<f64>> = Vec::new();
             for g in &self.geometries {
