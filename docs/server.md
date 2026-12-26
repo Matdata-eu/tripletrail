@@ -998,11 +998,10 @@ and the setting stays as it was.
 - The [REST API](#rest-api-json-ld), its batches and CSV import, OGC API Features and
   [GraphQL](#graphql) refuse the same writes, and name the record, the key and the value in the
   form of their other errors (#625).
-- Lifting and the server's own jobs write through the same check, so nothing passes it, but
-  they answer with a plain message instead of the list of violations.
-- A [pipeline](#pipelines) doesn't write to a served dataset. In a workspace it runs on a copy,
-  which refuses nothing; what the workspace then sends to the dataset is an update or a patch,
-  which is refused as above.
+- Pipelines, lifting and the server's own jobs write through the same check, so nothing passes
+  it, but they answer with a plain message instead of the list of violations.
+- A [pipeline](#pipelines) step with `clear: true` fails on such a dataset before it empties the
+  graph, because the data that follows could be refused.
 - `tripletrail load`, `pipeline run` and other commands on the dataset's directory don't check.
   [Validate](#shacl-service) after them.
 
