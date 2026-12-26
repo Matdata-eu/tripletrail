@@ -9,7 +9,10 @@
 
 #[path = "support/listening.rs"]
 mod listening;
+#[path = "support/ports.rs"]
+mod ports;
 
+use ports::free_port;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -87,16 +90,6 @@ fn answer(stream: TcpStream, stored: &Stored) -> Option<()> {
         text.len()
     )
     .ok()
-}
-
-/// A free port below the ephemeral range (#912), which a member keeps through its restarts.
-fn free_port() -> u16 {
-    use std::hash::{BuildHasher, RandomState};
-    let random = RandomState::new();
-    (0u32..1000)
-        .map(|attempt| 20_000 + (random.hash_one(attempt) % 12_000) as u16)
-        .find(|&port| TcpListener::bind(("127.0.0.1", port)).is_ok())
-        .expect("a free port below the ephemeral range")
 }
 
 /// Three members, each with the one command it is always started with.

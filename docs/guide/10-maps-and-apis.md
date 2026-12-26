@@ -328,6 +328,14 @@ geometry says so in its Layers panel and links to the datasets that have layers.
 - **Fresh tiles**: the browser keeps the tiles it has seen, so panning back costs no request.
   After a write to the dataset, the page moves to the new data by itself within 30 seconds
   (at once when you change a filter, or come back to the tab), with no reload.
+- **Refresh**, the round arrows among the map's buttons, loads the tiles, the counts, the
+  Overview and the feature open beside the map again, and leaves the view and the filters as
+  they are. The line at the bottom left says when the data is from ("Data as of 21:35:10"), or
+  that a refresh failed. For data that changes all the time, such as the positions of vehicles,
+  the clock under the button does the same **every 5 seconds**, **every 30 seconds** or **every
+  minute**. It is off at first, rests while the page is hidden, and asks only whether anything
+  changed until something did. The interval is in the page's link (`refresh=5`), so a screen on
+  the wall can open the map with it.
 - **Layers**: the eye beside a layer shows or hides it (**Show all** and **Hide all** do every
   layer). A layer drawn only from a closer zoom is greyed out until then, with a magnifier
   that zooms in to it. The funnel opens the layer's filters and shows how many are on.
@@ -350,8 +358,8 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   OpenStreetMap. Esc or a click elsewhere closes it, and Shift+right-click gives the browser's
   own menu.
 - The feature open beside the map is outlined in navy.
-- The page's link keeps the view, the filters, hidden layers, the base map, the area and the
-  feature open beside the map (`feature=IRI`), so it can be shared: **Share** in the top bar
+- The page's link keeps the view, the filters, hidden layers, the base map, the area, the
+  refresh interval and the feature open beside the map (`feature=IRI`), so it can be shared: **Share** in the top bar
   copies it.
 
 The map fetches its background from OpenStreetMap, which then learns where viewers look. For

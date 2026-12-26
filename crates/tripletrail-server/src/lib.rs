@@ -53,6 +53,7 @@ pub mod database_sources;
 mod dcat;
 mod decimal_comma;
 mod describe_view;
+pub mod docs_site;
 pub mod examples;
 mod facet_index;
 mod facet_reach;
@@ -316,6 +317,9 @@ pub struct Options {
     pub time_offsets: Vec<(String, i64)>,
     /// Serve the admin web UI at `/$/ui/` (and redirect `/` to it).
     pub ui: bool,
+    /// `--docs-dir` (#2064): the folder of the documentation site, as [`docs_site::folder`] gives
+    /// it, to serve at `/$/docs/`.
+    pub docs_dir: Option<std::path::PathBuf>,
     /// Serve the tools app at `/~/` (#1334): search, map, explore, describe and query, for
     /// readers. Without the admin UI, `/` redirects to it.
     pub tools: bool,
@@ -515,6 +519,7 @@ impl Default for Options {
             text_properties: Vec::new(),
             time_offsets: Vec::new(),
             ui: true,
+            docs_dir: None,
             tools: false,
             mcp: false,
             matgui_url: None,
@@ -3411,6 +3416,12 @@ fn route(
         return Ok(reply);
     }
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    // The user guide holds no data: it needs no credentials, and no limit meant for the API.
+    if let (Some(folder), ["$", "docs", rest @ ..]) = (&state.options.docs_dir, segments.as_slice())
+        && matches!(method, Method::Get | Method::Head)
+    {
+        return docs_site::serve(folder, path, rest);
+    }
     // Browser sign-in (#198) is how a browser gets credentials: it needs none.
     #[cfg(feature = "enterprise")]
     if let ["$", "sso", rest @ ..] = segments.as_slice() {

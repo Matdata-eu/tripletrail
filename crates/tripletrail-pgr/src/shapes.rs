@@ -7,13 +7,14 @@
 //! sees the store's data plus what they infer. Nothing here knows a data model: the shapes and
 //! rules do.
 
-use crate::network::{FilterReads, Network};
+use crate::network::{Filter, FilterReads, Grades, Network, RuleResult, RuleResults};
 use crate::request::{PgrFunction, Request};
 use crate::service::PgrError;
 use crate::tables::Row;
 use oxigraph::model::{Graph, GraphNameRef, Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use oxigraph::sparql::SparqlEvaluator;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use tripletrail_routing::cancel::{self, Control};
 use tripletrail_shacl::compat::Unknown;
 use tripletrail_shacl::{
@@ -166,6 +167,7 @@ pub(crate) fn filter_key(
                 &data,
                 &Inferred::new(),
                 request.unknown,
+                request.chosen_rules().as_deref(),
             )?)
         }
         None => None,
@@ -174,7 +176,7 @@ pub(crate) fn filter_key(
     let vehicle = request.vehicle.as_ref().filter(|v| v.is_named_node());
     let named = request.shapes.as_ref().map(|_| (vehicle, &request.given));
     let key = format!(
-        "{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
+        "{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
         request.constraint,
         request.shapes.as_ref().map(NamedNode::as_str),
         request
@@ -193,6 +195,8 @@ pub(crate) fn filter_key(
             .as_ref()
             .filter(|c| c.open)
             .map(|_| request.unknown),
+        // Whether what each rule says is kept with the filter (#944).
+        request.graded(),
     );
     let reusable = compiled.filter(|_| request.shapes.is_none());
     Ok(Some((key, reusable)))
@@ -200,7 +204,7 @@ pub(crate) fn filter_key(
 
 /// The rules of graph `rules` compiled for the request's vehicle: its values are those of
 /// `data`, of `inferred` and of the rules graph, and a property the query gives replaces its
-/// values there (#942).
+/// values there (#942). `chosen`: only those rules.
 fn compile_rules(
     store: &Dataset,
     request: &Request,
@@ -208,6 +212,7 @@ fn compile_rules(
     data: &StoreGraph,
     inferred: &Inferred,
     unknown: Unknown,
+    chosen: Option<&[Term]>,
 ) -> Result<compat::Compiled, PgrError> {
     let Some(vehicle) = &request.vehicle else {
         unreachable!("checked by Request::parse")
@@ -217,7 +222,6 @@ fn compile_rules(
     let root = (request.function == PgrFunction::CompatibilityShapes)
         .then(|| request.shape_nodes.first().cloned())
         .flatten();
-    let chosen = request.chosen.as_deref();
     if request.given.is_empty() {
         return compat::compile_with(&rules_graph, &stored, vehicle, root, unknown, chosen)
             .map_err(shacl);
@@ -257,8 +261,9 @@ fn infer(
     .map_err(shacl)
 }
 
-/// Which edges (by edge id) the request's filter rejects, and what the filter reads. `rules`:
-/// the vehicle's rules as [`filter_key`] compiled them.
+/// Which edges the request's filter rejects, what it reads and, when the request needs to know
+/// ([`Request::graded`]), what the rules say of every edge. `rules`: the vehicle's rules as
+/// [`filter_key`] compiled them.
 pub(crate) fn rejects(
     store: &Dataset,
     union: bool,
@@ -266,22 +271,21 @@ pub(crate) fn rejects(
     network: &Network,
     request: &Request,
     rules: Option<compat::Compiled>,
-) -> Result<(Vec<bool>, FilterReads), PgrError> {
+) -> Result<Filter, PgrError> {
     let mut disabled = match &request.constraint {
         Some(c) => network.constraint_rejects(c)?,
         None => vec![false; network.graph.edges.len()],
     };
     if request.shapes.is_none() && request.vehicle.is_none() {
-        return Ok((disabled, FilterReads::Rows));
+        return Ok(Filter {
+            disabled,
+            reads: FilterReads::Rows,
+            grades: None,
+            rules_checked: 0,
+        });
     }
     let data = data_graph(store, union, request);
-    let Checks {
-        checks,
-        inferred,
-        reads,
-        any,
-        compiled: _,
-    } = checks(
+    let mut checks = checks(
         store,
         union,
         evaluator,
@@ -290,20 +294,210 @@ pub(crate) fn rejects(
         rules,
         request.unknown,
     )?;
-    let (row_focus, foci) = foci(network, request)?;
-    let ok = validate(&checks, &data, &inferred, evaluator, &foci)?;
-    for (r, focus) in network.graph.rows.iter().zip(row_focus) {
-        // A row without a focus node has nothing to check.
-        if focus.is_some_and(|f| !ok[f as usize]) {
-            disabled[r.id as usize] = true;
-        }
-    }
-    let reads = if any {
+    let reads = if checks.any {
         FilterReads::Any
     } else {
-        FilterReads::Predicates(reads)
+        FilterReads::Predicates(std::mem::take(&mut checks.reads))
     };
-    Ok((disabled, reads))
+    let (row_focus, foci) = foci(network, request)?;
+    let rules = checks.compiled.take().filter(|_| request.graded());
+    if rules.is_some() {
+        // Each rule by itself, below.
+        checks.checks.retain(|c| !c.rules);
+    }
+    if !checks.checks.is_empty() {
+        let ok = validate(&checks.checks, &data, &checks.inferred, evaluator, &foci)?;
+        for (r, focus) in network.graph.rows.iter().zip(&row_focus) {
+            // A row without a focus node has nothing to check.
+            if focus.is_some_and(|f| !ok[f as usize]) {
+                disabled[r.id as usize] = true;
+            }
+        }
+    }
+    let Some(compiled) = rules else {
+        return Ok(Filter {
+            disabled,
+            reads,
+            grades: None,
+            rules_checked: 0,
+        });
+    };
+    let single = SingleRules {
+        store,
+        evaluator,
+        network,
+        request,
+        data: &data,
+        inferred: &checks.inferred,
+        row_focus: &row_focus,
+        foci: &foci,
+    };
+    let (results, rules_checked) = single.results(&compiled, &reads)?;
+    let edges = network.graph.edges.len();
+    let mut worst = vec![RuleResult::Pass; edges];
+    let mut penalties = request.has_penalties().then(|| vec![0.0; edges]);
+    for ((rule, _), results) in compiled.rules.iter().zip(&results) {
+        let chosen = request.chosen.iter().flatten().find(|c| c.rule == *rule);
+        let (fail, unknown) = chosen.map_or((None, None), |c| (c.fail, c.unknown));
+        // What each result costs; `None`: the edge is left out.
+        let unknown = unknown.or(match request.unknown {
+            Unknown::Pass => Some(0.0),
+            Unknown::Fail => fail,
+        });
+        for edge in 0..edges {
+            let result = results.of(edge);
+            let penalty = match result {
+                RuleResult::Pass => continue,
+                RuleResult::Unknown => unknown,
+                RuleResult::Fail => fail,
+            };
+            worst[edge] = worst[edge].max(result);
+            match (penalty, &mut penalties) {
+                (None, _) => disabled[edge] = true,
+                (Some(p), Some(sums)) => sums[edge] += p,
+                (Some(_), None) => {}
+            }
+        }
+    }
+    Ok(Filter {
+        disabled,
+        reads,
+        grades: Some(Grades {
+            results: worst,
+            penalties,
+        }),
+        rules_checked,
+    })
+}
+
+/// The evaluation of a vehicle's rules one by one (decision record 0021): what each says of
+/// every edge is kept with the network, so that another choice of the rules, or other penalties,
+/// validates nothing again.
+struct SingleRules<'a> {
+    store: &'a Dataset,
+    evaluator: &'a Evaluator,
+    network: &'a Network,
+    request: &'a Request,
+    data: &'a StoreGraph,
+    inferred: &'a Inferred,
+    row_focus: &'a [Option<u32>],
+    foci: &'a [&'a Term],
+}
+
+impl SingleRules<'_> {
+    /// The results of each of [`compat::Compiled::rules`], in order, and how many of the rules
+    /// were checked now.
+    fn results(
+        &self,
+        compiled: &compat::Compiled,
+        reads: &FilterReads,
+    ) -> Result<(Vec<Arc<RuleResults>>, usize), PgrError> {
+        let request = self.request;
+        // As in `filter_key`: a vehicle is its values, unless shapes may infer others.
+        let name = |n: &Option<NamedNode>| n.as_ref().map(|n| n.as_str().to_owned());
+        let shapes = request
+            .shapes
+            .as_ref()
+            .map(|g| (g, &request.shape_nodes, &request.vehicle, &request.given));
+        let of_all = format!(
+            "{:?}\u{0}{:?}\u{0}{:?}\u{0}{shapes:?}",
+            name(&request.rules),
+            name(&request.data_graph),
+            request.focus,
+        );
+        let keys: Vec<String> = compiled
+            .rules
+            .iter()
+            .map(|(rule, values)| {
+                let values = &compiled.vehicle_values[values.clone()];
+                format!("{of_all}\u{0}{rule}\u{0}{values:?}")
+            })
+            .collect();
+        let mut kept: Vec<_> = keys.iter().map(|k| self.network.rule(k)).collect();
+        let missing: Vec<Term> = compiled
+            .rules
+            .iter()
+            .zip(&kept)
+            .filter(|(_, kept)| kept.is_none())
+            .map(|((rule, _), _)| rule.clone())
+            .collect();
+        if !missing.is_empty() {
+            let mut found = self.evaluate(&missing)?.into_iter();
+            for (key, kept) in keys.into_iter().zip(&mut kept) {
+                if kept.is_none()
+                    && let Some(results) = found.next()
+                {
+                    self.network
+                        .keep_rule(key, reads.clone(), Arc::clone(&results));
+                    *kept = Some(results);
+                }
+            }
+        }
+        Ok((kept.into_iter().flatten().collect(), missing.len()))
+    }
+
+    /// What each of `rules` says of every edge. All are checked together first, with what is
+    /// unknown failing: only the focus nodes that do not pass need the rules one by one.
+    fn evaluate(&self, rules: &[Term]) -> Result<Vec<Arc<RuleResults>>, PgrError> {
+        let all = self.check(rules, Unknown::Fail)?.0;
+        let ok = self.validate(all, self.foci)?;
+        let left: Vec<u32> = (0..ok.len() as u32).filter(|&f| !ok[f as usize]).collect();
+        let nodes: Vec<&Term> = left.iter().map(|&f| self.foci[f as usize]).collect();
+        let mut of_focus = vec![RuleResult::Pass; self.foci.len()];
+        let mut out = Vec::with_capacity(rules.len());
+        for rule in rules {
+            let mut results = RuleResults::new(self.network.graph.edges.len());
+            if !nodes.is_empty() {
+                let rule = std::slice::from_ref(rule);
+                let (lenient, open) = self.check(rule, Unknown::Pass)?;
+                let passes = self.validate(lenient, &nodes)?;
+                let strict = match open {
+                    true => {
+                        let strict = self.check(rule, Unknown::Fail)?.0;
+                        Some(self.validate(strict, &nodes)?)
+                    }
+                    false => None,
+                };
+                for (i, &f) in left.iter().enumerate() {
+                    of_focus[f as usize] = if !passes[i] {
+                        RuleResult::Fail
+                    } else if strict.as_ref().is_some_and(|s| !s[i]) {
+                        RuleResult::Unknown
+                    } else {
+                        RuleResult::Pass
+                    };
+                }
+                for (r, focus) in self.network.graph.rows.iter().zip(self.row_focus) {
+                    if let Some(f) = focus {
+                        results.add(r.id, of_focus[*f as usize]);
+                    }
+                }
+            }
+            out.push(Arc::new(results));
+        }
+        Ok(out)
+    }
+
+    /// The check of `rules` alone, and whether they can leave something unknown.
+    fn check(&self, rules: &[Term], unknown: Unknown) -> Result<(Check, bool), PgrError> {
+        let Some(graph) = &self.request.rules else {
+            unreachable!("checked by Request::parse")
+        };
+        let compiled = compile_rules(
+            self.store,
+            self.request,
+            graph,
+            self.data,
+            self.inferred,
+            unknown,
+            Some(rules),
+        )?;
+        Ok((Check::of_rules(&compiled)?, compiled.open))
+    }
+
+    fn validate(&self, check: Check, foci: &[&Term]) -> Result<Vec<bool>, PgrError> {
+        validate(&[check], self.data, self.inferred, self.evaluator, foci)
+    }
 }
 
 /// The graph the shapes validate and read vehicles in: `tt:data_graph`, else the default
@@ -377,7 +571,18 @@ fn checks(
     if let (Some(vehicle), Some(rules)) = (&request.vehicle, &request.rules) {
         let c = match compiled {
             Some(c) => c,
-            None => compile_rules(store, request, rules, data, &inferred, unknown)?,
+            None => {
+                let chosen = request.chosen_rules();
+                compile_rules(
+                    store,
+                    request,
+                    rules,
+                    data,
+                    &inferred,
+                    unknown,
+                    chosen.as_deref(),
+                )?
+            }
         };
         let compiled = compiled_rules.insert(c);
         if compiled.checked + compiled.skipped == 0 {
@@ -529,6 +734,7 @@ pub(crate) fn compatibility_table(
         &data,
         &Inferred::new(),
         request.unknown,
+        request.chosen_rules().as_deref(),
     )?;
     Ok(triple_rows(compiled.graph.iter()))
 }
@@ -649,7 +855,15 @@ impl<'a> Reporter<'a> {
         let strict = match (&checks.compiled, &request.rules) {
             (Some(c), Some(rules)) if c.open => {
                 let inferred = &checks.inferred;
-                let c = compile_rules(store, request, rules, &data, inferred, Unknown::Fail)?;
+                let c = compile_rules(
+                    store,
+                    request,
+                    rules,
+                    &data,
+                    inferred,
+                    Unknown::Fail,
+                    request.chosen_rules().as_deref(),
+                )?;
                 Some((Check::of_rules(&c)?, c))
             }
             _ => None,
