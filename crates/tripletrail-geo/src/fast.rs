@@ -285,10 +285,6 @@ pub(crate) fn text(m: &IntersectionMatrix) -> String {
         .collect()
 }
 
-fn is_collection(g: &Geometry<f64>) -> bool {
-    matches!(g, Geometry::GeometryCollection(_))
-}
-
 /// DE-9IM matrices of a point (first) against a polygon, a line and a point.
 static POINT_POLYGON: LazyLock<[IntersectionMatrix; 3]> = LazyLock::new(|| {
     [
@@ -350,45 +346,24 @@ fn point_matrix(p: Point<f64>, other: &Geom) -> Option<IntersectionMatrix> {
     })
 }
 
-/// The DE-9IM matrix of two geometries. For two that lie apart, `geo` gives lines a boundary
-/// even where every end is shared by two of them, and an end counts only when an odd number of
-/// lines have it.
+/// Whether `geo`'s `relate` can be wrong for `g`: it mixes up the members of a collection
+/// (#2391), and cuts lines at rounded crossings (#2400).
+fn needs_own_relate(g: &Geometry<f64>) -> bool {
+    matches!(
+        g,
+        Geometry::GeometryCollection(_)
+            | Geometry::Line(_)
+            | Geometry::LineString(_)
+            | Geometry::MultiLineString(_)
+    )
+}
+
+/// The DE-9IM matrix of two geometries.
 pub(crate) fn matrix_of(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMatrix {
-    use IntersectionMatrix as Matrix;
-    if is_collection(a) || is_collection(b) {
+    if needs_own_relate(a) || needs_own_relate(b) {
         return crate::collections::relate(a, b);
     }
-    let m = a.relate(b);
-    if !m.is_disjoint() {
-        return m;
-    }
-    let closed = |g: &Geometry<f64>| {
-        let Geometry::MultiLineString(lines) = g else {
-            return false;
-        };
-        let mut odd = std::collections::HashSet::new();
-        for l in &lines.0 {
-            for c in [l.0.first(), l.0.last()].into_iter().flatten() {
-                let end = [(c.x + 0.0).to_bits(), (c.y + 0.0).to_bits()];
-                if !odd.insert(end) {
-                    odd.remove(&end);
-                }
-            }
-        }
-        odd.is_empty()
-    };
-    let without_boundary = |m: Matrix| {
-        // Only the boundary against the outside can be there when the two lie apart.
-        let mut cells: Vec<char> = text(&m).chars().collect();
-        cells[5] = 'F';
-        cells.into_iter().collect::<String>().parse().unwrap_or(m)
-    };
-    let m = if closed(a) { without_boundary(m) } else { m };
-    if closed(b) {
-        transpose(without_boundary(transpose(m)))
-    } else {
-        m
-    }
+    a.relate(b)
 }
 
 /// `a.relate(b)`, through a fast path when one side is a point.
@@ -406,8 +381,8 @@ pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     if let Some(m) = apart_rings(a, b) {
         return m;
     }
-    if is_collection(&a.geometry) || is_collection(&b.geometry) {
-        return crate::collections::relate(&a.geometry, &b.geometry);
+    if needs_own_relate(&a.geometry) || needs_own_relate(&b.geometry) {
+        return crate::collections::relate_geoms(a, b);
     }
     use geo::CoordsIter;
     let (na, nb) = (a.geometry.coords_count(), b.geometry.coords_count());
