@@ -75,6 +75,9 @@ version by name. No change to the store format is planned between this candidate
 
 ### Changed
 
+- **Rust projects that take the `tripletrail` crate from Git** need two more lines under
+  `[patch.crates-io]`, for `oxjsonld` and `i_overlay`; without them the build stops. See
+  [Using TripleTrail as a library](docs/library.md#add-it-to-your-project).
 - **An admin limited to some `datasets` administers those datasets only**, as their `admins` do. The
   Access page and everything else server-wide need an admin without that limit, and the last such
   admin key cannot be revoked. See
@@ -192,6 +195,10 @@ version by name. No change to the store format is planned between this candidate
 - Rust: `Engine::validate` and the other `validate…` methods give an error when the shapes graph or
   the data graph does not exist, instead of saying that the data conforms.
   `validate_report_checked` and `validate_checked` still answer, and say what they checked (#2240).
+- **Python, a change in behaviour:** `Engine.load` and `bulk_load` give each document its own blank
+  nodes, as pyoxigraph, `tripletrail load` and the server's uploads do. Before, `_:b0` of two files
+  became one node, and counts and sums over them were too large. Pass `rename_blank_nodes=False` to
+  keep the labels, for example to load a dump in parts (#2424).
 
 ### Deprecated
 
@@ -236,6 +243,8 @@ version by name. No change to the store format is planned between this candidate
 - A routing network that is built while data is written stays cached when the writes do not touch
   what its edge query reads, such as vehicle positions. It was thrown away, so that under
   constant writes every route built the network again (#2060).
+- A buffer in metres of a wide shape has fewer corners, and the same ones each time. Voronoi cells
+  of points nearly in a row are exact: some were off by a few percent (#2442).
 
 ### Fixed
 
@@ -1135,6 +1144,42 @@ version by name. No change to the store format is planned between this candidate
   of SHACL rules, no longer makes writes to the dataset, and the reads after them, wait for it.
 - `geof:asDGGS` and `st:ST_H3Cells` keep to the timeout and the memory of a query for many areas that
   overlap.
+- **Python:** with the rdflib store, a `Dataset(default_union=True)` or `ConjunctiveGraph` gives a
+  triple that is in several graphs once, as rdflib's own store does, so sums over `objects()` are
+  right (#2427).
+- The Import page reads a calculated cell of an Excel or ODS workbook as its value, not as the text of
+  its formula, and names the columns whose values the file does not hold (#2413).
+- The Import page uses the column chosen for the IRIs, and the namespace, at once: they were left out
+  of what was added unless **Draft again** was pressed. A query that you edited is not replaced: the
+  page asks (#2414).
+- Whole numbers in an Excel or ODS workbook are `xsd:integer` on the Import page, and others
+  `xsd:decimal`, as from a CSV file, so asset 10000001 no longer becomes `…/1.0000001E7`. In a query
+  of your own, the Facade-X option `spreadsheet.typed-numbers=true` does this (#2415).
+- **Download CSV** on the Records and Search pages has every value of a record. It left out those
+  past the tenth, and under a filter on a property all but one, and importing the file again
+  deleted them (#2419).
+- **Import CSV…** leaves a record as it is where the file says what it has already, also for
+  texts in several languages, and its review shows every value that a changed cell replaces
+  (#2419).
+- The Records grid says *+2 more* on a cell that does not show all values of a record, and does
+  not edit it. Under a filter on a property with several values it shows them all (#2419).
+- The union of some borders now ends, with the right area. An overlay whose outline does not close
+  gives no value.
+- `geof:boundingCircle`, `geof:aggBoundingCircle`, `st:ST_MinimumBoundingCircle` and
+  `st:ST_MinimumBoundingRadius` are fast for detailed borders and stop with their query, and the
+  circle is more exact in a coordinate system in metres.
+- A spatial join with a measure of each pair in a `BIND` and a `FILTER` on it is planned as the same
+  join in a sub-select, and gives no coordinate system warning for classes the query does not name.
+- A `prefix*` pattern in the access configuration, or in the `datasets` of a key or user, counts for
+  an alias by the dataset it points to, as the guide says. An alias with an entry of its own keeps
+  that entry's policies, and its admins need the dataset too. To check when upgrading: a pattern
+  meant for aliases only (`live-*` for aliases of `v1` and `v2`) no longer reaches the datasets
+  behind them, so name such an alias exactly or cover the datasets; and a key or user in
+  `tripletrail:admin` whose `datasets` names only an alias reads through it, but no longer writes
+  or administers, so name the dataset as well.
+- After an upgrade, a browser loads the new version's query editor, map and table libraries at once.
+  It could keep those of the old version for up to 24 hours, and the Query page then showed the
+  result of an update as raw HTML (#2430).
 
 ## 0.7.0 - 2026-12-23
 

@@ -3022,8 +3022,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   Protocol; writers read too.
 - A top-level `policies` (as in a sparql-guard configuration) applies to every dataset without
   its own. Once any policies are configured, a dataset without policies is closed: only admins
-  reach it. Policies named under an alias apply to the alias whatever it points to, so a swap
-  does not change who may read.
+  reach it. Policies named under an alias (its own name, not a pattern that covers it) apply to
+  the alias whatever it points to, so a swap does not change who may read.
 - The groups `tripletrail:writer` (write everywhere) and `tripletrail:admin` (everything) still apply.
   `datasets.<name>.admins` lists agents or groups that may detach, back up, compact, upgrade
   and swap that dataset, and create a dataset of that name; snapshots to a server path,
@@ -3034,13 +3034,16 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   running a request as someone else ("view as") and everything else server-wide need an admin
   without `datasets`.
 - A key of `datasets` that ends in `*` is a name pattern (#1535): `net*` covers every dataset
-  (and alias) whose name starts with `net`. A dataset's own entry wins, then the longest
+  whose name starts with `net`, and an alias that points to one of them. A dataset's own entry wins, then the longest
   pattern that covers it, then the top-level `policies`; a `*` anywhere else stops the server
   from starting. A pattern's `policies`, `admins` and `shapeEditors` apply to every dataset it
   covers. A pattern is a plain prefix: `net*` also covers `network-of-someone-else`, so
   prefer `net-*` and give the alias `net` an exact entry with the same admins when other
-  names on the server start with `net`. An alias counts by its own name and by the dataset it
-  points to: its admins need both. So an application on a shared server can build into a
+  names on the server start with `net`. A pattern, here and in the `datasets` of a key or user,
+  counts for an alias by the dataset it points to: an alias `net` of `geo-1` gives the rights
+  that the caller has on `geo-1`. An alias with an entry of its own counts by that entry and by
+  the dataset: its admins need both, and a key or user in `tripletrail:admin` whose `datasets`
+  names only the alias reads through it, but does not write or administer. So an application on a shared server can build into a
   fresh dataset, swap its alias and drop the old one, and nothing of anyone else's:
 
   ```json
@@ -4071,6 +4074,10 @@ The top bar has a tab per page. Tabs that don't fit the window go, last first, i
 menu at the end of the row, whose button carries the current page's name when that page is in
 it (#549). At 760 px wide and less the tabs take a row of their own that scrolls sideways.
 
+The query editor, the map and the other libraries of the pages are at
+`/$/ui/assets/{version}-{digest}/vendor/…`, which a browser keeps for a year: a new version has new
+addresses, so it is asked for at once after an upgrade (#2430).
+
 - **Datasets**: totals, every dataset and alias with its mode and readiness, and per dataset
   its statistics, back up, snapshot, detach, **Add data** and, for an alias, swap and roll
   back. **Add data** takes any files (#275): RDF loads through the Graph Store Protocol, with
@@ -4215,7 +4222,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   [The shapes editor](#the-shapes-editor).
 - **Import** (`/$/ui/import/{ds}`): drop a file (CSV, JSON, XML, YAML, a spreadsheet, HTML,
   Markdown, an archive...), see it as Facade-X triples and the kinds of records in it, change
-  the source namespace and the column each kind's IRIs come from (*Draft again*), edit the
+  the source namespace and the column each kind's IRIs come from (each drafts the query again, unless you edited it: the page then asks, #2414), edit the
   drafted `CONSTRUCT`, preview the triples it makes and add them to a named graph. *Save as lift
   query* writes the query into a Workbench workspace (a new one, or one of the caller's) as
   `lift/{file}.rq` reading `lift/{file}`, the file beside it, and a `lift` step into the graph
@@ -4569,9 +4576,10 @@ dataset answers 405.
   Facade-X options (by default `csv.headers=true` for `.csv` and `.tsv`, with the separator the
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
   a tab, or `%2C` for commas in a `.tsv`, #1733;
-  `spreadsheet.headers=true,spreadsheet.align-headers=true,spreadsheet.typed-dates=true` for
-  `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods`: the first row of each sheet names its columns,
-  #2028, and dates and times keep their type, without a time zone, #2216;
+  `spreadsheet.headers=true,spreadsheet.align-headers=true,spreadsheet.typed-dates=true,spreadsheet.typed-numbers=true,spreadsheet.evaluate-formulas=true`
+  for `.xlsx`, `.xlsm`, `.xlsb`, `.xls` and `.ods`: the first row of each sheet names its columns,
+  #2028, dates and times keep their type, without a time zone, #2216, whole numbers are
+  `xsd:integer`, #2415, and a formula gives the value saved in the file, #2413;
   `media-type=application/xml` for `.xsd`, `media-type=text/plain` for `.asn`); options that name
   another source (`location`, `from-archive`, `content`, `table`, `sql`...) are refused.
   Of an archive, `file` names the file in it to read. Without it, a zip or tar with Shapefiles
@@ -4806,7 +4814,7 @@ the dataset's DASH shapes when it has them (#140).
   `sh:maxCount`, with the classes whose shapes point at them; each property on the most
   specific class; also as a table and as a Mermaid `classDiagram`) and `rdf` (the
   description as Turtle in the page when it has at most 5,000 triples and 1 MiB, the other
-  formats fetched on a click). With the web UI, `/$/ui/describe.js` makes the sections tabs
+  formats fetched on a click). With the web UI, its script `describe.js` makes the sections tabs
   and the buttons work; without it (`--ui none`), or without script, the sections follow each
   other and only the links work.
 
@@ -4979,8 +4987,8 @@ the dataset's DASH shapes when it has them (#140).
   longitude/latitude coordinates. Geometries of many points are thinned to about 50,000
   points, keeping their shape; a short ring or line keeps 4 points at least, so it stays
   visible next to a long one. With a web UI on (not `--ui none`), the page also loads
-  `/$/ui/describe-map.js`, which shows the geometries on an interactive map with MapLibre
-  GL JS 6.16.0 (served by the server at `/$/ui/vendor/maplibre/`, BSD-3-Clause) and hides
+  its script `describe-map.js`, which shows the geometries on an interactive map with MapLibre
+  GL JS 6.16.0 (served by the server, BSD-3-Clause) and hides
   the drawing. The map gets every geometry put in longitude/latitude (a CRS that cannot be
   leaves the drawing only), thinned to about 20,000 points. Its base map, and the Map
   page's, is OpenStreetMap's standard tiles by default, with their credit. `--map-tiles`
@@ -5201,8 +5209,10 @@ reader's shapes, and a limited caller sees only what it can read.
   condition's property with several values shows the smallest that meets it (the SPARQL
   `MIN`), so the same data always gives the same answer. A shown property that may have
   several values (no `sh:maxCount 1`) is an array of them, the first 10 (resources in label
-  order, other values in their own), and the row's `moreValues` says how many more there are
-  by key (`{"code": 2}`); they are read by a query
+  order, other values in their own); this holds for a condition's property that is shown too, as
+  the conditions choose the resources and not their values. The row's `moreValues` says how many
+  more values there are by key (`{"code": 2}`), also of a key with one value in the answer. The
+  values of an array are read by a query
   of their own for the rows answered, so columns do not multiply the search's rows, and
   `sparql` leaves them out. `/search/sparql` has them joined (`GROUP_CONCAT`) instead. An unknown class is a 404; an unknown key or operator, or a
   value that does not fit, a 422.
@@ -5219,7 +5229,8 @@ reader's shapes, and a limited caller sees only what it can read.
     JSON libraries round one of more than 15.
   - `f=csv`: the rows as CSV (`text/csv`, as a download named after the class): `iri`,
     `label`, then a column per key, a resource as its IRI and several values joined with
-    ` | `. `limit` is then 10,000 by default and at most (#1789); the JSON answer's `count` says
+    ` | `. Each cell has every value that the record has, whatever the conditions, so that the
+    file can be changed and imported again (#2419). `limit` is then 10,000 by default and at most (#1789); the JSON answer's `count` says
     how many rows match. A cell that a spreadsheet would run as a formula
     (starting with `=`, `+`, `-`, `@`, a tab or a carriage return, not a number) gets a `'` before it. Another `f` is a
     400.
@@ -6174,10 +6185,16 @@ curl http://localhost:7878/kg/api/openapi.json
     of texts by language, "id", or null}}`. A column `columns` leaves out maps to the key of its
     name (case aside), or `id`, else to nothing. A row whose `id` is a record of the dataset is
     a `PATCH` of it (empty cells leave keys as they are); any other row a `POST` (with its `id`
-    when it has one). A key of several values takes them in one cell separated by `|`. The
+    when it has one). A key of several values takes them in one cell separated by `|`. A cell
+    that says what `f=csv` of `/search/results` writes for the record now, in any order, changes
+    nothing (#2419): a file that was downloaded and not changed leaves the data as it was. A `'`
+    that such a file puts before `=`, `+`, `-` or `@` is left out. A column of one language
+    (`label@nl`) leaves the texts in the languages that the row says nothing of. The
     answer reports `columns` (each column's key), `created`, `updated`, `rejected`, `flagged`
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
-    id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
+    id, message, errors, violations}`, with the batch's status. A row that changes a record also
+    has `before`, the values that its cells replace, all of them, by key (`{}` when nothing
+    changes), and `kept`, those of the keys with an empty cell; `?dry=true` writes nothing.
     `warnings` names the columns whose numbers have a decimal comma (`23,689`, `1.234,56`; in a
     file separated by commas only numbers that can't be thousands): a key of numbers refuses them, a key of text keeps them as text (#2014).
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.

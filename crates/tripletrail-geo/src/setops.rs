@@ -121,6 +121,9 @@ impl<'a> Set<'a> {
         // The members of a collection may overlap.
         let several = set.areas.0.len() > 1;
         set.leave_out_covered(several);
+        if set.own.is_none() {
+            set.own = Prepared::new(&Geometry::MultiPolygon(set.areas.clone()));
+        }
         set
     }
 
@@ -134,6 +137,9 @@ impl<'a> Set<'a> {
         } else {
             MultiPolygon(Vec::new())
         };
+        if self.lines.is_empty() && self.points.is_empty() {
+            return;
+        }
         self.own = Prepared::new(&Geometry::MultiPolygon(self.areas.clone()));
         // A new vertex is rounded, so the edges next to it are not exactly on the edges given.
         let given = Segments::new(rings(&given));
@@ -638,6 +644,45 @@ mod tests {
 
     fn text(g: &Geometry<f64>) -> String {
         wkt::ToWkt::wkt_string(g)
+    }
+
+    /// An area on one side of a straight border and four on the other. This fails with the
+    /// published i_overlay 4.5.2, so also when `[patch.crates-io]` no longer applies: see
+    /// vendor/i_overlay/TRIPLETRAIL.md.
+    #[test]
+    fn a_long_straight_border_goes() {
+        for lean in [0.0, 0.25] {
+            let at = move |i: u32| {
+                let x = f64::from(i) / 1024.0;
+                Coord { x, y: x * lean }
+            };
+            let area = move |from: u32, to: u32, up: f64| {
+                let sawtooth = (from..=to).rev().map(|i| {
+                    let c = at(i);
+                    Coord {
+                        x: c.x,
+                        y: c.y + up * (1.0 + f64::from(i % 2)),
+                    }
+                });
+                let ring: Vec<_> = [at(from), at(to)].into_iter().chain(sawtooth).collect();
+                Polygon::new(LineString(ring), vec![])
+            };
+            let parts = [
+                area(0, 10_240, 1.0),
+                area(0, 1000, -1.0),
+                area(1000, 4000, -1.0),
+                area(4000, 7000, -1.0),
+                area(7000, 10_240, -1.0),
+            ];
+            // On a thread of its own: without the correction it has no end.
+            let (done, union) = std::sync::mpsc::channel();
+            std::thread::spawn(move || done.send(dissolve(&parts)));
+            let union = union
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("a union that ends");
+            assert_eq!((union.0.len(), union.0[0].interiors().len()), (1, 0));
+            assert!((geo::Area::unsigned_area(&union) - 30.0).abs() < 1e-6);
+        }
     }
 
     #[test]

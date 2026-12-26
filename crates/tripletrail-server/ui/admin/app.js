@@ -1166,7 +1166,7 @@
   for (const a of document.querySelectorAll("a[data-docs]")) a.href = docs(a.dataset.docs);
   const preferred = (names) => (defaultDataset() && names.includes(defaultDataset()) ? defaultDataset() : names[0]);
   // Where the tools find the server's resources, the vendor files and the other pages (#41).
-  const ctx = window.TripleTrailContext.create({ base: window.TT_BASE || "", matgui: MATGUI, queryStore: "tripletrail-ui" });
+  const ctx = window.TripleTrailContext.create({ base: window.TT_BASE || "", matgui: MATGUI, assets: document.documentElement.dataset.assets, queryStore: "tripletrail-ui" });
   // The admin reads with no shapes profile: its fetch is the browser's (#1401).
   /** Whether `url` is this server's own: the token and "view as" go with a tool's request only
    *  there, not to another address a tool is given (a query tab's endpoint, a definition's server). */

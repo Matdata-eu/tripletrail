@@ -6,7 +6,7 @@
 // - The text works without a pointer: a WKT that cannot be read is named next to it, and the map
 //   follows it once it can. Drawing on the map writes the text.
 // - The map is MapLibre GL JS with terra-draw (MIT), both served by the server under
-//   /$/ui/vendor/, loaded when the first geometry field is shown.
+//   the UI's vendor folder, loaded when the first geometry field is shown.
 // - Several parts of one type are a MULTI geometry; of several types, a GEOMETRYCOLLECTION.
 "use strict";
 
@@ -196,7 +196,7 @@
   let libraries = null;
   function load() {
     if (!libraries) {
-      const vendor = new URL("/$/ui/vendor/", location.href);
+      const vendor = new URL(document.documentElement.dataset.assets + "vendor/", location.href);
       const css = document.createElement("link");
       css.rel = "stylesheet";
       css.href = new URL("maplibre/maplibre-gl.css", vendor).href;
