@@ -96,10 +96,12 @@ pub fn old_names(files: &[SetFile], place: &str) -> Vec<String> {
 }
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
-/// Map colours, in turn per class with a geometry.
-const PALETTE: [&str; 12] = [
+/// Map colours, in turn per class with a geometry. Each of the second twelve is as far as it
+/// can be, to the eye (Oklab), from the ones before it, so two layers never look the same (#2255).
+pub const PALETTE: [&str; 24] = [
     "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf",
-    "#bcbd22", "#7f7f7f", "#393b79", "#637939",
+    "#bcbd22", "#7f7f7f", "#393b79", "#637939", "#004400", "#0000ee", "#660000", "#cc00ee",
+    "#880088", "#cc0088", "#aaaaee", "#6644ee", "#22cc00", "#006666", "#aa8800", "#220088",
 ];
 
 fn sh(local: &str) -> NamedNode {
@@ -202,6 +204,34 @@ fn local_name(iri: &str) -> &str {
         .next()
         .filter(|s| !s.is_empty())
         .unwrap_or(iri)
+}
+
+/// The end of an IRI as people read it, for a name that nothing else gives (#2232): of
+/// `…#In%20dienst` it is *In dienst*. What is no valid encoding stays as it is.
+pub fn shown_name(iri: &str) -> String {
+    decoded(local_name(iri))
+}
+
+/// `name`, percent-decoded when it is encoded.
+pub fn decoded(name: &str) -> String {
+    let decode = || {
+        let mut bytes = name.bytes();
+        let mut out = Vec::with_capacity(name.len());
+        while let Some(b) = bytes.next() {
+            out.push(match b {
+                b'%' => {
+                    let mut digit = || char::from(bytes.next()?).to_digit(16);
+                    let (high, low) = (digit()?, digit()?);
+                    (high * 16 + low) as u8
+                }
+                b => b,
+            });
+        }
+        String::from_utf8(out).ok()
+    };
+    decode()
+        .filter(|n| !n.trim().is_empty() && !n.chars().any(char::is_control))
+        .unwrap_or_else(|| name.to_owned())
 }
 
 /// The key of a property without `tts:key`: its local name as written, with a `_` for what is
@@ -458,7 +488,7 @@ fn node_shape<'a>(
     let name = class
         .label
         .clone()
-        .unwrap_or_else(|| local_name(class.class.as_str()).to_owned());
+        .unwrap_or_else(|| shown_name(class.class.as_str()));
     add(graph, rdf::TYPE.into_owned(), sh("NodeShape").into());
     add(graph, sh("targetClass"), class.class.clone().into());
     add(graph, sh("name"), Literal::new_simple_literal(&name).into());
@@ -581,8 +611,8 @@ fn property_names(properties: &[&PropertyProfile]) -> Vec<(String, String)> {
             }
             let iri = p.property.as_str();
             let key = key(local_name(iri), &mut keys);
-            let plain = p.label.as_deref().unwrap_or(local_name(iri));
-            let mut name = plain.to_owned();
+            let plain = p.label.clone().unwrap_or_else(|| shown_name(iri));
+            let mut name = plain.clone();
             if names.contains(&name) {
                 let of = vocabulary(iri);
                 let derived = if inferred { ", derived" } else { "" };
