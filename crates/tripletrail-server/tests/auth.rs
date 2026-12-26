@@ -1505,6 +1505,25 @@ fn a_graph_write_grant_writes_only_its_graphs() {
             .set("Content-Type", kind);
         assert_eq!(code(r.send_string(body)), 403, "{method} {path} {body}");
     }
+    // Its Graph Store addresses keep to the caller's graphs, as `/{ds}/data` does (#2286).
+    let service = format!("{repo}/rdf-graphs/service");
+    for (method, graph, expected) in [
+        ("GET", "?graph=urn:release", 200),
+        ("PUT", "?graph=urn:wip", 403),
+        ("DELETE", "?graph=urn:wip", 403),
+        ("POST", "?default", 403),
+        ("PUT", "", 400),
+    ] {
+        let r = ureq::request(method, &format!("{service}{graph}"))
+            .set("X-API-Key", "team")
+            .set("Content-Type", "application/n-triples");
+        let sent = if method == "GET" {
+            r.call()
+        } else {
+            r.send_string(nt)
+        };
+        assert_eq!(code(sent), expected, "{method} {graph}");
+    }
     let after = ureq::get(&format!("{repo}/size"))
         .set("X-API-Key", "team")
         .call()
@@ -4741,14 +4760,22 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
         assert_eq!(code, 200, "{body}");
         body.contains("true")
     };
+    // At both addresses, `/{ds}/data` and the RDF4J API's (#2286), which refuse the same.
     let graph_store = |key: &str, method: &str, target: &str| {
-        answer(
-            ureq::request(method, &format!("{base}/assets/data{target}"))
+        let [data, service] = ["assets/data", "repositories/assets/rdf-graphs/service"].map(|at| {
+            let sent = ureq::request(method, &format!("{base}/{at}{target}"))
                 .set("X-API-Key", key)
                 .set("Content-Type", "application/n-triples")
-                .send_string("<urn:g> <urn:in> \"posted\" .\n"),
-        )
-        .0
+                .send_string("<urn:g> <urn:in> \"posted\" .\n");
+            answer(sent).0
+        });
+        // The second write to a new graph is a 204.
+        let same = data == service || (data, service) == (201, 204);
+        assert!(
+            target.is_empty() || same,
+            "{method} {target}: {data}, {service}"
+        );
+        data
     };
 
     // A caller that reads and appends (the common case) adds through SPARQL Update: data,

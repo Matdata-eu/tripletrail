@@ -1,7 +1,8 @@
 //! Geometries in two coordinate systems that a function refused (#1763). The PostGIS-style
 //! `st:` functions give no value for them, as PostGIS stops with an error: a FILTER then drops
 //! the row, and the answer looks as if nothing was near. A query run in [`noting_mixed_crs`]
-//! can say so. The same goes for a nearest edge measured in degrees.
+//! can say so. The same goes for a nearest edge measured in degrees, and for a time without a
+//! timezone compared with one that has it.
 
 use crate::Crs;
 use std::cell::RefCell;
@@ -13,8 +14,16 @@ use std::sync::{Arc, OnceLock};
 pub struct MixedCrs {
     /// The first two systems of geometries that were not compared.
     refused: OnceLock<(Crs, Crs)>,
+    /// The first two systems of geometries that a function of many rows got.
+    grouped: OnceLock<(Crs, Crs)>,
+    /// A system in which nothing can be measured in metres.
+    unmeasured: OnceLock<Crs>,
+    /// The two systems of a transform that copied heights.
+    heights: OnceLock<(Crs, Crs)>,
     /// The system in degrees in which `pgr_findCloseEdges` measured.
     degrees: OnceLock<Crs>,
+    /// Whether a time with a timezone met one without, and they were not compared.
+    times: OnceLock<()>,
 }
 
 impl MixedCrs {
@@ -30,7 +39,12 @@ impl MixedCrs {
 
     /// Whether there is anything to tell.
     pub fn any(&self) -> bool {
-        self.refused.get().is_some() || self.degrees.get().is_some()
+        self.refused.get().is_some()
+            || self.degrees.get().is_some()
+            || self.grouped.get().is_some()
+            || self.unmeasured.get().is_some()
+            || self.heights.get().is_some()
+            || self.times.get().is_some()
     }
 
     /// What to tell the user, on one line of ASCII; `None` when there is nothing.
@@ -51,10 +65,42 @@ impl MixedCrs {
             name(a),
             name(b)
         ));
-        match (refused, degrees) {
-            (Some(a), Some(b)) => Some(format!("{a} {b}")),
-            (a, b) => a.or(b),
-        }
+        let times = self.times.get().map(|()| {
+            "A date or time without a timezone was compared with one that has a timezone, less \
+             than 14 hours apart: that has no value, so a FILTER leaves the row out. Give the \
+             first one its timezone, for example with ADJUST(?t, \"PT0S\"^^xsd:dayTimeDuration) \
+             for UTC."
+                .to_owned()
+        });
+        let grouped = self.grouped.get().map(|(a, b)| {
+            format!(
+                "An aggregate or cluster function got geometries in two coordinate systems, {} and \
+                 {}, and gives no value for them. Transform them to one system first, with \
+                 st:ST_Transform or geof:transform.",
+                name(a),
+                name(b)
+            )
+        });
+        let unmeasured = self.unmeasured.get().map(|crs| {
+            format!(
+                "Nothing was measured in metres for geometries in {}: TripleTrail does not know \
+                 this coordinate system or its unit.",
+                name(crs)
+            )
+        });
+        let heights = self.heights.get().map(|(a, b)| {
+            format!(
+                "The heights were copied, not converted, from {} to {}, which measure them from \
+                 different surfaces: they can be tens of metres off. Only X and Y are transformed.",
+                name(a),
+                name(b)
+            )
+        });
+        let notes: Vec<String> = [refused, grouped, unmeasured, heights, degrees, times]
+            .into_iter()
+            .flatten()
+            .collect();
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 }
 
@@ -96,11 +142,44 @@ pub fn mixed_crs_notes() -> Option<Arc<MixedCrs>> {
     NOTES.with(|n| n.borrow().clone())
 }
 
-/// Notes that geometries in `a` and `b` are not compared, for the query on this thread.
-pub(crate) fn refused(a: &Crs, b: &Crs) {
+fn note(f: impl FnOnce(&MixedCrs)) {
     NOTES.with(|n| {
         if let Some(notes) = &*n.borrow() {
-            notes.note(a, b);
+            f(notes);
         }
+    });
+}
+
+/// Notes that geometries in `a` and `b` are not compared, for the query on this thread.
+pub(crate) fn refused(a: &Crs, b: &Crs) {
+    note(|notes| notes.note(a, b));
+}
+
+/// Notes a time without a timezone that is not compared with one that has it, for the query on
+/// this thread (#2241).
+pub fn undecided_times() {
+    note(|notes| {
+        notes.times.get_or_init(|| ());
+    });
+}
+
+/// Notes that an aggregate or a cluster function got rows in `a` and `b` (#2249).
+pub(crate) fn grouped(a: &Crs, b: &Crs) {
+    note(|notes| {
+        notes.grouped.get_or_init(|| (a.clone(), b.clone()));
+    });
+}
+
+/// Notes that a measure in metres has no value in `crs` (#2248).
+pub(crate) fn unmeasured(crs: &Crs) {
+    note(|notes| {
+        notes.unmeasured.get_or_init(|| crs.clone());
+    });
+}
+
+/// Notes that a transform from `a` to `b` copied the heights (#2282).
+pub(crate) fn heights_copied(a: &Crs, b: &Crs) {
+    note(|notes| {
+        notes.heights.get_or_init(|| (a.clone(), b.clone()));
     });
 }

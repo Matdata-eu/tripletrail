@@ -3,15 +3,16 @@
 //! (planar, in the units of the CRS) unless a function says otherwise.
 
 use crate::functions::{
-    Func, FunctionTable, GEOF, ST, boolean, double, func, geom, integer, num, one_space,
+    Func, FunctionTable, GEOF, ST, boolean, double, func, geom, integer, nothing_near, num,
+    one_space,
 };
+use crate::heights::moved;
 use crate::literal::{Crs, crs_from_iri, wkt_literal};
 use geo::line_measures::{Densify, Destination, Euclidean, FrechetDistance, Geodesic};
 use geo::{
     BooleanOps, BoundingRect, ChaikinSmoothing, Closest, ClosestPoint, Coord, CoordsIter, Geometry,
-    GeometryCollection, HausdorffDistance, InteriorPoint, Line, LineString, LinesIter, MapCoords,
-    MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw,
-    Validation, orient::Direction,
+    GeometryCollection, InteriorPoint, Line, LineString, LinesIter, MultiLineString, MultiPoint,
+    MultiPolygon, Orient, Point, Polygon, Rect, SimplifyVw, Validation, orient::Direction,
 };
 use oxigraph::model::NamedNode;
 use oxigraph::model::{Literal, Term};
@@ -284,10 +285,6 @@ fn orient(g: &Geometry<f64>, dir: Direction) -> Geometry<f64> {
     }
 }
 
-fn affine(g: &Geometry<f64>, f: impl Fn(Coord<f64>) -> Coord<f64> + Copy) -> Geometry<f64> {
-    g.map_coords(f)
-}
-
 fn edit_line(
     args: &[Term],
     f: impl Fn(&mut Vec<Coord<f64>>, &[Term]) -> Option<()>,
@@ -539,8 +536,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                     return None;
                 };
                 let t: Term = Literal::new_typed_literal(l.value(), datatype).into();
-                let g = geom(&t)?;
-                out(g.geometry.clone(), &g.crs)
+                Some(crate::literal::geom_literal(&*geom(&t)?))
             }),
         );
     }
@@ -823,9 +819,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, s] = args else { return None };
             let g = geom(a)?;
             let to = crs_of_srid(int(s)?)?;
-            Some(crate::literal::geom_literal(&crate::crs::transform_geom(
-                &g, &to,
-            )?))
+            Some(crate::literal::geom_literal(
+                &crate::crs::transform_for_query(&g, &to, None)?,
+            ))
         }),
     );
     add(
@@ -833,8 +829,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_FlipCoordinates",
         func(|args| {
             let [a] = args else { return None };
-            let g = geom(a)?;
-            out(affine(&g.geometry, |c| Coord { x: c.y, y: c.x }), &g.crs)
+            Some(moved(&*geom(a)?, |[x, y, z]| [y, x, z]))
         }),
     );
     add(
@@ -908,32 +903,24 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         ST,
         "ST_Translate",
         func(|args| {
-            let [a, dx, dy] = args else { return None };
-            let g = geom(a)?;
-            let (dx, dy) = (num(dx)?, num(dy)?);
-            out(
-                affine(&g.geometry, move |c| Coord {
-                    x: c.x + dx,
-                    y: c.y + dy,
-                }),
-                &g.crs,
-            )
+            let (a, dx, dy, dz) = match args {
+                [a, dx, dy] => (a, num(dx)?, num(dy)?, 0.0),
+                [a, dx, dy, dz] => (a, num(dx)?, num(dy)?, num(dz)?),
+                _ => return None,
+            };
+            Some(moved(&*geom(a)?, |[x, y, z]| [x + dx, y + dy, z + dz]))
         }),
     );
     add(
         ST,
         "ST_Scale",
         func(|args| {
-            let [a, sx, sy] = args else { return None };
-            let g = geom(a)?;
-            let (sx, sy) = (num(sx)?, num(sy)?);
-            out(
-                affine(&g.geometry, move |c| Coord {
-                    x: c.x * sx,
-                    y: c.y * sy,
-                }),
-                &g.crs,
-            )
+            let (a, sx, sy, sz) = match args {
+                [a, sx, sy] => (a, num(sx)?, num(sy)?, 1.0),
+                [a, sx, sy, sz] => (a, num(sx)?, num(sy)?, num(sz)?),
+                _ => return None,
+            };
+            Some(moved(&*geom(a)?, |[x, y, z]| [x * sx, y * sy, z * sz]))
         }),
     );
     add(
@@ -955,16 +942,14 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             };
             let g = geom(a)?;
             let (sin, cos) = angle.sin_cos();
-            out(
-                affine(&g.geometry, move |c| {
-                    let (x, y) = (c.x - origin.x, c.y - origin.y);
-                    Coord {
-                        x: origin.x + x * cos - y * sin,
-                        y: origin.y + x * sin + y * cos,
-                    }
-                }),
-                &g.crs,
-            )
+            Some(moved(&g, |[x, y, z]| {
+                let (x, y) = (x - origin.x, y - origin.y);
+                [
+                    origin.x + x * cos - y * sin,
+                    origin.y + x * sin + y * cos,
+                    z,
+                ]
+            }))
         }),
     );
     add(
@@ -994,19 +979,24 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a] = args else { return None };
             let g = geom(a)?;
-            let rings: Vec<&LineString<f64>> = match &g.geometry {
-                Geometry::Polygon(p) => {
-                    std::iter::once(p.exterior()).chain(p.interiors()).collect()
+            // From 0, as the sum of nothing is -0.
+            fn outlines(g: &Geometry<f64>) -> f64 {
+                use geo::line_measures::Length;
+                let polygon = |p: &geo::Polygon<f64>| {
+                    std::iter::once(p.exterior())
+                        .chain(p.interiors())
+                        .fold(0.0, |sum, r| sum + Euclidean.length(r))
+                };
+                match g {
+                    Geometry::Polygon(p) => polygon(p),
+                    Geometry::MultiPolygon(m) => m.0.iter().fold(0.0, |sum, p| sum + polygon(p)),
+                    Geometry::GeometryCollection(c) => {
+                        c.0.iter().fold(0.0, |sum, g| sum + outlines(g))
+                    }
+                    _ => 0.0,
                 }
-                Geometry::MultiPolygon(m) => {
-                    m.0.iter()
-                        .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()))
-                        .collect()
-                }
-                _ => Vec::new(),
-            };
-            use geo::line_measures::Length;
-            double(rings.iter().map(|r| Euclidean.length(*r)).sum())
+            }
+            double(outlines(&g.geometry))
         }),
     );
     add(
@@ -1044,10 +1034,18 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         ST,
         "ST_HausdorffDistance",
         func(|args| {
-            let [a, b] = args else { return None };
-            let (a, b) = (geom(a)?, geom(b)?);
+            let (a, b, densify) = match args {
+                [a, b] => (geom(a)?, geom(b)?, None),
+                [a, b, f] => (geom(a)?, geom(b)?, Some(num(f)?)),
+                _ => return None,
+            };
             one_space(&a, &b).then_some(())?;
-            double(a.geometry.hausdorff_distance(&b.geometry))
+            (!nothing_near(&a, &b)).then_some(())?;
+            double(crate::hausdorff::distance(
+                &a.geometry,
+                &b.geometry,
+                densify,
+            )?)
         }),
     );
     add(
@@ -1067,6 +1065,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
+            (!nothing_near(&a, &b)).then_some(())?;
             double(max_distance(&a.geometry, &b.geometry))
         }),
     );
@@ -1077,7 +1076,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b, d] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            boolean(max_distance(&a.geometry, &b.geometry) <= num(d)?)
+            let d = num(d)?;
+            boolean(!nothing_near(&a, &b) && max_distance(&a.geometry, &b.geometry) <= d)
         }),
     );
     add(

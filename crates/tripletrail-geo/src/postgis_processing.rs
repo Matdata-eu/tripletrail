@@ -3,6 +3,7 @@
 //! planar, in the units of the CRS.
 
 use crate::functions::{Func, ST, boolean, double, func, geom, integer, num, one_space};
+use crate::heights::moved;
 use crate::literal::{Crs, Geom, Zm, geom_literal};
 use crate::postgis::{collect, crs_of_srid, envelope, int, line, out, parts, srid, string};
 use geo::line_intersection::{LineIntersection, line_intersection};
@@ -11,7 +12,7 @@ use geo::{
     BooleanOps, BoundingRect, Contains, Coord, CoordsIter, Geometry, GeometryCollection,
     HasDimensions, Line, LineString, MakeValid, MinimumRotatedRect, MultiLineString, MultiPoint,
     MultiPolygon, Point, Polygon, Rect, Relate, Simplify, TriangulateDelaunayUnconstrained,
-    Validation, Voronoi, Winding,
+    Validation, Winding,
 };
 use oxigraph::model::{Literal, Term};
 use std::f64::consts::PI;
@@ -1325,6 +1326,7 @@ fn geometric_median(pts: &[Coord<f64>], tol: f64, max_iter: usize) -> Option<Coo
 /// The geometry of a WKT text, of one of the types `expected` (any for none), in the CRS of
 /// `srid_arg`. SRID 0 is PostGIS's "not given": the text's own CRS, or CRS84.
 pub(crate) fn typed_text(text: &str, expected: &[&str], srid_arg: Option<&Term>) -> Option<Term> {
+    let text = crate::literal::with_dimension(text);
     let t: Term = Literal::new_typed_literal(text, crate::literal::WKT_LITERAL).into();
     let g = geom(&t)?;
     let kind = crate::postgis::postgis_type(&g.geometry);
@@ -1388,10 +1390,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a] = args else { return None };
             let g = geom(a)?;
-            let body = match &g.surface {
-                Some(s) => crate::literal::surface_wkt(s, &g.crs, true),
-                None => crate::wkt_out::string(&g.geometry),
-            };
+            let body = crate::literal::postgis_text(&g, true);
             string(match srid(&g.crs) {
                 0 => body,
                 s => format!("SRID={s};{body}"),
@@ -1883,20 +1882,19 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_Affine",
         func(|args| {
             let v: Vec<f64> = args.get(1..)?.iter().map(num).collect::<Option<_>>()?;
-            // 2-D form (a, b, d, e, xoff, yoff) or the 3-D one, whose Z terms are dropped.
-            let (a, b, d, e, xo, yo) = match v.as_slice() {
-                [a, b, d, e, xo, yo] => (*a, *b, *d, *e, *xo, *yo),
-                [a, b, _c, d, e, _f, _g, _h, _i, xo, yo, _zo] => (*a, *b, *d, *e, *xo, *yo),
+            // The 2-D form (a, b, d, e, xoff, yoff), which leaves Z as it is, or the 3-D one.
+            let [a, b, c, d, e, f, g, h, i, xo, yo, zo] = match *v.as_slice() {
+                [a, b, d, e, xo, yo] => [a, b, 0.0, d, e, 0.0, 0.0, 0.0, 1.0, xo, yo, 0.0],
+                [a, b, c, d, e, f, g, h, i, xo, yo, zo] => [a, b, c, d, e, f, g, h, i, xo, yo, zo],
                 _ => return None,
             };
-            let g = geom(args.first()?)?;
-            out(
-                geo::MapCoords::map_coords(&g.geometry, |c| Coord {
-                    x: a * c.x + b * c.y + xo,
-                    y: d * c.x + e * c.y + yo,
-                }),
-                &g.crs,
-            )
+            Some(moved(&*geom(args.first()?)?, |[x, y, z]| {
+                [
+                    a * x + b * y + c * z + xo,
+                    d * x + e * y + f * z + yo,
+                    g * x + h * y + i * z + zo,
+                ]
+            }))
         }),
     );
     add(
@@ -1907,14 +1905,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 return None;
             };
             let (dx, dy, sx, sy) = (num(dx)?, num(dy)?, num(sx)?, num(sy)?);
-            let g = geom(a)?;
-            out(
-                geo::MapCoords::map_coords(&g.geometry, |c| Coord {
-                    x: (c.x + dx) * sx,
-                    y: (c.y + dy) * sy,
-                }),
-                &g.crs,
-            )
+            Some(moved(&*geom(a)?, |[x, y, z]| {
+                [(x + dx) * sx, (y + dy) * sy, z]
+            }))
         }),
     );
     add(
@@ -1922,20 +1915,16 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_ShiftLongitude",
         func(|args| {
             let [a] = args else { return None };
-            let g = geom(a)?;
-            out(
-                geo::MapCoords::map_coords(&g.geometry, |c| Coord {
-                    x: if c.x < 0.0 {
-                        c.x + 360.0
-                    } else if c.x > 180.0 {
-                        c.x - 360.0
-                    } else {
-                        c.x
-                    },
-                    y: c.y,
-                }),
-                &g.crs,
-            )
+            Some(moved(&*geom(a)?, |[x, y, z]| {
+                let x = if x < 0.0 {
+                    x + 360.0
+                } else if x > 180.0 {
+                    x - 360.0
+                } else {
+                    x
+                };
+                [x, y, z]
+            }))
         }),
     );
     // --- Validation ----------------------------------------------------------------------
@@ -2066,48 +2055,22 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                     _ => return None,
                 };
                 let g = geom(a)?;
-                let mut pts: Vec<Coord<f64>> = g.geometry.coords_iter().collect();
-                pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-                pts.dedup();
-                (pts.len() >= 2).then_some(())?;
-                let mp = MultiPoint(pts.into_iter().map(Point).collect());
-                let clip_poly;
-                let mut params = geo::VoronoiParams::new().tolerance(tol);
-                if let Some(e) = &extend {
-                    let r = g.geometry.bounding_rect()?;
-                    let er = e.geometry.bounding_rect()?;
-                    let u = Rect::new(
-                        Coord {
-                            x: r.min().x.min(er.min().x),
-                            y: r.min().y.min(er.min().y),
-                        },
-                        Coord {
-                            x: r.max().x.max(er.max().x),
-                            y: r.max().y.max(er.max().y),
-                        },
-                    );
-                    clip_poly = u.to_polygon();
-                    params = params.clip(geo::VoronoiClip::Polygon(&clip_poly));
-                }
-                if cells {
-                    let c = mp.voronoi_cells_with_params(params).ok()?;
-                    out(
-                        Geometry::GeometryCollection(GeometryCollection(
-                            c.into_iter().map(Geometry::Polygon).collect(),
-                        )),
-                        &g.crs,
-                    )
+                let points = g.geometry.coords_iter().collect();
+                let extend = extend.and_then(|e| e.geometry.bounding_rect());
+                let answer = if cells {
+                    let c = crate::voronoi::polygons(points, tol, extend)?;
+                    Geometry::GeometryCollection(GeometryCollection(
+                        c.into_iter().map(Geometry::Polygon).collect(),
+                    ))
                 } else {
-                    let e = mp.voronoi_edges_with_params(params).ok()?;
-                    out(
-                        Geometry::MultiLineString(MultiLineString(
-                            e.into_iter()
-                                .map(|l| LineString::new(vec![l.start, l.end]))
-                                .collect(),
-                        )),
-                        &g.crs,
-                    )
-                }
+                    let l = crate::voronoi::lines(points, tol, extend)?;
+                    Geometry::MultiLineString(MultiLineString(
+                        l.into_iter()
+                            .map(|l| LineString::new(vec![l.start, l.end]))
+                            .collect(),
+                    ))
+                };
+                out(answer, &g.crs)
             }),
         );
     }
@@ -2232,7 +2195,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             };
             let g = geom(a)?;
             let polys = polygons_of(&g.geometry);
-            let area: MultiPolygon<f64> = geo::algorithm::unary_union(&polys);
+            let area: MultiPolygon<f64> = crate::setops::dissolve(&polys);
             let mut out_parts: Vec<Geometry<f64>> =
                 area.0.iter().cloned().map(Geometry::Polygon).collect();
             let lines = lines_of(&g.geometry);

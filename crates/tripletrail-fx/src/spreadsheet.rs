@@ -17,6 +17,7 @@
 //! `spreadsheet.evaluate-formulas=true` the value the file holds for it.
 //! `spreadsheet.ignore-columns-with-no-header` drops cells of columns without a header, and
 //! `spreadsheet.align-headers` counts a row's cells from column A, as its headers are.
+//! `spreadsheet.typed-dates` types dates and times by what the cell holds, without a time zone.
 
 use crate::FxError;
 use crate::options::{Needs, Options};
@@ -24,7 +25,7 @@ use crate::tree::{Common, Sink, escape_iri, java_double, xsd_double};
 use crate::xlsx_extras::{Extras, SheetExtras};
 use calamine::{Data, Reader, Sheets};
 use oxigraph::model::vocab::xsd;
-use oxigraph::model::{BlankNode, NamedNode, NamedOrBlankNode, Quad, Term};
+use oxigraph::model::{BlankNode, NamedNode, NamedNodeRef, NamedOrBlankNode, Quad, Term};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
 
@@ -279,6 +280,7 @@ pub(crate) fn triplify(
     let evaluate = options.flag("spreadsheet.evaluate-formulas", false)?;
     let ignore_unnamed = options.flag("spreadsheet.ignore-columns-with-no-header", false)?;
     let align = options.flag("spreadsheet.align-headers", false)?;
+    let typed_dates = options.flag("spreadsheet.typed-dates", false)?;
 
     let max_cells = limit(options, "spreadsheet.max-cells", MAX_CELLS as u64)?;
     let max_bytes = limit(options, "spreadsheet.max-bytes", MAX_BYTES)?;
@@ -309,6 +311,7 @@ pub(crate) fn triplify(
             headers.then_some(header_row - 1),
             ignore_unnamed,
             align,
+            typed_dates,
             extras.as_ref(),
         )?;
         quads.append(&mut sink.quads);
@@ -603,6 +606,7 @@ impl Sheet {
         header_row: Option<u32>,
         ignore_unnamed: bool,
         align: bool,
+        typed_dates: bool,
         composite: Option<&HashMap<(u32, u32), Extras>>,
     ) -> Result<(), FxError> {
         let root = sink.root();
@@ -611,13 +615,18 @@ impl Sheet {
         else {
             return Ok(());
         };
+        let dates = typed_dates.then(|| self.timed_columns(header_row));
         // The key of each column (from 1, counted from column A).
         // `None` for a key the pattern cannot match.
         let mut keys: HashMap<u32, Option<NamedNode>> = HashMap::new();
         if let Some(h) = header_row {
             let mut names: Vec<String> = Vec::new();
             for (col, cell) in self.row_cells(h).into_iter().flatten() {
-                let mut name = cell.map(|c| c.text()).unwrap_or_default().trim().to_owned();
+                let mut name = cell
+                    .map(|c| c.text(typed_dates))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
                 if name.is_empty() {
                     continue;
                 }
@@ -668,7 +677,9 @@ impl Sheet {
                         }
                         Some(Term::from(container))
                     }
-                    (None, Some(cell)) => cell.term(sink),
+                    (None, Some(cell)) => {
+                        cell.term(sink, dates.as_ref().map(|timed| timed.contains(&col)))
+                    }
                     (None, None) => sink.string(""),
                 };
                 let Some(value) = value else { continue };
@@ -681,6 +692,20 @@ impl Sheet {
             }
         }
         Ok(())
+    }
+
+    /// The columns (from 0) where some date below the headers has a time of day.
+    fn timed_columns(&self, header_row: Option<u32>) -> HashSet<u32> {
+        self.rows
+            .iter()
+            .filter(|(r, _)| header_row != Some(**r))
+            .flat_map(|(_, row)| row)
+            .filter(|(_, cell)| match cell {
+                Owned::Value(v) => moment(v).is_some_and(|m| m.timed()),
+                Owned::Formula(_) => false,
+            })
+            .map(|(&c, _)| c)
+            .collect()
     }
 
     /// The cells of row `r` (absolute, from 0) from its first to its last non-empty cell,
@@ -720,7 +745,15 @@ enum Cell<'a> {
 }
 
 impl Cell<'_> {
-    fn term(&self, sink: &Sink<'_>) -> Option<Term> {
+    /// The cell's value. `timed`: with `spreadsheet.typed-dates`, whether a date in its column
+    /// has a time of day.
+    fn term(&self, sink: &Sink<'_>, timed: Option<bool>) -> Option<Term> {
+        if let (Cell::Value(v), Some(timed)) = (self, timed)
+            && let Some(m) = moment(v)
+        {
+            let (text, datatype) = m.typed(timed);
+            return sink.typed(&text, datatype);
+        }
         match self {
             Cell::Formula(f) => sink.string(f),
             Cell::Value(v) => match v {
@@ -748,7 +781,7 @@ impl Cell<'_> {
     ) {
         let (kind, value) = match self {
             Cell::Formula(f) => ("FORMULA", sink.string(f)),
-            Cell::Value(_) if formula => ("FORMULA", self.term(sink)),
+            Cell::Value(_) if formula => ("FORMULA", self.term(sink, None)),
             Cell::Value(v) => match v {
                 Data::String(s) => ("STRING", sink.string(s)),
                 // ods dates and durations, as their text.
@@ -774,7 +807,7 @@ impl Cell<'_> {
             if let Some(address) = extras.address.as_deref().and_then(|a| sink.string(a)) {
                 sink.key(container, "address", address);
             }
-            let label = extras.label.clone().unwrap_or_else(|| self.text());
+            let label = extras.label.clone().unwrap_or_else(|| self.text(false));
             if let Some(label) = sink.string(&label) {
                 sink.key(container, "label", label);
             }
@@ -789,8 +822,15 @@ impl Cell<'_> {
         }
     }
 
-    /// The text of a header cell.
-    fn text(&self) -> String {
+    /// The text of a header cell; `typed_dates`: a date without a time zone.
+    fn text(&self, typed_dates: bool) -> String {
+        if let Cell::Value(v) = self
+            && typed_dates
+            && let Some(m) = moment(v)
+        {
+            let timed = m.timed();
+            return m.typed(timed).0;
+        }
         match self {
             Cell::Formula(f) => (*f).to_owned(),
             Cell::Value(v) => match v {
@@ -804,6 +844,87 @@ impl Cell<'_> {
             },
         }
     }
+}
+
+/// What a date cell holds, as text without a time zone.
+enum Moment {
+    /// `07:30:00`
+    Time(String),
+    /// `2026-12-26` and `13:15:00`
+    Date(String, String),
+}
+
+impl Moment {
+    /// Whether it is a date with a time of day other than midnight.
+    fn timed(&self) -> bool {
+        matches!(self, Moment::Date(_, time) if time.bytes().any(|b| b.is_ascii_digit() && b != b'0'))
+    }
+
+    /// Its text and datatype; `timed`: a date gets its time, also at midnight.
+    fn typed(self, timed: bool) -> (String, NamedNodeRef<'static>) {
+        match self {
+            Moment::Time(time) => (time, xsd::TIME),
+            Moment::Date(date, time) if timed => (format!("{date}T{time}"), xsd::DATE_TIME),
+            Moment::Date(date, _) => (date, xsd::DATE),
+        }
+    }
+}
+
+/// The date or time of a cell; `None` for another value, and for a length of time.
+fn moment(v: &Data) -> Option<Moment> {
+    match v {
+        // Below 1 is a time without a date.
+        Data::DateTime(d) if d.is_datetime() => {
+            let text = utc_date_time(d);
+            let (date, time) = text.trim_end_matches('Z').split_once('T')?;
+            Some(if (0.0..1.0).contains(&d.as_f64()) {
+                Moment::Time(time.to_owned())
+            } else {
+                Moment::Date(date.to_owned(), time.to_owned())
+            })
+        }
+        // ods: `2026-12-26`, `2026-12-26T13:15:00`.
+        Data::DateTimeIso(s) => {
+            let (date, time) = s.split_once('T').unwrap_or((s, "00:00:00"));
+            (shaped(date, "0000-00-00") && shaped(time.get(..8).unwrap_or_default(), "00:00:00"))
+                .then(|| Moment::Date(date.to_owned(), time.to_owned()))
+                .filter(|_| {
+                    time.len() == 8
+                        || time[8..]
+                            .strip_prefix('.')
+                            .is_some_and(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+                })
+        }
+        // ods: a time of day is `PT07H30M00S`, as is a length of time below a day.
+        Data::DurationIso(s) => {
+            let (h, rest) = s.strip_prefix("PT")?.split_once('H')?;
+            let (m, rest) = rest.split_once('M')?;
+            let seconds = rest.strip_suffix('S')?;
+            let (s, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
+            let fraction = fraction.trim_end_matches('0');
+            let two = |n: &str, below: u8| n.parse::<u8>().ok().filter(|n| *n < below);
+            let (h, m, s) = (two(h, 24)?, two(m, 60)?, two(s, 60)?);
+            let mut time = format!("{h:02}:{m:02}:{s:02}");
+            if !fraction.is_empty() {
+                if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                time.push('.');
+                time.push_str(fraction);
+            }
+            Some(Moment::Time(time))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `text` has a digit for each `0` of `shape`, and its other characters.
+fn shaped(text: &str, shape: &str) -> bool {
+    text.len() == shape.len()
+        && text.bytes().zip(shape.bytes()).all(|(t, s)| match s {
+            b'0' => t.is_ascii_digit(),
+            _ => t == s,
+        })
 }
 
 /// An Excel date as `xsd:dateTime` text in UTC, with milliseconds only when not zero.

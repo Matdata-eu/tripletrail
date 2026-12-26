@@ -1,3 +1,4 @@
+use crate::held::HeldRows;
 use crate::network::{
     BuildStats, Constrained, Network, NetworkCache, edge_key, number, predicates_read,
 };
@@ -338,6 +339,7 @@ impl PgrService {
                         pattern,
                         request.directed,
                         "",
+                        &HeldRows::new(self.cancellation.as_ref()),
                     )
                 },
             ),
@@ -362,6 +364,7 @@ impl PgrService {
                             &pattern,
                             request.directed,
                             "",
+                            &HeldRows::new(self.cancellation.as_ref()),
                         )
                     },
                 )
@@ -493,9 +496,12 @@ impl PgrService {
         let mut list = Vec::new();
         // Rows of the per-position shape, grouped by ?id.
         let mut sequences: std::collections::BTreeMap<String, Sequence> = Default::default();
+        let held = HeldRows::new(self.cancellation.as_ref());
         for solution in solutions {
             let solution = solution.map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             let values = solution.values();
+            held.add_row(values)
+                .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             if let Some(p) = path {
                 let Some(Term::Literal(l)) = &values[p] else {
                     continue;
@@ -569,9 +575,12 @@ impl PgrService {
         };
         let (pid, edge, fraction) = (position("pid")?, position("edge")?, position("fraction")?);
         let mut points = Vec::new();
+        let held = HeldRows::new(self.cancellation.as_ref());
         for solution in solutions {
             let solution = solution.map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             let values = solution.values();
+            held.add_row(values)
+                .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             let (Some(p), Some(e), Some(f)) = (&values[pid], &values[edge], &values[fraction])
             else {
                 continue;
@@ -603,10 +612,14 @@ impl PgrService {
             unreachable!()
         };
         let variables = solutions.variables().to_vec();
+        let held = HeldRows::new(self.cancellation.as_ref());
         let mut rows = Vec::new();
         for solution in solutions {
             let solution = solution.map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
-            rows.push(solution.values().to_vec());
+            let row = solution.values().to_vec();
+            held.add_row(&row)
+                .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
+            rows.push(row);
         }
         Ok((variables, rows))
     }
@@ -1724,6 +1737,7 @@ impl PgrService {
                         pattern,
                         request.directed,
                         "fine_",
+                        &HeldRows::new(self.cancellation.as_ref()),
                     )
                 },
             )?,
@@ -2368,7 +2382,8 @@ impl PgrService {
         if let Some((_, v)) = bound_one(&["vehicle"]) {
             let mut variables = None;
             let mut all = Vec::new();
-            for (vehicle, rows) in bound::groups(&table, v) {
+            let bound = table.variables.clone();
+            for (vehicle, rows) in bound::groups(table, v) {
                 let mut pattern = bound::substitute(&rest, v, &vehicle);
                 if let Some(values) = bound::values_without(&rows, v) {
                     pattern = GraphPattern::Join {
@@ -2381,7 +2396,7 @@ impl PgrService {
                 variables = Some(vars);
                 all.extend(answers);
             }
-            let variables = variables.unwrap_or_else(|| table.variables.clone().into());
+            let variables = variables.unwrap_or_else(|| bound.into());
             return Ok((variables, all));
         }
         // A start and an end variable bound together are pairs: one search per start, for its
@@ -2389,12 +2404,18 @@ impl PgrService {
         if let (Some((sp, sv)), Some((ep, ev))) = (
             bound_one(&["start_vid", "root_vid", "root_vertex"]),
             bound_one(&["end_vid"]),
-        ) && let Some(pairs) = bound::pairs(&table, sv, ev)
+        ) && bound::are_pairs(&table, sv, ev)
         {
+            let bound = table.variables.clone();
             let mut variables = None;
             let mut all = Vec::new();
             let mut searched = 0;
-            for (start, ends) in pairs {
+            for pairs in bound::pairs(table, sv, ev) {
+                let bound::Pairs {
+                    start,
+                    ends,
+                    rows: values,
+                } = pairs;
                 let mut constants = vec![bound::triple(sp, start)];
                 constants.extend(ends.into_iter().map(|e| bound::triple(ep, e)));
                 let (vars, rows) = self.answer(&GraphPattern::Join {
@@ -2404,13 +2425,14 @@ impl PgrService {
                     }),
                 })?;
                 searched += rows.len();
-                let (vars, rows) = bound::join(&vars, rows, &table);
+                // With its own rows only: all of them once per start took ever longer (#2205).
+                let (vars, rows) = bound::join(&vars, rows, &values);
                 variables = Some(vars);
                 all.extend(rows);
             }
             // The rows the searches made, over all starts.
             self.stats.lock_unpoisoned().result_rows = searched;
-            let variables = variables.unwrap_or_else(|| table.variables.clone().into());
+            let variables = variables.unwrap_or_else(|| bound.into());
             return Ok((variables, all));
         }
         // Each parameter variable's values as constants of the same parameter; the variable

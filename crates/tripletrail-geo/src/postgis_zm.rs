@@ -2,7 +2,10 @@
 //! referencing along M, 3-D measures, trajectories), bounding-box operators and further
 //! coordinate editors, under their `st:ST_*` names.
 
-use crate::functions::{Func, GEOF, ST, boolean, double, func, geom, integer, num, one_space};
+use crate::functions::{
+    Func, GEOF, ST, boolean, double, func, geom, integer, nothing_near, num, one_space,
+    plane_distance,
+};
 use crate::literal::{Crs, Geom, Zm, geom_literal};
 use crate::postgis::{crs_of_srid, envelope, int, out, polygon, string};
 use crate::postgis_processing::{
@@ -953,18 +956,25 @@ fn cpa(a: &[(f64, P3)], b: &[(f64, P3)]) -> Option<(f64, f64)> {
 
 // --- Editors -------------------------------------------------------------------------------
 
-fn line_extend(l: &LineString<f64>, forward: f64, backward: f64) -> Option<LineString<f64>> {
+/// `l` made longer at its ends, with the Z and M of its first and last segment going on, as in
+/// PostGIS.
+fn line_extend(g: &Geom, forward: f64, backward: f64) -> Option<Geom> {
+    let Geometry::LineString(l) = &g.geometry else {
+        return None;
+    };
+    let zm = g.zm.as_deref();
+    let vertex = |c: Coord<f64>| {
+        let (z, m) = zm_at(g, c);
+        [c.x, c.y, z, m]
+    };
     let pts = remove_repeated(&l.0, 0.0, false);
     (pts.len() >= 2).then_some(())?;
     let ext = |a: Coord<f64>, b: Coord<f64>, d: f64| {
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let len = dx.hypot(dy);
-        Coord {
-            x: b.x + dx / len * d,
-            y: b.y + dy / len * d,
-        }
+        let along = d / (b.x - a.x).hypot(b.y - a.y);
+        let (a, b) = (vertex(a), vertex(b));
+        std::array::from_fn(|i| b[i] + (b[i] - a[i]) * along)
     };
-    let mut out = l.0.clone();
+    let mut out: Vec<[f64; 4]> = l.0.iter().map(|&c| vertex(c)).collect();
     if forward > 0.0 {
         let n = pts.len();
         out.push(ext(pts[n - 2], pts[n - 1], forward));
@@ -972,7 +982,16 @@ fn line_extend(l: &LineString<f64>, forward: f64, backward: f64) -> Option<LineS
     if backward > 0.0 {
         out.insert(0, ext(pts[1], pts[0], backward));
     }
-    Some(LineString::new(out))
+    let line: LineString<f64> = out.iter().map(|v| (v[0], v[1])).collect();
+    let geometry = Geometry::LineString(line);
+    let zm = zm.map(|zm| {
+        let values = out.iter().map(|v| (v[2], v[3]));
+        Zm::from_coords(&geometry, zm.has_z, zm.has_m, values).into()
+    });
+    Some(Geom {
+        zm,
+        ..Geom::new(geometry, g.crs.clone())
+    })
 }
 
 fn small(l: &LineString<f64>, min_x: f64, min_y: f64) -> bool {
@@ -1534,13 +1553,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let g = geom(args.first()?)?;
             let forward = num(args.get(1)?)?;
             let backward = args.get(2).map_or(Some(0.0), num)?;
-            let Geometry::LineString(l) = &g.geometry else {
-                return None;
-            };
-            out(
-                Geometry::LineString(line_extend(l, forward, backward)?),
-                &g.crs,
-            )
+            Some(geom_literal(&line_extend(&g, forward, backward)?))
         }),
     );
     add(
@@ -1791,7 +1804,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_3DDWithin",
         func(move |args| {
             let [a, b, d] = args else { return None };
-            boolean(distance3(a, b)? <= num(d)?)
+            let d = num(d)?;
+            let (ga, gb) = pair(a, b)?;
+            boolean(!nothing_near(&ga, &gb) && distance3(a, b)? <= d)
         }),
     );
     let max3 = |a: &Term, b: &Term| -> Option<(P3, P3, Crs)> {
@@ -2010,7 +2025,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = pair(a, b)?;
-            double(Euclidean.distance(&a.geometry, &b.geometry))
+            double(plane_distance(&a, &b)?)
         }),
     );
 }

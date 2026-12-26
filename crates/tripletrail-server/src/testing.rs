@@ -1042,7 +1042,7 @@ impl Test {
         }
         let mut got: Vec<BTreeMap<&'static str, String>> = Vec::new();
         engine
-            .validate_results(shapes, GraphNameRef::DefaultGraph, &mut |r| {
+            .validate_checked(shapes, GraphNameRef::DefaultGraph, &[], false, &mut |r| {
                 let mut v = BTreeMap::new();
                 v.insert("focus", r.focus_node.to_string());
                 let shape: Term = r.source_shape.clone();

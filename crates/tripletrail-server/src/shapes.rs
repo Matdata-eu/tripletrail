@@ -1430,6 +1430,7 @@ fn active(
         && reader.is_some_and(|r| !matches!(r, Reader::Validation | Reader::Describe))
     {
         all = shapes::lend(&all, &generated, &uppers);
+        all = shapes::inherit_labels(&all, &uppers);
     }
     // A higher set may keep the generated shapes it does not take over from some readers.
     // The dataset may show only the classes that have a shape (#1481): then every reader.

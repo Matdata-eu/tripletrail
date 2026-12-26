@@ -223,6 +223,7 @@ impl RdfXmlParser {
             known_rdf_id: HashSet::new(),
             is_end: false,
             lenient: self.lenient,
+            unknown_parse_types: HashSet::new(),
             xml_version: XmlVersion::Implicit1_0,
             text_buffer: None,
         }
@@ -695,6 +696,9 @@ const RDF_VERSION: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#version";
 const RDF_ANNOTATION: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#annotation";
 const RDF_ANNOTATION_NODE_ID: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#annotationNodeID";
 
+/// tripletrail: how many unknown values of `rdf:parseType` a document is warned about (#2272).
+const MAX_WARNINGS: usize = 10;
+
 /// tripletrail: the value of oxrdf's `MAX_NUMBER_OF_NESTED_TRIPLES`: much deeper triple terms
 /// can overflow the stack when they are cloned, dropped or printed (Oxigraph PR 2019).
 #[cfg(feature = "rdf-12")]
@@ -792,12 +796,13 @@ enum RdfXmlState {
         base_direction: Option<BaseDirection>,
         subject: NamedOrBlankNode,
         writer: Writer<Vec<u8>>,
+        /// tripletrail: it has attributes that such an element may not have.
+        with_other_attributes: bool,
         id_attr: Option<NamedNode>,
         #[cfg(feature = "rdf-12")]
         annotation_attr: Option<NamedNode>,
         #[cfg(feature = "rdf-12")]
         annotation_node_id_attr: Option<BlankNode>,
-        emit: bool, // false for parseTypeOtherPropertyElt support
         #[cfg(feature = "rdf-12")]
         rdf_version: Option<RdfVersion>,
     },
@@ -866,6 +871,8 @@ struct InternalRdfXmlParser<R> {
     known_rdf_id: HashSet<String>,
     is_end: bool,
     lenient: bool,
+    /// tripletrail: the unknown values of `rdf:parseType` warned about.
+    unknown_parse_types: HashSet<String>,
     xml_version: XmlVersion,
     text_buffer: Option<String>,
 }
@@ -997,7 +1004,6 @@ impl<R> InternalRdfXmlParser<R> {
             Resource,
             #[cfg(feature = "rdf-12")]
             Triple,
-            Other,
         }
 
         #[derive(PartialEq, Eq)]
@@ -1108,7 +1114,8 @@ impl<R> InternalRdfXmlParser<R> {
                 match attribute.key.local_name().into_inner() {
                     "lang" => {
                         let tag = self.convert_attribute(&attribute)?.to_ascii_lowercase();
-                        language = Some(if self.lenient {
+                        // tripletrail: an empty one switches the language off (#2259).
+                        language = Some(if self.lenient || tag.is_empty() {
                             tag
                         } else {
                             LanguageTag::parse(tag.clone())
@@ -1207,7 +1214,19 @@ impl<R> InternalRdfXmlParser<R> {
                             }
                             RdfXmlParseType::Triple
                         }
-                        _ => RdfXmlParseType::Other,
+                        // tripletrail: read as `Literal`, as section 7.2.20 says, with a
+                        // warning (#2272).
+                        other => {
+                            if self.unknown_parse_types.len() < MAX_WARNINGS
+                                && self.unknown_parse_types.insert(other.to_owned())
+                            {
+                                eprintln!(
+                                    "warning: RDF/XML: rdf:parseType={:?} is not a standard value: what is in it is read as an XML literal",
+                                    other.chars().take(100).collect::<String>()
+                                );
+                            }
+                            RdfXmlParseType::Literal
+                        }
                     };
                 } else if cfg!(feature = "rdf-12") && *attribute_url == *RDF_VERSION {
                     #[cfg(feature = "rdf-12")]
@@ -1496,12 +1515,15 @@ impl<R> InternalRdfXmlParser<R> {
                         base_direction,
                         subject,
                         writer: Writer::new(Vec::new()),
+                        with_other_attributes: resource_attr.is_some()
+                            || node_id_attr.is_some()
+                            || datatype_attr.is_some()
+                            || !property_attrs.is_empty(),
                         id_attr,
                         #[cfg(feature = "rdf-12")]
                         annotation_attr,
                         #[cfg(feature = "rdf-12")]
                         annotation_node_id_attr,
-                        emit: true,
                         #[cfg(feature = "rdf-12")]
                         rdf_version,
                     },
@@ -1552,23 +1574,6 @@ impl<R> InternalRdfXmlParser<R> {
                         #[cfg(feature = "rdf-12")]
                         rdf_version,
                         triples: Vec::new(),
-                    },
-                    RdfXmlParseType::Other => RdfXmlState::ParseTypeLiteralPropertyElt {
-                        iri,
-                        base_iri,
-                        language,
-                        #[cfg(feature = "rdf-12")]
-                        base_direction,
-                        subject,
-                        writer: Writer::new(Vec::new()),
-                        id_attr,
-                        #[cfg(feature = "rdf-12")]
-                        annotation_attr,
-                        #[cfg(feature = "rdf-12")]
-                        annotation_node_id_attr,
-                        emit: false,
-                        #[cfg(feature = "rdf-12")]
-                        rdf_version,
                     },
                 }
             }
@@ -1858,39 +1863,39 @@ impl<R> InternalRdfXmlParser<R> {
                 #[cfg(feature = "rdf-12")]
                 annotation_node_id_attr,
                 writer,
-                emit,
+                with_other_attributes,
                 ..
             } => {
-                if emit {
-                    let object = writer.into_inner();
-                    if object.is_empty() {
-                        return Err(RdfXmlSyntaxError::msg(format!(
-                            "No value found for rdf:XMLLiteral value of property {iri}"
-                        )));
-                    }
-                    let triple = Triple::new(
-                        subject,
-                        iri,
-                        Literal::new_typed_literal(
-                            str::from_utf8(&object).map_err(|_| {
-                                RdfXmlSyntaxError::msg(
-                                    "The XML literal is not in valid UTF-8".to_owned(),
-                                )
-                            })?,
-                            rdf::XML_LITERAL,
-                        ),
-                    );
-                    self.reify_and_annotation(
-                        &triple,
-                        id_attr,
-                        #[cfg(feature = "rdf-12")]
-                        annotation_attr,
-                        #[cfg(feature = "rdf-12")]
-                        annotation_node_id_attr,
-                        results,
-                    );
-                    self.emit_triple(results, triple);
+                let object = writer.into_inner();
+                // tripletrail: empty content is an empty literal (#2251), but not of an element
+                // that says its value in an attribute.
+                if object.is_empty() && with_other_attributes {
+                    return Err(RdfXmlSyntaxError::msg(format!(
+                        "No value found for rdf:XMLLiteral value of property {iri}"
+                    )));
                 }
+                let triple = Triple::new(
+                    subject,
+                    iri,
+                    Literal::new_typed_literal(
+                        str::from_utf8(&object).map_err(|_| {
+                            RdfXmlSyntaxError::msg(
+                                "The XML literal is not in valid UTF-8".to_owned(),
+                            )
+                        })?,
+                        rdf::XML_LITERAL,
+                    ),
+                );
+                self.reify_and_annotation(
+                    &triple,
+                    id_attr,
+                    #[cfg(feature = "rdf-12")]
+                    annotation_attr,
+                    #[cfg(feature = "rdf-12")]
+                    annotation_node_id_attr,
+                    results,
+                );
+                self.emit_triple(results, triple);
             }
             RdfXmlState::NodeElt { subject, .. } => match self.state.last_mut() {
                 Some(RdfXmlState::PropertyElt { object, .. }) => {
@@ -1952,7 +1957,9 @@ impl<R> InternalRdfXmlParser<R> {
         if let Some(datatype) = datatype {
             Literal::new_typed_literal(value, datatype)
         } else if let Some(language) =
-            language.or_else(|| self.current_language().map(ToOwned::to_owned))
+            language
+                .or_else(|| self.current_language().map(ToOwned::to_owned))
+                .filter(|language| !language.is_empty())
         {
             #[cfg(feature = "rdf-12")]
             if let Some(base_direction) = base_direction {
@@ -2028,7 +2035,10 @@ impl<R> InternalRdfXmlParser<R> {
                 Triple::new(
                     subject.clone(),
                     literal_predicate,
-                    if let Some(language) = language.or_else(|| self.current_language()) {
+                    if let Some(language) = language
+                        .or_else(|| self.current_language())
+                        .filter(|language| !language.is_empty())
+                    {
                         #[cfg(feature = "rdf-12")]
                         if let Some(base_direction) =
                             base_direction.or_else(|| self.current_base_direction())

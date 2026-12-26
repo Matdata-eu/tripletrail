@@ -1496,6 +1496,7 @@ impl Server {
                 let _ = w.join();
             }
         }
+        state.workspaces.remove_temporary();
     }
 }
 
@@ -2129,6 +2130,8 @@ fn takes_writer_lock(request: &Request) -> bool {
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     let service = match segments.as_slice() {
         ["$", ..] => return false,
+        // The RDF4J API of a dataset called `api` or `ogc`.
+        ["repositories", "api" | "ogc", ..] => return false,
         [_, "api", ..] => "api",
         // OGC API Features Part 4 writes (#1087) are REST writes.
         [_, "ogc", ..] => "api",
@@ -2308,6 +2311,7 @@ fn ogc_write(
         deletable: context.deletable.clone(),
         row_rules: context.row_rules.clone(),
         substitutions: Vec::new(),
+        substitute_in_sub_selects: false,
     };
     ogc::write(
         state,
@@ -2350,14 +2354,13 @@ fn ogc_writes(state: &State, request: &Request, context: &Context, read_only: bo
 }
 
 /// Whether `url` is under a dataset's OGC API (`/{ds}/ogc`) or REST API (`/{ds}/api`), whose
-/// 4xx answers are `application/problem+json` (#659).
-fn answers_problems(url: &str) -> bool {
+/// 4xx answers are `application/problem+json` (#659). `/repositories/api` is not one: the RDF4J
+/// API of a dataset called `api` (#2290), unless a dataset is called `repositories`.
+fn answers_problems(url: &str, is_dataset: impl Fn(&str) -> bool) -> bool {
     let path = url.split_once('?').map_or(url, |(p, _)| p);
-    let mut segments = path.split('/').filter(|s| !s.is_empty());
-    matches!(
-        (segments.next(), segments.next()),
-        (Some(ds), Some("ogc" | "api")) if ds != "$"
-    )
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    matches!(segments.as_slice(), [ds, "ogc" | "api", ..] if *ds != "$")
+        && rdf4j::matches(&segments, is_dataset).is_none()
 }
 
 /// An error as `application/problem+json` (RFC 9457): `type`, `title`, `status`, `detail`.
@@ -2452,7 +2455,10 @@ fn handle(state: &Arc<State>, mut request: Request) {
         trace.enter();
     }
     // OGC API and REST errors are JSON for the clients of those APIs (#659).
-    let problem_json = answers_problems(request.url());
+    let problem_json = answers_problems(request.url(), |name| {
+        let registry = state.registry.read_unpoisoned();
+        registry.resolve(name).is_some() || registry.opening(name).is_some()
+    });
     // Held until the answer is written: a compaction does not replace the data of the
     // dataset this request reads while it reads ids of it (#760).
     let _reading = request_reading(state, request.url());
@@ -3445,7 +3451,7 @@ fn route(
             &serde_json::json!({ "signIn": [], "signedIn": null }),
         ));
     }
-    browser::cross_site_change(state, request, &method)?;
+    browser::cross_site_change(state, request, &method, &segments)?;
     if let Some(auth) = &state.auth
         && !matches!(
             segments.as_slice(),
@@ -3915,6 +3921,7 @@ fn route(
                     deletable: context.deletable.clone(),
                     row_rules: context.row_rules.clone(),
                     substitutions: Vec::new(),
+                    substitute_in_sub_selects: false,
                 };
                 let write = if csv { rest::import } else { rest::batch };
                 return write(
@@ -3947,6 +3954,7 @@ fn route(
                     deletable: context.deletable.clone(),
                     row_rules: context.row_rules.clone(),
                     substitutions: Vec::new(),
+                    substitute_in_sub_selects: false,
                 };
                 return rest::write(
                     state,
@@ -4092,6 +4100,7 @@ fn route(
                             deletable: context.deletable.clone(),
                             row_rules: context.row_rules.clone(),
                             substitutions: Vec::new(),
+                            substitute_in_sub_selects: false,
                         },
                     })
                 }
@@ -4233,6 +4242,7 @@ fn route(
                 tripletrail::shapes::Reader::OgcFeatures
             };
             ogc::refresh_collections(state, &entry, reader);
+            ogc::wait_for_change(&entry, reader, service, &segments[2..]);
             // The request's end (#878): its queries stop after --map-timeout, or when its client
             // closes the connection; what they made then is not kept.
             let stop = stop::current().unwrap_or_else(|| stop::Stop::new(None).0);
@@ -4341,33 +4351,7 @@ fn route(
             if service == "get" && !matches!(method, Method::Get | Method::Head) {
                 return Err(HttpError(405, "Read-only endpoint".to_owned()));
             }
-            let reading = matches!(method, Method::Get | Method::Head);
-            if !reading && read_only {
-                return Err(HttpError(405, "The dataset is read-only".to_owned()));
-            }
-            context.operation = Some(if reading {
-                Operation::Read
-            } else {
-                Operation::Upload
-            });
-            if method == Method::Delete {
-                // Removing a graph is how a dataset gets back under its quota.
-                may_write_as(state, request, context)?;
-            } else if !reading {
-                may_write(state, request, context)?;
-            }
-            return graph_store(
-                engine,
-                request,
-                &method,
-                &params,
-                context.limits.max_upload,
-                context.readable.as_ref(),
-                context.writable.as_ref(),
-                context.deletable.as_ref(),
-                row_view(engine, context)?,
-                context.row_rules.as_ref(),
-            );
+            return graph_store_service(state, request, &params, context, engine, read_only);
         }
         _ => {}
     }
@@ -4381,6 +4365,46 @@ fn route(
         service,
         path,
         read_only,
+    )
+}
+
+/// The Graph Store Protocol on a dataset's `engine`, with the caller's rights checked: `/{ds}/data`,
+/// and the RDF4J API's `rdf-graphs` (#2286).
+pub(crate) fn graph_store_service(
+    state: &Arc<State>,
+    request: &mut Request,
+    params: &Params,
+    context: &mut Context,
+    engine: &Engine,
+    read_only: bool,
+) -> Result<Reply, HttpError> {
+    let method = request.method().clone();
+    let reading = matches!(method, Method::Get | Method::Head);
+    if !reading && read_only {
+        return Err(HttpError(405, "The dataset is read-only".to_owned()));
+    }
+    context.operation = Some(if reading {
+        Operation::Read
+    } else {
+        Operation::Upload
+    });
+    if method == Method::Delete {
+        // Removing a graph is how a dataset gets back under its quota.
+        may_write_as(state, request, context)?;
+    } else if !reading {
+        may_write(state, request, context)?;
+    }
+    graph_store(
+        engine,
+        request,
+        &method,
+        params,
+        context.limits.max_upload,
+        context.readable.as_ref(),
+        context.writable.as_ref(),
+        context.deletable.as_ref(),
+        row_view(engine, context)?,
+        context.row_rules.as_ref(),
     )
 }
 
@@ -4465,6 +4489,9 @@ pub(crate) fn protocol(
     }
     let query = query.or_else(|| params.get("query").map(str::to_owned));
     let update = update.or_else(|| params.get("update").map(str::to_owned));
+    if update.is_some() {
+        browser::cross_site_update(state, request)?;
+    }
     // The protocol's dataset: default-graph-uri and named-graph-uri for a query,
     // using-graph-uri and using-named-graph-uri for an update.
     let (default_graphs, named_graphs) = (
@@ -4534,6 +4561,7 @@ pub(crate) fn protocol(
         deletable: context.deletable.clone(),
         row_rules: context.row_rules.clone(),
         substitutions: substitutions.clone(),
+        substitute_in_sub_selects: false,
     };
     query_options.substitutions = substitutions;
     // A request may ask for another timeout, up to the dataset's cap: with `?timeout=`, or
@@ -6000,6 +6028,7 @@ fn run_query(
     #[cfg(not(feature = "otel"))]
     let (results, cache) = prepare()?;
     let mut cut = false;
+    let mut warnings = Vec::new();
     // The first rows are evaluated before answering (the rest while the body is sent).
     let evaluate = || -> Result<(&'static str, Body, Option<usize>), HttpError> {
         Ok(match results {
@@ -6043,12 +6072,13 @@ fn run_query(
                 let rows: Vec<_> = rows.iter().map(|s| s.values().to_vec()).collect();
                 // Written in full before answering, so an error becomes the status.
                 let mut file = Vec::new();
-                tripletrail::geoparquet::write_geoparquet(
+                let stats = tripletrail::geoparquet::write_geoparquet(
                     &names,
                     &rows,
                     &mut file,
                     &tripletrail::geoparquet::ExportOptions::default(),
                 )?;
+                warnings = stats.warnings;
                 let length = file.len();
                 (PARQUET, Box::new(std::io::Cursor::new(file)), Some(length))
             }
@@ -6215,9 +6245,22 @@ fn run_query(
         ));
     }
     // What was evaluated before answering, which is all of an empty or a small answer.
-    if let Some(warning) = mixed.warning() {
-        eprintln!("query: {warning}");
-        headers.push(("TripleTrail-Warning", warning));
+    warnings.extend(mixed.warning());
+    if !warnings.is_empty() {
+        for warning in &warnings {
+            eprintln!("query: {warning}");
+        }
+        // A header holds ASCII; a name in another script is percent-encoded.
+        let text = warnings.join(" ");
+        let ascii = text.chars().fold(String::new(), |mut out, c| {
+            if c.is_ascii() {
+                out.push(c);
+            } else {
+                out.push_str(&crate::rest::percent_encode(c.encode_utf8(&mut [0; 4])));
+            }
+            out
+        });
+        headers.push(("TripleTrail-Warning", ascii));
     }
     Ok(Reply {
         status: 200,
@@ -6399,7 +6442,7 @@ fn io_to_http(e: std::io::Error) -> HttpError {
 
 /// The graph a Graph Store Protocol request is about: `Some(graph)`, or `None` for the
 /// whole dataset.
-fn target_graph(params: &Params) -> Result<Option<GraphName>, HttpError> {
+pub(crate) fn target_graph(params: &Params) -> Result<Option<GraphName>, HttpError> {
     if let Some(iri) = params.get("graph") {
         if iri == "default" {
             return Ok(Some(GraphName::DefaultGraph));
@@ -6482,14 +6525,39 @@ fn read_parts<'a>(parts: Vec<FormPart<'a>>, budget: usize) -> Result<Vec<Part<'a
     Ok(out)
 }
 
+/// A parser of a Graph Store request's body: its relative IRIs are resolved against `?base=`
+/// (#2254), else against the IRI of the graph it goes to, as the protocol says.
+fn graph_store_parser(
+    format: RdfFormat,
+    params: &Params,
+    graph: Option<&GraphName>,
+) -> Result<RdfParser, HttpError> {
+    let parser = RdfParser::from_format(format);
+    let base = match (params.get("base").filter(|b| !b.is_empty()), graph) {
+        (Some(base), _) => base,
+        (None, Some(GraphName::NamedNode(n))) => n.as_str(),
+        _ => return Ok(parser),
+    };
+    parser
+        .with_base_iri(base)
+        .map_err(|e| HttpError::bad_request(format!("The base address <{base}>: {e}")))
+}
+
+/// The answer to a Graph Store request whose body can't be read.
+fn unreadable(error: &impl std::fmt::Display) -> HttpError {
+    HttpError::bad_request(rdf_formats::read_error(error, "?base="))
+}
+
 /// Graph Store Protocol writes under row rules (#202): they name one graph, `PUT` and
 /// `DELETE` remove only the quads the caller sees of it, and all of it goes through the checks
 /// of updates under row rules ([`Engine::write_graph_rows`]). A graph with nothing visible in
 /// it is absent: `DELETE` answers 404, and a write to it 201.
+#[allow(clippy::too_many_arguments)]
 fn graph_store_rows(
     engine: &Engine,
     request: &mut Request,
     method: &Method,
+    params: &Params,
     max_upload: Option<usize>,
     target: Option<GraphName>,
     view: tripletrail::store::Snapshot,
@@ -6513,18 +6581,13 @@ fn graph_store_rows(
             let body = read_bytes(request, max_upload)?;
             let mut quads = Vec::new();
             for (format, part) in upload_parts(request, &body, max_upload)? {
-                let mut parser = RdfParser::from_format(format).rename_blank_nodes();
-                if let GraphName::NamedNode(n) = &graph {
-                    parser = parser
-                        .with_base_iri(n.as_str())
-                        .map_err(|e| HttpError::bad_request(e.to_string()))?;
-                }
+                let parser = graph_store_parser(format, params, Some(&graph))?.rename_blank_nodes();
                 for quad in parser
                     .with_default_graph(graph.clone())
                     .for_slice(&part)
                     .with_document_loader(tripletrail::store::no_remote_context)
                 {
-                    let quad = quad.map_err(|e| HttpError::bad_request(e.to_string()))?;
+                    let quad = quad.map_err(|e| unreadable(&e))?;
                     if quad.graph_name != graph {
                         return Err(HttpError(
                             403,
@@ -6663,7 +6726,9 @@ pub(crate) fn graph_store(
                 "Row-level rules limit what you see of this dataset".to_owned(),
             )
         })?;
-        return graph_store_rows(engine, request, method, max_upload, target, view, rules);
+        return graph_store_rows(
+            engine, request, method, params, max_upload, target, view, rules,
+        );
     }
     let store = engine.store();
     // With access to some graphs only (#201), the others look empty, and named ones absent.
@@ -6747,12 +6812,7 @@ pub(crate) fn graph_store(
                 _ => SMALL_UPLOAD,
             };
             let parser = |format: RdfFormat| -> Result<RdfParser, HttpError> {
-                let mut parser = RdfParser::from_format(format);
-                if let Some(GraphName::NamedNode(n)) = &target {
-                    parser = parser
-                        .with_base_iri(n.as_str())
-                        .map_err(|e| HttpError::bad_request(e.to_string()))?;
-                }
+                let parser = graph_store_parser(format, params, target.as_ref())?;
                 Ok(match target.clone() {
                     Some(graph) => parser.with_default_graph(graph),
                     None => parser,
@@ -6770,7 +6830,7 @@ pub(crate) fn graph_store(
                     .for_slice(part)
                     .with_document_loader(tripletrail::store::no_remote_context)
                 {
-                    let quad = quad.map_err(|e| HttpError::bad_request(e.to_string()))?;
+                    let quad = quad.map_err(|e| unreadable(&e))?;
                     // With write access to some graphs only (#201), a quad body may not name
                     // another graph than the target.
                     if writable.is_some() && Some(&quad.graph_name) != target.as_ref() {

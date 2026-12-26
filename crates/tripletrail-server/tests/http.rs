@@ -210,6 +210,52 @@ fn post_appends_n_triples_to_the_default_graph_and_explain_reports() {
 
 /// A .rete file (#505) uploaded to the Graph Store is known by its first bytes, whatever its
 /// Content-Type, alone or as a part of a form; its named graphs keep their names.
+/// #2254: `?base=` gives relative IRIs their address, so that one file has the same IRIs in two
+/// graphs; without it a named graph's IRI is the base, and for the default graph the answer says
+/// what is missing.
+#[test]
+fn graph_store_takes_a_base_address() {
+    let base = start(&["kg"], None);
+    let model = r##"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:e="http://ex/">
+        <e:Breaker rdf:ID="_B1"><e:in rdf:resource="#_F1"/></e:Breaker></rdf:RDF>"##;
+    let put = |to: &str| match ureq::put(&format!("{base}/kg/data?{to}"))
+        .set("Content-Type", "application/rdf+xml")
+        .send_string(model)
+    {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().unwrap()),
+        Err(e) => panic!("{e}"),
+    };
+    let (status, said) = put("default");
+    assert_eq!(status, 400);
+    assert!(
+        said.contains("no base address; give one with ?base="),
+        "{said}"
+    );
+    assert_eq!(put("default&base=http://m/x").0, 204);
+    for graph in ["http://g/1", "http://g/2"] {
+        assert_eq!(put(&format!("graph={graph}&base=http://m/x")).0, 201);
+    }
+    assert_eq!(put("graph=http://g/3").0, 201);
+    assert_eq!(put("default&base=x").0, 400);
+    for (graph, name) in [
+        ("default", "http://m/x#_B1"),
+        ("graph=http://g/1", "http://m/x#_B1"),
+        ("graph=http://g/2", "http://m/x#_B1"),
+        ("graph=http://g/3", "http://g/3#_B1"),
+    ] {
+        let held = ureq::get(&format!("{base}/kg/data?{graph}"))
+            .set("Accept", "application/n-triples")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        assert!(
+            held.contains(&format!("<{name}> <http://ex/in>")),
+            "{graph}: {held}"
+        );
+    }
+}
+
 #[test]
 fn graph_store_takes_rete_files() {
     let base = start(&["kg"], None);
@@ -791,6 +837,24 @@ fn select_results_as_geoparquet() {
             .unwrap();
         assert_eq!(stats.rows, 1);
     }
+    // #2283: a geometry that is left empty is named, in ASCII.
+    ureq::post(&format!("{base}/ds/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(
+            r#"INSERT DATA { <http://example.com/é> <http://www.opengis.net/ont/geosparql#asWKT>
+                "LINESTRING(1 2)"^^<http://www.opengis.net/ont/geosparql#wktLiteral> }"#,
+        )
+        .unwrap();
+    let r = ureq::get(&format!("{base}/ds/query"))
+        .query("query", &format!("{q} ORDER BY ?s"))
+        .query("format", "parquet")
+        .call()
+        .unwrap();
+    let warning = r.header("TripleTrail-Warning").unwrap();
+    assert!(
+        warning.contains("row 2 (<http://example.com/%C3%A9>) is left empty"),
+        "{warning}"
+    );
 }
 
 #[test]

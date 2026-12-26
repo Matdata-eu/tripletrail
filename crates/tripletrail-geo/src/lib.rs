@@ -18,6 +18,8 @@ mod geosparql11;
 mod gml;
 mod grid;
 mod hash;
+mod hausdorff;
+mod heights;
 mod hull3d;
 mod jena;
 mod letters;
@@ -40,6 +42,7 @@ mod skeleton;
 mod solid;
 pub mod srs;
 pub mod sync;
+mod voronoi;
 mod wkt_out;
 /// Cooperative cancellation, shared with the routing algorithms.
 pub use tripletrail_routing::cancel;
@@ -47,8 +50,9 @@ pub use tripletrail_routing::cancel;
 pub use crs::{
     Affected, NO_BD72_GEOMETRY, NO_BD72_GRID, TRANSFORM_VERSION, crs_arg, describe_transform_stamp,
     frame_box, ground_latitude, in_degrees, is_measured_on_the_ground,
-    is_supported as is_supported_crs, metres_per_unit, set_bd72_grid, stamp_is_current, transform,
-    transform_geom, transform_stamp, transform_stamp_for, uses_bd72_grid,
+    is_supported as is_supported_crs, metres_per_unit, most_units_per_metre, set_bd72_grid,
+    stamp_is_current, transform, transform_geom, transform_stamp, transform_stamp_for,
+    uses_bd72_grid,
 };
 pub use dggs::H3_LITERAL;
 pub use file_crs::{crs_of_name, crs_of_prj};
@@ -65,7 +69,7 @@ pub use literal::{
     parse_wkt_literal, parse_wkt_literal_uncached, set_cache_enabled, with_geometry_source,
     wkt_literal,
 };
-pub use mixed::{MixedCrs, mixed_crs_notes, noting_mixed_crs};
+pub use mixed::{MixedCrs, mixed_crs_notes, noting_mixed_crs, undecided_times};
 pub use postgis_processing::{wkb, wkb_literal};
 pub use predicate::{GeomPredicate, geom_predicate};
 pub use rail::RAIL;

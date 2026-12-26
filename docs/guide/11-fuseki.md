@@ -914,6 +914,35 @@ v
 2020-01-01T03:00:00
 ```
 
+A `FILTER` is stricter, also in Jena: a time without a timezone and one with it that are less
+than 14 hours apart have no order, so the comparison has no value and the row is left out,
+whichever way it is written. This happens easily with local times and `NOW()`, which has a
+timezone. `ADJUST` gives the times that have none a timezone, and leaves the instant of the others
+as it is. `PT1H` is one hour east of UTC, and `PT0S` is UTC:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/kg/sparql -H 'Accept: text/csv' \
+  --data-urlencode 'query=PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?t (?t > ?now AS ?plain) (ADJUST(?t, "PT1H"^^xsd:dayTimeDuration) > ?now AS ?adjusted) WHERE {
+  VALUES ?now { "2026-12-26T06:00:00Z"^^xsd:dateTime }
+  VALUES ?t { "2026-12-25T06:00:00"^^xsd:dateTime "2026-12-26T06:30:00"^^xsd:dateTime
+              "2026-12-26T08:00:00"^^xsd:dateTime "2026-12-27T08:00:00"^^xsd:dateTime }
+}'
+```
+
+<!-- test: output -->
+```text
+t,plain,adjusted
+2026-12-25T06:00:00,false,false
+2026-12-26T06:30:00,,false
+2026-12-26T08:00:00,,true
+2026-12-27T08:00:00,true,true
+```
+
+When a comparison has no value for this reason, the answer has a `TripleTrail-Warning` header, the
+server's log has the same line, and the Query page shows it above the results.
+
 Integers may be larger than 64 bits, a string with a language tag is true in a `FILTER` when it
 is not empty, a comparison with `NaN` is false, and `SUBSTR` rounds its numbers:
 

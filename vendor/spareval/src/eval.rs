@@ -554,6 +554,23 @@ pub fn set_unknown_function_handler(handler: UnknownFunctionHandler) {
     let _first_kept = UNKNOWN_FUNCTION.set(handler);
 }
 
+static UNDECIDED_TIMES: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// tripletrail (#2241): from now on, in this process, `handler` hears of each comparison or
+/// difference of two dates or times that has no value because one of them has a timezone and the
+/// other has none, on the thread that evaluates it. Only the first handler set is kept.
+pub fn set_undecided_times_handler(handler: fn()) {
+    let _first_kept = UNDECIDED_TIMES.set(handler);
+}
+
+/// tripletrail (#2241): tells [`set_undecided_times_handler`]'s handler.
+#[cold]
+pub(crate) fn undecided_times() {
+    if let Some(handler) = UNDECIDED_TIMES.get() {
+        handler();
+    }
+}
+
 pub struct SimpleEvaluator<'a, D: QueryableDataset<'a>> {
     dataset: EvalDataset<'a, D>,
     base_iri: Option<Arc<Iri<String>>>,
@@ -1431,7 +1448,17 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     JoinAlgorithm::HashBuildLeftProbeRight { keys } => {
                         let lookup = lookup_variables(left, right, keys, encoded_variables);
                         let lookup_build = if lookup.is_empty() {
-                            lookup_variables(right, left, keys, encoded_variables)
+                            let variables =
+                                lookup_variables(right, left, keys, encoded_variables);
+                            // tripletrail (#2231): not when each lookup reads far more than
+                            // the rows that share its keys.
+                            if !variables.is_empty()
+                                && sparopt::hash_join_is_cheaper(right, left, keys)
+                            {
+                                Vec::new()
+                            } else {
+                                variables
+                            }
                         } else {
                             Vec::new()
                         };

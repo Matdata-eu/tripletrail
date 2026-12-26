@@ -616,6 +616,208 @@ fn unread_expected_bodies_keep_the_connection_usable() {
     assert!(status.starts_with("HTTP/1.1 200"), "{status}");
 }
 
+/// A `$name` value reaches every place that names the variable, a sub-select that does not
+/// select it too, as on RDF4J and GraphDB (#2285).
+#[test]
+fn a_bound_value_reaches_sub_selects() {
+    let base = start(None);
+    let kg = format!("{base}/repositories/kg");
+    let update = |url: &str, method: &str, text: &str, id: Option<&str>| {
+        let mut request = write(method, url).set("Content-Type", "application/sparql-update");
+        if let Some(id) = id {
+            request = request.query("$id", id);
+        }
+        request.send_string(text).unwrap();
+    };
+    let statements = format!("{kg}/statements");
+    update(
+        &statements,
+        "POST",
+        "INSERT DATA { <urn:a> <urn:id> \"1\" . <urn:b> <urn:id> \"2\" . <urn:c> <urn:id> \"3\" }",
+        None,
+    );
+    let begin = || {
+        let begun = write("POST", &format!("{kg}/transactions")).call().unwrap();
+        begun.header("Location").unwrap().to_owned()
+    };
+    let transaction = begin();
+    for query in [
+        "SELECT ?x { { SELECT ?x { ?x <urn:id> ?id } } }",
+        "SELECT ?x { { SELECT ?x { ?x <urn:id> ?v FILTER(?v = ?id) } } }",
+        "SELECT ?x { ?x <urn:id> ?id }",
+        "SELECT ?x { ?x <urn:id> ?v { SELECT ?x { ?x <urn:id> ?id } LIMIT 5 } }",
+    ] {
+        let csv = |request: ureq::Request| {
+            let request = request.set("Accept", "text/csv").query("$id", "\"1\"");
+            request.query("query", query)
+        };
+        let alone = csv(ureq::get(&kg)).call().unwrap().into_string().unwrap();
+        assert_eq!(alone, "x\r\nurn:a\r\n", "{query}");
+        let within = csv(write("PUT", &format!("{transaction}?action=QUERY")))
+            .set("Content-Type", "application/x-www-form-urlencoded")
+            .send_string("")
+            .unwrap();
+        assert_eq!(within.into_string().unwrap(), alone, "{query}");
+    }
+    // Updates too, alone and in a transaction.
+    let delete = "DELETE { ?x <urn:id> ?v } WHERE { ?x <urn:id> ?v \
+                  { SELECT ?x { ?x <urn:id> ?w FILTER(?w = ?id) } } }";
+    update(&statements, "POST", delete, Some("\"1\""));
+    assert_eq!(size(&kg, ""), 2);
+    update(
+        &format!("{transaction}?action=UPDATE"),
+        "PUT",
+        delete,
+        Some("\"2\""),
+    );
+    write("PUT", &format!("{transaction}?action=COMMIT"))
+        .call()
+        .unwrap();
+    assert_eq!(size(&kg, ""), 1);
+}
+
+/// After a commit that fails, the client's rollback is answered as for any transaction (#2284).
+#[test]
+fn a_failed_commit_can_be_rolled_back() {
+    let base = start(None);
+    let kg = format!("{base}/repositories/kg");
+    let code = |request: Result<ureq::Response, ureq::Error>| match request {
+        Ok(r) => (r.status(), String::new()),
+        Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap()),
+        Err(e) => panic!("{e}"),
+    };
+    let begun = write("POST", &format!("{kg}/transactions")).call().unwrap();
+    let txn = begun.header("Location").unwrap().to_owned();
+    let update = |text: &str| {
+        code(
+            write("PUT", &format!("{txn}?action=UPDATE"))
+                .set("Content-Type", "application/sparql-update")
+                .send_string(text),
+        )
+    };
+    let act = |action: &str| code(write("PUT", &format!("{txn}?action={action}")).call());
+    // What the commit would refuse for its text alone is refused at once.
+    let (status, said) = update("LOAD <http://localhost:1/x>");
+    assert!(
+        status == 400 && said.contains("LOAD is not supported"),
+        "{said}"
+    );
+    assert_eq!(update("INSERT DATA { <urn:x> <urn:p> 1 }").0, 200);
+    // Only the data tells that there is no such graph.
+    assert_eq!(update("COPY <urn:none> TO <urn:b>").0, 200);
+    let (status, said) = act("COMMIT");
+    assert!((400..500).contains(&status), "{status} {said}");
+    assert_eq!(size(&kg, ""), 0);
+    // Only a rollback is left, and it succeeds.
+    let (status, said) = act("COMMIT");
+    assert!(status == 409 && said.contains("roll it back"), "{said}");
+    assert_eq!(update("INSERT DATA { <urn:x> <urn:p> 1 }").0, 409);
+    assert_eq!(act("PING").0, 200);
+    assert_eq!(code(write("DELETE", &txn).call()).0, 204);
+    assert_eq!(code(write("DELETE", &txn).call()).0, 404);
+    assert_eq!(size(&kg, ""), 0);
+}
+
+/// The Graph Store Protocol at RDF4J's addresses (#2286).
+#[test]
+fn graph_store_at_the_repository() {
+    let base = start(None);
+    let kg = format!("{base}/repositories/kg");
+    let root = kg.replace("/rdf4j-server", "");
+    let put = |method: &str, url: &str, body: &str| {
+        write(method, url)
+            .set("Content-Type", "text/turtle")
+            .send_string(body)
+            .unwrap()
+            .status()
+    };
+    let read = |url: &str| match ureq::get(url).set("Accept", "application/n-triples").call() {
+        Ok(r) => r.into_string().unwrap().lines().count(),
+        Err(ureq::Error::Status(404, _)) => 0,
+        Err(e) => panic!("{e}"),
+    };
+    let service = format!("{root}/rdf-graphs/service");
+    let g1 = format!("{service}?graph=urn:g1");
+    let default = format!("{service}?default");
+    assert_eq!(put("PUT", &g1, "<urn:a> <urn:b> 1, 2 ."), 201);
+    assert_eq!(put("PUT", &g1, "<urn:a> <urn:b> 1 ."), 204);
+    assert_eq!(put("POST", &g1, "<urn:a> <urn:b> 3 ."), 204);
+    assert_eq!(put("POST", &default, "<urn:d> <urn:b> 1 ."), 204);
+    assert_eq!((read(&g1), read(&default)), (2, 1));
+    assert_eq!(size(&kg, "?context=%3Curn:g1%3E"), 2);
+    // Named by the address itself.
+    let named = format!("{root}/rdf-graphs/lines");
+    assert_eq!(put("PUT", &named, "<urn:l> <urn:b> 1 ."), 201);
+    assert_eq!(read(&named), 1);
+    let query = format!("SELECT ?s {{ GRAPH <{named}> {{ ?s ?p ?o }} }}");
+    let found = ureq::get(&kg)
+        .set("Accept", "text/csv")
+        .query("query", &query)
+        .call()
+        .unwrap();
+    assert_eq!(found.into_string().unwrap(), "s\r\nurn:l\r\n");
+    for url in [&g1, &named, &default] {
+        assert_eq!(write("DELETE", url).call().unwrap().status(), 204);
+        assert_eq!(read(url), 0);
+    }
+    assert_eq!(size(&kg, ""), 0);
+    // A graph must be named, and a write needs the token.
+    for (request, status) in [
+        (ureq::get(&service), 400),
+        (write("DELETE", &service), 400),
+        (ureq::delete(&g1), 401),
+        (ureq::get(&g1), 404),
+    ] {
+        let Err(ureq::Error::Status(code, _)) = request.call() else {
+            panic!("{status}")
+        };
+        assert_eq!(code, status);
+    }
+}
+
+/// A dataset called `api` or `ogc` has the RDF4J API's plain errors (#2290).
+#[test]
+fn errors_are_plain_whatever_the_dataset_is_called() {
+    let server = Server::bind("127.0.0.1:0", Vec::new(), Options::default()).unwrap();
+    for name in ["api", "ogc", "kg"] {
+        server
+            .handle()
+            .attach(name, Engine::new_tripletrail(), None);
+    }
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let refused = |request: Result<ureq::Response, ureq::Error>| {
+        let Err(ureq::Error::Status(400, r)) = request else {
+            panic!("not refused")
+        };
+        let media = r.content_type().to_owned();
+        (media, r.into_string().unwrap())
+    };
+    let of = |repo: &str| {
+        let upload = ureq::post(&format!("{base}/{repo}/statements"))
+            .set("Content-Type", "text/turtle")
+            .send_string("<urn:a> <urn:b> .");
+        let query = ureq::get(&format!("{base}/{repo}")).query("query", "SELEC");
+        (refused(upload), refused(query.call()))
+    };
+    let plain = of("repositories/kg");
+    assert_eq!(plain.0.0, "text/plain");
+    assert!(plain.0.1.starts_with("MALFORMED DATA"), "{plain:?}");
+    for repo in [
+        "repositories/api",
+        "repositories/ogc",
+        "rdf4j-server/repositories/ogc",
+    ] {
+        assert_eq!(of(repo), plain, "{repo}");
+    }
+    // The REST API's stay JSON.
+    let Err(ureq::Error::Status(404, r)) = ureq::get(&format!("{base}/kg/api/v1/None")).call()
+    else {
+        panic!()
+    };
+    assert_eq!(r.content_type(), "application/problem+json");
+}
+
 /// `infer=false` leaves out the graph of a kept entailment (#1772), and GraphDB's names for
 /// the asserted and the inferred statements work in `FROM`.
 #[test]
@@ -710,6 +912,65 @@ fn infer_false_reads_the_asserted_statements_only() {
     assert_eq!(ask("plain", &of("onto:implicit"), &[]), "0");
     let explicit = [("default-graph-uri", "http://www.ontotext.com/explicit")];
     assert_eq!(ask("kg", count, &explicit), "2");
+    // With another graph, the statements of that graph that came about so (#2289).
+    assert_eq!(ask("kg", &of("onto:explicit FROM <urn:g>"), &[]), "1");
+    assert_eq!(ask("kg", &of("<urn:g> FROM onto:explicit"), &no), "1");
+    assert_eq!(ask("kg", &of("onto:implicit FROM <urn:g>"), &[]), "0");
+    assert_eq!(
+        ask(
+            "kg",
+            &of("onto:explicit FROM onto:implicit FROM <urn:g>"),
+            &[]
+        ),
+        "1"
+    );
+    // RDF4J's names for the default graph alone.
+    for nil in [
+        "sesame:nil",
+        "<http://www.openrdf.org/schema/sesame#nil>",
+        "<http://rdf4j.org/schema/rdf4j#nil>",
+    ] {
+        assert_eq!(ask("kg", &of(nil), &[]), "1", "{nil}");
+        assert_eq!(ask("kg", &of(&format!("{nil} FROM <urn:g>")), &[]), "2");
+        assert_eq!(
+            ask("kg", &of(&format!("{nil} FROM onto:explicit")), &no),
+            "1"
+        );
+    }
+    let nil = "http://www.openrdf.org/schema/sesame#nil";
+    assert_eq!(ask("kg", count, &[("default-graph-uri", nil)]), "1");
+    // GraphDB's other special graphs are refused by name.
+    for (query, name) in [
+        (of("onto:disable-sameAs"), "FROM onto:disable-sameAs"),
+        (of("onto:count"), "FROM onto:count"),
+        (of("NAMED onto:explicit"), "FROM NAMED onto:explicit"),
+        (
+            "SELECT * { { SELECT ?s { GRAPH <http://www.ontotext.com/explicit> { ?s ?p ?o } } } }"
+                .to_owned(),
+            "GRAPH onto:explicit",
+        ),
+    ] {
+        let refused = ureq::get(&format!("{base}/kg"))
+            .query("query", &query)
+            .call();
+        let Err(ureq::Error::Status(400, r)) = refused else {
+            panic!("{query}")
+        };
+        let said = r.into_string().unwrap();
+        assert!(
+            said.starts_with("MALFORMED QUERY: ") && said.contains(name),
+            "{said}"
+        );
+    }
+
+    // The size is that of the asserted statements (#2263).
+    let kg = format!("{base}/kg");
+    assert_eq!(size(&kg, ""), 4);
+    assert_eq!(size(&kg, "?infer=false"), 4);
+    assert_eq!(size(&kg, "?context=null"), 3);
+    assert_eq!(size(&kg, "?context=%3Curn:g%3E"), 1);
+    assert_eq!(size(&kg, "?context=%3Curn:tripletrail:inferred%3E"), 2);
+    assert_eq!(size(&format!("{base}/plain"), ""), 1);
 
     let lines = |query: &str| {
         ureq::get(&format!("{base}/kg/statements?subj=%3Curn:p1%3E{query}"))

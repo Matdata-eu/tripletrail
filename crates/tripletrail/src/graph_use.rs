@@ -3,7 +3,7 @@
 //! its own, without printing the query.
 
 use spargebra::algebra::{AggregateExpression, Expression, GraphPattern, OrderExpression};
-use spargebra::term::{GroundTerm, NamedNodePattern};
+use spargebra::term::{GroundTerm, NamedNode, NamedNodePattern};
 
 /// What [`graph_use`] found.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,15 +23,32 @@ enum Node<'a> {
 /// What `pattern` (with its sub-selects and `EXISTS` patterns) does with graphs, and whether it
 /// names `iri`.
 pub(crate) fn graph_use(pattern: &GraphPattern, iri: &str) -> GraphUse {
+    walk_with(Node::Pattern(pattern), iri, &mut |_| ())
+}
+
+/// The IRIs that `query` names in its `GRAPH` patterns, those of sub-selects and `EXISTS` too.
+pub fn graphs_named(query: &spargebra::Query) -> Vec<NamedNode> {
+    let mut names = Vec::new();
+    let (spargebra::Query::Select { pattern, .. }
+    | spargebra::Query::Construct { pattern, .. }
+    | spargebra::Query::Describe { pattern, .. }
+    | spargebra::Query::Ask { pattern, .. }) = query;
+    walk_with(Node::Pattern(pattern), "", &mut |n| names.push(n.clone()));
+    names
+}
+
+/// What `from` does with graphs, as [`graph_use`], telling `named` each IRI that a `GRAPH` names.
+fn walk_with(from: Node<'_>, iri: &str, named: &mut dyn FnMut(&NamedNode)) -> GraphUse {
     let mut found = GraphUse::default();
-    let mut todo = vec![Node::Pattern(pattern)];
+    let mut todo = vec![from];
     while let Some(node) = todo.pop() {
         match node {
             Node::Pattern(p) => match p {
                 GraphPattern::Graph { name, inner } => {
                     found.graph = true;
-                    if matches!(name, NamedNodePattern::NamedNode(n) if n.as_str() == iri) {
-                        found.names = true;
+                    if let NamedNodePattern::NamedNode(n) = name {
+                        found.names |= n.as_str() == iri;
+                        named(n);
                     }
                     todo.push(Node::Pattern(inner));
                 }

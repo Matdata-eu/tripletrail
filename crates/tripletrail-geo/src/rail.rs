@@ -405,6 +405,10 @@ impl KmTable {
     /// when the range has no kilometre of the line.
     fn range(&self, a: f64, b: f64) -> Option<(f64, f64)> {
         const EPS: f64 = 1e-9;
+        // A division of zero by zero in the query: no kilometre at all (#2260).
+        if a.is_nan() || b.is_nan() {
+            return None;
+        }
         let sorted = |a: f64, b: f64| if a <= b { (a, b) } else { (b, a) };
         let given = (self.intrinsic_at(a), self.intrinsic_at(b));
         if let (Some(f1), Some(f2)) = given {
@@ -598,7 +602,7 @@ pub(crate) fn alpha_shape(g: &Geometry<f64>, alpha: f64) -> Option<Geometry<f64>
         .map(|t| t.to_polygon())
         .collect();
     (!kept.is_empty()).then_some(())?;
-    let union: geo::MultiPolygon<f64> = geo::algorithm::unary_union(&kept);
+    let union: geo::MultiPolygon<f64> = crate::setops::dissolve(&kept);
     (!union.0.is_empty()).then(|| polygons(union.0))
 }
 
@@ -916,8 +920,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [l, f1, f2, d] = args else { return None };
             let (g, m) = line_arg(l)?;
+            let d = num(d).filter(|d| d.is_finite())?;
             out(
-                offset_between(&m, &g.crs, fraction(f1)?, fraction(f2)?, num(d)?)?,
+                offset_between(&m, &g.crs, fraction(f1)?, fraction(f2)?, d)?,
                 &g.crs,
             )
         }),

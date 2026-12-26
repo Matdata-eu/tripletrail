@@ -30,7 +30,7 @@ property, `*=IRI` for every dataset, including those created over the admin API 
 holds one is written with `%2C`; a name that is no dataset at start is reported on standard
 error. `tripletrail query` and `tripletrail update` take `--text-properties IRI` for the dataset
 they open. The server also adds the last property of each `tts:Facet-Text` path of the map's
-shapes in the dataset's own shape set or shape pack (not the generated ones), for the map's `q` (#820, see [vector tiles](server.md#vector-tiles)). They play the part
+shapes, and each property that a node shape names its records by (`tts:labelPath`, #2253), in the dataset's own shape set or shape pack (not the generated ones), for the map's `q` (#820, see [vector tiles](server.md#vector-tiles)). They play the part
 of the fields of a jena-text `text:entityMap`: `text:query (ex:code "bxn")` searches one of
 them, and `tt:search` searches them all. A `text:query` on a property outside the list answers
 400. `Engine::set_text_properties` sets them from Rust.
@@ -85,7 +85,8 @@ So that a code such as `272000-1` costs little, words are matched in this order:
 
 `?s tt:search ("query" ?score ?literal limit)`, with everything after the query optional:
 
-- `?s tt:search "query"` alone gives the matching resources;
+- `?s tt:search "query"` alone gives the matching resources, one row for each literal of theirs
+  that matches: use `SELECT DISTINCT ?s` or `COUNT(DISTINCT ?s)` to have each once;
 - `?score` is the BM25 score (`xsd:double`);
 - `?literal` is the literal that matched: there is one row per resource and literal;
 - `limit` keeps the best matches only. With a constant subject, it counts that subject's
@@ -233,8 +234,8 @@ words of a text variable, so a text variable takes one `textSearch:score`. Entit
 the resource comes from a triple that has the literal. So is `textSearch:prefix-match`.
 
 GraphDB's connectors (Lucene, Elasticsearch, Solr and OpenSearch, with their own namespaces)
-find resources, as `tt:search` does: those whose indexed literals match. The index named is
-not looked up; every name reads the same index.
+find resources: those whose indexed literals match, each once, with the best score of its
+literals (#2288). The index named is not looked up; every name reads the same index.
 
 ```sparql
 PREFIX luc: <http://www.ontotext.com/connectors/lucene#>

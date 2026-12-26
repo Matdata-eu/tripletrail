@@ -56,6 +56,9 @@
     return key(list(x)) === key(list(y));
   }
 
+  /** Whether a number's text has more digits than a number of the browser keeps (#2270). */
+  const long = (t) => /\d(?:\.?\d){15}/.test(t) && !/e/i.test(t);
+
   /** A value as the body of a write gives it: one value or `null` for a single key, a list
    *  otherwise; a reference by its IRI, a number of a number key as a number. */
   function body(p, v) {
@@ -63,8 +66,9 @@
       if (x && typeof x === "object") return x.id;
       if (p.kind === "number" && typeof x === "string" && x.trim() !== "") {
         // A decimal comma too (#2226), as the boxes for one number read it.
-        const n = Number(x.trim().replace(/^([-+]?\d+),(\d+)$/, "$1.$2"));
-        return isNaN(n) ? x : n;
+        const t = x.trim().replace(/^([-+]?\d+),(\d+)$/, "$1.$2");
+        const n = Number(t);
+        return isNaN(n) ? x : long(t) ? t : n;
       }
       return x;
     };
@@ -149,7 +153,7 @@
     const r = await fetch(path, { method, headers: h, body: payload === undefined ? undefined : JSON.stringify(payload) });
     const raw = await r.text();
     let json = null;
-    try { json = JSON.parse(raw); } catch (e) { /* text */ }
+    try { json = window.TripleTrailKit.parseJson(raw); } catch (e) { /* text */ }
     if (r.status === 401) ui.openToken("Writing records needs a token that may write.");
     const said = json && typeof json.detail === "string" ? json.detail : raw.trim();
     return { status: r.status, etag: r.headers.get("ETag"), json, text: said };
@@ -323,12 +327,13 @@
       };
     }
 
-    /** A reference: a box that finds records of the target class by label, or takes an IRI. */
+    /** A reference: a box that finds records of the target class, or of any, by label, or takes an IRI. */
     function reference(p, value, set) {
       const listId = "records-cell-ref-list";
+      const byName = !!p.target || (p.kind === "iri" && !p.datatype); // any class without a target (#2208)
       const options = el("datalist", { id: listId });
       const input = el("input", { type: "text", id: "records-cell-" + p.key, list: listId, "aria-label": p.title || p.key,
-        value: value ? value.label || value.id || "" : "", placeholder: p.target ? "Find by name, or an IRI" : "IRI" });
+        value: value ? value.label || value.id || "" : "", placeholder: byName ? "Find by name, or an IRI" : "IRI" });
       let found = [];
       let asking = null;
       input.addEventListener("input", () => {
@@ -338,10 +343,10 @@
         else if (!t) set(null);
         else if (/^[a-z][a-z0-9+.-]*:\S+$/i.test(t)) set({ id: t, label: null });
         clearTimeout(asking);
-        if (!p.target || t.length < 2 || hit) return;
+        if (!byName || t.length < 2 || hit) return;
         asking = setTimeout(async () => {
           try {
-            const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: t, class: p.target, limit: "10" } });
+            const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: t, ...(p.target ? { class: p.target } : {}), limit: "10" } });
             if (input.value.trim() !== t) return;
             found = out.results || [];
             options.replaceChildren(...found.map((r) => el("option", { value: r.label || r.iri }, r.iri)));

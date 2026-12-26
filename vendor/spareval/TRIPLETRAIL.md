@@ -161,6 +161,14 @@ version the rest of the workspace uses).
    whatever the expression around it does. A text of 1 KiB or more that a `BIND` computes
    counts against the memory limit until the query ends. The kernels of the id executor give
    up past 1 MiB (their functions return `None` then), and the evaluator computes the rows.
+26. **Undecided times are told** (#2241): `set_undecided_times_handler` (`src/eval.rs`) sets a
+   function that hears of a comparison or a difference of two dates or times without a value
+   because only one has a timezone (`compare`, `temporal_equals` and the subtraction in
+   `src/expression.rs`). The values do not change.
+27. **No lookups per row that read more than the hash join** (#2231, in `src/eval.rs`): a join on
+   a key and a variable made by `BIND` looked its triple patterns up for each row (#494), also
+   when the variable's value is shared by thousands of rows and the key by a few. It asks
+   `sparopt::hash_join_is_cheaper` first.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

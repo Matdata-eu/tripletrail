@@ -89,7 +89,45 @@ struct Transaction {
     operations: Vec<BoundUpdate>,
     /// Bytes of `operations`, held to the upload limit.
     size: usize,
+    stage: Stage,
     touched: Instant,
+}
+
+/// Where a transaction is. RDF4J's client rolls back after a commit that failed, and its
+/// connection is of no more use when that is refused (#2284): the transaction stays until then.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Open,
+    Committing,
+    /// Nothing of it was written, and only a rollback is left.
+    Failed,
+}
+
+/// Marks a transaction whose commit ends as failed, unless the commit removed it.
+struct FailsUnlessRemoved<'a> {
+    state: &'a State,
+    id: &'a str,
+}
+
+impl Drop for FailsUnlessRemoved<'_> {
+    fn drop(&mut self) {
+        let mut transactions = self.state.rdf4j.transactions.lock_unpoisoned();
+        if let Some(t) = transactions.get_mut(self.id) {
+            (t.stage, t.touched) = (Stage::Failed, Instant::now());
+        }
+    }
+}
+
+/// The refusal of a request that `stage` does not take.
+fn wrong_stage(stage: Stage) -> HttpError {
+    HttpError(
+        409,
+        match stage {
+            Stage::Committing => "The transaction is being committed",
+            _ => "The transaction failed and nothing of it was written: roll it back",
+        }
+        .to_owned(),
+    )
 }
 
 /// Whether the path is the RDF4J API's; `rest` is then the part after `repositories` or
@@ -127,7 +165,9 @@ pub(crate) fn route(
             // statement writes and transactions go through the checks of updates under row
             // rules.
             let reads = reads_only(&method, more);
-            let rows_ok = reads || row_writes(more);
+            // One graph at a time, with the checks of `/{ds}/data`.
+            let graph_store = matches!(more, ["rdf-graphs", _]);
+            let rows_ok = reads || graph_store || row_writes(more);
             crate::check_access(state, context, &[id, entry.name.as_str()], true, rows_ok)?;
             // A caller who reads only some graphs (#203) gets the reads, kept to those graphs,
             // and no writes, not even graph by graph; nor does a caller who may write only
@@ -136,7 +176,7 @@ pub(crate) fn route(
             let limited = context.readable.is_some() || context.limited_write();
             // Tests reach the store's own check at commit past this refusal (DR 0020).
             let unchecked = state.options.unchecked_route_writes && context.readable.is_none();
-            if limited && !reads && !unchecked {
+            if limited && !reads && !graph_store && !unchecked {
                 let why = if context.row_rules.is_some() {
                     "Row-level rules limit what you see of"
                 } else if context.readable.is_some() {
@@ -154,11 +194,11 @@ pub(crate) fn route(
                     caller,
                     &format!(
                         "{why} {id}: the RDF4J API answers you queries, statements, \
-                         contexts, size and namespaces only"
+                         contexts, size, namespaces and rdf-graphs only"
                     ),
                 ));
             }
-            if limited {
+            if limited && !graph_store {
                 context.writable = None;
                 context.deletable = None;
             }
@@ -347,55 +387,7 @@ fn repository(
         }
         ["size"] if get => {
             context.operation = Some(Operation::Read);
-            let readable = context.readable.as_ref();
-            if let Some(view) = crate::row_view(engine, context)? {
-                // Under row rules, only the visible statements count.
-                // Graph by graph when `context` names them, as without row rules.
-                let n = match contexts(params)? {
-                    None => view
-                        .quads_for_pattern(None, None, None, None)
-                        .filter(|q| readable.is_none_or(|r| r.contains(q.graph_name.as_ref())))
-                        .count(),
-                    Some(graphs) => graphs
-                        .iter()
-                        .filter(|g| readable.is_none_or(|r| r.contains(g.as_ref())))
-                        .map(|g| {
-                            view.quads_for_pattern(None, None, None, Some(g.as_ref()))
-                                .count()
-                        })
-                        .sum(),
-                };
-                return Ok(text(&n.to_string()));
-            }
-            let store = engine.store();
-            let n = match (contexts(params)?, readable) {
-                (None, None) => store.len()?,
-                (None, Some(readable)) => {
-                    let mut graphs: Vec<GraphName> =
-                        readable.named.iter().cloned().map(Into::into).collect();
-                    if readable.default_graph {
-                        graphs.push(GraphName::DefaultGraph);
-                    }
-                    let mut n = 0;
-                    for g in &graphs {
-                        n += store
-                            .quads_for_pattern(None, None, None, Some(g.as_ref()))
-                            .count();
-                    }
-                    n
-                }
-                (Some(mut graphs), _) => {
-                    graphs.retain(|g| readable.is_none_or(|r| r.contains(g.as_ref())));
-                    let mut n = 0;
-                    for g in &graphs {
-                        n += store
-                            .quads_for_pattern(None, None, None, Some(g.as_ref()))
-                            .count();
-                    }
-                    n
-                }
-            };
-            Ok(text(&n.to_string()))
+            Ok(text(&size(engine, params, context)?.to_string()))
         }
         ["namespaces"] => {
             context.operation = Some(Operation::Read);
@@ -463,6 +455,21 @@ fn repository(
                 other => Err(HttpError(405, format!("{other} is not allowed here"))),
             }
         }
+        // The Graph Store Protocol as RDF4J's server has it (#2286): `service` names the graph
+        // in a parameter, any other name is the graph whose IRI is the address asked for.
+        ["rdf-graphs", graph] => {
+            if *graph != "service" {
+                let path = request.url().split('?').next().unwrap_or_default();
+                let iri = format!("{}{path}", crate::public_origin(state, request));
+                params.0.retain(|(k, _)| k != "graph" && k != "default");
+                params.0.push(("graph".to_owned(), iri));
+            } else if !params.has("graph") && !params.has("default") {
+                return Err(HttpError::bad_request(
+                    "Name the graph with ?graph= or ?default".to_owned(),
+                ));
+            }
+            crate::graph_store_service(state, request, params, context, engine, read_only)
+        }
         ["transactions"] if method == Method::Post => {
             context.operation = Some(Operation::Update);
             if read_only {
@@ -482,6 +489,7 @@ fn repository(
                     agent: context.caller.as_ref().and_then(|c| c.agent.clone()),
                     operations: Vec::new(),
                     size: 0,
+                    stage: Stage::Open,
                     touched: Instant::now(),
                 },
             );
@@ -560,6 +568,9 @@ fn transaction(
         let t = transactions
             .get_mut(id)
             .ok_or_else(|| HttpError(404, format!("Unknown transaction: {id}")))?;
+        if t.stage != Stage::Open {
+            return Err(wrong_stage(t.stage));
+        }
         t.size += operation.0.len()
             + operation
                 .1
@@ -569,11 +580,12 @@ fn transaction(
         if let Some(limit) = limits.max_upload
             && t.size > limit
         {
-            transactions.remove(id);
+            (t.operations, t.size, t.stage) = (Vec::new(), 0, Stage::Failed);
             return Err(HttpError(
                 413,
                 format!(
-                    "The transaction's changes exceed the upload limit of {limit} bytes; it was rolled back"
+                    "The transaction's changes exceed the upload limit of {limit} bytes; nothing \
+                     of it is written"
                 ),
             ));
         }
@@ -663,13 +675,7 @@ fn transaction(
         }
         "SIZE" => {
             context.operation = Some(Operation::Read);
-            Ok(text(
-                &match crate::row_view(engine, context)? {
-                    Some(view) => view.quads_for_pattern(None, None, None, None).count(),
-                    None => engine.store().len()?,
-                }
-                .to_string(),
-            ))
+            Ok(text(&size(engine, params, context)?.to_string()))
         }
         "COMMIT" => {
             context.operation = Some(Operation::Update);
@@ -686,25 +692,38 @@ fn transaction(
                             .all(|(u, _)| tripletrail::Engine::update_only_removes(u))
                     })
             })?;
-            let t = state
-                .rdf4j
-                .transactions
-                .lock_unpoisoned()
-                .remove(id)
-                .ok_or_else(|| HttpError(404, format!("Unknown transaction: {id}")))?;
-            if !t.operations.is_empty() {
-                run_update(
-                    &limits,
-                    params,
-                    engine,
-                    &t.operations,
-                    context.row_rules.as_ref(),
-                )?;
+            let operations = {
+                let mut transactions = state.rdf4j.transactions.lock_unpoisoned();
+                let t = transactions
+                    .get_mut(id)
+                    .ok_or_else(|| HttpError(404, format!("Unknown transaction: {id}")))?;
+                if t.stage != Stage::Open {
+                    return Err(wrong_stage(t.stage));
+                }
+                (t.stage, t.size) = (Stage::Committing, 0);
+                std::mem::take(&mut t.operations)
+            };
+            // Without an end, also after a panic, only a rollback is left.
+            let _failed = FailsUnlessRemoved { state, id };
+            let done = if operations.is_empty() {
+                Ok(())
+            } else {
+                let rules = context.row_rules.as_ref();
+                run_update(&limits, params, engine, &operations, rules)
+            };
+            if done.is_ok() {
+                state.rdf4j.transactions.lock_unpoisoned().remove(id);
             }
-            Ok(Reply::empty(200))
+            done.map(|()| Reply::empty(200))
         }
         "ROLLBACK" => {
-            state.rdf4j.transactions.lock_unpoisoned().remove(id);
+            let mut transactions = state.rdf4j.transactions.lock_unpoisoned();
+            if let Some(t) = transactions.get(id)
+                && t.stage == Stage::Committing
+            {
+                return Err(wrong_stage(t.stage));
+            }
+            transactions.remove(id);
             Ok(Reply::empty(204))
         }
         other => Err(HttpError::bad_request(format!(
@@ -787,7 +806,7 @@ fn query_reply(
         params,
         entry.engine.union_default_graph() || declares_dataset(&query),
     )?;
-    if let Some(dataset) = inference_dataset(&entry.engine, params, &query, &options)? {
+    if let Some(dataset) = special_dataset(&entry.engine, params, &query, &options)? {
         options.dataset = Some(dataset);
     }
     options.readable = readable;
@@ -840,11 +859,20 @@ fn left_out(engine: &Engine, params: &Params) -> Option<NamedNode> {
     engine.kept_entailment().map(|(graph, _)| graph)
 }
 
+/// The name of one of GraphDB's special graphs (`onto:explicit`, `onto:disable-sameAs`):
+/// what follows `http://www.ontotext.com/`, which its functions and connectors go deeper in.
+fn graphdb_graph(iri: &str) -> Option<&str> {
+    iri.strip_prefix("http://www.ontotext.com/")
+        .filter(|name| !name.is_empty() && !name.contains(['/', '#']))
+}
+
 /// The dataset of a query that says which statements it reads by how they came about: with
 /// `infer=false` the one it would read without the graph of the kept entailment, and with
-/// GraphDB's `FROM onto:explicit` or `onto:implicit` everything but that graph, or only it.
-/// `None` for other queries, which keep the dataset they have.
-fn inference_dataset(
+/// GraphDB's `FROM onto:explicit` or `onto:implicit` everything but that graph, or only it, of
+/// the other graphs it names when it names any (#2289). RDF4J's `sesame:nil` is the default
+/// graph. `None` for other queries, which keep the dataset they have. GraphDB's other special
+/// graphs, and any of them in `GRAPH` or `FROM NAMED`, are refused.
+fn special_dataset(
     engine: &Engine,
     params: &Params,
     query: &str,
@@ -852,9 +880,18 @@ fn inference_dataset(
 ) -> Result<Option<tripletrail::oxigraph::sparql::QueryDataset>, HttpError> {
     use tripletrail::oxigraph::sparql::{QueryDataset, SparqlEvaluator};
     // The names may be written with a prefix.
-    let graphdb = |text: &str| text.contains("http://www.ontotext.com/");
+    let special = |text: &str| {
+        [
+            "http://www.ontotext.com/",
+            "http://www.openrdf.org/schema/sesame#",
+            "http://rdf4j.org/schema/rdf4j#",
+        ]
+        .iter()
+        .any(|namespace| text.contains(namespace))
+    };
     let hidden = left_out(engine, params);
-    if hidden.is_none() && !graphdb(query) && !params.0.iter().any(|(_, v)| graphdb(v)) {
+    let in_query = special(query);
+    if hidden.is_none() && !in_query && !params.0.iter().any(|(_, v)| special(v)) {
         return Ok(None);
     }
     // The graphs the request or the query names; the request's come first, as in SPARQL.
@@ -864,57 +901,96 @@ fn inference_dataset(
             d.available_named_graphs().map(<[_]>::to_vec),
         )
     };
-    let (default, named) = match &options.dataset {
-        Some(dataset) => named_in(dataset),
-        None if declares_dataset(query) => {
-            let malformed = |e: String| HttpError::bad_request(format!("MALFORMED QUERY: {e}"));
-            tripletrail::complexity::check_nesting(query).map_err(|e| malformed(e.to_string()))?;
-            let defined = tripletrail::without_defines(query).map_err(malformed)?;
-            let query = defined.as_ref().map_or(query, |(rest, _)| rest.as_str());
-            named_in(
+    let from = declares_dataset(query);
+    let (mut default, mut named) = (None, None);
+    if in_query || (from && options.dataset.is_none()) {
+        let malformed = |e: String| HttpError::bad_request(format!("MALFORMED QUERY: {e}"));
+        tripletrail::complexity::check_nesting(query).map_err(|e| malformed(e.to_string()))?;
+        let defined = tripletrail::without_defines(query).map_err(malformed)?;
+        let query = defined.as_ref().map_or(query, |(rest, _)| rest.as_str());
+        if in_query {
+            let parsed = spargebra::SparqlParser::new()
+                .parse_query(query)
+                .map_err(|e| malformed(e.to_string()))?;
+            for graph in tripletrail::graphs_named(&parsed) {
+                if let Some(name) = graphdb_graph(graph.as_str()) {
+                    return Err(malformed(format!(
+                        "GRAPH onto:{name} ({}) is not supported; onto:explicit and \
+                         onto:implicit are read in FROM",
+                        graph.as_str()
+                    )));
+                }
+            }
+        }
+        if from {
+            (default, named) = named_in(
                 SparqlEvaluator::new()
                     .parse_query(query)
                     .map_err(|e| malformed(e.to_string()))?
                     .dataset(),
-            )
+            );
         }
-        None => (None, None),
-    };
+    }
+    if let Some(dataset) = &options.dataset {
+        (default, named) = named_in(dataset);
+    }
     let is = |g: &GraphName, iri: &str| matches!(g, GraphName::NamedNode(n) if n.as_str() == iri);
-    let by_origin = default
+    // GraphDB's names say which statements of the other graphs are read.
+    let (mut explicit, mut implicit, mut nil) = (false, false, false);
+    if let Some(graphs) = &mut default {
+        for graph in graphs.iter_mut() {
+            if is(graph, NIL) || is(graph, SESAME_NIL) {
+                (*graph, nil) = (GraphName::DefaultGraph, true);
+            }
+        }
+        explicit = graphs.iter().any(|g| is(g, GRAPHDB_EXPLICIT));
+        implicit = graphs.iter().any(|g| is(g, GRAPHDB_IMPLICIT));
+        graphs.retain(|g| !is(g, GRAPHDB_EXPLICIT) && !is(g, GRAPHDB_IMPLICIT));
+    }
+    let refused = default
         .iter()
         .flatten()
-        .any(|g| is(g, GRAPHDB_EXPLICIT) || is(g, GRAPHDB_IMPLICIT));
-    if hidden.is_none() && !by_origin {
+        .filter_map(|g| match g {
+            GraphName::NamedNode(n) => Some(("FROM", n)),
+            _ => None,
+        })
+        .chain(named.iter().flatten().filter_map(|g| match g {
+            NamedOrBlankNode::NamedNode(n) => Some(("FROM NAMED", n)),
+            _ => None,
+        }))
+        .find_map(|(clause, n)| graphdb_graph(n.as_str()).map(|name| (clause, name, n)));
+    if let Some((clause, name, iri)) = refused {
+        return Err(HttpError::bad_request(format!(
+            "MALFORMED QUERY: {clause} onto:{name} ({}) is not supported; onto:explicit and \
+             onto:implicit are read in FROM",
+            iri.as_str()
+        )));
+    }
+    let by_origin = explicit || implicit;
+    if hidden.is_none() && !by_origin && !nil {
         return Ok(None);
     }
     let inferred = engine.kept_entailment().map(|(graph, _)| graph);
+    let is_inferred = |g: &GraphName| inferred.as_ref().is_some_and(|i| is(g, i.as_str()));
     let asserted: Vec<NamedOrBlankNode> = engine
         .store()
         .named_graphs()?
         .into_iter()
-        .filter(|g| !matches!((g, &inferred), (NamedOrBlankNode::NamedNode(g), Some(i)) if g == i))
+        .filter(|g| !is_inferred(&g.clone().into()))
         .collect();
-    let explicit =
-        || std::iter::once(GraphName::DefaultGraph).chain(asserted.iter().cloned().map(Into::into));
-    let mut graphs: Vec<GraphName> = Vec::new();
-    match default {
-        None => graphs.extend(explicit()),
-        Some(default) => {
-            for graph in default {
-                if is(&graph, GRAPHDB_EXPLICIT) {
-                    graphs.extend(explicit());
-                } else if is(&graph, GRAPHDB_IMPLICIT) {
-                    graphs.extend(inferred.clone().map(GraphName::from));
-                } else {
-                    graphs.push(graph);
-                }
-            }
-        }
-    }
+    let mut graphs: Vec<GraphName> = match default {
+        // Those names alone, or none: of all graphs.
+        Some(default) if !default.is_empty() || !by_origin => default,
+        _ => std::iter::once(GraphName::DefaultGraph)
+            .chain(asserted.iter().cloned().map(Into::into))
+            .chain(inferred.clone().map(GraphName::from))
+            .collect(),
+    };
     let mut seen = std::collections::HashSet::new();
-    graphs
-        .retain(|g| !hidden.as_ref().is_some_and(|h| is(g, h.as_str())) && seen.insert(g.clone()));
+    graphs.retain(|g| {
+        let wanted = !by_origin || if is_inferred(g) { implicit } else { explicit };
+        wanted && !(hidden.is_some() && is_inferred(g)) && seen.insert(g.clone())
+    });
     let mut dataset = QueryDataset::new();
     dataset.set_default_graph(graphs);
     match named {
@@ -926,13 +1002,81 @@ fn inference_dataset(
             ]);
         }
         Some(mut named) => {
-            named.retain(
-                |g| !matches!((g, &hidden), (NamedOrBlankNode::NamedNode(g), Some(h)) if g == h),
-            );
+            named.retain(|g| hidden.is_none() || !is_inferred(&g.clone().into()));
             dataset.set_available_named_graphs(named);
         }
     }
     Ok(Some(dataset))
+}
+
+/// The number of statements in named graph `graph`, from the counts kept with the indexes.
+fn rows_of(engine: &Engine, graph: &GraphName) -> Result<usize, HttpError> {
+    use tripletrail::oxigraph::sparql::QueryResults;
+    let query = format!("SELECT (COUNT(*) AS ?n) {{ GRAPH {graph} {{ ?s ?p ?o }} }}");
+    let QueryResults::Solutions(mut rows) = engine.query(&query)? else {
+        return Ok(0);
+    };
+    let row = rows
+        .next()
+        .transpose()
+        .map_err(|e| crate::internal(&e.to_string()))?;
+    let n = row.as_ref().and_then(|row| match row.get("n") {
+        Some(Term::Literal(n)) => n.value().parse().ok(),
+        _ => None,
+    });
+    Ok(n.unwrap_or(0))
+}
+
+/// The number of statements that `GET …/size` answers: the asserted ones, as on RDF4J (#2263),
+/// of the graphs in `context` or of all that the caller reads. The kept entailment's graph
+/// counts only when `context` names it.
+fn size(engine: &Engine, params: &Params, context: &Context) -> Result<usize, HttpError> {
+    let readable = context.readable.as_ref();
+    let view = crate::row_view(engine, context)?;
+    let store = engine.store();
+    // Under row rules, only the visible statements count.
+    let count = |g: &GraphName| match &view {
+        Some(view) => view
+            .quads_for_pattern(None, None, None, Some(g.as_ref()))
+            .count(),
+        None => store
+            .quads_for_pattern(None, None, None, Some(g.as_ref()))
+            .count(),
+    };
+    let named = contexts(params)?;
+    let inferred = match &named {
+        None => engine.kept_entailment().map(|(graph, _)| graph),
+        Some(_) => left_out(engine, params),
+    }
+    .map(GraphName::from);
+    let graphs = match (named, readable) {
+        (Some(graphs), _) => graphs,
+        (None, None) => {
+            let all = match &view {
+                Some(view) => view.quads_for_pattern(None, None, None, None).count(),
+                None => store.len()?,
+            };
+            let inferred = match (&inferred, &view) {
+                (None, _) => 0,
+                (Some(g), Some(_)) => count(g),
+                (Some(g), None) => rows_of(engine, g)?,
+            };
+            return Ok(all.saturating_sub(inferred));
+        }
+        (None, Some(readable)) => readable
+            .named
+            .iter()
+            .cloned()
+            .map(Into::into)
+            .chain(readable.default_graph.then_some(GraphName::DefaultGraph))
+            .collect(),
+    };
+    Ok(graphs
+        .iter()
+        .filter(|g| inferred.as_ref() != Some(*g))
+        .filter(|g| readable.is_none_or(|r| r.contains(g.as_ref())))
+        .map(count)
+        .sum())
 }
 
 /// Whether a query has a `FROM` (or `FROM NAMED`) clause.
@@ -1035,21 +1179,10 @@ fn prepare_update(
     let update = with_prologue(state, entry, params, update);
     tripletrail::complexity::check_nesting(&update)
         .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
-    // Virtuoso's DEFINE clauses are read by the engine (#238): checked without them.
-    let defined = tripletrail::without_defines(&update)
-        .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
-    let _ = tripletrail::oxigraph::sparql::SparqlEvaluator::new()
-        .parse_update(
-            defined
-                .as_ref()
-                .map_or(update.as_str(), |(rest, _)| rest.as_str()),
-        )
-        .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
+    // Also a LOAD, which the commit would refuse (#2284).
     let mut values = bindings(params)?;
-    if !values.is_empty() {
-        tripletrail::Engine::check_bound_update(&update, &mut values)
-            .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
-    }
+    tripletrail::Engine::check_bound_update(&update, &mut values, true)
+        .map_err(|e| HttpError::bad_request(format!("MALFORMED QUERY: {e}")))?;
     Ok((update, values))
 }
 
@@ -1204,7 +1337,9 @@ fn query_options(params: &Params, union: bool) -> Result<tripletrail::QueryOptio
             default
                 .into_iter()
                 .map(|t| match t {
-                    Term::NamedNode(n) if n.as_str() == NIL => GraphName::DefaultGraph,
+                    Term::NamedNode(n) if n.as_str() == NIL || n.as_str() == SESAME_NIL => {
+                        GraphName::DefaultGraph
+                    }
                     Term::NamedNode(n) => GraphName::NamedNode(n),
                     Term::BlankNode(b) => GraphName::BlankNode(b),
                     _ => GraphName::DefaultGraph,
@@ -1232,6 +1367,7 @@ fn query_options(params: &Params, union: bool) -> Result<tripletrail::QueryOptio
         options.dataset = Some(dataset);
     }
     options.substitutions = bindings(params)?;
+    options.substitute_in_sub_selects = true;
     Ok(options)
 }
 
@@ -1262,6 +1398,7 @@ fn run_update(
     let (engine, _deadline) = crate::with_deadline(engine, timeout);
     let options = tripletrail::UpdateOptions {
         row_rules: row_rules.cloned(),
+        substitute_in_sub_selects: true,
         ..Default::default()
     };
     engine

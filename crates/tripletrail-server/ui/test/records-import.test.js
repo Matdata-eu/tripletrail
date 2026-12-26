@@ -66,6 +66,8 @@ test("the server's reasons are plain sentences", () => {
   assert.strictEqual(r.plain({ key: "x", message: "Something else" }, null), "x: Something else");
   assert.strictEqual(r.plain({ key: "km", value: "23,689", message: "23,689 is not a valid http://www.w3.org/2001/XMLSchema#decimal" }, { key: "km" }),
     "km: “23,689” has a decimal comma. Write it with a point: 23.689."); // #2014
+  assert.strictEqual(r.plain({ key: "km", value: "1.234,56", message: "1.234,56 is not a valid http://www.w3.org/2001/XMLSchema#decimal" }, { key: "km" }),
+    "km: “1.234,56” has a decimal comma. Write it with a point: 1234.56."); // #2279
 });
 
 test("a link column is matched by its records' IRIs, or by a key of theirs at first (#1495)", () => {

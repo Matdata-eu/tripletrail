@@ -106,7 +106,7 @@ pub(crate) fn validate(
     if let Some(format) = rdf_wanted(request, params)? {
         let mut triples = Vec::new();
         engine
-            .validate_report(&target.shapes, data, true, &mut |t| triples.push(t))
+            .validate_report_checked(&target.shapes, data, &[], true, &mut |t| triples.push(t))
             .map_err(shacl_error)?;
         return rdf_reply(format, &triples);
     }
@@ -116,8 +116,8 @@ pub(crate) fn validate(
     // Results of a severity that makes the data not conform (all but sh:Debug and sh:Trace).
     let mut disallowed = 0usize;
     let mut cells = tripletrail::shacl::Cells::default();
-    let counts = engine
-        .validate_counted(&target.shapes, data, true, &mut |r| {
+    let (counts, _) = engine
+        .validate_checked(&target.shapes, data, &[], true, &mut |r| {
             total += 1;
             if tripletrail::shacl::disallows_conformance(r.severity) {
                 disallowed += 1;

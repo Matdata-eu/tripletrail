@@ -292,3 +292,60 @@ fn a_computed_equality_keys_a_hash_join() {
     assert!(plan.contains("-> ?parallel)"), "{plan}");
     assert!(!plan.contains("Filter((?parallel ="), "{plan}");
 }
+
+/// #2231: the next stop of each trip, by sequence number + 1. Looked up per row, the pattern read
+/// every stop with that number, one per trip; the rows that share the trip are few.
+#[test]
+fn an_update_joins_on_a_key_and_a_computed_value() {
+    let trips = 200;
+    let mut data = String::new();
+    for t in 0..trips {
+        for s in 0..20 {
+            data += &format!(
+                "<urn:x{t}_{s}> <urn:trip> <urn:t{t}> ; <urn:seq> {s} ; <urn:stop> <urn:s{s}> .\n"
+            );
+        }
+        for c in 0..20 {
+            data += &format!("<urn:c{t}_{c}> <urn:trip> <urn:t{t}> .\n");
+        }
+    }
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(oxigraph::io::RdfFormat::Turtle, data.as_bytes())
+        .unwrap();
+    let pattern = "?x <urn:trip> ?t ; <urn:stop> ?a ; <urn:seq> ?q . BIND(?q + 1 AS ?q2) \
+                   ?y <urn:trip> ?t ; <urn:seq> ?q2 ; <urn:stop> ?b";
+    let explained = engine
+        .explain(&format!(
+            "#pragma tt.executor spareval\nSELECT ?x ?y {{ {pattern} }}"
+        ))
+        .unwrap();
+    // As lookups, one pattern alone gave 760,000 rows.
+    let most = explained
+        .split("\"number of results\":")
+        .skip(1)
+        .filter_map(|r| {
+            r.split(|c: char| !c.is_ascii_digit())
+                .find(|n| !n.is_empty())?
+                .parse::<u64>()
+                .ok()
+        })
+        .max()
+        .unwrap();
+    assert!(most <= 20 * trips, "{most} rows: {explained}");
+    engine
+        .update(&format!(
+            "INSERT {{ ?x <urn:next> ?y }} WHERE {{ {pattern} }}"
+        ))
+        .unwrap();
+    let wrong = format!(
+        "ASK {{ {{ ?x <urn:next> ?y . ?x <urn:trip> ?t ; <urn:seq> ?q . \
+         FILTER NOT EXISTS {{ ?y <urn:trip> ?t ; <urn:seq> ?r . FILTER(?r = ?q + 1) }} }} \
+         UNION {{ {{ SELECT (COUNT(*) AS ?n) {{ ?x <urn:next> ?y }} }} FILTER(?n != {}) }} }}",
+        19 * trips
+    );
+    assert!(matches!(
+        engine.query(&wrong).unwrap(),
+        oxigraph::sparql::QueryResults::Boolean(false)
+    ));
+}

@@ -5,6 +5,9 @@
 #![doc(html_logo_url = "https://raw.githubusercontent.com/oxigraph/oxigraph/main/logo.svg")]
 
 pub use crate::optimizer::Optimizer;
+// tripletrail: the choice between a hash join and lookups per row (#2231).
+#[cfg(feature = "sep-0006")]
+pub use crate::optimizer::hash_join_is_cheaper;
 
 pub mod algebra;
 // tripletrail: cardinality estimates from the data.

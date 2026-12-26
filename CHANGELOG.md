@@ -186,6 +186,12 @@ version by name. No change to the store format is planned between this candidate
   and downloads that keep moving are not cut off. `0` bounds neither, as before.
 - **Change in behaviour:** a request line and its headers may be 1 MiB together. A longer one is
   answered 431.
+- **Change in behaviour:** `before` and `after` a day, month or year in `/{ds}/search/results` and on
+  the Records page leave that whole day, month or year out. `after 2026-12-27` had records of the
+  27th. Use the new `from` and `until` to take it in (#2215).
+- Rust: `Engine::validate` and the other `validate…` methods give an error when the shapes graph or
+  the data graph does not exist, instead of saying that the data conforms.
+  `validate_report_checked` and `validate_checked` still answer, and say what they checked (#2240).
 
 ### Deprecated
 
@@ -797,6 +803,190 @@ version by name. No change to the store format is planned between this candidate
 - A node shape that only says something about its class, such as `tts:labelPath` or `tts:color`,
   leaves the class its properties. In REST, GraphQL, Search and Records the class used to lose
   them, or to get those of the other classes under the same superclass (#2252).
+- The rows that a built-in service (`pgr`, `path`, `window`, `st`) collects from its sub-selects
+  count against the query memory when a limit is set (`--query-memory`, `queryMemory`,
+  `query-memory=`). A call whose rows don't fit fails with a 503 that says so. If a routing query
+  on a large network is refused now, raise the limit.
+- Validating or inferring on a named graph runs the routing of a rule or constraint
+  (`SERVICE <http://w3id.org/tripletrail/pgr>` and the other built-in services) on that graph, as
+  the rest of the shapes. It ran on the default graph, so the report could be wrong (#2306).
+- Search and Records filter and sort dates and times by when they are, whatever UTC offset each is
+  written with; one without an offset follows `--time-offset`. They compared the text, so times
+  with different offsets were found, left out or ordered wrongly (#2214).
+- The date boxes of a Search filter read *from* and *until*, and take in both days: the same day in
+  both finds that day, where it found nothing. For a property with times, each has a box for a
+  time of day (#2215).
+- Durations and times of day (`xsd:duration` and its kinds, `xsd:time`) sort by value in Search and
+  Records, and Search filters them from and to, also with `lt`, `le`, `gt`, `ge` and `between` in
+  the API (#2266).
+- A store on disk opens again after a lenient load (`lenient=True` in Python) of IRIs that are not
+  valid, such as one with a space, and after an update that uses them. It ended with "corrupt store
+  file", and the commits after it could not be reached. Stores in that state open now, except
+  where an IRI holds a line break or `<`. An error about a damaged log names the line, and [the
+  documentation](docs/server.md#upgrading-tripletrail) says how to correct it (#2225).
+- The union of a set of polygons no longer depends on the direction their rings are drawn in.
+  `geof:aggUnion`, `st:ST_UnionAgg`, `st:ST_MemUnion`, `st:ST_CoverageUnion` and `st:ST_UnaryUnion`
+  left out or subtracted polygons drawn the other way round, and filled holes drawn as their outer
+  ring, so areas came out wrong without a message. Data from shapefiles and GeoJSON together has
+  both directions (#2310, #2275).
+- A dataset directory whose current write-ahead log (`wal-n.log`) is missing no longer opens
+  without its last writes and without a message: it is refused, read-write and read-only, with
+  an error that names the file and says how to go on. `open_read_only` of a directory that holds
+  no store is an error too, not an empty dataset (#2218).
+- `geof:metricLength`, `metricArea`, `metricPerimeter`, `metricSize`, their forms with a unit, the
+  `geo:hasMetricLength` family and `st:ST_LengthSpheroid` gave the raw numbers of a coordinate
+  system that TripleTrail does not know as metres, degrees included. They now give no value, as
+  `geof:distance` does, with a warning that names the system. In a system whose unit is not the
+  metre, such as US survey feet, they now convert to metres (#2248).
+- The cluster functions (`st:ST_ClusterDBSCAN`, `st:ST_ClusterWithinWin`, `st:ST_ClusterKMeans` and
+  the others) compared the raw numbers of geometries in two coordinate systems. They now give no
+  value for them, and they and the aggregates (`st:ST_Extent`, `geof:aggUnion`, …) send the
+  warning that names both systems (#2249).
+- Metres asked of a geometry in a world equal-area projection (EPSG:6933, 3410, 8857) are measured
+  on the ground, as in Mercator: they were the units of the projection, 23 % too many in Belgium
+  (#2262).
+- `geof:transform` and `st:ST_Transform` between coordinate systems that measure heights from
+  different surfaces, such as NAP and the ellipsoid, send a warning that the heights were copied and
+  not converted (#2282).
+- The Import page keeps the dates and times of a spreadsheet as they are: `07:30` is an `xsd:time`
+  (it was a date in 1899), a day is an `xsd:date`, and a date with a time has no time zone (it was
+  given UTC). In a query of your own, the Facade-X option `spreadsheet.typed-dates=true` does this
+  (#2216).
+- The note of the Import page and of the CSV import of Records on numbers with a decimal comma also
+  names columns with points between thousands, such as `1.234,56`, and, in a file with commas between
+  its cells, those whose numbers can't be thousands, such as `"1,5"` (#2279).
+- The Import page adds a file to the whole dataset (its default graph) or to a graph of its own, and
+  offers the first while the dataset has no named graphs, so that the records of a spreadsheet are on
+  the Records, Search, Explore and Map pages. When a class has records only in named graphs, those
+  pages say which, and the map no longer keeps looking for them (`graph=default` in the import API,
+  `graphs` in `/{ds}/search/classes`) (#2209).
+- A link drawn in the Shapes page's Diagram takes the records of its target class only: text such
+  as `hoofd` is refused or flagged instead of saved. Shapes that link with `sh:node` to a class's
+  node shape are read as references as well, before and after the class has records (#2207).
+- A class keeps the name that its shape gives it once it has records, in Search, Records, Explore
+  and the map (#2227).
+- GraphQL answers introspection and `__typename` on a dataset without typed data, instead of a 500
+  (#2222).
+- With kept RDFS entailment and no union default graph, Search, the REST index and the OpenAPI
+  document no longer list a class whose instances are only inferred, with 0 records (#2265).
+- With `--cors` for every origin, a query that a SPARQL editor on another site sends as a form
+  `POST` to `/{ds}/sparql` or `/{ds}/query` is answered instead of refused as a change. A form
+  with an update still is (#2223).
+- Rust: a write to a store from inside a `Store::transaction` of the same store, such as
+  `engine.insert`, is an error (`StoreError::InTransaction`) instead of a wait that never ends
+  (#2236).
+- A REST write no longer reads the whole dataset again to describe its classes when it only
+  changes values: a `PATCH` takes a few milliseconds, whatever else the dataset holds (#2245).
+- `tts:labelPath` on the shape of a superclass names the records of its subclasses everywhere: in
+  the Records grid, Search, the map's search and the REST and GraphQL labels too, not only on the
+  details panel. Explore now follows `tts:labelPath` (#2253).
+- `GET /repositories/{id}/size` counts the asserted statements, not the inferred ones of a kept
+  entailment, and inside a transaction it reads `context` (#2263).
+- The OGC collections and the map's style show a class that a write just added, and drop one whose
+  last feature it removed, from the first request on; on a large dataset that request waits up to a
+  second for them (#2280).
+- After a commit that failed on the RDF4J API, the client's rollback succeeds, so the connection
+  stays usable and the cause is shown. A `LOAD` in a transaction is refused when it is added
+  (#2284).
+- On the RDF4J API, a value given with `$name` (`setBinding`) also reaches a sub-select that does
+  not select the variable, as on RDF4J and GraphDB. The query used to return other rows, without
+  a message (#2285).
+- A full-text search in the form of GraphDB's connectors returns each resource once, with its best
+  score, also when several of its literals match; its limit and offset count resources (#2288).
+- On the RDF4J API, `FROM onto:explicit` or `onto:implicit` together with other `FROM` graphs reads
+  the statements of those graphs only, `FROM sesame:nil` reads the default graph, and GraphDB's
+  special graphs that are not supported are refused by name (#2289).
+- The RDF4J API's errors are RDF4J's plain text for a dataset called `api` or `ogc` too, so its
+  client throws the right exception (#2290).
+- Queries saved in a dataset from the Query page no longer show up as records: Search, Records,
+  Explore, the map, OGC API Features and the REST and GraphQL APIs leave their classes out
+  (#2295). The guide says [how to save queries](docs/guide/03-data.md#keep-queries-in-the-dataset).
+- The Query page shows the whole text of the selects in MatGUI's dialogs, and **Dataset** and
+  **Examples…** have the same type size (#2296).
+- The RDF4J API has the Graph Store Protocol at `/repositories/{id}/rdf-graphs/service` and
+  `/rdf-graphs/{name}`, as RDF4J's server and GraphDB do (#2286).
+- `tt:geomBetweenKm` with a kilometre that is not a number (`NaN`) ended `tripletrail query` with an
+  error. It gives no value now, and so does `tt:offsetGeom` with such a distance (#2260).
+- An empty geometry was at distance 0 from everything, so `st:ST_DWithin` found it near any point.
+  As in PostGIS, a distance to it now has no value and `st:ST_DWithin`, `ST_DWithinSphere` and
+  `ST_DFullyWithin` are false; `geof:distance` has no value either. `st:ST_Length` of a polygon is 0
+  (it was the perimeter), and `st:ST_Perimeter` counts the polygons in a collection (#2276).
+- Deleting a record of two classes, in Records or over the APIs, no longer leaves a record without a
+  name in the other class, or its geometry as a record of its own. When the record has values that
+  the form does not show, they stay, and the dialog and the dry run (`stays`) say so (#2212).
+- A link to records of several classes, such as a work order's equipment, no longer disappears from
+  Records and Search when those records lead to a geometry. It is a column, a filter, a facet and a
+  field of the form, its values show their names, and a value is found by name in any class (#2208).
+- The Map page's **Overview** writes the span of a date as dates, not as "NaN – NaN", and that of a
+  year without a separator for thousands (#2210).
+- The Explore page shows labels in the language of the browser, as Search, Records and the map do (#2211).
+- A property or class without a label whose IRI is percent-encoded, such as a spreadsheet column with
+  a space, is shown with a readable name: *In dienst*, not *In%20dienst* (#2232).
+- In the form of a record, **+ Add** puts the cursor in the new box, and removing a value keeps the
+  focus in the list. The numbers beside the classes follow a create, an import and a delete (#2234).
+- RDF/XML: an empty `rdf:parseType="Literal"` element is an empty literal; it stopped the whole
+  file (#2251).
+- A base address for files with relative IRIs: `--base` on `load`, `query`, `update`, `validate`,
+  `infer`, `entail` and `diff`, `?base=` on Graph Store requests, and a field in **Add data** when
+  a file needs it. Without one, the error says what is missing (#2254).
+- RDF/XML: `xml:lang=""` switches the language off, where the file was refused (#2259).
+- The Search page flags text that is no number at its box and keeps the results and the other
+  filters as they are. It gave an error in place of all of them (#2268).
+- The Search page's **Columns** list stays open while you tick, and a second tick made before the
+  results are back no longer undoes the first (#2269).
+- Numbers of more than 15 digits, such as long serial numbers, are shown and edited with all their
+  digits on the Records and Search pages, and `/{ds}/search/results` gives them so in its JSON and
+  CSV. They were rounded (#2270).
+- The count on the selected class tab of the Search page has enough contrast in the dark theme, and
+  the tables of the Workbench, Tasks, Backups and Server pages can be scrolled with the keyboard on
+  a narrow screen (#2271).
+- RDF/XML: a property with an `rdf:parseType` that is not a standard value is read as an XML
+  literal, with a warning, instead of being left out without a word (#2272).
+- `st:ST_VoronoiPolygons` gives one cell for every distinct point. It left cells out for some points
+  on a raster, without a message, and gave no value for two points or points in a row.
+  `st:ST_VoronoiLines` no longer gives a line without a length for the corners of a square. With a
+  third argument the diagram fills at least the area it fills without one, as in PostGIS (#2206).
+- `st:ST_HausdorffDistance` measures from each vertex to the nearest point of the other geometry, as
+  PostGIS does. It measured to the nearest vertex only, so the same shape drawn with one more vertex
+  was at a distance. It takes PostGIS's optional third argument, `densifyFrac` (#2213).
+- `st:ST_Union(?g)` and `st:ST_Collect(?g)` with one argument are the aggregates in `SELECT` and
+  `HAVING`, as in PostGIS and as `st:ST_MakeLine(?g)` was already. `ST_Union(?g)` gave a row without
+  a value for every row. The names with `Agg` stay, and so do the functions of two geometries (#2242).
+- The log says it when a query calls a `st:`, `geof:` or `tt:` function with a number of arguments it
+  does not take, as it does for an unknown function. Such a call has no value (#2242).
+- The map has 24 colours for its layers, no longer 12, so from the thirteenth class on a layer does not
+  look like one of the first (#2255). The first twelve keep their colours.
+- The temporal extent of an OGC API collection has an open beginning when a feature has an end and no
+  start, as its end is open for one with a start and no end. The time sliders of the Map page then
+  start at the earliest start or end that is known. `tts:time` marks on a shape without a geometry
+  count for the extent and for JSON-FG's `time` too (#2257).
+- Routing and path calls whose start and end vertices are both variables, as for an origin-destination
+  matrix from the data, take time in step with the number of pairs. It grew with their square (#2205).
+- Python: the `language` and the text of a term have the tag as `LANG()` and the exports give it
+  (`en-GB`, `zh-Hant-TW`), not in lower case. Tags that differ only in case are still equal (#2258).
+- Request bodies sent in chunks are read more strictly: the lines between the chunks have a limit, a body
+  that is cut or not valid is refused with `400`, and the rest of a body that is not read is dropped.
+- Heights (Z) are no longer lost when a geometry is read from or written to GeoJSON, GML or KML,
+  or written by `ST_AsText` or `ST_AsEWKT`. The OGC API and the REST API give and take them too
+  (#2281).
+- `ST_Translate`, `ST_Scale`, `ST_Rotate`, `ST_Affine`, `ST_FlipCoordinates`, `ST_TransScale`,
+  `ST_ShiftLongitude` and `ST_LineExtend` keep Z and M, as in PostGIS. `ST_Translate` and
+  `ST_Scale` take a fourth argument for Z (#2281).
+- An answer says so when a `FILTER` compared a date or time without a timezone with one that has a
+  timezone, as `NOW()` has, less than 14 hours apart: that has no value, as in Jena, and the row was
+  left out without a word. The warning is in the `TripleTrail-Warning` header, the server's log and
+  on the Query page. The documentation says how to write such a filter (#2241).
+- A GeoParquet export leaves a line of one point or a ring of fewer than four empty and warns with
+  its row, instead of writing a file that GeoPandas and QGIS cannot open. It also warns when a
+  geometry literal that cannot be read makes the column text (#2283).
+- [docs/library.md](docs/library.md) now covers transactions, threads, stopping a query, errors,
+  panics and backups for a Rust application that embeds the engine, with examples that CI builds and
+  runs. It says that `panic = "abort"` is not supported (#2237).
+- An update (or a query on the evaluator) that joins on a value computed with `BIND`, such as each
+  stop of a trip with the next one by sequence number + 1, no longer reads every resource with
+  that number for each row. With 3,000 trips of 20 stops the update did not finish in 50 s (#2231).
+- A server without `--location` or `--workspace-dir` removes its temporary workspace folder when it
+  stops, also when it still worked on something in the background (#2365).
 
 ## 0.7.0 - 2026-12-23
 
@@ -1391,7 +1581,7 @@ Read this first.
   `pgr:constraint`), one row per failing check with the edge, the rule, the path, the edge's and
   the vehicle's values and a message; it stops at the query's `LIMIT`. `pgr:vehicle` can be a
   variable, one report (or route) per vehicle. See
-  [routing](docs/routing.md#why-an-edge-is-left-out-railcompatibilityreport).
+  [routing](docs/routing.md#why-an-edge-is-left-out-ttcompatibilityreport).
 - `rail:compatibilityReport` route mode (#953): with `pgr:start_vid` and `pgr:end_vid`, or two or more `pgr:via`, it routes without the rules and `pgr:constraint` and checks the route's edges step by step, with the new columns `pgr:seq`, `pgr:agg_cost` and `pgr:conforms`.
 - The routing chapter of the guide works through vehicle compatibility on a small network in the RINF vocabulary: `rail:route` with `pgr:vehicle` detours, and `rail:compatibilityReport` lists the blocking section with the rule and both values (#954).
 - Dataset descriptions on the Datasets page (#1083): the title and description the `--catalog` file gives a dataset (`<rail/void#dataset> dct:description "…"`) show under its name in the web UI's Datasets page and in its dialog, and `/$/datasets` answers them as `title` and `description`. See the guide's [Publish to a data portal](docs/guide/13-production.md#publish-to-a-data-portal).

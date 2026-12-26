@@ -49,6 +49,8 @@ use spargebra::algebra::GraphPattern;
 use spargebra::term::TermPattern;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use tripletrail_pgr::bound::Table;
+use tripletrail_pgr::held::HeldRows;
 use tripletrail_store::Dataset;
 
 pub const PATH_SERVICE: &str = "http://w3id.org/tripletrail/path";
@@ -381,8 +383,9 @@ impl ServiceHandler for PathService {
             return self.answer(pattern);
         }
         let mut tables = bindings.values;
+        let held = HeldRows::new(self.cancellation.as_ref());
         for select in &bindings.selects {
-            tables.push(self.select(select)?);
+            tables.push(self.select(select, &held)?);
         }
         let table = tripletrail_pgr::bound::table(tables);
         if table.rows.is_empty() {
@@ -393,7 +396,7 @@ impl ServiceHandler for PathService {
             ));
         }
         let triples = tripletrail_pgr::bound::parameter_triples(&rest, &iris);
-        let run = |constants: Vec<spargebra::term::TriplePattern>| {
+        let run = |constants: Vec<spargebra::term::TriplePattern>, table: &Table| {
             let answers = self.answer(&GraphPattern::Join {
                 left: Box::new(rest.clone()),
                 right: Box::new(GraphPattern::Bgp {
@@ -404,7 +407,7 @@ impl ServiceHandler for PathService {
             let rows = answers
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| PathError::Input(Box::new(e)))?;
-            Ok::<_, PathError>(tripletrail_pgr::bound::join(&variables, rows, &table))
+            Ok::<_, PathError>(tripletrail_pgr::bound::join(&variables, rows, table))
         };
         let bound_one = |name: &str| {
             triples
@@ -415,25 +418,24 @@ impl ServiceHandler for PathService {
         // for its own targets only.
         let (variables, rows) = match (bound_one(iris[0]), bound_one(iris[1])) {
             (Some((sp, sv)), Some((tp, tv)))
-                if let Some(pairs) = tripletrail_pgr::bound::pairs(&table, sv, tv) =>
+                if tripletrail_pgr::bound::are_pairs(&table, sv, tv) =>
             {
+                let bound = table.variables.clone();
                 let mut variables = None;
                 let mut all = Vec::new();
-                for (source, targets) in pairs {
-                    let mut constants = vec![tripletrail_pgr::bound::triple(sp, source)];
+                for pairs in tripletrail_pgr::bound::pairs(table, sv, tv) {
+                    let mut constants = vec![tripletrail_pgr::bound::triple(sp, pairs.start)];
                     constants.extend(
-                        targets
+                        pairs
+                            .ends
                             .into_iter()
                             .map(|t| tripletrail_pgr::bound::triple(tp, t)),
                     );
-                    let (vars, rows) = run(constants)?;
+                    let (vars, rows) = run(constants, &pairs.rows)?;
                     variables = Some(vars);
                     all.extend(rows);
                 }
-                (
-                    variables.unwrap_or_else(|| table.variables.clone().into()),
-                    all,
-                )
+                (variables.unwrap_or_else(|| bound.into()), all)
             }
             _ => {
                 let mut constants = Vec::new();
@@ -442,7 +444,7 @@ impl ServiceHandler for PathService {
                         constants.push(tripletrail_pgr::bound::triple(predicate, value));
                     }
                 }
-                run(constants)?
+                run(constants, &table)?
             }
         };
         Ok(QuerySolutionIter::new(
@@ -453,8 +455,8 @@ impl ServiceHandler for PathService {
 }
 
 impl PathService {
-    /// A sub-select's rows.
-    fn select(&self, input: &GraphPattern) -> Result<tripletrail_pgr::bound::Table, PathError> {
+    /// A sub-select's rows. `held` counts their memory.
+    fn select(&self, input: &GraphPattern, held: &HeldRows) -> Result<Table, PathError> {
         let query = spargebra::Query::Select {
             dataset: None,
             pattern: input.clone(),
@@ -480,9 +482,12 @@ impl PathService {
         let mut rows = Vec::new();
         for s in solutions {
             let s = s.map_err(|e| PathError::Input(Box::new(e)))?;
-            rows.push(s.values().to_vec());
+            let row = s.values().to_vec();
+            held.add_row(&row)
+                .map_err(|e| PathError::Input(Box::new(e)))?;
+            rows.push(row);
         }
-        Ok(tripletrail_pgr::bound::Table { variables, rows })
+        Ok(Table { variables, rows })
     }
 
     fn answer(&self, pattern: &GraphPattern) -> Result<QuerySolutionIter<'static>, PathError> {
@@ -820,6 +825,7 @@ impl PathService {
         };
         let mut next: HashMap<Term, Vec<(Term, Term)>> = HashMap::new();
         let mut seen = HashSet::new();
+        let held = HeldRows::new(self.cancellation.as_ref());
         for s in solutions {
             let s = s.map_err(|e| PathError::Input(Box::new(e)))?;
             let (Some(a), Some(b)) = (s.get(&from), s.get(&to)) else {
@@ -833,6 +839,10 @@ impl PathService {
             if !seen.insert((a.clone(), l.clone(), b.clone())) {
                 continue;
             }
+            // In `seen` and in `next`.
+            let terms = [a, &l, b].map(Some);
+            held.add(terms.into_iter().chain(terms), 0)
+                .map_err(|e| PathError::Input(Box::new(e)))?;
             if edges.direction != Direction::In {
                 next.entry(a.clone())
                     .or_default()

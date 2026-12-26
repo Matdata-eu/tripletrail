@@ -262,6 +262,39 @@ syntax error is refused as a whole, so nothing is half loaded; the error has the
 `tripletrail load` also names the file. A file with an RDF 1.2 triple term nested more than 128
 levels deep (`<<( s p <<( s p … )>> )>>`) is refused too.
 
+### Files with relative names
+
+Some files name things by a part of an address, such as `#_B1`, and count on the reader to
+know the rest. Models of electricity grids (CIM) are often written so. This one has two
+switches and no address of its own:
+
+<!-- test: file grid.rdf -->
+```xml
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="https://example.org/grid#">
+  <ex:Switch rdf:ID="_B1"><ex:feeds rdf:resource="#_B2"/></ex:Switch>
+  <ex:Switch rdf:ID="_B2"/>
+</rdf:RDF>
+```
+
+Give the address with `--base`; without it the command says that the file needs one:
+
+<!-- test: run -->
+```sh
+tripletrail query --data grid.rdf --base https://example.org/model --format csv \
+  --query 'SELECT ?from ?to { ?from <https://example.org/grid#feeds> ?to }'
+```
+
+<!-- test: output contains -->
+```
+from,to
+https://example.org/model#_B1,https://example.org/model#_B2
+```
+
+`load`, `update`, `validate`, `infer`, `entail`, `diff` and `convert` take `--base` too. Over
+HTTP it is `?base=`: `PUT /rail/data?graph=…&base=https://example.org/model`. With the same base, two versions
+of a file in two graphs have the same names, so they can be compared; without one, a named
+graph's own IRI is the base. **Add data** in the web UI asks for the address when a file needs it.
+
 ## Named graphs
 
 A dataset holds a default graph and any number of named graphs, each named by an IRI. They
@@ -393,6 +426,32 @@ So several programs can change the same data without a lock: each writes with a 
 it read, for example a revision number, and tries again when the answer says nothing changed.
 Without `Accept: application/json`, the body stays the page that Fuseki sends. Only a caller who
 may read the whole dataset is told the counts (see [access control](12-access-control.md)).
+
+## Keep queries in the dataset
+
+A query you want to use again, or share with colleagues, can be saved in the dataset itself. On
+the **Query** page, say once where saved queries go:
+
+1. Open MatGUI's settings (the gear at the right end of its bar) and choose **Endpoints**. Add the
+   dataset's address, `http://localhost:7878/rail/sparql`.
+2. Under **Workspaces**, choose **Add new workspace**. Give it a label, keep the type **SPARQL**,
+   pick the endpoint, and choose **Enter new workspace IRI** for an address of your own, such as
+   `https://example.org/queries`. A colleague who does the same picks that IRI from the list.
+
+From then on **Ctrl+S** (**Save as managed query**) asks for a name and saves the query. The
+side panel's **Queries** lists what is in the workspace. Saving again keeps the earlier version,
+which **History** in the query's menu shows.
+
+The queries are triples in the dataset's default graph, so saving takes the right to write, and
+everyone who reads the dataset can open them. They are no records: Search, Records, Explore, the
+map and the generated APIs leave them out. An export of the dataset has them. This finds them:
+
+<!-- test: query rail -->
+```sparql
+PREFIX yasgui: <https://matdata.eu/ns/yasgui#>
+PREFIX rdfs:   <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?name WHERE { ?query a yasgui:ManagedQuery ; rdfs:label ?name } ORDER BY ?name
+```
 
 ## Get the data out
 

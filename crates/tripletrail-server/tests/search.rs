@@ -510,6 +510,46 @@ fn builder_results_carry_columns_values_and_the_sparql() {
     );
 }
 
+/// Numbers of more than 15 digits come as they are stored (#2270), as the REST API gives them.
+#[test]
+fn builder_results_keep_all_digits_of_a_number() {
+    let numbers = [
+        "12345678901234567890",
+        "123456789012345678.123456789",
+        "9007199254740993",
+        "0.0000001",
+        "4",
+    ];
+    let data: String = numbers
+        .iter()
+        .enumerate()
+        .map(|(i, n)| format!("<http://x/{i}> a <http://x/Measure> ; <http://x/value> {n} .\n"))
+        .collect();
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let model = json!({"class": "Measure", "where": [], "show": ["value"]});
+    let (_, _, body) = find(&base, &model, None);
+    let csv = ureq::get(&format!("{base}/net/search/results"))
+        .query("m", &model.to_string())
+        .query("f", "csv")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    for n in numbers {
+        assert!(body.contains(&format!("\"value\":{n}}}")), "{n}: {body}");
+        assert!(csv.contains(&format!(",{n}\r\n")), "{n}: {csv}");
+    }
+}
+
 #[test]
 fn builder_results_are_limited_and_counted() {
     let base = network();
@@ -1569,5 +1609,265 @@ ex:s1 a ex:Signal ; ex:title \"Signal 1\" ; ex:operator ex:anna .
         let (status, answer, _) = find(&kept, &model, None);
         assert_eq!(status, 200);
         assert!(answer.to_string().contains("Anna Peeters"), "{answer}");
+    }
+}
+
+/// #2214, #2215: dates compare and sort by when they are, whatever UTC offset each is written
+/// with, and a day is its whole span: `before` and `after` leave it out, `from` and `until` take
+/// it in.
+#[test]
+fn dates_compare_by_when_they_are() {
+    let ttl = r#"@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        ex:a a ex:Call ; ex:eta "2026-12-26T20:00:00-05:00"^^xsd:dateTime ; ex:day "2026-12-26"^^xsd:date .
+        ex:b a ex:Call ; ex:eta "2026-12-27T00:30:00Z"^^xsd:dateTime ; ex:day "2026-12-27"^^xsd:date .
+        ex:c a ex:Call ; ex:eta "2026-12-27T00:30:00+01:00"^^xsd:dateTime ; ex:day "2026-12-28"^^xsd:date .
+        ex:d a ex:Call ; ex:eta "2026-12-27T23:59:59.5"^^xsd:dateTime ; ex:day "2027-01-01"^^xsd:date .
+        ex:e a ex:Call ; ex:eta "soon"^^xsd:dateTime .
+        "#;
+    let engine = || {
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        engine
+    };
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("utc".to_owned(), engine()), ("local".to_owned(), engine())],
+        Options {
+            time_offsets: vec![("local".to_owned(), 60)],
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let rows = |ds: &str, m: Value| -> String {
+        let answer = ureq::get(&format!("{base}/{ds}/search/results"))
+            .query("m", &m.to_string())
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        answer["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["iri"].as_str().unwrap().rsplit('/').next().unwrap())
+            .collect()
+    };
+    let of = |ds: &str, key: &str, op: &str, value: &str| {
+        rows(
+            ds,
+            json!({ "class": "Call", "where": [{ "key": key, "op": op, "value": value }] }),
+        )
+    };
+    for (op, value, found) in [
+        ("before", "2026-12-27T00:00:00Z", "c"),
+        ("after", "2026-12-27T00:00:00Z", "abde"),
+        ("before", "2026-12-27T00:30:00Z", "c"),
+        ("until", "2026-12-27T00:30:00Z", "bc"),
+        ("after", "2026-12-27T00:30:00Z", "ade"),
+        ("from", "2026-12-27T00:30:00Z", "abde"),
+        // A day: from its start, until its end.
+        ("before", "2026-12-27", "c"),
+        ("after", "2026-12-26", "abde"),
+        ("after", "2026-12-27", "e"),
+        ("from", "2026-12-27", "abde"),
+        ("until", "2026-12-26", "c"),
+        ("until", "2026-12-27", "abcd"),
+        ("on", "2026-12-26", "c"),
+        ("on", "2026-12-27", "abd"),
+        ("on", "2026-12", "abcd"),
+        ("on", "2026", "abcd"),
+        // A time to the hour, minute or second, with or without an offset.
+        ("on", "2026-12-27T01", "a"),
+        ("on", "2026-12-27 00:30", "b"),
+        ("on", "2026-12-27T00:30+01:00", "c"),
+        ("on", "2026-12-27T00:30+0100", "c"),
+        ("on", "2026-12-27T23:59:59", "d"),
+        ("from", "2026-12-27T00:30", "abde"),
+        ("until", "2026-12-27T00:30", "bc"),
+        // A value that is no date is compared as text.
+        ("on", "soon", "e"),
+    ] {
+        assert_eq!(of("utc", "eta", op, value), found, "{op} {value}");
+    }
+    for (op, found) in [
+        ("before", "a"),
+        ("after", "cd"),
+        ("from", "bcd"),
+        ("until", "ab"),
+        ("on", "b"),
+    ] {
+        assert_eq!(of("utc", "day", op, "2026-12-27"), found, "{op}");
+    }
+    // At +01:00, the day starts an hour earlier: c is on it, and d is read there too.
+    assert_eq!(of("local", "eta", "on", "2026-12-27"), "abcd");
+    assert_eq!(of("local", "eta", "before", "2026-12-27"), "");
+    assert_eq!(of("local", "eta", "before", "2026-12-27T00:30:00Z"), "c");
+    // A pair of the same day, and the order.
+    let pair = json!({ "class": "Call", "where": [
+        { "key": "eta", "op": "from", "value": "2026-12-27" },
+        { "key": "eta", "op": "until", "value": "2026-12-27" },
+    ] });
+    assert_eq!(rows("utc", pair), "abd");
+    for (desc, order) in [(false, "cbad"), (true, "dabc")] {
+        let m = json!({ "class": "Call", "show": ["eta"], "sort": { "key": "eta", "desc": desc } });
+        assert_eq!(rows("utc", m).replace('e', ""), order);
+    }
+}
+
+/// #2266: durations and clock times compare and sort by value, as in SPARQL.
+#[test]
+fn durations_and_clock_times_compare_by_value() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            ex:a a ex:Dep ; ex:at "PT9H"^^xsd:dayTimeDuration ; ex:opens "07:30:00"^^xsd:time .
+            ex:b a ex:Dep ; ex:at "PT10H"^^xsd:dayTimeDuration ; ex:opens "10:00:00"^^xsd:time .
+            ex:c a ex:Dep ; ex:at "PT90M"^^xsd:dayTimeDuration ; ex:opens "09:15:00"^^xsd:time .
+            ex:d a ex:Dep ; ex:at "PT25H10M"^^xsd:dayTimeDuration ; ex:opens "23:00:00"^^xsd:time .
+            ex:e a ex:Dep ; ex:at "P1D"^^xsd:dayTimeDuration .
+            "#
+            .as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let names = |m: Value| -> String {
+        let (code, answer, body) = find(&base, &m, None);
+        assert_eq!(code, 200, "{m}: {body}");
+        answer["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["iri"].as_str().unwrap().rsplit('/').next().unwrap())
+            .collect()
+    };
+    for (key, desc, order) in [
+        ("at", false, "cabed"),
+        ("at", true, "debac"),
+        ("opens", false, "acbde"),
+    ] {
+        let sort = json!({ "key": key, "desc": desc });
+        assert_eq!(
+            names(json!({ "class": "Dep", "show": [key], "sort": sort })),
+            order
+        );
+    }
+    for (key, op, value, found) in [
+        ("at", "gt", "PT10H", "de"),
+        ("at", "ge", "PT600M", "bde"),
+        ("at", "lt", "PT9H", "c"),
+        ("at", "eq", "PT24H", "e"),
+        ("at", "between", "PT9H..P1D", "abe"),
+        ("opens", "ge", "09:15", "bcd"),
+        ("opens", "le", "09:15:00", "ac"),
+        ("opens", "between", "07:30..10:00", "abc"),
+    ] {
+        let m = json!({ "class": "Dep", "where": [{ "key": key, "op": op, "value": value }] });
+        assert_eq!(names(m), found, "{key} {op} {value}");
+    }
+    for (key, op, value, says) in [
+        ("at", "gt", "10", "at needs a duration, such as PT1H30M"),
+        (
+            "opens",
+            "lt",
+            "soon",
+            "opens needs a time of day, such as 07:30",
+        ),
+        ("opens", "between", "7..8", "two times, like 07:30..09:00"),
+    ] {
+        let m = json!({ "class": "Dep", "where": [{ "key": key, "op": op, "value": value }] });
+        let (code, _, body) = find(&base, &m, None);
+        assert_eq!(code, 422, "{body}");
+        assert!(body.contains(says), "{body}");
+    }
+}
+
+/// #2208: a link to records of several classes stays a link when it leads to the geometry, and its
+/// values are named; the property that holds the geometry is still the geometry.
+#[test]
+fn a_link_to_several_classes_that_leads_to_the_geometry_is_a_link() {
+    const DATA: &str = "@prefix ex: <http://example.org/> .
+        @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:P1 a ex:Pump ; rdfs:label \"Pump 1\" ; ex:hasLocation ex:R1 .
+        ex:B1 a ex:Boiler ; rdfs:label \"Boiler 1\" ; ex:hasLocation ex:R1 .
+        ex:W1 a ex:WorkOrder ; rdfs:label \"Job 1\" ; ex:onEquipment ex:P1 .
+        ex:W2 a ex:WorkOrder ; rdfs:label \"Job 2\" ; ex:onEquipment ex:B1 .
+        ex:R1 a ex:Room ; rdfs:label \"Room 1\" ";
+    let node = "[ a geo:Geometry ; geo:asWKT \"POINT(4.4 50.9)\"^^geo:wktLiteral ] .";
+    for (geometry, room) in [
+        (format!("; geo:hasGeometry {node}"), Some("hasGeometry")),
+        // A node under a property of the data's own, and none at all.
+        (format!("; ex:place {node}"), None),
+        (".".to_owned(), None),
+    ] {
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(RdfFormat::Turtle, format!("{DATA}{geometry}").as_bytes())
+            .unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("ds".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let ask = |path: &str, params: &[(&str, &str)]| -> Value {
+            let mut r = ureq::get(&format!("{base}/ds/search/{path}"));
+            for (k, v) in params {
+                r = r.query(k, v);
+            }
+            serde_json::from_str(&r.call().unwrap().into_string().unwrap()).unwrap()
+        };
+        let classes = ask("classes", &[]);
+        let class = |id: &str| -> Value {
+            let all = classes["classes"].as_array().unwrap();
+            all.iter().find(|c| c["id"] == id).unwrap().clone()
+        };
+        let kind = |class: &Value, key: &str| -> Value {
+            let all = class["properties"].as_array().unwrap();
+            let p = all.iter().find(|p| p["key"] == key);
+            p.unwrap_or_else(|| panic!("{key} in {class}"))["kind"].clone()
+        };
+        let order = class("WorkOrder");
+        assert_eq!(kind(&order, "onEquipment"), "iri", "{geometry}");
+        if let Some(key) = room {
+            // The orders are still drawn, in their room.
+            assert_eq!(order["geometry"], true, "{order}");
+            assert_eq!(kind(&class("Room"), key), "geometry");
+        }
+        let model = json!({ "class": "WorkOrder", "show": ["onEquipment"],
+            "where": [{ "key": "onEquipment", "op": "contains", "value": "pump" }] });
+        let found = ask("results", &[("m", &model.to_string())]);
+        assert_eq!(found["rows"].as_array().unwrap().len(), 1, "{found}");
+        assert!(
+            found.to_string().contains("\"label\":\"Pump 1\""),
+            "{found}"
+        );
+        let model = json!({ "class": "WorkOrder" });
+        let values = ask(
+            "values",
+            &[("m", &model.to_string()), ("key", "onEquipment")],
+        );
+        let mut labels: Vec<&str> = values["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["label"].as_str().unwrap())
+            .collect();
+        labels.sort_unstable();
+        assert_eq!(labels, ["Boiler 1", "Pump 1"], "{values}");
     }
 }

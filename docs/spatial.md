@@ -102,8 +102,14 @@ More PostGIS functions:
   `ST_Force2D`, `ST_FlipCoordinates`.
 - Editing and affine transforms: `ST_AddPoint`, `ST_RemovePoint`, `ST_SetPoint`, `ST_Translate`,
   `ST_Scale`, `ST_Rotate` (radians, counter-clockwise), `ST_Expand`.
+- An empty geometry is near nothing, as in PostGIS: the distances to it (`ST_Distance`,
+  `ST_DistanceSphere`, `ST_MaxDistance`, `ST_HausdorffDistance`, `geof:distance`) have no value, and
+  `ST_DWithin`, `ST_DWithinSphere` and `ST_DFullyWithin` are false (#2276). `ST_Length` measures lines
+  and `ST_Perimeter` polygons, also those in a collection; the other of the two is 0.
 - Measures: `ST_Perimeter`, `ST_Azimuth`, `ST_Project` (metres along the geodesic on
-  geographic data), `ST_HausdorffDistance`, `ST_FrechetDistance`, `ST_MaxDistance`,
+  geographic data), `ST_HausdorffDistance` (from each vertex to the nearest point of the other
+  geometry's lines, as in PostGIS; an optional third argument above 0 and up to 1 also measures from
+  points at that part of each segment), `ST_FrechetDistance`, `ST_MaxDistance`,
   `ST_DFullyWithin`, `ST_DistanceSpheroid`, `ST_Relate` (the DE-9IM string, or a pattern test).
 - CRS: `ST_SetSRID`, `ST_Transform` (SRIDs are EPSG codes; 4326 means CRS84 order).
 - Formats: `ST_AsEWKT`, `ST_GeomFromEWKT`, `ST_AsBinary`/`ST_AsWKB`/`ST_AsEWKB` (WKB as
@@ -125,7 +131,8 @@ More PostGIS functions:
 - Validation and processing: `ST_MakeValid` (its rings start at their least vertex, by x then
   y, and its polygons come in that order, so the same input gives the same answer, #911), `ST_SimplifyPreserveTopology` (Douglas-Peucker,
   keeping a part as it is where simplifying would make it invalid), `ST_OrientedEnvelope`,
-  `ST_DelaunayTriangles`, `ST_VoronoiPolygons`, `ST_VoronoiLines`, `ST_OffsetCurve` (mitred
+  `ST_DelaunayTriangles`, `ST_VoronoiPolygons` (one cell for each distinct point, of two points
+  or more), `ST_VoronoiLines`, `ST_OffsetCurve` (mitred
   joins; loops on the inner side of bends tighter than the offset are not removed),
   `ST_LineInterpolatePoints`, `ST_GeneratePoints` (repeatable with a seed),
   `ST_GeometricMedian`.
@@ -135,11 +142,12 @@ More PostGIS functions:
   into one line, in the order the rows come, dropping a vertex repeated where one part ends at
   the start of the next. SPARQL aggregates have no `ORDER BY`; order the rows in a sub-select:
   `SELECT ?loc (st:ST_MakeLine(?seg) AS ?line) WHERE { { SELECT ?loc ?seg WHERE { ... } ORDER
-  BY ?loc ?seq } } GROUP BY ?loc`. In one query `st:ST_MakeLine` is either the aggregate or the
-  two-argument function; `ST_MakeLineAgg` is always the aggregate.
-- More aggregates: `ST_Extent` (the bounding box, as a polygon), `ST_UnionAgg` and
-  `ST_CollectAgg` (`ST_Union` and `ST_Collect` over a group; the plain names are the
-  two-argument functions).
+  BY ?loc ?seq } } GROUP BY ?loc`.
+- More aggregates: `ST_Extent` (the bounding box, as a polygon), `ST_Union(?geom)` (also
+  `ST_UnionAgg`) and `ST_Collect(?geom)` (also `ST_CollectAgg`) (#2242).
+- In one query, each of `st:ST_MakeLine`, `st:ST_Union` and `st:ST_Collect` is either the aggregate
+  of one argument or the function of two geometries. For both in one query, write the aggregate with
+  its `Agg` name.
 
 - Z and M: `ST_MakePoint` with 3 or 4 ordinates, `ST_MakePointM`, `ST_PointZ`, `ST_PointM`,
   `ST_PointZM` (these three take an optional SRID last), `ST_HasZ`, `ST_HasM`,
@@ -271,10 +279,23 @@ Computations are 2-D, but Z and M ordinates are kept: a result vertex takes them
 from the input vertex at the same position, or interpolates them along the input segment it lies
 on, so `geof:transform`/`ST_Transform`, `ST_LineSubstring`, `ST_LineInterpolatePoint`,
 `ST_Reverse`, `ST_Simplify` and the like return `LINESTRING Z (...)` for 3-D input. Z and M are matched by (x, y) position, so two
-vertices at the same position share them. A result with a
-vertex found on no input (a buffer, for example) is 2-D, as are `ST_Centroid`, `ST_Envelope` and
-`ST_Force2D`, as in PostGIS. `nan` ordinates are read (GeoPackage writes an unknown M that way); a
+vertices at the same position share them. The functions that move a geometry (`ST_Translate`,
+`ST_Scale`, `ST_Rotate`, `ST_Affine`, `ST_FlipCoordinates`, `ST_TransScale`,
+`ST_ShiftLongitude`) keep both; `ST_Translate` and `ST_Scale` take a fourth argument for Z, and
+the 12 numbers of `ST_Affine` include Z. `ST_LineExtend` goes on with the slope of the end
+segments. A
+result with a vertex found on no input is 2-D: the buffers, `ST_OffsetCurve`,
+`ST_StraightSkeleton`, `ST_ApproximateMedialAxis`, `ST_MinkowskiSum`, the Voronoi functions, the
+bounding, inscribed and largest empty circles, `ST_OrientedEnvelope` and `ST_GeneratePoints`, and
+where they find a new point `ST_PointOnSurface` and `ST_GeometricMedian`. So are `ST_Centroid`,
+`ST_Envelope`, `ST_Expand`, `ST_AsMVTGeom` and `ST_Force2D`, as in PostGIS. `nan` ordinates are read (GeoPackage writes an unknown M that way); a
 geometry with a NaN X or Y (`nan`, `+nan` or `-nan`) is invalid.
+
+GeoJSON, GML and KML are read and written with their heights: a third number in each GeoJSON
+position and KML coordinate, and `srsDimension="3"` in GML. These formats have no M, so it is not
+written. A geometry in which some positions have a height and others don't is read as 2-D.
+`ST_AsText` writes every ordinate (`POINT Z (1 2 3)`), and `ST_AsEWKT` writes them as PostGIS does
+(`POINT(1 2 3)`, `POINTM(1 2 3)`), which `ST_GeomFromEWKT` and `ST_GeomFromText` also read.
 
 ## Jena (`spatialf:`)
 
@@ -297,16 +318,21 @@ CRS a distance or buffer asked in metres or kilometres (`geof:distance`, `geof:b
 `st:ST_DistanceSphere`, `st:ST_DWithinSphere`) is converted from the CRS's own unit, which its
 definition gives (`+units` or `+to_meter`: US survey feet for EPSG:2263, say). A CRS whose unit is
 not known (one `geof:transform` cannot convert either, or a unit PROJ does not list) gives no
-value rather than a number in the wrong unit. `st:ST_Distance` and `st:ST_DWithin` stay in the CRS's
+value rather than a number in the wrong unit, and neither do the measures of one geometry
+(`geof:metricLength`, `metricPerimeter`, `metricArea`, `metricSize`, their forms with a unit, the
+`geo:hasMetricLength` family and `st:ST_LengthSpheroid`). That includes longitudes and latitudes on a
+datum other than WGS 84 and ETRS89, such as NAD83 (EPSG:4269) and ED50 (EPSG:4230). The answer then
+has the `TripleTrail-Warning` header (below), which names the CRS. `st:ST_Distance` and `st:ST_DWithin` stay in the CRS's
 unit, as in PostGIS.
 
 The projections of the whole world whose metres hold near the equator only are the exception:
 Mercator in any form, such as Web Mercator (EPSG:3857), World Mercator (EPSG:3395) and PDC Mercator
-(EPSG:3832), and equidistant cylindrical (EPSG:4087, 32662, 4088). A metre on the ground is 1.6 of
-their units in Brussels and 2.9 in Tromsø (from west to east only for the cylindrical ones). What is asked in metres, square metres or kilometres
-of a geometry in it is measured on the ground, as for CRS84: `geof:distance` (whichever geometry
+(EPSG:3832), equidistant cylindrical (EPSG:4087, 32662, 4088), and the equal-area ones, cylindrical
+(EPSG:6933, 3410) and Equal Earth (EPSG:8857). A metre on the ground is 1.6 Mercator units in
+Brussels and 2.9 in Tromsø. What is asked in metres, square metres or kilometres
+of a geometry in one of them is measured on the ground, as for CRS84: `geof:distance` (whichever geometry
 comes first), `geof:metricLength`, `metricPerimeter`, `metricArea` and `metricSize`, their forms
-with a unit, `geof:buffer`, `st:ST_DistanceSphere` and `st:ST_DWithinSphere` (#1795, #2054).
+with a unit, `geof:buffer`, `st:ST_DistanceSphere` and `st:ST_DWithinSphere` (#1795, #2054, #2262).
 `st:ST_Distance`, `ST_DWithin`, `ST_Length`, `ST_Area` and `ST_Buffer` stay in their plane, as in
 PostGIS, and so does Jena's `spatialf:distance`, as in Jena.
 
@@ -326,7 +352,7 @@ metres and square metres. Another unit gives no value, as for `geof:distance` (w
 Mixing CRSs: a `geof:` function of two geometries in different CRSs (a relation, `geof:distance`,
 `geof:intersection` and the other set operations) transforms the second into the first's CRS
 and computes there, as GeoSPARQL 1.1 asks: `geof:distance(?lambert72, ?crs84, uom:metre)` is
-measured in Lambert 72 (on the ground if the first is in Mercator), and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
+measured in Lambert 72 (on the ground if the first is in Mercator or another projection of the whole world), and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
 (#525). A pair that cannot be transformed (a CRS the list below does not have) is still an error,
 which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does; only `ST_AsMVTGeom` moves a geometry into the system of its tile. In a FILTER that leaves the row
 out, so the server says so: an answer for which an `st:` function got two coordinate systems has
@@ -340,6 +366,17 @@ every mix an error again on every dataset, as before 0.4.0; in the library,
 `engine.with_strict_crs(true)` gives an engine that does (#564). The setting is that engine's
 and its clones': other engines in the process, and queries running on them at the same time,
 keep their own.
+
+Functions of many rows take one coordinate system: the aggregates (`geof:aggUnion`,
+`geof:aggBoundingBox`, `st:ST_Extent`, `st:ST_UnionAgg` and the others; the `geof:` ones do not
+transform either) and the cluster and coverage functions of the `st` SERVICE, per partition, give no
+value for rows in two. The same header then names both: transform the geometries first (#2249).
+
+Heights are not transformed: `geof:transform` and `st:ST_Transform` convert X and Y and copy Z. When
+the two CRSs measure heights from different surfaces, such as RD New + NAP height (EPSG:7415) and
+ETRS89 with ellipsoidal heights (EPSG:4937), some 43 m apart in the Netherlands, the same header says
+that the heights were copied (#2282). A two-dimensional CRS, such as EPSG:28992, says nothing
+about its heights, so there is no warning for it.
 
 How to keep a feature in several CRSs (the surveyed original as `geo:hasDefaultGeometry`, CRS84
 copies made from it with `prov:wasDerivedFrom`), and why ETRS89 or a national grid and not
