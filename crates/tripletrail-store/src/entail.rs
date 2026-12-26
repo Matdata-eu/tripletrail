@@ -126,6 +126,16 @@ pub fn most_inferred(held: usize, written: usize) -> usize {
         .saturating_add(written.saturating_mul(10))
 }
 
+/// What a triple takes at most while an entailment is made, in bytes: its ids in the lists of
+/// a round and of what came before, and what it is as a change of its graph. Measured on
+/// chains of classes, whose rounds derive every triple at once.
+const MADE_TRIPLE: usize = 300;
+
+/// The most triples an entailment may give within `bytes` of memory.
+pub fn most_within(bytes: usize) -> usize {
+    (bytes / MADE_TRIPLE).max(1)
+}
+
 /// When an entailment stops before it is done: once `cancelled` says so, or once it has more
 /// than a number of triples.
 pub struct Bounds<'a> {
@@ -1712,7 +1722,7 @@ impl Schema {
     /// scm-cls, scm-op, scm-dp: declared classes and properties are their own sub class
     /// (property) and equivalent. scm-dom1/2 and scm-rng1/2: a property's domains and ranges
     /// with those of its super properties and their super classes (`scoped`).
-    fn closures(&self, v: Vocab, out: &mut Vec<[TermId; 3]>) {
+    fn closures(&self, v: Vocab, out: &mut Vec<[TermId; 3]>, bounds: &Bounds<'_>) {
         out.extend(&self.scoped);
         for ((supers, p, eq), declared) in [
             (&self.super_classes, v.sub_class, v.equivalent_class),
@@ -1729,24 +1739,23 @@ impl Schema {
                 out.extend(p.map(|p| [c, p, c]));
                 out.extend(eq.map(|eq| [c, eq, c]));
             }
-            if let Some(p) = p {
-                out.extend(
-                    supers
-                        .iter()
-                        .flat_map(|(&a, bs)| bs.iter().map(move |&b| [a, p, b])),
-                );
-            }
-            if let Some(eq) = eq {
-                let mutual = |a: TermId, b: TermId| {
-                    supers
-                        .get(&b)
-                        .is_some_and(|cs| cs.binary_search(&a).is_ok())
-                };
-                out.extend(supers.iter().flat_map(|(&a, bs)| {
-                    bs.iter()
-                        .filter(move |&&b| mutual(a, b))
-                        .map(move |&b| [a, eq, b])
-                }));
+            let mutual = |a: TermId, b: TermId| {
+                supers
+                    .get(&b)
+                    .is_some_and(|cs| cs.binary_search(&a).is_ok())
+            };
+            for (&a, bs) in supers {
+                // A long chain has tens of millions of these pairs, each with a search below.
+                // The caller asks again and stops.
+                if bounds.at(out.len()) {
+                    return;
+                }
+                if let Some(p) = p {
+                    out.extend(bs.iter().map(|&b| [a, p, b]));
+                }
+                if let Some(eq) = eq {
+                    out.extend(bs.iter().filter(|&&b| mutual(a, b)).map(|&b| [a, eq, b]));
+                }
             }
         }
     }
@@ -1785,7 +1794,10 @@ impl Schema {
             return out;
         }
         out.extend(self.step(v, derived, bounds));
-        self.closures(v, &mut out);
+        self.closures(v, &mut out, bounds);
+        if bounds.stopped() {
+            return out;
+        }
         self.transitive(snapshot, skip, derived, &self.transitive, &mut out, bounds);
         self.joins.run(snapshot, skip, v, derived, &mut out, bounds);
         out
