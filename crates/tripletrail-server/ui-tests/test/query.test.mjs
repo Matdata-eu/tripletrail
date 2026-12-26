@@ -225,6 +225,64 @@ test("Query: a query is saved in a dataset, whose /sparql takes queries only", a
              <http://www.w3.org/2000/01/rdf-schema#label> "All stations" }`,
   });
   assert.equal((await saved.json()).boolean, true);
+  // The saved query is no record: Search and Records list the classes they did before (#2295).
+  const { classes } = await (await fetch(base + "/ds/search/classes")).json();
+  const others = classes.map((c) => c.class).filter((c) => !c.startsWith(EX) && c.includes("yasgui"));
+  assert.deepEqual(others, []);
+});
+
+test("Query: the selects of MatGUI's dialogs show their whole text (#2296)", async (t) => {
+  const page = await openQuery(t, STATIONS);
+  // How much room each select shown lacks for one line of its text, in pixels.
+  const lacking = (selector) => page.locator(selector).evaluateAll((all) => all
+    .filter((el) => el.getClientRects().length)
+    .map((el) => {
+      const s = getComputedStyle(el);
+      const line = document.createElement("span");
+      line.textContent = "Steward queries";
+      line.style.cssText = `position: absolute; line-height: normal; font: ${s.font}`;
+      document.body.append(line);
+      const need = line.getBoundingClientRect().height;
+      line.remove();
+      const room = el.clientHeight - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom);
+      return { name: el.getAttribute("aria-label"), lacks: Math.max(0, need - room) };
+    }));
+  const sizes = await page.evaluate(() => ["#query-ds", "#query-examples"]
+    .map((id) => getComputedStyle(document.querySelector(id)).fontSize));
+  assert.equal(sizes[0], sizes[1], "Dataset and Examples… have one type size");
+  await page.evaluate(async () => {
+    const yasgui = (await import("/$/ui/tools/query.js")).matgui();
+    yasgui.persistentConfig.addOrUpdateWorkspace({
+      id: "team", type: "sparql", label: "Steward queries",
+      endpoint: yasgui.getTab().getEndpoint(), workspaceIri: "https://example.org/ws",
+    });
+  });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((theme) => { document.documentElement.dataset.theme = theme; }, theme);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(async () => {
+        (await import("/$/ui/tools/query.js")).matgui().getTab().saveManagedQueryOrSaveAsManagedQuery();
+      });
+      const save = page.locator(".saveManagedQueryModal");
+      await save.waitFor();
+      let found = await lacking(".saveManagedQueryModal select");
+      assert.equal(found.length, 1);
+      assert.ok(found.every((f) => f.lacks < 1), `${theme} ${width}: ${JSON.stringify(found)}`);
+      await save.getByRole("button", { name: "Cancel" }).click();
+
+      await page.evaluate(async () => {
+        (await import("/$/ui/tools/query.js")).matgui().getTab().openSettings("workspaces");
+      });
+      await page.getByRole("button", { name: "Add new workspace" }).click();
+      await page.locator(".workspaceConfigModal").waitFor();
+      found = await lacking(".tabSettingsModalOverlay select");
+      assert.ok(found.length >= 3, JSON.stringify(found));
+      assert.ok(found.every((f) => f.lacks < 1), `${theme} ${width}: ${JSON.stringify(found)}`);
+      await page.locator(".workspaceConfigModal").getByRole("button", { name: "Cancel" }).click();
+      await page.getByRole("button", { name: "Close settings" }).click();
+    }
+  }
 });
 
 test("Query: the guide's route draws as one line on the Geo tab of the results", async (t) => {

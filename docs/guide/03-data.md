@@ -394,6 +394,32 @@ it read, for example a revision number, and tries again when the answer says not
 Without `Accept: application/json`, the body stays the page that Fuseki sends. Only a caller who
 may read the whole dataset is told the counts (see [access control](12-access-control.md)).
 
+## Keep queries in the dataset
+
+A query you want to use again, or share with colleagues, can be saved in the dataset itself. On
+the **Query** page, say once where saved queries go:
+
+1. Open MatGUI's settings (the gear at the right end of its bar) and choose **Endpoints**. Add the
+   dataset's address, `http://localhost:7878/rail/sparql`.
+2. Under **Workspaces**, choose **Add new workspace**. Give it a label, keep the type **SPARQL**,
+   pick the endpoint, and choose **Enter new workspace IRI** for an address of your own, such as
+   `https://example.org/queries`. A colleague who does the same picks that IRI from the list.
+
+From then on **Ctrl+S** (**Save as managed query**) asks for a name and saves the query. The
+side panel's **Queries** lists what is in the workspace. Saving again keeps the earlier version,
+which **History** in the query's menu shows.
+
+The queries are triples in the dataset's default graph, so saving takes the right to write, and
+everyone who reads the dataset can open them. They are no records: Search, Records, Explore, the
+map and the generated APIs leave them out. An export of the dataset has them. This finds them:
+
+<!-- test: query rail -->
+```sparql
+PREFIX yasgui: <https://matdata.eu/ns/yasgui#>
+PREFIX rdfs:   <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?name WHERE { ?query a yasgui:ManagedQuery ; rdfs:label ?name } ORDER BY ?name
+```
+
 ## Get the data out
 
 A `GET` of `/rail/data` gives the whole dataset, with its graphs, as N-Quads or TriG
