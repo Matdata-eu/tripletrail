@@ -554,6 +554,23 @@ pub fn set_unknown_function_handler(handler: UnknownFunctionHandler) {
     let _first_kept = UNKNOWN_FUNCTION.set(handler);
 }
 
+static UNDECIDED_TIMES: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// tripletrail (#2241): from now on, in this process, `handler` hears of each comparison or
+/// difference of two dates or times that has no value because one of them has a timezone and the
+/// other has none, on the thread that evaluates it. Only the first handler set is kept.
+pub fn set_undecided_times_handler(handler: fn()) {
+    let _first_kept = UNDECIDED_TIMES.set(handler);
+}
+
+/// tripletrail (#2241): tells [`set_undecided_times_handler`]'s handler.
+#[cold]
+pub(crate) fn undecided_times() {
+    if let Some(handler) = UNDECIDED_TIMES.get() {
+        handler();
+    }
+}
+
 pub struct SimpleEvaluator<'a, D: QueryableDataset<'a>> {
     dataset: EvalDataset<'a, D>,
     base_iri: Option<Arc<Iri<String>>>,
