@@ -1202,3 +1202,223 @@ fn constraint_annotations_and_conformance() {
     let only: Vec<Term> = vec![NamedNode::new_unchecked("http://www.w3.org/ns/shacl#Debug").into()];
     assert!(run(ReportWriter::new().with_conformance_disallows(only)).1);
 }
+
+/// `levels` node shapes, each of which refers twice to the next through `link` (with `%` for
+/// the next shape), and the last one with `last`.
+fn doubling(levels: usize, link: &str, last: &str) -> String {
+    let mut out = format!("{PREFIXES} ex:S0 sh:targetNode ex:a .\n");
+    for i in 0..levels {
+        out += &format!(
+            "ex:S{i} a sh:NodeShape ; {} .\n",
+            link.replace('%', &format!("ex:S{}", i + 1))
+        );
+    }
+    out + &format!("ex:S{levels} a sh:NodeShape ; {last} .")
+}
+
+const LOOP: &str = "@prefix ex: <http://example.com/> . ex:a ex:p ex:a ; ex:q 1 .";
+
+#[test]
+fn shapes_that_share_nested_shapes_take_no_exponential_time() {
+    let data = graph(LOOP);
+    let fails = "sh:property [ sh:path ex:none ; sh:minCount 1 ]";
+    for link in [
+        "sh:and ( % % )",
+        "sh:or ( % % )",
+        "sh:xone ( % % )",
+        "sh:not % ; sh:node [ sh:not % ]",
+        "sh:node [ sh:node % ] , [ sh:node % ]",
+        "sh:property [ sh:path ex:p ; sh:node % ] , [ sh:path ex:p ; sh:node % ]",
+        "sh:property [ sh:path ex:p ; sh:qualifiedValueShape % ; sh:qualifiedMinCount 1 ] , \
+         [ sh:path ex:p ; sh:qualifiedValueShape % ; sh:qualifiedMinCount 1 ]",
+    ] {
+        for last in ["sh:nodeKind sh:IRI", fails] {
+            let shapes = graph(&doubling(25, link, last));
+            let compiled = Shapes::compile(&shapes).unwrap();
+            let v = Validator::new(&compiled, &data);
+            v.report(&mut |_| {});
+            assert!(!v.shape_counts().is_empty());
+            assert!(v.take_error().is_none());
+        }
+    }
+}
+
+#[test]
+fn nested_property_shapes_do_not_repeat_their_results_without_end() {
+    // Property shapes under property shapes: every result is one of the last's.
+    let mut shapes = format!("{PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ;\n");
+    shapes += "sh:property ex:A0 , ex:B0 .\n";
+    for i in 0..40 {
+        for n in ["A", "B"] {
+            shapes += &format!(
+                "ex:{n}{i} sh:path ex:p ; sh:property ex:A{0} , ex:B{0} .\n",
+                i + 1
+            );
+        }
+    }
+    shapes += "ex:A40 sh:path ex:q ; sh:minCount 2 . ex:B40 sh:path ex:q ; sh:minCount 3 .";
+    let (shapes, data) = (graph(&shapes), graph(LOOP));
+    let compiled = Shapes::compile(&shapes).unwrap();
+    let mut results = 0;
+    Validator::new(&compiled, &data).report(&mut |_| results += 1);
+    assert!((2..100_000).contains(&results), "{results}");
+}
+
+#[test]
+fn counts_of_shared_shapes_are_of_every_path_to_them() {
+    let shapes = graph(&doubling(12, "sh:and ( % % )", "sh:nodeKind sh:IRI"));
+    let (compiled, data) = (Shapes::compile(&shapes).unwrap(), graph(LOOP));
+    let counts = Validator::new(&compiled, &data).shape_counts();
+    let last = counts.iter().find(|c| c.iri.as_str().ends_with("S12"));
+    let last = last.unwrap();
+    assert_eq!((last.focus_nodes, last.value_nodes), (4096, 4096));
+    assert_eq!(last.distinct_focus_nodes, 1);
+}
+
+/// Kept answers change none: on random shapes that share nested ones, by terms and by ids, and
+/// on recursive ones, whose answer hangs on the depth they stop at.
+#[test]
+fn kept_answers_are_those_of_a_check() {
+    let mut seed = 7u64;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % n
+    };
+    let mut failed = 0;
+    for case in 0..150 {
+        let mut data = String::new();
+        for _ in 0..12 {
+            data += &format!("ex:n{} ex:p{} ex:n{} .\n", random(5), random(2), random(5));
+        }
+        let mut shapes = String::from("ex:R sh:targetNode ex:n0 .\n");
+        if case % 3 == 0 {
+            // Recursive, with one way on so that it ends without kept answers too.
+            shapes += "ex:R a sh:NodeShape ; sh:not [ sh:property [ sh:path [ sh:inversePath ex:p0 ] ; \
+                       sh:qualifiedValueShape ex:R ; sh:qualifiedMinCount 1 ] ] .\n";
+            data = "ex:n1 ex:p0 ex:n0 . ex:n2 ex:p0 ex:n1 . ex:n0 ex:p0 ex:n2 .".to_owned();
+            data += &format!("ex:n{} ex:p1 ex:n0 .", random(3));
+        } else {
+            shapes += "ex:R sh:and ( ex:S0 ex:S1 ) .\n";
+        }
+        for i in 0..6 {
+            shapes += &format!("ex:S{i} a sh:NodeShape .\n");
+            for _ in 0..2 {
+                let (a, b) = (i + 1 + random(2), i + 1 + random(2));
+                shapes += &match random(6) {
+                    0 => format!("ex:S{i} sh:and ( ex:S{a} ex:S{b} ) .\n"),
+                    1 => format!("ex:S{i} sh:or ( ex:S{a} ex:S{b} ) .\n"),
+                    2 => format!("ex:S{i} sh:xone ( ex:S{a} ex:S{b} ) .\n"),
+                    3 => format!("ex:S{i} sh:not ex:S{a} .\n"),
+                    4 => format!(
+                        "ex:S{i} sh:property [ sh:path ex:p{} ; sh:node ex:S{a} ] .\n",
+                        random(2)
+                    ),
+                    _ => format!(
+                        "ex:S{i} sh:property [ sh:path ex:p{} ; sh:qualifiedValueShape ex:S{a} ; \
+                         sh:qualifiedMinCount 1 ] .\n",
+                        random(2)
+                    ),
+                };
+            }
+        }
+        shapes += "ex:S6 sh:property [ sh:path ex:p0 ; sh:minCount 1 ] .
+                   ex:S7 sh:property [ sh:path ex:p1 ; sh:maxCount 1 ] .";
+        let (shapes, data) = (graph(&shapes), graph(&data));
+        let compiled = Shapes::compile(&shapes).unwrap();
+        let (_store, stored) = crate::tests_ids::stored(&data);
+        let found = |data: &dyn crate::DataGraph, from: usize| {
+            let mut v = Validator::new(&compiled, data);
+            v.remember_from = from;
+            let mut keys = Vec::new();
+            v.report(&mut |r| keys.push(r.key()));
+            keys.sort_unstable();
+            keys
+        };
+        let plain = found(&data, usize::MAX);
+        failed += usize::from(!plain.is_empty());
+        // Results repeated through shared shapes are left out sooner.
+        let once = |mut keys: Vec<u128>| {
+            keys.dedup();
+            keys
+        };
+        let plain = once(plain);
+        assert_eq!(once(found(&data, 0)), plain, "case {case}");
+        assert_eq!(once(found(&stored, 0)), plain, "case {case}, by ids");
+    }
+    assert!((20..150).contains(&failed), "{failed}");
+}
+
+#[test]
+fn a_path_that_shares_its_parts_is_refused_when_too_long() {
+    let mut shapes =
+        format!("{PREFIXES} ex:S a sh:PropertyShape ; sh:targetNode ex:a ; sh:path _:p0 .\n");
+    for i in 0..30 {
+        shapes += &format!("_:p{i} sh:alternativePath ( _:p{0} _:p{0} ) .\n", i + 1);
+    }
+    shapes += "_:p30 sh:inversePath ex:p .";
+    let e = Shapes::compile(&graph(&shapes)).err().unwrap().to_string();
+    assert!(e.contains("more than 10000 steps"), "{e}");
+    // Shapes written out for their IRIs.
+    let mut shapes =
+        format!("{PREFIXES} ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:node _:s0 .\n");
+    for i in 0..30 {
+        shapes += &format!("_:s{i} sh:and ( _:s{0} _:s{0} ) .\n", i + 1);
+    }
+    shapes += "_:s30 sh:nodeKind sh:IRI .";
+    let e = Shapes::compile(&graph(&shapes)).err().unwrap().to_string();
+    assert!(e.contains("parts"), "{e}");
+}
+
+/// Says to stop from the `after`th question on.
+struct Stops {
+    after: usize,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::Evaluator for Stops {
+    fn evaluator(&self) -> oxigraph::sparql::SparqlEvaluator {
+        oxigraph::sparql::SparqlEvaluator::new()
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            >= self.after
+    }
+}
+
+#[test]
+fn a_cancelled_run_stops_and_says_so() {
+    let mut data = String::from("@prefix ex: <http://example.com/> .");
+    for i in 0..2000 {
+        data += &format!(" ex:n{i} a ex:C ; ex:p ex:n{} .", i + 1);
+    }
+    let data = graph(&data);
+    let shapes = graph(&format!(
+        "{PREFIXES} ex:S a sh:NodeShape ; sh:targetClass ex:C ;
+         sh:property [ sh:path [ sh:oneOrMorePath ex:p ] ; sh:maxCount 1 ] ;
+         sh:rule [ a sh:TripleRule ; sh:subject sh:this ; sh:predicate ex:far ;
+           sh:object [ sh:path [ sh:oneOrMorePath ex:p ] ] ] ."
+    ));
+    let compiled = Shapes::compile(&shapes).unwrap();
+    let stops = Stops {
+        after: 3,
+        asked: Default::default(),
+    };
+    let v = Validator::new(&compiled, &data).with_evaluator(&stops);
+    let mut results = 0;
+    v.report(&mut |_| results += 1);
+    // No result of a check that was cut short.
+    assert!(results <= 1, "{results}");
+    assert!(matches!(v.take_error(), Some(crate::ShaclError::Cancelled)));
+    v.shape_counts();
+    assert!(matches!(v.take_error(), Some(crate::ShaclError::Cancelled)));
+    let stops = Stops {
+        after: 3,
+        asked: Default::default(),
+    };
+    let ran = crate::Inference::new(&compiled, &data)
+        .with_evaluator(&stops)
+        .run();
+    assert!(matches!(ran, Err(crate::ShaclError::Cancelled)));
+}

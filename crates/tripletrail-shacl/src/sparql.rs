@@ -30,6 +30,12 @@ pub type RunSelect<'a> = dyn FnMut(Query) -> Result<Vec<QuerySolution>, String> 
 pub trait Evaluator: Sync {
     fn evaluator(&self) -> SparqlEvaluator;
 
+    /// Whether the run should stop (a timeout, a client that left): asked often, so it must be
+    /// cheap. The run then ends with [`ShaclError::Cancelled`].
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+
     /// Rewrites a query (with its focus nodes injected) before it is evaluated: the tripletrail
     /// engine plans it as its own queries. As it is by default.
     fn prepare(&self, query: Query) -> Query {
