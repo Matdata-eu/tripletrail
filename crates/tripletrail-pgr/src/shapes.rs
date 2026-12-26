@@ -252,13 +252,11 @@ fn infer(
     evaluator: &Evaluator,
 ) -> Result<Inferred, PgrError> {
     let ev = Ev::new(evaluator);
-    data.read(|g| {
-        Inference::new(shapes, g)
-            .with_evaluator(&ev)
-            .with_shapes_graph(name, shapes_graph)
-            .run()
-    })
-    .map_err(shacl)
+    Inference::new(shapes, data)
+        .with_evaluator(&ev)
+        .with_shapes_graph(name, shapes_graph)
+        .run()
+        .map_err(shacl)
 }
 
 /// Which edges the request's filter rejects, what it reads and, when the request needs to know
@@ -674,35 +672,31 @@ fn validate(
     evaluator: &Evaluator,
     foci: &[&Term],
 ) -> Result<Vec<bool>, PgrError> {
-    // In batches, each read with the store's dictionary locked once (writers wait for a
-    // batch, not for the whole validation).
     let ev = Ev::new(evaluator);
+    let with_inferred = Union(vec![data, inferred]);
+    let g: &dyn DataGraph = if inferred.is_empty() {
+        data
+    } else {
+        &with_inferred
+    };
     let run = |part: &[&Term]| -> Result<Vec<bool>, PgrError> {
         let mut out = Vec::with_capacity(part.len());
         for batch in part.chunks(BATCH) {
-            data.read(|g| {
-                let with_inferred = Union(vec![g, inferred]);
-                let g: &dyn DataGraph = if inferred.is_empty() {
-                    g
-                } else {
-                    &with_inferred
-                };
-                let validators: Vec<Validator<'_>> =
-                    checks.iter().map(|c| c.validator(g, &ev)).collect();
-                for (c, v) in checks.iter().zip(&validators) {
-                    c.prefetch(v, batch);
-                }
-                out.extend(batch.iter().map(|f| {
-                    checks
-                        .iter()
-                        .zip(&validators)
-                        .all(|(c, v)| c.conforms(v, f))
-                }));
-                validators
+            let validators: Vec<Validator<'_>> =
+                checks.iter().map(|c| c.validator(g, &ev)).collect();
+            for (c, v) in checks.iter().zip(&validators) {
+                c.prefetch(v, batch);
+            }
+            out.extend(batch.iter().map(|f| {
+                checks
                     .iter()
-                    .find_map(Validator::take_error)
-                    .map_or(Ok(()), |e| Err(shacl(e)))
-            })?;
+                    .zip(&validators)
+                    .all(|(c, v)| c.conforms(v, f))
+            }));
+            validators
+                .iter()
+                .find_map(Validator::take_error)
+                .map_or(Ok(()), |e| Err(shacl(e)))?;
         }
         Ok(out)
     };
@@ -991,43 +985,39 @@ impl<'a> Reporter<'a> {
             return Ok(found);
         }
         let ev = Ev::new(self.evaluator);
-        self.data.read(|g| {
-            let with_inferred = Union(vec![g, inferred]);
-            let g: &dyn DataGraph = if inferred.is_empty() {
-                g
-            } else {
-                &with_inferred
-            };
-            let validators: Vec<Validator<'_>> =
-                checks.iter().map(|c| c.validator(g, &ev)).collect();
-            for (c, v) in checks.iter().zip(&validators) {
-                c.prefetch(v, batch);
-                let rules = compiled.as_ref().filter(|_| c.rules);
-                for (k, focus) in batch.iter().enumerate() {
-                    c.report(v, focus, &mut |r| {
-                        result_rows(&r, rules, g, "fail", &mut found[k]);
-                    });
-                }
+        let with_inferred = Union(vec![&self.data, inferred]);
+        let g: &dyn DataGraph = if inferred.is_empty() {
+            &self.data
+        } else {
+            &with_inferred
+        };
+        let validators: Vec<Validator<'_>> = checks.iter().map(|c| c.validator(g, &ev)).collect();
+        for (c, v) in checks.iter().zip(&validators) {
+            c.prefetch(v, batch);
+            let rules = compiled.as_ref().filter(|_| c.rules);
+            for (k, focus) in batch.iter().enumerate() {
+                c.report(v, focus, &mut |r| {
+                    result_rows(&r, rules, g, "fail", &mut found[k]);
+                });
             }
-            if let Some((check, compiled)) = &self.strict {
-                let v = check.validator(g, &ev);
-                check.prefetch(&v, batch);
-                for (k, focus) in batch.iter().enumerate() {
-                    let failed: HashSet<Term> =
-                        found[k].iter().filter_map(|r| r[2].clone()).collect();
-                    check.report(&v, focus, &mut |r| {
-                        let rule = compiled.source_of(&r).map(|s| &s.rule);
-                        if !rule.is_some_and(|rule| failed.contains(rule)) {
-                            result_rows(&r, Some(compiled), g, "unknown", &mut found[k]);
-                        }
-                    });
-                }
+        }
+        if let Some((check, compiled)) = &self.strict {
+            let v = check.validator(g, &ev);
+            check.prefetch(&v, batch);
+            for (k, focus) in batch.iter().enumerate() {
+                let failed: HashSet<Term> = found[k].iter().filter_map(|r| r[2].clone()).collect();
+                check.report(&v, focus, &mut |r| {
+                    let rule = compiled.source_of(&r).map(|s| &s.rule);
+                    if !rule.is_some_and(|rule| failed.contains(rule)) {
+                        result_rows(&r, Some(compiled), g, "unknown", &mut found[k]);
+                    }
+                });
             }
-            validators
-                .iter()
-                .find_map(Validator::take_error)
-                .map_or(Ok(()), |e| Err(shacl(e)))
-        })?;
+        }
+        validators
+            .iter()
+            .find_map(Validator::take_error)
+            .map_or(Ok(()), |e| Err(shacl(e)))?;
         Ok(found)
     }
 }

@@ -984,3 +984,108 @@ ex:Reach a sh:NodeShape ; sh:targetClass ex:Depot ;
         );
     }
 }
+
+/// enterprise #295: a Graph Store write that leads to too much with a kept entailment is
+/// refused, and leaves the dataset as it was: also a `PUT`, and a body of several files.
+#[test]
+fn a_refused_graph_store_write_leaves_the_dataset_as_it_was() {
+    let kept = Engine::new_tripletrail();
+    kept.load(
+        RdfFormat::Turtle,
+        "<urn:a> a <urn:C0> . <urn:C0> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <urn:C1> ."
+            .as_bytes(),
+    )
+    .unwrap();
+    kept.set_entailment(
+        Some(tripletrail::oxigraph::model::NamedNode::new("urn:inferred").unwrap()),
+        tripletrail::store::entail::Regime::Rdfs,
+    )
+    .unwrap();
+    let options = Options {
+        timeout: Some(std::time::Duration::from_secs(1)),
+        ..Options::default()
+    };
+    let server = Server::bind("127.0.0.1:0", vec![("kg".to_owned(), kept)], options).unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let all = || {
+        let mut lines: Vec<String> = ureq::get(&format!("{base}/kg/data"))
+            .set("Accept", "application/n-quads")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        lines.sort();
+        lines
+    };
+    let before = all();
+    assert!(before.iter().any(|l| l.contains("<urn:inferred>")));
+    let chain = |n: usize| -> String {
+        (0..n)
+            .map(|i| {
+                format!(
+                    "<urn:C{i}> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <urn:C{}> .\n",
+                    i + 1
+                )
+            })
+            .collect()
+    };
+    let refused = |r: Result<ureq::Response, ureq::Error>, statuses: &[u16]| {
+        let Err(ureq::Error::Status(status, answer)) = r else {
+            panic!("the write was taken")
+        };
+        let text = answer.into_string().unwrap();
+        assert!(statuses.contains(&status), "{status} {text}");
+        // An update may already stop while it adds its own triples.
+        assert!(
+            text.contains("Nothing was written") || text.contains("longer than its timeout"),
+            "{text}"
+        );
+        assert!(all() == before, "the dataset changed");
+    };
+    #[allow(clippy::result_large_err)]
+    let send = |method: &str, path: &str, body: &str| {
+        ureq::request(method, &format!("{base}/kg/{path}"))
+            .set("Content-Type", "application/n-triples")
+            .send_string(body)
+    };
+    // Which limit comes first depends on the computer.
+    let small = chain(20_000);
+    refused(send("POST", "data", &small), &[422, 503]);
+    refused(send("PUT", "data?default", &small), &[422, 503]);
+    refused(
+        ureq::post(&format!("{base}/kg/update"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(&format!("INSERT DATA {{ {small} }}")),
+        &[422, 503],
+    );
+    // More than the timeout is for.
+    let large = chain(110_000);
+    refused(send("POST", "data", &large), &[422]);
+    refused(send("PUT", "data?default", &large), &[422]);
+    let boundary = "part";
+    let form = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"a\"; filename=\"a.nt\"\r\n\r\n\
+         <urn:x> <urn:p> <urn:y> .\n\r\n--{boundary}\r\nContent-Disposition: form-data; \
+         name=\"b\"; filename=\"b.nt\"\r\n\r\n{large}\r\n--{boundary}--\r\n"
+    );
+    refused(
+        ureq::post(&format!("{base}/kg/data"))
+            .set(
+                "Content-Type",
+                &format!("multipart/form-data; boundary={boundary}"),
+            )
+            .send_string(&form),
+        &[422],
+    );
+    send(
+        "POST",
+        "data",
+        "<urn:b> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:C0> .",
+    )
+    .unwrap();
+    assert_eq!(all().len(), before.len() + 2);
+}

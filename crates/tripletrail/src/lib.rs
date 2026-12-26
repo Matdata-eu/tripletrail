@@ -143,6 +143,8 @@ pub fn set_lookup_joins(on: bool) {
     spareval::set_lookup_joins(on);
 }
 pub use oxigraph;
+#[doc(hidden)]
+pub use row_rules::set_background_row_rules_limit;
 pub use row_rules::{
     ANONYMOUS, NEEDS_ENTERPRISE, REQUESTING_AGENT, ResourceExplained, RowCompiler, RowRule,
     RowRules, RowShapes, check_row_shapes, depends_on_agent, install_row_compiler,
@@ -1907,6 +1909,12 @@ impl Engine {
 
     pub fn networks(&self) -> &NetworkCache {
         &self.networks
+    }
+
+    /// Counts what a result keeps besides the query's own rows, against the limit of this
+    /// engine's queries.
+    pub fn held_rows(&self) -> pgr::held::HeldRows {
+        pgr::held::HeldRows::new(self.cancellation.as_ref())
     }
 
     /// Timings of the most recent routing call.
@@ -4271,6 +4279,20 @@ impl Engine {
         Ok(())
     }
 
+    /// Runs work outside the query engine, such as reading a body, within this engine's limits:
+    /// [`tripletrail_geo::cancel::stopped`] says so in `f` once the engine's cancellation token
+    /// fires, or once `f` holds more than the query memory. What a stopped `f` made is dropped.
+    pub fn within_limits<T>(&self, f: impl FnOnce() -> T) -> Result<T, Error> {
+        use oxigraph::sparql::QueryEvaluationError;
+        use tripletrail_pgr::held::{Ended, within_limits};
+        within_limits(self.cancellation.as_ref(), f).map_err(|ended| {
+            Error::Query(match ended {
+                Ended::Cancelled => QueryEvaluationError::Cancelled,
+                Ended::Memory(limit) => QueryEvaluationError::MemoryLimit(limit),
+            })
+        })
+    }
+
     /// Whether the cancellation token of this engine (a deadline, a client gone) has fired.
     pub fn is_cancelled(&self) -> bool {
         self.cancellation
@@ -4751,9 +4773,11 @@ impl Engine {
         let (count, changes) = store
             .transaction_with_changes(|t| {
                 _reading = self.reading();
-                Ok::<_, tripletrail_store::StoreError>(
-                    t.entail_until(into, regime, &|| self.is_cancelled()),
-                )
+                Ok::<_, tripletrail_store::StoreError>(t.entail_until(
+                    into,
+                    regime,
+                    &tripletrail_store::entail::Bounds::new(&|| self.is_cancelled()),
+                ))
             })
             .map_err(DatasetError::from)?;
         self.refresh_changes(&changes);
