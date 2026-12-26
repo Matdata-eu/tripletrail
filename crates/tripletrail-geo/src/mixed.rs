@@ -1,7 +1,8 @@
 //! Geometries in two coordinate systems that a function refused (#1763). The PostGIS-style
 //! `st:` functions give no value for them, as PostGIS stops with an error: a FILTER then drops
 //! the row, and the answer looks as if nothing was near. A query run in [`noting_mixed_crs`]
-//! can say so. The same goes for a nearest edge measured in degrees.
+//! can say so. The same goes for a nearest edge measured in degrees, and for a time without a
+//! timezone compared with one that has it.
 
 use crate::Crs;
 use std::cell::RefCell;
@@ -15,6 +16,8 @@ pub struct MixedCrs {
     refused: OnceLock<(Crs, Crs)>,
     /// The system in degrees in which `pgr_findCloseEdges` measured.
     degrees: OnceLock<Crs>,
+    /// Whether a time with a timezone met one without, and they were not compared.
+    times: OnceLock<()>,
     /// What the text of the query already shows.
     query: OnceLock<String>,
 }
@@ -30,6 +33,11 @@ impl MixedCrs {
         self.degrees.get_or_init(|| crs.clone());
     }
 
+    /// Notes a comparison of two times of which only one has a timezone (#2241).
+    pub fn note_times(&self) {
+        self.times.get_or_init(|| ());
+    }
+
     /// Notes what the query's text shows, on one line of ASCII.
     pub fn note_query(&self, text: String) {
         self.query.get_or_init(|| text);
@@ -43,7 +51,7 @@ impl MixedCrs {
     /// Whether anything was noted while rows were evaluated: a kept answer would lose that,
     /// while each run finds what the query's text shows again.
     pub fn from_rows(&self) -> bool {
-        self.refused.get().is_some() || self.degrees.get().is_some()
+        self.refused.get().is_some() || self.degrees.get().is_some() || self.times.get().is_some()
     }
 
     /// What to tell the user, on one line of ASCII; `None` when there is nothing.
@@ -64,7 +72,14 @@ impl MixedCrs {
             name(a),
             name(b)
         ));
-        let notes: Vec<String> = [self.query.get().cloned(), refused, degrees]
+        let times = self.times.get().map(|()| {
+            "A date or time without a timezone was compared with one that has a timezone, less \
+             than 14 hours apart: that has no value, so a FILTER leaves the row out. Give the \
+             first one its timezone, for example with ADJUST(?t, \"PT0S\"^^xsd:dayTimeDuration) \
+             for UTC."
+                .to_owned()
+        });
+        let notes: Vec<String> = [self.query.get().cloned(), refused, degrees, times]
             .into_iter()
             .flatten()
             .collect();
@@ -108,6 +123,16 @@ pub fn noting_mixed_crs<R>(notes: Option<Arc<MixedCrs>>, f: impl FnOnce() -> R) 
 /// Where the query running on this thread notes what it refuses; `None` when nobody asks.
 pub fn mixed_crs_notes() -> Option<Arc<MixedCrs>> {
     NOTES.with(|n| n.borrow().clone())
+}
+
+/// Notes a time without a timezone that is not compared with one that has it, for the query on
+/// this thread (#2241).
+pub fn undecided_times() {
+    NOTES.with(|n| {
+        if let Some(notes) = &*n.borrow() {
+            notes.note_times();
+        }
+    });
 }
 
 /// Notes that geometries in `a` and `b` are not compared, for the query on this thread.
