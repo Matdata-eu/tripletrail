@@ -342,7 +342,10 @@ which have to leave out the copies of a triple, don't use them.
 
 `engine.save(dir)` writes the data to a new dataset directory, and
 `Engine::open_read_only(dir)` opens one memory-mapped and read-only (writes fail), with no load
-step; `Engine::open_tripletrail(dir)` opens the same directory read-write. In Python:
+step; `Engine::open_tripletrail(dir)` opens the same directory read-write, and creates it when
+there is none. `dir` is the directory of one dataset, the one that holds `FORMAT` and `CURRENT`:
+for a server with `--location /data`, the dataset `rail` is in `/data/rail`. `open_read_only`
+answers "no store at …" for any other directory. In Python:
 `engine.save(path)`, `Engine.open_read_only(path)` (or `Store.read_only(path)`, as in
 pyoxigraph) and `engine.read_only`.
 
