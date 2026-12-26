@@ -1020,6 +1020,8 @@ version by name. No change to the store format is planned between this candidate
   too large. An edge between two longitudes more than 180 degrees apart now goes the short way
   round, as in PostGIS's `geography`. Relations, `bbox` and `area` filters still take a wide box as it
   is drawn (#2348).
+- An update may declare prefixes and a base again after each `;`, as SPARQL and Fuseki allow. It was
+  a syntax error (#2175).
 
 ## 0.7.0 - 2026-12-23
 

@@ -64,5 +64,11 @@ workspace uses).
     has a value. A message of the grammar at the end of the text no longer starts with
     "unexpected end of the text".
 
+13. **A prologue after every `;` of an update** (#2175; `src/parser.rs`, `Update`,
+    `Update_next`): `PREFIX` and `BASE` may be declared again between the operations, as grammar
+    rule 29 of SPARQL 1.1 has it, and go for the operations after them. An `Update` has one
+    base IRI, that of its first prologue; `IRI(e)` after another `BASE` becomes
+    `IRI(fn:resolve-uri(e, "base"))` (`src/lib.rs`, `RESOLVE_URI`; `ParserState::iri_call`).
+
 To move to a newer spargebra: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test select_star --test sparql_syntax`.
