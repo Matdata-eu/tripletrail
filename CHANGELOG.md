@@ -189,6 +189,9 @@ version by name. No change to the store format is planned between this candidate
 - **Change in behaviour:** `before` and `after` a day, month or year in `/{ds}/search/results` and on
   the Records page leave that whole day, month or year out. `after 2026-12-27` had records of the
   27th. Use the new `from` and `until` to take it in (#2215).
+- Rust: `Engine::validate` and the other `validate…` methods give an error when the shapes graph or
+  the data graph does not exist, instead of saying that the data conforms.
+  `validate_report_checked` and `validate_checked` still answer, and say what they checked (#2240).
 
 ### Deprecated
 
@@ -857,6 +860,51 @@ version by name. No change to the store format is planned between this candidate
   the Records, Search, Explore and Map pages. When a class has records only in named graphs, those
   pages say which, and the map no longer keeps looking for them (`graph=default` in the import API,
   `graphs` in `/{ds}/search/classes`) (#2209).
+- A link drawn in the Shapes page's Diagram takes the records of its target class only: text such
+  as `hoofd` is refused or flagged instead of saved. Shapes that link with `sh:node` to a class's
+  node shape are read as references as well, before and after the class has records (#2207).
+- A class keeps the name that its shape gives it once it has records, in Search, Records, Explore
+  and the map (#2227).
+- GraphQL answers introspection and `__typename` on a dataset without typed data, instead of a 500
+  (#2222).
+- With kept RDFS entailment and no union default graph, Search, the REST index and the OpenAPI
+  document no longer list a class whose instances are only inferred, with 0 records (#2265).
+- With `--cors` for every origin, a query that a SPARQL editor on another site sends as a form
+  `POST` to `/{ds}/sparql` or `/{ds}/query` is answered instead of refused as a change. A form
+  with an update still is (#2223).
+- Rust: a write to a store from inside a `Store::transaction` of the same store, such as
+  `engine.insert`, is an error (`StoreError::InTransaction`) instead of a wait that never ends
+  (#2236).
+- A REST write no longer reads the whole dataset again to describe its classes when it only
+  changes values: a `PATCH` takes a few milliseconds, whatever else the dataset holds (#2245).
+- `tts:labelPath` on the shape of a superclass names the records of its subclasses everywhere: in
+  the Records grid, Search, the map's search and the REST and GraphQL labels too, not only on the
+  details panel. Explore now follows `tts:labelPath` (#2253).
+- `GET /repositories/{id}/size` counts the asserted statements, not the inferred ones of a kept
+  entailment, and inside a transaction it reads `context` (#2263).
+- The OGC collections and the map's style show a class that a write just added, and drop one whose
+  last feature it removed, from the first request on; on a large dataset that request waits up to a
+  second for them (#2280).
+- After a commit that failed on the RDF4J API, the client's rollback succeeds, so the connection
+  stays usable and the cause is shown. A `LOAD` in a transaction is refused when it is added
+  (#2284).
+- On the RDF4J API, a value given with `$name` (`setBinding`) also reaches a sub-select that does
+  not select the variable, as on RDF4J and GraphDB. The query used to return other rows, without
+  a message (#2285).
+- A full-text search in the form of GraphDB's connectors returns each resource once, with its best
+  score, also when several of its literals match; its limit and offset count resources (#2288).
+- On the RDF4J API, `FROM onto:explicit` or `onto:implicit` together with other `FROM` graphs reads
+  the statements of those graphs only, `FROM sesame:nil` reads the default graph, and GraphDB's
+  special graphs that are not supported are refused by name (#2289).
+- The RDF4J API's errors are RDF4J's plain text for a dataset called `api` or `ogc` too, so its
+  client throws the right exception (#2290).
+- Queries saved in a dataset from the Query page no longer show up as records: Search, Records,
+  Explore, the map, OGC API Features and the REST and GraphQL APIs leave their classes out
+  (#2295). The guide says [how to save queries](docs/guide/03-data.md#keep-queries-in-the-dataset).
+- The Query page shows the whole text of the selects in MatGUI's dialogs, and **Dataset** and
+  **Examples…** have the same type size (#2296).
+- The RDF4J API has the Graph Store Protocol at `/repositories/{id}/rdf-graphs/service` and
+  `/rdf-graphs/{name}`, as RDF4J's server and GraphDB do (#2286).
 
 ## 0.7.0 - 2026-12-23
 
