@@ -1,6 +1,7 @@
 //! End-to-end tests of `tt:routeStaged` (#947): one route over several vehicles, with places
 //! to change, on a small railway of two gauges.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
@@ -382,4 +383,34 @@ fn errors() {
     let q = staged("?edge", &both).replace("tt:routeStaged", "pgr:routeStaged");
     let error = rows(&e, &q).unwrap_err();
     assert!(error.contains("did you mean tt:routeStaged?"), "{error}");
+}
+
+/// The search holds a table of the network for each vehicle, which counts against the query's
+/// memory: past the limit the query fails, and does not answer without a route.
+#[test]
+fn the_search_counts_against_the_query_memory() {
+    const TRACKS: usize = 20_000;
+    let mut ttl = String::from("@prefix ex: <http://example.com/> .\n");
+    for i in 0..TRACKS {
+        writeln!(
+            ttl,
+            "ex:t{i} a ex:Track ; ex:from ex:n{i} ; ex:to ex:n{} ; ex:len 1 ; ex:gauge 1435 .",
+            i + 1
+        )
+        .unwrap();
+    }
+    let e = engine();
+    e.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let vehicles: String = (0..16)
+        .map(|v| format!("(ex:train{v} ex:axles 1435) "))
+        .collect();
+    let call = format!(
+        "pgr:start_vid ex:n0 ; pgr:end_vid ex:n{TRACKS} .
+         VALUES (?vehicle ?v_property ?v_value) {{ {vehicles} }}
+         VALUES (?h_node ?h_cost) {{ (ex:n5 1) (ex:n50 1) }}"
+    );
+    let error = steps(&e.with_query_memory(4 << 20), &call).unwrap_err();
+    assert!(error.contains("more memory than its limit"), "{error}");
+    let route = steps(&e.with_query_memory(256 << 20), &call).unwrap();
+    assert_eq!(route.len(), TRACKS + 1);
 }

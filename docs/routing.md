@@ -899,6 +899,11 @@ The rows are those of `tt:route`, with `tt:leg`, which counts from 1, and `tt:ve
 row. A change has a row of its own: the place as `pgr:node`, no `pgr:edge`, what it costs as
 `pgr:cost`, and the leg and the vehicle before it. So `pgr:agg_cost` includes the changes, and of
 routes that cost the same the one with the fewest changes is given. Without a route there are no rows.
+With several starts and ends the routes are told apart by `pgr:start_vid` and `pgr:end_vid`, as in
+`tt:route`.
+
+The search holds a table of the whole network for each vehicle and number of changes that it reaches,
+so a call with many vehicles needs more query memory than `tt:route`.
 
 Each vehicle runs on the filtered network that `tt:route` keeps for it. Several starts and ends,
 points, `tt:shapes`, `tt:constraint` and [penalties](#penalties-instead-of-leaving-edges-out) work

@@ -4,6 +4,7 @@ use crate::cancel::{Tally, stopped};
 use crate::graph::Graph;
 use crate::search::{Path, PathStep};
 use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap};
 
 /// A place where a route may go on in another network.
@@ -81,20 +82,22 @@ struct Reached {
 }
 
 impl Reached {
-    /// Whether `cost` is the least so far for `state`, which is then reached by `came`.
+    /// Whether `cost` is the least so far for `state`, which is then reached by `came`. Never
+    /// when there is no memory left for its layer: the search then stops at its next step.
     fn improve(&mut self, state: State, cost: f64, came: Came) -> bool {
-        let (n, held) = (self.vertices, &mut self.held);
-        let layer = self
-            .layers
-            .entry((state.network, state.handovers))
-            .or_insert_with(|| {
-                // Past the budget the search stops at its next step.
-                held.add(n * (size_of::<f64>() + size_of::<Came>()));
-                Layer {
+        let n = self.vertices;
+        let layer = match self.layers.entry((state.network, state.handovers)) {
+            Entry::Occupied(layer) => layer.into_mut(),
+            Entry::Vacant(place) => {
+                if !self.held.add(n * (size_of::<f64>() + size_of::<Came>())) {
+                    return false;
+                }
+                place.insert(Layer {
                     cost: vec![f64::INFINITY; n],
                     came: vec![Came::Start; n],
-                }
-            });
+                })
+            }
+        };
         let i = state.node as usize;
         let better = cost < layer.cost[i];
         if better {
@@ -167,13 +170,16 @@ pub fn staged_routes(
     let mut open = ends.len();
     // The fewest handovers a vertex was settled with, by network. It was no dearer then, so a
     // later state with as many or more leads nowhere better.
+    let mut held = Tally::default();
+    if !held.add(n * networks.len() * size_of::<u32>()) {
+        return targets.iter().map(|_| None).collect();
+    }
     let mut fewest = vec![vec![u32::MAX; n]; networks.len()];
     let mut reached = Reached {
         vertices: n,
         layers: HashMap::new(),
-        held: Tally::default(),
+        held,
     };
-    reached.held.add(n * networks.len() * size_of::<u32>());
     let mut heap = BinaryHeap::new();
     for network in 0..networks.len() as u32 {
         let state = State {
@@ -181,8 +187,9 @@ pub fn staged_routes(
             network,
             handovers: 0,
         };
-        reached.improve(state, 0.0, Came::Start);
-        heap.push(Item { cost: 0.0, state });
+        if reached.improve(state, 0.0, Came::Start) {
+            heap.push(Item { cost: 0.0, state });
+        }
     }
     while let Some(Item { cost: at, state }) = heap.pop() {
         if open == 0 || stopped() {
@@ -250,4 +257,40 @@ pub fn staged_routes(
         .iter()
         .map(|t| ends[t].map(|end| reached.path(end)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cancel::{Budget, Control, scope};
+    use std::sync::Arc;
+
+    /// A layer is made only when the budget has room for it.
+    #[test]
+    fn no_layer_past_the_budget() {
+        const N: usize = 1000;
+        let layer = N * (size_of::<f64>() + size_of::<Came>());
+        let budget = Budget::new(2 * layer);
+        let control = Control::new(Arc::new(|| false)).with_budget(Arc::clone(&budget));
+        scope(Some(control), || {
+            let mut reached = Reached {
+                vertices: N,
+                layers: HashMap::new(),
+                held: Tally::default(),
+            };
+            let made: Vec<bool> = (0..16)
+                .map(|network| {
+                    let state = State {
+                        node: 0,
+                        network,
+                        handovers: 0,
+                    };
+                    reached.improve(state, 0.0, Came::Start)
+                })
+                .collect();
+            assert_eq!(made.iter().filter(|&&m| m).count(), 2);
+            assert_eq!(reached.layers.len(), 2);
+        });
+        assert!(budget.is_over());
+    }
 }
