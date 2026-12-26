@@ -118,3 +118,17 @@ fn geodesic_area_ignores_ring_direction() {
         .unwrap();
     assert!((v - ccw).abs() < 1.0, "{v} {ccw}");
 }
+
+/// Two parcels: the length of the border they share, a common neighbour query (#2345).
+#[test]
+fn a_shared_border_has_a_length() {
+    let a = r#""<http://www.opengis.net/def/crs/EPSG/0/31370> POLYGON((0 0,20 0,20 20,0 20,0 0))"^^geo:wktLiteral"#;
+    let b = r#""<http://www.opengis.net/def/crs/EPSG/0/31370> POLYGON((20 5,40 5,40 30,20 30,20 5))"^^geo:wktLiteral"#;
+    for f in ["geof:intersection", "st:ST_Intersection"] {
+        let r = one(&format!(
+            "PREFIX st: <http://w3id.org/tripletrail/st#>
+             SELECT ?x {{ BIND(st:ST_Length({f}({a}, {b})) AS ?x) }}"
+        ));
+        assert!(r.starts_with("\"15\"") || r.starts_with("\"15.0"), "{f}: {r}");
+    }
+}

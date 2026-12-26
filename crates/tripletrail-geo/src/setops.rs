@@ -1,17 +1,22 @@
 //! Intersection, union, difference and symmetric difference of geometries of any dimension.
 //!
-//! Polygons against polygons go through `geo`'s boolean operations. A line or a point against
-//! a polygon, a line or a point follows the OGC / PostGIS semantics: the intersection has the
-//! dimension of the lower-dimensional input, a difference keeps the parts of the first input
-//! outside the second, and a union or symmetric difference of inputs of different dimensions is
-//! a collection of the higher-dimensional input and the parts of the other outside it.
+//! The semantics are those of PostGIS and OGC. An intersection is everything the two inputs share:
+//! areas, and the lines and points where they only touch. A difference keeps the parts of the
+//! first input outside the second, and a union or symmetric difference of inputs of different
+//! dimensions is a collection of the higher-dimensional input and the parts of the other outside
+//! it.
+//!
+//! Polygons against polygons go through `geo`'s boolean operations, which give areas only. Lines
+//! are cut in segments.rs.
 
 use crate::fast::{Position, Prepared, position_on_line};
 use crate::literal::Geom;
-use geo::line_intersection::{LineIntersection, line_intersection};
+use crate::segments::{self, Segments, clip, key};
 use geo::orient::Direction;
-use geo::{BooleanOps, Coord, Geometry, GeometryCollection, LineString};
-use geo::{MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon};
+use geo::{BooleanOps, BoundingRect, Coord, Geometry, GeometryCollection, Intersects, LineString};
+use geo::{MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect};
+use std::borrow::Cow;
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SetOp {
@@ -37,27 +42,131 @@ pub(crate) fn dissolve(polygons: &[Polygon<f64>]) -> MultiPolygon<f64> {
     geo::algorithm::unary_union(&oriented)
 }
 
-/// A geometry split by dimension. Only one of the three is used per input.
-enum Parts {
-    Points(Vec<Point<f64>>),
-    Lines(MultiLineString<f64>),
-    Areas(MultiPolygon<f64>),
+/// The points, lines and areas of a geometry, each without what a higher dimension covers.
+struct Set<'a> {
+    points: Vec<Point<f64>>,
+    lines: Vec<LineString<f64>>,
+    areas: MultiPolygon<f64>,
+    /// The edges of `areas`: those kept with the geometry, or indexed here.
+    kept: Option<&'a Prepared>,
+    own: Option<Prepared>,
+    /// The highest dimension of its members, empty ones too.
+    dimension: u8,
 }
 
-fn parts(g: &Geometry<f64>) -> Option<Parts> {
-    Some(match g {
-        Geometry::Point(p) => Parts::Points(vec![*p]),
-        Geometry::MultiPoint(m) => Parts::Points(m.0.clone()),
-        Geometry::Line(l) => Parts::Lines(MultiLineString(vec![LineString(vec![l.start, l.end])])),
-        Geometry::LineString(l) => Parts::Lines(MultiLineString(vec![l.clone()])),
-        Geometry::MultiLineString(m) => Parts::Lines(m.clone()),
-        Geometry::Polygon(p) => Parts::Areas(MultiPolygon(vec![p.clone()])),
-        Geometry::MultiPolygon(m) => Parts::Areas(m.clone()),
-        Geometry::Rect(r) => Parts::Areas(MultiPolygon(vec![r.to_polygon()])),
-        Geometry::Triangle(t) => Parts::Areas(MultiPolygon(vec![t.to_polygon()])),
-        Geometry::GeometryCollection(c) if c.0.is_empty() => Parts::Points(Vec::new()),
-        _ => return None,
-    })
+fn add_members(g: &Geometry<f64>, set: &mut Set) {
+    let dimension = match g {
+        Geometry::Point(p) => {
+            set.points.push(*p);
+            0
+        }
+        Geometry::MultiPoint(m) => {
+            set.points.extend(&m.0);
+            0
+        }
+        Geometry::Line(l) => {
+            set.lines.push(LineString(vec![l.start, l.end]));
+            1
+        }
+        Geometry::LineString(l) => {
+            set.lines.push(l.clone());
+            1
+        }
+        Geometry::MultiLineString(m) => {
+            set.lines.extend(m.0.iter().cloned());
+            1
+        }
+        Geometry::Polygon(p) => {
+            set.areas.0.push(p.clone());
+            2
+        }
+        Geometry::MultiPolygon(m) => {
+            set.areas.0.extend(m.0.iter().cloned());
+            2
+        }
+        Geometry::Rect(r) => {
+            set.areas.0.push(r.to_polygon());
+            2
+        }
+        Geometry::Triangle(t) => {
+            set.areas.0.push(t.to_polygon());
+            2
+        }
+        Geometry::GeometryCollection(c) => {
+            c.0.iter().for_each(|g| add_members(g, set));
+            0
+        }
+    };
+    set.dimension = set.dimension.max(dimension);
+}
+
+impl<'a> Set<'a> {
+    fn new(g: &'a Geom) -> Self {
+        let mut set = Set {
+            points: Vec::new(),
+            lines: Vec::new(),
+            areas: MultiPolygon(Vec::new()),
+            kept: None,
+            own: None,
+            dimension: 0,
+        };
+        add_members(&g.geometry, &mut set);
+        // Before anything is cut: a cut is not exactly on its line.
+        set.lines = segments::once(&set.lines);
+        if !matches!(g.geometry, Geometry::GeometryCollection(_)) {
+            set.kept = g.prepared();
+            return set;
+        }
+        // The members of a collection may overlap.
+        if set.areas.0.len() > 1 {
+            let one = dissolve(&set.areas.0);
+            set.areas = MultiPolygon(tidy_areas(one, &set.areas, &MultiPolygon(Vec::new())));
+        }
+        set.own = Prepared::new(&Geometry::MultiPolygon(set.areas.clone()));
+        if let Some(area) = set.edges() {
+            set.lines = clip(area, &set.lines).outside;
+        }
+        set.points = set.points_apart(&set.points);
+        set
+    }
+
+    fn edges(&self) -> Option<&Prepared> {
+        self.kept.or(self.own.as_ref())
+    }
+
+    fn in_area(&self, p: Point<f64>) -> bool {
+        self.edges()
+            .is_some_and(|a| a.position(p.0) != Position::Exterior)
+    }
+
+    /// The points that are not on this set's areas or lines.
+    fn points_apart(&self, points: &[Point<f64>]) -> Vec<Point<f64>> {
+        points
+            .iter()
+            .filter(|p| !self.in_area(**p) && !on_lines(&self.lines, **p))
+            .copied()
+            .collect()
+    }
+
+    /// `points` without those on this set.
+    fn points_outside(&self, points: &[Point<f64>]) -> Vec<Point<f64>> {
+        let mut out = self.points_apart(points);
+        out.retain(|p| !self.points.contains(p));
+        out
+    }
+
+    /// The parts of `lines` that are not on this set.
+    fn lines_outside(&self, lines: &[LineString<f64>]) -> Vec<LineString<f64>> {
+        let apart = if self.lines.is_empty() || lines.is_empty() {
+            Cow::Borrowed(lines)
+        } else {
+            Cow::Owned(segments::without(lines, &Segments::new(&self.lines)))
+        };
+        match self.edges() {
+            Some(area) => clip(area, &apart).outside,
+            None => apart.into_owned(),
+        }
+    }
 }
 
 /// The pieces of a result, written as the simplest geometry that holds them.
@@ -71,19 +180,15 @@ struct Out {
 impl Out {
     /// `empty` is the dimension of an empty result: 0, 1 or 2.
     fn geometry(mut self, empty: u8) -> Geometry<f64> {
-        let mut seen = Vec::new();
-        self.points.retain(|p| {
-            let fresh = !seen.contains(p);
-            seen.push(*p);
-            fresh
-        });
+        let mut seen = HashSet::new();
+        self.points.retain(|p| seen.insert(key(p.0)));
         let kinds = usize::from(!self.points.is_empty())
             + usize::from(!self.lines.is_empty())
             + usize::from(!self.areas.is_empty());
         if kinds > 1 {
             let mut c = Vec::new();
             if !self.areas.is_empty() {
-                c.push(Geometry::MultiPolygon(MultiPolygon(self.areas)));
+                c.push(areas_geometry(self.areas));
             }
             if !self.lines.is_empty() {
                 c.push(lines_geometry(self.lines));
@@ -94,7 +199,7 @@ impl Out {
             return Geometry::GeometryCollection(GeometryCollection(c));
         }
         if !self.areas.is_empty() || (kinds == 0 && empty == 2) {
-            return Geometry::MultiPolygon(MultiPolygon(self.areas));
+            return areas_geometry(self.areas);
         }
         if !self.lines.is_empty() {
             return lines_geometry(self.lines);
@@ -112,13 +217,14 @@ impl Out {
 /// The result of a boolean operation on areas, cleaned up. `geo`'s boolean operations work
 /// on integers scaled to the inputs' extent, which moves a vertex by up to about
 /// extent / 2^31 (`-83.6` came back as `-83.60000000018627`): each ordinate that close to an
-/// ordinate of an input is put back on it. Shells are then clockwise and holes
-/// counter-clockwise, as GEOS and JTS write them, and a single polygon is a `POLYGON`.
+/// ordinate of an input is put back on it, and a new vertex on the crossing of the two edges it
+/// comes from. Shells are then clockwise and holes
+/// counter-clockwise, as GEOS and JTS write them.
 fn tidy_areas(
     mut m: MultiPolygon<f64>,
     a: &MultiPolygon<f64>,
     b: &MultiPolygon<f64>,
-) -> Geometry<f64> {
+) -> Vec<Polygon<f64>> {
     // The inputs' ordinates and their extent.
     let rings = || {
         a.0.iter()
@@ -169,11 +275,19 @@ fn tidy_areas(
             *v = nearest.1;
         }
     };
+    let vertices: HashSet<[u64; 2]> = rings().flat_map(|r| &r.0).map(|c| key(*c)).collect();
+    let edges = std::cell::LazyCell::new(|| Segments::new(rings()));
     // Snapped, without repeated vertices, wound clockwise (`cw`) or counter-clockwise.
     let tidy = |r: &mut LineString<f64>, cw: bool| {
         for c in &mut r.0 {
             snap(&mut c.x, &xs);
             snap(&mut c.y, &ys);
+            // A new vertex is where two edges cross, rounded.
+            if !vertices.contains(&key(*c))
+                && let Some(crossing) = edges.crossing_near(*c, tolerance)
+            {
+                *c = crossing;
+            }
         }
         r.0.dedup();
         // Twice the signed area (shoelace): positive for counter-clockwise.
@@ -200,12 +314,16 @@ fn tidy_areas(
         }
     }
     m.0.retain(|p| p.exterior().0.len() >= 4);
-    if m.0.len() == 1
-        && let Some(one) = m.0.pop()
+    m.0
+}
+
+fn areas_geometry(mut areas: Vec<Polygon<f64>>) -> Geometry<f64> {
+    if areas.len() == 1
+        && let Some(one) = areas.pop()
     {
         Geometry::Polygon(one)
     } else {
-        Geometry::MultiPolygon(m)
+        Geometry::MultiPolygon(MultiPolygon(areas))
     }
 }
 
@@ -229,258 +347,210 @@ fn points_geometry(mut points: Vec<Point<f64>>) -> Geometry<f64> {
     }
 }
 
-fn point_in_areas(prepared: Option<&Prepared>, p: Point<f64>) -> bool {
-    prepared.is_some_and(|a| a.position(p.0) != Position::Exterior)
-}
-
-fn point_on_lines(lines: &MultiLineString<f64>, p: Point<f64>) -> bool {
+fn on_lines(lines: &[LineString<f64>], p: Point<f64>) -> bool {
     lines
-        .0
         .iter()
         .any(|l| position_on_line(l, p.0) != Position::Exterior)
 }
 
-/// The parts of `a` along `b`'s segments (`inside`), or off them: each segment of `a` is cut
-/// where it overlaps a segment of `b` collinearly. Crossing points do not cut it.
-fn line_overlaps(
-    a: &MultiLineString<f64>,
-    b: &MultiLineString<f64>,
-    inside: bool,
-) -> Vec<LineString<f64>> {
-    let mut out: Vec<LineString<f64>> = Vec::new();
-    let mut current: Vec<Coord<f64>> = Vec::new();
-    let flush = |current: &mut Vec<Coord<f64>>, out: &mut Vec<LineString<f64>>| {
-        if current.len() >= 2 {
-            out.push(LineString(std::mem::take(current)));
-        }
-        current.clear();
-    };
-    for l in &a.0 {
-        for s in l.lines() {
-            let len2 = (s.end.x - s.start.x).powi(2) + (s.end.y - s.start.y).powi(2);
-            if len2 == 0.0 {
-                continue;
-            }
-            let along = |c: Coord<f64>| {
-                ((c.x - s.start.x) * (s.end.x - s.start.x)
-                    + (c.y - s.start.y) * (s.end.y - s.start.y))
-                    / len2
-            };
-            // Intervals of the segment (as fractions) covered by b.
-            let mut covered: Vec<(f64, f64)> =
-                b.0.iter()
-                    .flat_map(|m| m.lines())
-                    .filter_map(|t| match line_intersection(s, t)? {
-                        LineIntersection::Collinear { intersection } => {
-                            let (u, v) = (along(intersection.start), along(intersection.end));
-                            Some((u.min(v).max(0.0), u.max(v).min(1.0)))
-                        }
-                        LineIntersection::SinglePoint { .. } => None,
-                    })
-                    .collect();
-            covered.sort_by(|x, y| x.0.total_cmp(&y.0));
-            let mut merged: Vec<(f64, f64)> = Vec::new();
-            for (u, v) in covered {
-                match merged.last_mut() {
-                    Some(last) if u <= last.1 => last.1 = last.1.max(v),
-                    _ => merged.push((u, v)),
-                }
-            }
-            let pieces: Vec<(f64, f64)> = if inside {
-                merged
-            } else {
-                let mut free = Vec::new();
-                let mut at = 0.0;
-                for (u, v) in merged {
-                    if u > at {
-                        free.push((at, u));
-                    }
-                    at = at.max(v);
-                }
-                if at < 1.0 {
-                    free.push((at, 1.0));
-                }
-                free
-            };
-            let point = |t: f64| Coord {
-                x: s.start.x + (s.end.x - s.start.x) * t,
-                y: s.start.y + (s.end.y - s.start.y) * t,
-            };
-            for (u, v) in pieces {
-                if v <= u {
-                    continue;
-                }
-                let (p, q) = (point(u), point(v));
-                if current.last() != Some(&p) {
-                    flush(&mut current, &mut out);
-                    current.push(p);
-                }
-                current.push(q);
-            }
-        }
-        flush(&mut current, &mut out);
-    }
-    out
-}
-
-/// Crossing points of two sets of lines, without the points on their shared segments.
-fn crossings(a: &MultiLineString<f64>, b: &MultiLineString<f64>) -> Vec<Point<f64>> {
+/// Every ring of `m` that may meet `near`, with the area on its left.
+fn rings_near(m: &MultiPolygon<f64>, near: Rect<f64>) -> Vec<LineString<f64>> {
     let mut out = Vec::new();
-    for s in a.0.iter().flat_map(|l| l.lines()) {
-        for t in b.0.iter().flat_map(|l| l.lines()) {
-            if let Some(LineIntersection::SinglePoint { intersection, .. }) =
-                line_intersection(s, t)
-            {
-                out.push(Point(intersection));
-            }
+    for p in &m.0 {
+        if !p.bounding_rect().is_some_and(|r| r.intersects(&near)) {
+            continue;
         }
+        let p = p.orient(Direction::Default);
+        let (exterior, interiors) = p.into_inner();
+        out.extend(
+            std::iter::once(exterior)
+                .chain(interiors)
+                .filter(|r| r.bounding_rect().is_some_and(|r| r.intersects(&near))),
+        );
     }
     out
 }
 
-fn on_segments(lines: &[LineString<f64>], p: Point<f64>) -> bool {
-    lines
-        .iter()
-        .any(|l| position_on_line(l, p.0) != Position::Exterior)
-}
-
-/// The lines inside the polygon `area`, and those outside it, clipping only the lines that
-/// cross its boundary: most lines of a network lie wholly inside one region.
-fn clip(
-    area: &Geom,
-    m: &MultiPolygon<f64>,
-    lines: &MultiLineString<f64>,
-) -> (Vec<LineString<f64>>, Vec<LineString<f64>>) {
-    let Some(p) = area.prepared() else {
-        return (m.clip(lines, false).0, m.clip(lines, true).0);
-    };
-    let (mut inside, mut outside, mut crossing) = (Vec::new(), Vec::new(), Vec::new());
-    for l in &lines.0 {
-        let crosses = l.lines().any(|s| p.segment_meets_edge(s));
-        match l.0.first().map(|c| p.position(*c)) {
-            _ if crosses => crossing.push(l.clone()),
-            Some(Position::Interior) => inside.push(l.clone()),
-            Some(Position::Exterior) => outside.push(l.clone()),
-            _ => crossing.push(l.clone()),
+/// `ring` cut off at the sides of `window`. What lies inside the window stays as it is; where
+/// the ring leaves it, the new ring runs along its sides.
+fn cut_ring(ring: &LineString<f64>, window: Rect<f64>) -> LineString<f64> {
+    let (lo, hi) = (window.min(), window.max());
+    let mut points = ring.0.clone();
+    points.pop();
+    // Per side: how far inside it a point is, and the point put on it.
+    type Side = (fn(Coord<f64>, f64) -> f64, bool, f64);
+    let sides: [Side; 4] = [
+        (|c, v| c.x - v, true, lo.x),
+        (|c, v| v - c.x, true, hi.x),
+        (|c, v| c.y - v, false, lo.y),
+        (|c, v| v - c.y, false, hi.y),
+    ];
+    for (inside_by, is_x, v) in sides {
+        let Some(mut last) = points.last().copied() else {
+            break;
+        };
+        let mut kept = Vec::with_capacity(points.len());
+        for c in points {
+            let (a, b) = (inside_by(last, v), inside_by(c, v));
+            if (a >= 0.0) != (b >= 0.0) {
+                let mut on = last + (c - last) * (a / (a - b));
+                if is_x {
+                    on.x = v;
+                } else {
+                    on.y = v;
+                }
+                kept.push(on);
+            }
+            if b >= 0.0 {
+                kept.push(c);
+            }
+            last = c;
         }
+        points = kept;
     }
-    if !crossing.is_empty() {
-        let crossing = MultiLineString(crossing);
-        inside.extend(m.clip(&crossing, false).0);
-        outside.extend(m.clip(&crossing, true).0);
-    }
-    (inside, outside)
+    let mut out = LineString(points);
+    out.close();
+    out
 }
 
-/// `a op b`, or `None` for inputs this does not cover (a collection of mixed dimensions,
-/// curves, or a polygon operation `geo` cannot do).
-pub(crate) fn set_operation(op: SetOp, ga: &Geom, gb: &Geom) -> Option<Geometry<f64>> {
-    let (a, b) = (&ga.geometry, &gb.geometry);
-    let (pa, pb) = (parts(a)?, parts(b)?);
-    let prepared = |g: &Geometry<f64>| Prepared::new(g);
-    let mut out = Out::default();
-    use Parts::{Areas, Lines, Points};
+/// `m` as far as it matters near `other`, when it is much larger: `geo` puts both inputs on
+/// one grid of whole numbers, and a small area beside a very large one gets few of them (#2360).
+fn cut_near<'m>(m: &'m MultiPolygon<f64>, other: &MultiPolygon<f64>) -> Cow<'m, MultiPolygon<f64>> {
+    let (Some(large), Some(small)) = (m.bounding_rect(), other.bounding_rect()) else {
+        return Cow::Borrowed(m);
+    };
+    let size = |r: Rect<f64>| r.width().max(r.height());
+    let margin = size(small);
+    if margin == 0.0 || size(large) < 16.0 * margin {
+        return Cow::Borrowed(m);
+    }
+    let by = Coord {
+        x: margin,
+        y: margin,
+    };
+    let window = Rect::new(small.min() - by, small.max() + by);
+    let polygons = m.0.iter().filter_map(|p| {
+        let exterior = cut_ring(p.exterior(), window);
+        let interiors = p.interiors().iter().map(|r| cut_ring(r, window));
+        (exterior.0.len() >= 4)
+            .then(|| Polygon::new(exterior, interiors.filter(|r| r.0.len() >= 4).collect()))
+    });
+    Cow::Owned(MultiPolygon(polygons.collect()))
+}
+
+/// The area both cover, and the lines and points where they only touch.
+fn shared_areas(x: &MultiPolygon<f64>, y: &MultiPolygon<f64>, out: &mut Out) {
+    let (Some(rx), Some(ry)) = (x.bounding_rect(), y.bounding_rect()) else {
+        return;
+    };
+    if !rx.intersects(&ry) {
+        return;
+    }
+    let touching = segments::touching(&rings_near(x, ry), &rings_near(y, rx));
+    let (cut_x, cut_y) = (cut_near(x, y), cut_near(y, x));
+    out.areas = tidy_areas(cut_x.intersection(&*cut_y), &cut_x, &cut_y);
+    out.lines = touching.lines;
+    // An edge that ends on the other area's edge is mostly a corner of the area both cover,
+    // whose vertices are rounded: see `tidy_areas`.
+    let size = |r: Rect<f64>| r.width().max(r.height());
+    let tolerance = size(rx).min(size(ry)) * 1e-7;
+    let mut points = touching.points;
+    points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    points.dedup();
+    if points.is_empty() {
+        return;
+    }
+    let near = |rings: &Segments, p: Coord<f64>| rings.within(p, tolerance);
+    let edges = Segments::new(
+        out.areas
+            .iter()
+            .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors())),
+    );
+    let lines = Segments::new(&out.lines);
+    out.points = points
+        .into_iter()
+        .filter(|p| !near(&edges, *p) && !near(&lines, *p))
+        .map(Point)
+        .collect();
+}
+
+/// `a op b`.
+pub(crate) fn set_operation(op: SetOp, ga: &Geom, gb: &Geom) -> Geometry<f64> {
     use SetOp::*;
-    // Dimension of an empty result.
-    let dim = |p: &Parts| match p {
-        Points(_) => 0u8,
-        Lines(_) => 1,
-        Areas(_) => 2,
-    };
-    let empty = match op {
-        Intersection => dim(&pa).min(dim(&pb)),
-        Difference => dim(&pa),
-        _ => dim(&pa).max(dim(&pb)),
-    };
-    match (op, &pa, &pb) {
-        (_, Areas(x), Areas(y)) => {
-            let m = match op {
-                Intersection => x.intersection(y),
-                Union => x.union(y),
-                Difference => x.difference(y),
-                SymDifference => x.xor(y),
+    let (a, b) = (Set::new(ga), Set::new(gb));
+    let mut out = Out::default();
+    let (x, y) = (&a.areas, &b.areas);
+    let both = !x.0.is_empty() && !y.0.is_empty();
+    match op {
+        Intersection => {
+            if both {
+                shared_areas(x, y, &mut out);
+            }
+            for (set, lines) in [(&a, &b.lines), (&b, &a.lines)] {
+                if let Some(area) = set.edges()
+                    && !lines.is_empty()
+                {
+                    let clipped = clip(area, lines);
+                    out.lines.extend(clipped.inside);
+                    out.points.extend(clipped.touches.into_iter().map(Point));
+                }
+            }
+            if !a.lines.is_empty() && !b.lines.is_empty() {
+                let others = Segments::new(&b.lines);
+                out.lines.extend(segments::shared(&a.lines, &others));
+                out.points.extend(
+                    segments::crossings(&a.lines, &others)
+                        .into_iter()
+                        .map(Point),
+                );
+            }
+            for (set, points) in [(&a, &b.points), (&b, &a.points)] {
+                out.points.extend(points.iter().filter(|p| {
+                    set.in_area(**p) || on_lines(&set.lines, **p) || set.points.contains(p)
+                }));
+            }
+            let lines = std::mem::take(&mut out.lines);
+            out.points.retain(|p| !on_lines(&lines, *p));
+            out.lines = lines;
+            return out.geometry(a.dimension.min(b.dimension));
+        }
+        Difference => {
+            out.areas = if both {
+                let y = cut_near(y, x);
+                tidy_areas(x.difference(&*y), x, &y)
+            } else {
+                x.0.clone()
             };
-            return Some(tidy_areas(m, x, y));
+            out.lines = b.lines_outside(&a.lines);
+            out.points = b.points_outside(&a.points);
         }
-        // Line against area.
-        (Difference, Areas(m), Lines(_) | Points(_)) => out.areas = m.0.clone(),
-        (_, Lines(l), Areas(m)) | (_, Areas(m), Lines(l)) => {
-            let area = if matches!(pa, Areas(_)) { ga } else { gb };
-            let (inside, outside) = clip(area, m, l);
-            match op {
-                Intersection => out.lines = inside,
-                Difference => out.lines = outside,
-                _ => {
-                    out.areas = m.0.clone();
-                    out.lines = outside;
-                }
-            }
-        }
-        // Point against area.
-        (_, Points(p), Areas(_)) | (_, Areas(_), Points(p)) => {
-            let area = if matches!(pa, Areas(_)) { a } else { b };
-            let prepared = prepared(area);
-            let (inside, outside): (Vec<Point<f64>>, Vec<Point<f64>>) = p
-                .iter()
-                .partition(|q| point_in_areas(prepared.as_ref(), **q));
-            match op {
-                Intersection => out.points = inside,
-                Difference => out.points = outside, // points minus area (area minus points is above)
-                _ => {
-                    if let Areas(m) = if matches!(pa, Areas(_)) { &pa } else { &pb } {
-                        out.areas = m.0.clone();
-                    }
-                    out.points = outside;
-                }
-            }
-        }
-        // Lines against lines.
-        (Intersection, Lines(x), Lines(y)) => {
-            out.lines = line_overlaps(x, y, true);
-            out.points = crossings(x, y)
-                .into_iter()
-                .filter(|p| !on_segments(&out.lines, *p))
-                .collect();
-        }
-        (Difference, Lines(x), Lines(y)) => out.lines = line_overlaps(x, y, false),
-        (Union, Lines(x), Lines(y)) => {
-            out.lines = x.0.clone();
-            out.lines.extend(line_overlaps(y, x, false));
-        }
-        (SymDifference, Lines(x), Lines(y)) => {
-            out.lines = line_overlaps(x, y, false);
-            out.lines.extend(line_overlaps(y, x, false));
-        }
-        // Points against lines.
-        (_, Points(p), Lines(l)) | (_, Lines(l), Points(p)) => {
-            let (on, off): (Vec<Point<f64>>, Vec<Point<f64>>) =
-                p.iter().partition(|q| point_on_lines(l, **q));
-            match op {
-                Intersection => out.points = on,
-                Difference if matches!(pa, Points(_)) => out.points = off,
-                Difference => out.lines = l.0.clone(),
-                _ => {
-                    out.lines = l.0.clone();
-                    out.points = off;
-                }
-            }
-        }
-        // Points against points.
-        (_, Points(x), Points(y)) => {
-            let (in_y, not_y): (Vec<Point<f64>>, Vec<Point<f64>>) =
-                x.iter().partition(|p| y.contains(p));
-            out.points = match op {
-                Intersection => in_y,
-                Difference => not_y,
-                Union => x.iter().chain(y).copied().collect(),
-                SymDifference => not_y
-                    .into_iter()
-                    .chain(y.iter().filter(|p| !x.contains(p)).copied())
-                    .collect(),
+        Union | SymDifference => {
+            out.areas = match (both, op) {
+                (true, Union) => tidy_areas(x.union(y), x, y),
+                (true, _) => tidy_areas(x.xor(y), x, y),
+                (false, _) => x.0.iter().chain(&y.0).cloned().collect(),
             };
+            if op == Union {
+                out.lines = match b.edges() {
+                    Some(area) => clip(area, &a.lines).outside,
+                    None => a.lines.clone(),
+                };
+                out.lines.extend(a.lines_outside(&b.lines));
+                out.points = b.points_apart(&a.points);
+                out.points.extend(a.points_apart(&b.points));
+            } else {
+                out.lines = b.lines_outside(&a.lines);
+                out.lines.extend(a.lines_outside(&b.lines));
+                out.points = b.points_outside(&a.points);
+                out.points.extend(a.points_outside(&b.points));
+            }
         }
     }
-    Some(out.geometry(empty))
+    let empty = match op {
+        Difference => a.dimension,
+        _ => a.dimension.max(b.dimension),
+    };
+    out.geometry(empty)
 }
 
 #[cfg(test)]
@@ -503,43 +573,43 @@ mod tests {
     fn line_and_polygon() {
         let square = g("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))");
         let line = g("LINESTRING(-5 5, 15 5)");
-        let i = set_operation(SetOp::Intersection, &line, &square).unwrap();
+        let i = set_operation(SetOp::Intersection, &line, &square);
         assert_eq!(text(&i), "LINESTRING(0 5,10 5)");
-        let i = set_operation(SetOp::Intersection, &square, &line).unwrap();
+        let i = set_operation(SetOp::Intersection, &square, &line);
         assert_eq!(text(&i), "LINESTRING(0 5,10 5)");
-        let d = set_operation(SetOp::Difference, &line, &square).unwrap();
+        let d = set_operation(SetOp::Difference, &line, &square);
         assert_eq!(text(&d), "MULTILINESTRING((-5 5,0 5),(10 5,15 5))");
-        let d = set_operation(SetOp::Difference, &square, &line).unwrap();
-        assert!(matches!(d, Geometry::MultiPolygon(_)));
+        let d = set_operation(SetOp::Difference, &square, &line);
+        assert!(matches!(d, Geometry::Polygon(_)));
         let inside = g("LINESTRING(1 1, 2 2, 3 1)");
-        let i = set_operation(SetOp::Intersection, &inside, &square).unwrap();
+        let i = set_operation(SetOp::Intersection, &inside, &square);
         assert_eq!(text(&i), "LINESTRING(1 1,2 2,3 1)");
-        let d = set_operation(SetOp::Difference, &inside, &square).unwrap();
+        let d = set_operation(SetOp::Difference, &inside, &square);
         assert_eq!(text(&d), "MULTILINESTRING EMPTY");
-        let u = set_operation(SetOp::Union, &line, &square).unwrap();
+        let u = set_operation(SetOp::Union, &line, &square);
         assert!(
             matches!(u, Geometry::GeometryCollection(ref c) if c.0.len() == 2),
             "{}",
             text(&u)
         );
         let away = g("LINESTRING(20 20, 30 30)");
-        let i = set_operation(SetOp::Intersection, &away, &square).unwrap();
+        let i = set_operation(SetOp::Intersection, &away, &square);
         assert_eq!(text(&i), "MULTILINESTRING EMPTY");
     }
 
     #[test]
     fn point_cases() {
         let square = g("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))");
-        let i = set_operation(SetOp::Intersection, &g("POINT(5 5)"), &square).unwrap();
+        let i = set_operation(SetOp::Intersection, &g("POINT(5 5)"), &square);
         assert_eq!(text(&i), "POINT(5 5)");
-        let i = set_operation(SetOp::Intersection, &g("POINT(50 5)"), &square).unwrap();
+        let i = set_operation(SetOp::Intersection, &g("POINT(50 5)"), &square);
         assert_eq!(text(&i), "MULTIPOINT EMPTY");
-        let d = set_operation(SetOp::Difference, &g("MULTIPOINT((5 5),(50 5))"), &square).unwrap();
+        let d = set_operation(SetOp::Difference, &g("MULTIPOINT((5 5),(50 5))"), &square);
         assert_eq!(text(&d), "POINT(50 5)");
         let line = g("LINESTRING(0 0, 10 0)");
-        let i = set_operation(SetOp::Intersection, &line, &g("POINT(5 0)")).unwrap();
+        let i = set_operation(SetOp::Intersection, &line, &g("POINT(5 0)"));
         assert_eq!(text(&i), "POINT(5 0)");
-        let u = set_operation(SetOp::Union, &g("POINT(1 1)"), &g("POINT(2 2)")).unwrap();
+        let u = set_operation(SetOp::Union, &g("POINT(1 1)"), &g("POINT(2 2)"));
         assert_eq!(text(&u), "MULTIPOINT((1 1),(2 2))");
     }
 
@@ -547,16 +617,220 @@ mod tests {
     fn lines_and_lines() {
         let a = g("LINESTRING(0 0, 10 0)");
         let b = g("LINESTRING(5 0, 15 0)");
-        let i = set_operation(SetOp::Intersection, &a, &b).unwrap();
+        let i = set_operation(SetOp::Intersection, &a, &b);
         assert_eq!(text(&i), "LINESTRING(5 0,10 0)");
-        let d = set_operation(SetOp::Difference, &a, &b).unwrap();
+        let d = set_operation(SetOp::Difference, &a, &b);
         assert_eq!(text(&d), "LINESTRING(0 0,5 0)");
         let cross = g("LINESTRING(3 -1, 3 1)");
-        let i = set_operation(SetOp::Intersection, &a, &cross).unwrap();
+        let i = set_operation(SetOp::Intersection, &a, &cross);
         assert_eq!(text(&i), "POINT(3 0)");
-        let d = set_operation(SetOp::Difference, &a, &cross).unwrap();
+        let d = set_operation(SetOp::Difference, &a, &cross);
         assert_eq!(text(&d), "LINESTRING(0 0,10 0)");
-        let s = set_operation(SetOp::SymDifference, &a, &b).unwrap();
+        let s = set_operation(SetOp::SymDifference, &a, &b);
         assert_eq!(text(&s), "MULTILINESTRING((0 0,5 0),(10 0,15 0))");
+    }
+
+    fn op(op: SetOp, a: &str, b: &str) -> String {
+        text(&set_operation(op, &g(a), &g(b)))
+    }
+
+    /// The answers of GEOS: what touches is part of the intersection too (#2345).
+    #[test]
+    fn intersections_where_geometries_touch() {
+        let square = "POLYGON((0 0,2 0,2 2,0 2,0 0))";
+        for (a, b, expected) in [
+            (
+                square,
+                "POLYGON((2 0,4 0,4 2,2 2,2 0))",
+                "LINESTRING(2 0,2 2)",
+            ),
+            (
+                square,
+                "POLYGON((2 0,2 2,4 2,4 0,2 0))",
+                "LINESTRING(2 0,2 2)",
+            ),
+            (square, "POLYGON((2 2,4 2,4 4,2 4,2 2))", "POINT(2 2)"),
+            (square, "LINESTRING(2 2,9 9)", "POINT(2 2)"),
+            (
+                square,
+                "LINESTRING(1 3,3 1,1 1)",
+                "GEOMETRYCOLLECTION(LINESTRING(2 1,1 1),POINT(2 2))",
+            ),
+            (
+                "POLYGON((0 0,6 0,6 2,2 2,2 6,0 6,0 0))",
+                "POLYGON((2 2,6 2,6 6,1 6,1 5,2 5,2 2))",
+                "GEOMETRYCOLLECTION(POLYGON((1 6,2 6,2 5,1 5,1 6)),LINESTRING(6 2,2 2,2 5))",
+            ),
+            // A hole, and what fills it.
+            (
+                "POLYGON((0 0,9 0,9 9,0 9,0 0),(3 3,3 6,6 6,6 3,3 3))",
+                "POLYGON((3 3,6 3,6 6,3 6,3 3))",
+                "LINESTRING(3 3,3 6,6 6,6 3,3 3)",
+            ),
+            // One part of each touches, another part overlaps.
+            (
+                "MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)),((5 5,7 5,7 7,5 7,5 5)))",
+                "MULTIPOLYGON(((2 1,4 1,4 3,2 3,2 1)),((6 6,8 6,8 8,6 8,6 6)))",
+                "GEOMETRYCOLLECTION(POLYGON((6 7,7 7,7 6,6 6,6 7)),LINESTRING(2 1,2 2))",
+            ),
+            // The edge both parts of the first have is inside it, and no line of its own.
+            (
+                "MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)),((2 0,4 0,4 2,2 2,2 0)))",
+                "POLYGON((2 0,4 0,4 2,2 2,2 0))",
+                "POLYGON((2 2,4 2,4 0,2 0,2 2))",
+            ),
+            (square, "POLYGON((5 5,6 5,6 6,5 5))", "MULTIPOLYGON EMPTY"),
+        ] {
+            assert_eq!(op(SetOp::Intersection, a, b), expected, "{a} {b}");
+        }
+    }
+
+    /// A collection is an argument as any other (#2349).
+    #[test]
+    fn collections() {
+        let c = "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,5 5))";
+        let p = "POLYGON((0 0,2 0,2 2,0 2,0 0))";
+        assert_eq!(
+            op(SetOp::Union, c, p),
+            "GEOMETRYCOLLECTION(POLYGON((0 0,2 0,2 2,0 2,0 0)),LINESTRING(2 2,5 5))"
+        );
+        assert_eq!(op(SetOp::Difference, c, p), "LINESTRING(2 2,5 5)");
+        assert_eq!(op(SetOp::Difference, p, c), p);
+        assert_eq!(op(SetOp::Intersection, c, p), "LINESTRING(0 0,2 2)");
+        assert_eq!(
+            op(SetOp::SymDifference, p, c),
+            "GEOMETRYCOLLECTION(POLYGON((0 0,2 0,2 2,0 2,0 0)),LINESTRING(2 2,5 5))"
+        );
+        assert_eq!(
+            op(SetOp::Intersection, "GEOMETRYCOLLECTION(POINT(1 1))", p),
+            "POINT(1 1)"
+        );
+        // Overlapping members are one area.
+        let two =
+            "GEOMETRYCOLLECTION(POLYGON((0 0,2 0,2 2,0 2,0 0)),POLYGON((1 0,3 0,3 2,1 2,1 0)))";
+        assert_eq!(
+            op(SetOp::Intersection, two, "LINESTRING(-1 1,9 1)"),
+            "LINESTRING(0 1,3 1)"
+        );
+        assert_eq!(
+            op(SetOp::Difference, "GEOMETRYCOLLECTION EMPTY", p),
+            "MULTIPOINT EMPTY"
+        );
+    }
+
+    /// Lines that run over themselves or each other count once.
+    #[test]
+    fn repeated_lines() {
+        let back = "LINESTRING(0 0,4 0,2 0)";
+        assert_eq!(
+            op(SetOp::Union, back, "LINESTRING(3 0,5 0)"),
+            "MULTILINESTRING((0 0,4 0),(4 0,5 0))"
+        );
+        assert_eq!(
+            op(SetOp::Intersection, back, "LINESTRING(1 0,9 0)"),
+            "LINESTRING(1 0,4 0)"
+        );
+    }
+
+    /// New vertices are the crossings, and a small area beside a very large one stays exact
+    /// (#2360). The areas are PostGIS's.
+    #[test]
+    fn a_small_and_a_very_large_area() {
+        use geo::Area;
+        let small = "POLYGON((0.3 0.3,1.3 0.35,1.2 1.3,0.33 1.3,0.3 0.3))";
+        for s in ["1e5", "1e6", "1e7", "1e9"] {
+            let large = format!("POLYGON((0.77 -{s},{s} -{s},{s} {s},0.87 {s},0.77 -{s}))");
+            for (a, b, o, expected) in [
+                (small, large.as_str(), SetOp::Intersection, 0.41426),
+                (large.as_str(), small, SetOp::Intersection, 0.41426),
+                (small, large.as_str(), SetOp::Difference, 0.49824),
+            ] {
+                let area = set_operation(o, &g(a), &g(b)).unsigned_area();
+                assert!((area - expected).abs() < 2e-5, "{o:?} {s}: {area}");
+            }
+        }
+        assert_eq!(
+            op(
+                SetOp::Intersection,
+                "POLYGON((0 0,3 0,0 4,0 0))",
+                "POLYGON((0 0,4 0,4 1.6,0 1.6,0 0))"
+            ),
+            "POLYGON((0 1.6,1.7999999999999998 1.6,3 0,0 0,0 1.6))"
+        );
+    }
+
+    /// On random shapes of a small grid, where touching is common, two geometries intersect when
+    /// and only when their intersection is not empty, and the areas and lengths of the four
+    /// operations add up.
+    #[test]
+    fn random_shapes_agree_with_the_relations() {
+        use geo::{Area, HasDimensions, Length, Validation};
+        let length = |g: &Geometry<f64>| -> f64 {
+            crate::postgis_processing::lines_of(g)
+                .iter()
+                .map(|l| geo::Euclidean.length(l))
+                .sum()
+        };
+        let mut state = 7u64;
+        let mut next = move |n: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % n
+        };
+        let mut shape = move || loop {
+            let n = 3 + next(5);
+            let mut c: Vec<Coord<f64>> = (0..n)
+                .map(|_| Coord {
+                    x: next(7) as f64,
+                    y: next(7) as f64,
+                })
+                .collect();
+            c.dedup();
+            if c.len() < 3 {
+                continue;
+            }
+            let shape = if next(3) == 0 {
+                Geometry::LineString(LineString(c))
+            } else {
+                Geometry::Polygon(Polygon::new(LineString(c), vec![]))
+            };
+            if shape.is_valid() && (shape.unsigned_area() > 0.0 || length(&shape) > 0.0) {
+                return Geom::new(shape, crate::literal::Crs::Crs84);
+            }
+        };
+        for _ in 0..3000 {
+            let (a, b) = (shape(), shape());
+            let all = [
+                SetOp::Intersection,
+                SetOp::Union,
+                SetOp::Difference,
+                SetOp::SymDifference,
+            ];
+            let [i, u, d, x] = all.map(|o| set_operation(o, &a, &b));
+            let shown = || format!("{} {}\n{}", text(&a.geometry), text(&b.geometry), text(&i));
+            assert_eq!(
+                crate::fast::intersects(&a, &b),
+                !i.is_empty(),
+                "{}",
+                shown()
+            );
+            for (r, back) in [
+                (&i, SetOp::Intersection),
+                (&u, SetOp::Union),
+                (&x, SetOp::SymDifference),
+            ] {
+                let r = r.unsigned_area() + length(r);
+                let back = set_operation(back, &b, &a);
+                let back = back.unsigned_area() + length(&back);
+                assert!((r - back).abs() < 1e-6, "{}", shown());
+            }
+            let near = |v: f64, w: f64| assert!((v - w).abs() < 1e-6, "{v} {w} {}", shown());
+            near(u.unsigned_area(), i.unsigned_area() + x.unsigned_area());
+            near(
+                a.geometry.unsigned_area(),
+                i.unsigned_area() + d.unsigned_area(),
+            );
+        }
     }
 }

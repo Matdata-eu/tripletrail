@@ -35,6 +35,7 @@ mod postgis_shapes;
 mod postgis_zm;
 mod predicate;
 pub mod rail;
+mod segments;
 mod setops;
 pub mod sets;
 mod skeleton;

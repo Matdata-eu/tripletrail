@@ -1551,7 +1551,7 @@ pub fn function_table() -> FunctionTable {
                 } else {
                     one_space(&a, &b).then_some(Aligned::Same(&b))?
                 };
-                let r = crate::setops::set_operation(op, &a, &b)?;
+                let r = crate::setops::set_operation(op, &a, &b);
                 Some(literal_like(&r, &a.crs, &args[0]))
             });
             if geosparql {

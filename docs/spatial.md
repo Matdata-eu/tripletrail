@@ -18,7 +18,12 @@
   The four set operations take points, lines and polygons in any combination, with the
   PostGIS semantics: the intersection of a line and a polygon is the part of the line inside
   it, a difference keeps the parts of the first geometry outside the second, and a union of
-  geometries of different dimensions is a collection.
+  geometries of different dimensions is a collection. Collections are arguments as any other
+  geometry. An intersection has everything the two share, also where they only touch: two
+  parcels with a common border give that border as a line, and two that also overlap elsewhere
+  a collection of polygons and lines (`ST_CollectionExtract(…, 3)` keeps the polygons). Two
+  polygons are laid on one grid of about a billionth of their extent; for an intersection or a
+  difference that is the extent of the smaller one, or of the first.
 - Serialisation: `asWKT`, `asGeoJSON`, `asGML` (GML 3.2), `asKML`, `asDGGS` (H3 cells, below).
 - Aggregates: `aggBoundingBox`, `aggBoundingCircle`, `aggCentroid`, `aggConcaveHull`,
   `aggConvexHull`, `aggUnion`.
