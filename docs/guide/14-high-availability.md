@@ -219,6 +219,21 @@ _askResult
 true
 ```
 
+The clients do the same without the headers. In JavaScript, a write gives its `version`, and a read
+takes it as `minVersion`:
+
+```js
+const { version } = await leader.update("INSERT DATA { <x:a> <x:b> <x:c> }");
+await replica.ask("ASK { <x:a> <x:b> <x:c> }", { minVersion: version });
+```
+
+In Python, `last_version` has it after a write:
+
+```python
+leader.update("INSERT DATA { <x:a> <x:b> <x:c> }")
+replica.query("ASK { <x:a> <x:b> <x:c> }", min_version=leader.last_version)
+```
+
 After a failover, the new leader has a timeline of its own: a replica that follows it answers a
 version of the old leader's timeline with `503` (`rail follows timeline … of its leader, not
 …`). Read from the leader then, or drop the header once the write is a few seconds old.

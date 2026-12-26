@@ -650,9 +650,94 @@ fn aggregates() {
     };
     assert_eq!(agg("ST_Extent"), "POLYGON((2 0,2 1,0 1,0 0,2 0))");
     assert_eq!(agg("ST_CollectAgg"), "MULTIPOINT((0 0),(2 1))");
+    assert_eq!(agg("ST_UnionAgg"), "MULTIPOINT((0 0),(2 1))");
+}
+
+/// An aggregate gives what its function of one geometry gives for the collected group, with
+/// lines and points dissolved (#2347) and heights kept (#2352).
+#[test]
+fn aggregates_equal_their_scalar_forms() {
+    let e = Engine::new().unwrap();
+    let groups: [&[&str]; 6] = [
+        &[
+            "LINESTRING(0 0,10 0)",
+            "LINESTRING(5 0,15 0)",
+            "LINESTRING(0 0,10 0)",
+        ],
+        &["POINT(1 1)", "POINT(1 1)"],
+        &["POLYGON((0 0,10 0,10 10,0 10,0 0))", "LINESTRING(5 5,15 5)"],
+        &["POINT Z(0 0 1)", "POINT Z(4 0 2)", "POINT Z(0 4 3)"],
+        &[
+            "LINESTRING Z(0 0 1,10 0 2)",
+            "LINESTRING Z(10 0 2,10 10 3)",
+            "LINESTRING Z(10 10 3,0 0 1)",
+            "LINESTRING Z(5 -5 4,5 0 6)",
+        ],
+        &[
+            "POLYGON Z((0 0 1,4 0 1,4 4 1,0 4 1,0 0 1))",
+            "POLYGON Z((4 0 1,8 0 5,8 4 5,4 4 1,4 0 1))",
+        ],
+    ];
+    let one = |select: String| {
+        let QueryResults::Solutions(mut s) = e
+            .query(&format!(
+                "{PREFIXES} PREFIX geof: <http://www.opengis.net/def/function/geosparql/> {select}"
+            ))
+            .unwrap()
+        else {
+            panic!()
+        };
+        match s.next().unwrap().unwrap().get("v") {
+            Some(tripletrail::oxigraph::model::Term::Literal(l)) => l.value().to_owned(),
+            other => panic!("{select}: {other:?}"),
+        }
+    };
+    let mut unions = Vec::new();
+    for group in groups {
+        let terms: Vec<String> = group.iter().map(|g| wkt(g)).collect();
+        let rows = terms.join(" ");
+        let collected = format!("st:ST_Collect({})", terms.join(", "));
+        for (aggregate, scalar) in [
+            ("geof:aggUnion", "st:ST_UnaryUnion"),
+            ("st:ST_UnionAgg", "st:ST_UnaryUnion"),
+            ("st:ST_MemUnion", "st:ST_UnaryUnion"),
+            ("st:ST_CollectAgg", ""),
+            ("geof:aggConvexHull", "geof:convexHull"),
+            ("geof:aggConcaveHull", "geof:concaveHull"),
+            ("st:ST_PolygonizeAgg", "st:ST_Polygonize"),
+        ] {
+            let got = one(format!(
+                "SELECT ({aggregate}(?g) AS ?v) {{ VALUES ?g {{ {rows} }} }}"
+            ));
+            let expected = one(format!("SELECT ({scalar}({collected}) AS ?v) {{}}"));
+            assert_eq!(got, expected, "{aggregate} of {group:?}");
+            if aggregate == "geof:aggUnion" {
+                unions.push(got.clone());
+            }
+            let empty = got.ends_with("EMPTY");
+            assert!(
+                empty || got.contains(" Z") == group[0].contains(" Z"),
+                "{aggregate} of {group:?}: {got}"
+            );
+        }
+        let clusters = one(format!(
+            "SELECT (st:ST_ClusterIntersecting(?g) AS ?v) {{ VALUES ?g {{ {rows} }} }}"
+        ));
+        assert_eq!(
+            clusters.contains(" Z"),
+            group[0].contains(" Z"),
+            "{clusters}"
+        );
+    }
     assert_eq!(
-        agg("ST_UnionAgg"),
-        "GEOMETRYCOLLECTION(POINT(0 0),POINT(2 1))"
+        unions[..5],
+        [
+            "MULTILINESTRING((0 0,5 0),(5 0,10 0),(10 0,15 0))",
+            "POINT(1 1)",
+            "GEOMETRYCOLLECTION(POLYGON((0 10,10 10,10 0,0 0,0 10)),LINESTRING(10 5,15 5))",
+            "MULTIPOINT Z((0 0 1),(4 0 2),(0 4 3))",
+            "MULTILINESTRING Z((0 0 1,5 0 6),(5 0 6,10 0 2),(10 0 2,10 10 3),(10 10 3,0 0 1),(5 -5 4,5 0 6))",
+        ]
     );
 }
 
@@ -793,4 +878,132 @@ fn snapping_keeps_z_and_m() {
             ],
         );
     }
+}
+
+/// `ST_AsTWKB` without a precision keeps degrees to about a metre (#2350).
+#[test]
+fn twkb_precision() {
+    let e = Engine::new().unwrap();
+    let brussels = wkt("POINT(4.35 50.85)");
+    let lambert = wkt("<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149000.4 170000.6)");
+    let back = |g: &str, precision: &str| {
+        format!("st:ST_AsText(st:ST_GeomFromTWKB(st:ST_AsTWKB({g}{precision})))")
+    };
+    check(
+        &e,
+        &[
+            (back(&brussels, ""), Some("POINT(4.35 50.85)")),
+            (back(&brussels, ", 0"), Some("POINT(4 51)")),
+            (back(&brussels, ", 1"), Some("POINT(4.4 50.9)")),
+            (back(&lambert, ""), Some("POINT(149000 170001)")),
+        ],
+    );
+}
+
+/// `ST_RemoveRepeatedPoints` keeps both ends of a line, and every line (#2354).
+#[test]
+fn repeated_points_and_the_ends_of_lines() {
+    let e = Engine::new().unwrap();
+    let call = |g: &str, tolerance: &str| {
+        let g = wkt(g);
+        format!("st:ST_AsText(st:ST_RemoveRepeatedPoints({g}{tolerance}))")
+    };
+    check(
+        &e,
+        &[
+            (
+                call("LINESTRING(0 0,1 0)", ", 1.5"),
+                Some("LINESTRING(0 0,1 0)"),
+            ),
+            (
+                call("MULTILINESTRING((0 0,1 0),(5 5,9 9))", ", 1.5"),
+                Some("MULTILINESTRING((0 0,1 0),(5 5,9 9))"),
+            ),
+            (
+                call("LINESTRING(0 0,1 0,2 0,5 0,5.1 0)", ", 0.5"),
+                Some("LINESTRING(0 0,1 0,2 0,5.1 0)"),
+            ),
+            (
+                call("POLYGON((0 0,1 0,1 1,0 1,0 0))", ", 5"),
+                Some("POLYGON((0 0,1 1,0 1,0 0))"),
+            ),
+            (
+                call("LINESTRING(1 1,1 1,2 2,2 2)", ""),
+                Some("LINESTRING(1 1,2 2)"),
+            ),
+        ],
+    );
+    // Whatever the line and the tolerance.
+    let mut seed = 5u64;
+    let mut random = |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % n
+    };
+    for _ in 0..200 {
+        let points: Vec<String> = (0..2 + random(6))
+            .map(|_| format!("{} {}", random(8), random(8)))
+            .collect();
+        let line = wkt(&format!("LINESTRING({})", points.join(",")));
+        let thin = format!("st:ST_RemoveRepeatedPoints({line}, {})", random(12));
+        for end in ["ST_StartPoint", "ST_EndPoint"] {
+            assert_eq!(
+                value(&e, &format!("st:{end}({thin})")),
+                value(&e, &format!("st:{end}({line})")),
+                "{thin}"
+            );
+        }
+    }
+}
+
+/// One cell for every point (#2206), also for points on a raster, two points and points in a
+/// row; the Hausdorff distance reaches the middle of a segment (#2213).
+#[test]
+fn voronoi_cells_and_hausdorff_distance() {
+    let e = Engine::new().unwrap();
+    let raster = "MULTIPOINT((4.0 50.0),(4.0 50.4),(4.1 50.0),(4.1 50.1),(4.1 50.3),(4.2 50.3),\
+                  (4.3 50.2),(4.4 50.1),(4.4 50.2),(4.5 50.0))";
+    for (points, cells) in [
+        (raster, "10"),
+        ("MULTIPOINT((0 0),(1 1))", "2"),
+        ("MULTIPOINT((4 50),(4.1 50),(4.2 50))", "3"),
+        ("MULTIPOINT((4.3 50.2),(4.4 50.1),(4.5 50.0))", "3"),
+    ] {
+        let call = format!(
+            "st:ST_NumGeometries(st:ST_VoronoiPolygons({}))",
+            wkt(points)
+        );
+        assert_eq!(value(&e, &call).as_deref(), Some(cells), "{points}");
+    }
+    let corners = wkt("MULTIPOINT((4 50),(4.1 50.1),(4 50.1),(4.1 50))");
+    let lines = format!("st:ST_VoronoiLines({corners})");
+    close(&e, &format!("st:ST_NumGeometries({lines})"), 4.0);
+    close(
+        &e,
+        &format!("st:ST_Length(st:ST_SetSRID({lines}, 25831))"),
+        0.4,
+    );
+    let point = wkt("POINT(1 1)");
+    assert_eq!(value(&e, &format!("st:ST_VoronoiPolygons({point})")), None);
+
+    let square = wkt("POLYGON((0 0,100 0,100 50,0 50,0 0))");
+    let more = wkt("POLYGON((0 0,50 0,100 0,100 50,0 50,0 0))");
+    close(
+        &e,
+        &format!("st:ST_HausdorffDistance({square}, {more})"),
+        0.0,
+    );
+    let (a, b) = (
+        wkt("LINESTRING(130 0,0 0,0 150)"),
+        wkt("LINESTRING(10 10,10 150,130 10)"),
+    );
+    close(
+        &e,
+        &format!("st:ST_HausdorffDistance({a}, {b})"),
+        14.142135623730951,
+    );
+    close(&e, &format!("st:ST_HausdorffDistance({a}, {b}, 0.5)"), 70.0);
+    assert_eq!(
+        value(&e, &format!("st:ST_HausdorffDistance({a}, {b}, 0)")),
+        None
+    );
 }

@@ -234,7 +234,8 @@ arm64) and Windows (x86_64). Each archive holds `LICENSE`, `NOTICE` and
 texts it ships, written by `.github/scripts/third-party-licenses.py` (run it locally after
 `cargo fetch --locked` to see the list). It publishes them as a GitHub release with `SHA256SUMS` and
 a CycloneDX 1.5 SBOM each for the binary and the Python package, made by `cargo-cyclonedx` from the
-lock files (`tripletrail-1.2.3.cdx.json`, `tripletrail-python-1.2.3.cdx.json`), and
+lock files (`tripletrail-1.2.3.cdx.json`, `tripletrail-python-1.2.3.cdx.json`), and the guide and the
+reference as web pages (`tripletrail-docs-1.2.3.tar.gz`, built by `docs/site/build.mjs`), and
 the notes are the CHANGELOG section followed by the commits since the last tag, grouped by
 type. Every file of the release gets `<file>.sigstore.json`, a keyless cosign signature by the
 workflow's identity, which the job checks before publishing (a dry run signs too, so its

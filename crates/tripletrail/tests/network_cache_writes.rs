@@ -4,7 +4,7 @@
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tripletrail::Engine;
-use tripletrail::pgr::{Network, predicates_read};
+use tripletrail::pgr::{Network, Renewed, predicates_read};
 
 const ROUTE: &str = r#"PREFIX ex: <http://example.com/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
     PREFIX tt: <http://w3id.org/tripletrail/fn#>
@@ -51,10 +51,10 @@ fn build(engine: &Engine, during: impl FnOnce()) -> bool {
     };
     engine
         .networks()
-        .get_or_build("net".into(), true, predicates_read(&pattern), false, || {
+        .get_or_build("net".into(), true, predicates_read(&pattern), false, |_| {
             let network = Network::build(engine.store(), &SparqlEvaluator::new, &pattern, true);
             during();
-            network
+            network.map(|n| Renewed::Changed(Box::new(n)))
         })
         .unwrap()
         .1
@@ -96,7 +96,7 @@ fn a_build_that_fails_leaves_nothing_behind() {
     let engine = Engine::new_tripletrail();
     let failed = engine
         .networks()
-        .get_or_build("net".into(), true, None, false, || {
+        .get_or_build("net".into(), true, None, false, |_| {
             Err(tripletrail::pgr::PgrError::Cancelled)
         });
     assert!(failed.is_err());

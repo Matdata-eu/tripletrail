@@ -15,11 +15,20 @@ use rustc_hash::FxHashSet;
 /// per SHACL-SPARQL constraint.
 const BATCH: usize = 4096;
 
+/// One violation a change adds.
+#[derive(Debug)]
+pub struct Added<'a> {
+    /// The focus node that was judged. That of `result` is another one for a property shape of
+    /// a property shape: the value node.
+    pub judged: Term,
+    pub result: ValidationResult<'a>,
+}
+
 /// The violations a change adds, as [`Shapes::added_violations`] finds them.
 #[derive(Debug, Default)]
 pub struct AddedViolations<'a> {
     /// The first of them, up to the limit asked for.
-    pub results: Vec<ValidationResult<'a>>,
+    pub results: Vec<Added<'a>>,
     /// How many there are.
     pub count: usize,
 }
@@ -74,20 +83,21 @@ impl Shapes {
                     if new.is_empty() {
                         break;
                     }
-                    let mut failing: Vec<Term> = new.iter().map(|v| v.judged.clone()).collect();
+                    let mut failing: Vec<Term> =
+                        new.iter().map(|v| v.added.judged.clone()).collect();
                     failing.dedup();
                     failing.retain(|f| before.is_focus_node(f, earlier));
                     let known: FxHashSet<(Term, u128)> = violations(before, &failing, earlier)
                         .into_iter()
-                        .map(|v| (v.judged, v.key))
+                        .map(|v| (v.added.judged, v.key))
                         .collect();
-                    new.retain(|v| !known.contains(&(v.judged.clone(), v.key)));
+                    new.retain(|v| !known.contains(&(v.added.judged.clone(), v.key)));
                 }
-                for Violation { key, result, .. } in new {
+                for Violation { key, added } in new {
                     if found.insert(key) {
                         out.count += 1;
                         if out.results.len() < limit {
-                            out.results.push(result);
+                            out.results.push(added);
                         }
                     }
                 }
@@ -100,13 +110,10 @@ impl Shapes {
     }
 }
 
-/// A result of severity `sh:Violation`.
+/// A result of severity `sh:Violation`, with its [finding key](ValidationResult::key).
 struct Violation<'a> {
-    /// The focus node that was judged. The result's own is another one for a property shape
-    /// of a property shape: the value node.
-    judged: Term,
     key: u128,
-    result: ValidationResult<'a>,
+    added: Added<'a>,
 }
 
 /// The results of severity `sh:Violation` of `foci` for `shape`.
@@ -117,9 +124,11 @@ fn violations<'a>(v: &Validator<'a>, foci: &[Term], shape: ShapeId) -> Vec<Viola
         v.report_focus(focus, shape, &mut |result| {
             if result.severity.as_ref() == sh::VIOLATION.into() {
                 out.push(Violation {
-                    judged: focus.clone(),
                     key: result.key(),
-                    result,
+                    added: Added {
+                        judged: focus.clone(),
+                        result,
+                    },
                 });
             }
         });

@@ -62,11 +62,25 @@ impl IdPath {
 
     /// Appends the nodes reached from `from` (forwards, or against the path when `!forward`)
     /// to `out`, as [`Path`] does with terms; repeats are removed by the caller.
-    fn eval(&self, g: &dyn IdGraph, from: &[TermId], forward: bool, out: &mut Vec<TermId>) {
+    /// Ends early, with only some of them, once `stop` says so.
+    fn eval(
+        &self,
+        g: &dyn IdGraph,
+        from: &[TermId],
+        forward: bool,
+        out: &mut Vec<TermId>,
+        stop: &dyn Fn() -> bool,
+    ) {
+        if stop() {
+            return;
+        }
         match self {
             Self::Predicate(None) => {}
             Self::Predicate(Some(p)) => {
                 for &n in from {
+                    if stop() {
+                        break;
+                    }
                     if forward {
                         g.object_ids(n, *p, out);
                     } else {
@@ -74,13 +88,13 @@ impl IdPath {
                     }
                 }
             }
-            Self::Inverse(p) => p.eval(g, from, !forward, out),
+            Self::Inverse(p) => p.eval(g, from, !forward, out, stop),
             Self::Sequence(list) => {
                 let mut current = from.to_vec();
                 let mut next = Vec::new();
                 let mut step = |s: &IdPath, current: &mut Vec<TermId>| {
                     next.clear();
-                    s.eval(g, current, forward, &mut next);
+                    s.eval(g, current, forward, &mut next, stop);
                     dedup(&mut next);
                     std::mem::swap(current, &mut next);
                     !current.is_empty()
@@ -102,12 +116,12 @@ impl IdPath {
             }
             Self::Alternative(list) => {
                 for p in list {
-                    p.eval(g, from, forward, out);
+                    p.eval(g, from, forward, out, stop);
                 }
             }
             Self::ZeroOrOne(p) => {
                 out.extend_from_slice(from);
-                p.eval(g, from, forward, out);
+                p.eval(g, from, forward, out, stop);
             }
             Self::ZeroOrMore(p) | Self::OneOrMore(p) => {
                 let mut seen: FxHashSet<TermId> = FxHashSet::default();
@@ -117,14 +131,14 @@ impl IdPath {
                     out.extend_from_slice(&frontier);
                 } else {
                     let mut first = Vec::new();
-                    p.eval(g, from, forward, &mut first);
+                    p.eval(g, from, forward, &mut first, stop);
                     frontier.extend(first.into_iter().filter(|n| seen.insert(*n)));
                     out.extend_from_slice(&frontier);
                 }
                 let mut next = Vec::new();
                 while !frontier.is_empty() {
                     next.clear();
-                    p.eval(g, &frontier, forward, &mut next);
+                    p.eval(g, &frontier, forward, &mut next, stop);
                     frontier.clear();
                     for n in next.drain(..) {
                         if seen.insert(n) {
@@ -359,17 +373,28 @@ impl Validator<'_> {
         if s.deactivated {
             return true;
         }
+        if self.stopped() {
+            return false;
+        }
         if !s.values.is_empty() || s.default_value.is_some() {
             // Constant value nodes need not be in the store: check this shape on terms.
             return ids
                 .term_of(focus)
                 .is_some_and(|focus| self.check(&focus, shape, depth));
         }
+        let key = self
+            .remembers(s, depth)
+            .then_some((focus, shape.0, depth as u8));
+        if let Some(k) = &key
+            && let Some(&known) = self.known_ids.borrow().get(k)
+        {
+            return known;
+        }
         let plan = self.plan(ids, shape);
         let values = match &plan.path {
             Some(p) => {
                 let mut out = Vec::new();
-                p.eval(ids, &[focus], true, &mut out);
+                p.eval(ids, &[focus], true, &mut out, &|| self.stopped());
                 dedup(&mut out);
                 out
             }
@@ -382,10 +407,15 @@ impl Validator<'_> {
             focus_term: OnceCell::new(),
             value_terms: OnceCell::new(),
         };
-        s.components
+        let ok = s
+            .components
             .iter()
             .zip(&plan.constants)
-            .all(|(c, k)| self.component_id(ids, c, k, &decoded, depth))
+            .all(|(c, k)| self.component_id(ids, c, k, &decoded, depth));
+        if let Some(k) = key {
+            self.remember(&self.known_ids, k, ok);
+        }
+        ok
     }
 
     fn component_id(
@@ -411,7 +441,7 @@ impl Validator<'_> {
         let others = || {
             let mut out = Vec::new();
             if let Constant::Path(p) = constant {
-                p.eval(ids, &[d.focus], true, &mut out);
+                p.eval(ids, &[d.focus], true, &mut out, &|| self.stopped());
                 dedup(&mut out);
             }
             out

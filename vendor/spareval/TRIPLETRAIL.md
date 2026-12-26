@@ -142,17 +142,46 @@ version the rest of the workspace uses).
    and `GRAPH ?g { :a :p+ :b }` gives each graph once, however many first steps lead there.
 22. **`LANG` gives the form of RFC 5646** (`src/expression.rs`, `Function::Lang`, with
    `oxttl::language`, #2073): `"en-GB"` for a literal the data has as `en-gb`, as Jena does.
-22. **Integers of up to 128 bits** (#2072, `src/dataset.rs`, `ExpressionTerm::BigIntegerLiteral`,
+23. **Integers of up to 128 bits** (#2072, `src/dataset.rs`, `ExpressionTerm::BigIntegerLiteral`,
    made by `ExpressionTerm::integer`; `src/expression.rs`, `integer_operation`,
    `cmp_big_integers`, `NumericBinaryOperands::BigInteger`; `src/eval.rs`, `Exact`): an integer
    outside 64 bits had no value, and a sum or product that left 64 bits was an error. Integers
    beyond 128 bits are `isNumeric` (`is_big_integer`) and nothing more.
-23. **Tagged strings, `NaN` and `SUBSTR` as Jena** (#2074): a string with a language tag has the
+24. **Tagged strings, `NaN` and `SUBSTR` as Jena** (#2074): a string with a language tag has the
    boolean value of a plain one (`effective_boolean_value`, and
    `boolean_value_of_term` for a dataset that has none for it, as Oxigraph's store; the W3C's proposed test `not-not`
    expects an error there, and is a known failure), `<`, `>`, `<=` and `>=` of numbers
    with `NaN` are false (`compare`), and `SUBSTR` rounds numbers that are not integers as
    `fn:substring` does (`substring_rounded`).
+25. **A longest computed value, and long texts under the memory limit** (`src/eval.rs`,
+   `CancellationToken::fits` and `keep`, `Refusing`; `src/expression.rs`, `fits`,
+   `regex_replace_within`; `src/kernel.rs`, `LONGEST_TEXT`): `CONCAT`, `REPLACE` and
+   `ENCODE_FOR_URI` ask before they make a text, and custom functions through
+   `custom_function_value_fits`. A value past the limit ends the query with `ValueTooLong`,
+   whatever the expression around it does. A text of 1 KiB or more that a `BIND` computes
+   counts against the memory limit until the query ends. The kernels of the id executor give
+   up past 1 MiB (their functions return `None` then), and the evaluator computes the rows.
+26. **An error is not the end of the rows** (#2342, `src/eval.rs`): `OFFSET` skips rows only, and
+   passes the first error on; it skipped a timeout or the memory limit too, and the query then had
+   no rows. An error in the pattern of an `EXISTS` ends the query (`CancellationToken::fail`,
+   given out by `Refusing`), where it counted as a row, and so does any error of the right side
+   of a `MINUS`, where only the limits did.
+27. **Undecided times are told** (#2241): `set_undecided_times_handler` (`src/eval.rs`) sets a
+   function that hears of a comparison or a difference of two dates or times without a value
+   because only one has a timezone (`compare`, `temporal_equals` and the subtraction in
+   `src/expression.rs`). The values do not change.
+28. **No lookups per row that read more than the hash join** (#2231, in `src/eval.rs`): a join on
+   a key and a variable made by `BIND` looked its triple patterns up for each row (#494), also
+   when the variable's value is shared by thousands of rows and the key by a few. It asks
+   `sparopt::hash_join_is_cheaper` first.
+29. **What a custom aggregate keeps counts against the memory limit** (`src/lib.rs`,
+   `AggregateFunctionAccumulator::held_bytes`; `src/eval.rs`, `CustomAccumulator`): an
+   accumulator says how much it holds, 0 unless it is written to, and the growth after each
+   value counts as the values of the built-in aggregates do. The triples a `CONSTRUCT`
+   remembers to leave out repeated ones take a quarter of the limit at most
+   (`ConstructIterator::emitted_bytes`).
+30. **A `SERVICE` call that ended with its query did not fail** (`src/eval.rs`): the query ends as
+   cancelled, also with `SILENT`, which stands for a call that failed.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

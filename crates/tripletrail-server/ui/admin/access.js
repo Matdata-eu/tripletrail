@@ -446,7 +446,7 @@ window.TripleTrailAccess = (function () {
     return rowRules(name, d, policies, licence);
   }
   const RULES = () => window.TripleTrailRowRules;
-  const short = (iri) => String(iri || "").replace(/^<|>$/g, "").replace(/^.*[/#:]/, "") || iri;
+  const short = (iri) => { const n = String(iri || "").replace(/^<|>$/g, "").replace(/^.*[/#:]/, ""); try { return decodeURIComponent(n) || iri; } catch (e) { return n || iri; } };
   const ruleLabel = (rule) => (RULES().KINDS.find((k) => "sg:" + k.kind === rule) || { label: rule }).label;
   /** The mark of a term only TripleTrail enforces (enterprise#120): a short label, and the
    *  reason a keyboard or a click opens. Text, not only colour. */

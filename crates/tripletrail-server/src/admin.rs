@@ -508,6 +508,7 @@ fn describe(state: &State, registry: &Registry, name: &str, detail: bool) -> Opt
         "damagedFile": damaged_file(entry),
         "unionDefaultGraph": entry.engine.union_default_graph(),
         "generatedShapes": crate::shapes::shows_generated(state, entry),
+        "onViolation": crate::on_violation::of(state, entry).name(),
         "entailment": match entry.engine.kept_entailment() {
             Some((graph, regime)) => {
                 json!({"regime": tripletrail::regime_name(regime), "graph": graph.as_str()})
@@ -732,6 +733,19 @@ pub(crate) fn authorized(state: &State, request: &Request) -> bool {
     }
 }
 
+/// Whether the caller administers the server: `tripletrail:admin` with access control, else
+/// whoever may change it (the holder of the admin token; anyone, without one).
+pub(crate) fn administers(
+    state: &State,
+    request: &Request,
+    caller: Option<&crate::auth::Caller>,
+) -> bool {
+    match &state.auth {
+        Some(_) => caller.is_some_and(crate::auth::Caller::is_admin),
+        None => authorized(state, request),
+    }
+}
+
 /// Whether the request carries `Authorization: Bearer <token>`.
 pub(crate) fn bearer_is(request: &Request, token: &str) -> bool {
     let given = crate::request_header(request, "Authorization")
@@ -770,11 +784,13 @@ fn scope<'a>(
     // An alias is judged by its own name and by the dataset it points to, so that no alias
     // that a server admin pointed elsewhere leads to another's data (a swap's release of the
     // old target included).
-    let dataset_admin = move |name: &str| {
+    let target_of = move |name: &str| {
         let registry = state.registry.read_unpoisoned();
         let alias = registry.aliases.get(name).map(|a| a.target.as_str());
-        let target = alias.or_else(|| registry.opening(name)).map(str::to_owned);
-        drop(registry);
+        alias.or_else(|| registry.opening(name)).map(str::to_owned)
+    };
+    let dataset_admin = move |name: &str| {
+        let target = target_of(name);
         state.auth.as_ref().is_some_and(|a| {
             a.access(caller, &[name]).admin
                 && target.is_none_or(|t| a.access(caller, &[t.as_str()]).admin)
@@ -799,6 +815,14 @@ fn scope<'a>(
     let monitor = caller.in_group(crate::auth::MONITOR);
     let policies = state.auth.as_ref().is_some_and(|a| a.policies_on());
     let get = matches!(method, Method::Get | Method::Head);
+    // An admin limited to some datasets is as their `admins`, and may read their logs for a
+    // replica; the rest of the server is not theirs.
+    let own = caller.in_group(crate::auth::ADMIN)
+        && match rest {
+            ["datasets", name, _, ..] => dataset_admin(name),
+            ["replication", name, ..] => get && dataset_admin(name),
+            _ => false,
+        };
     // The dataset list shows what the caller may read; these show a dataset's admins their own.
     let listing = get && matches!(rest, ["backups-list" | "tasks"] | ["tasks", _]);
     let allowed = match (method, rest) {
@@ -806,7 +830,7 @@ fn scope<'a>(
         | (Method::Post, ["backup", name])
         | (Method::Post, ["compact", name])
         | (Method::Post, ["digest", name])
-        | (Method::Post, ["datasets", name, "entailment"]) => dataset_admin(name),
+        | (Method::Post, ["datasets", name, "entailment" | "on-violation"]) => dataset_admin(name),
         // File names and sizes of the store: its admins only, reads included.
         (_, ["datasets", name, "upgrade"]) => dataset_admin(name),
         (Method::Post, ["diff", name]) => {
@@ -821,7 +845,7 @@ fn scope<'a>(
                     .is_some_and(dataset_admin)
         }
         (Method::Post, ["datasets"]) => new_dataset(),
-        _ if limited => {
+        _ if limited && !own => {
             listing
                 || (get && matches!(rest, ["datasets" | "stats"] | ["datasets" | "stats", _]))
                 || (get && matches!(rest, ["limits", _]))
@@ -832,11 +856,13 @@ fn scope<'a>(
         // A dataset's shape editors propose changes (and refresh the proposals) as its
         // admins do; the review on the forge decides (#145).
         (_, ["datasets", name, "shapes", "proposals"]) if changes => {
+            let target = target_of(name);
+            let names: Vec<&str> = std::iter::once(*name).chain(target.as_deref()).collect();
             dataset_admin(name)
                 || state
                     .auth
                     .as_ref()
-                    .is_some_and(|a| a.edits_shapes(caller, &[name]))
+                    .is_some_and(|a| a.edits_shapes(caller, &names))
         }
         // A dataset's admins keep its shapes.
         (_, ["datasets", name, "shapes", ..]) if changes => dataset_admin(name),
@@ -943,38 +969,22 @@ pub(crate) fn route(
     let get = matches!(method, Method::Get | Method::Head);
     match rest {
         ["ping"] => Ok(Reply::bytes(200, "text/plain", b"ok\n".to_vec())),
-        ["ready"] => Ok(ready(state, params.has("report"))),
+        ["ready"] => Ok(ready(state, caller, params.has("report"))),
         ["role", name] if get => Ok(role(state, name)),
         ["status"] => Ok(status(state)),
         #[cfg(feature = "replication")]
         ["replication", name, more @ ..] => {
             crate::replication::route(state, request, name, more, params, caller)
         }
-        ["server"] if get => Ok(server_info(state)),
+        ["server"] if get => Ok(server_info(state, administers(state, request, caller))),
         #[cfg(feature = "enterprise")]
         ["license"] if get => {
-            let mut license = state.options.license_status().to_json();
-            let in_use = state
-                .auth
-                .as_ref()
-                .is_some_and(crate::auth::Auth::has_row_rules);
-            license["rowPolicies"] = crate::row_policies::to_json(&state.options, in_use);
-            if state.options.audit_log.is_some() {
-                let licensed = state
-                    .options
-                    .license_status()
-                    .allows(tripletrail_enterprise::features::AUDIT);
-                let mut audit = serde_json::json!({ "running": true, "licensed": licensed });
-                if !licensed {
-                    audit["message"] = crate::AUDIT_UNLICENSED.into();
-                }
-                license["auditLog"] = audit;
-            }
-            Ok(json_reply(200, &license))
+            Ok(json_reply(200, &license_info(state)))
         }
         ["access", more @ ..] => {
             let viewing_as = context.viewer.is_some();
-            crate::access::route(state, request, more, params, caller, viewing_as)
+            let changed = &mut context.access_change;
+            crate::access::route(state, request, more, params, caller, viewing_as, changed)
         }
         ["metrics"] if get => Ok(crate::metrics::render(state)),
         ["limits"] if get => {
@@ -1189,6 +1199,9 @@ pub(crate) fn route(
         ["datasets", name, "generated-shapes"] if method == Method::Post => {
             generated_shapes(state, name, params)
         }
+        ["datasets", name, "on-violation"] if method == Method::Post => {
+            crate::on_violation::set(state, &*resolve(state, name)?, params)
+        }
         ["backup", name] if method == Method::Post => backup(state, name, params),
         ["compact", name] if method == Method::Post => compact(state, name),
         ["datasets", name, "upgrade"] if get => {
@@ -1282,11 +1295,6 @@ fn damaged_file(entry: &Entry) -> Option<String> {
     }
 }
 
-/// `/$/ready`: 200 once the server has started and every dataset's spatial index is built.
-/// A dataset whose files failed their check does not hold readiness back (it answers
-/// queries, and its index may never build): it is listed under `damaged` and reported per
-/// dataset with the file. The check of a large store's files runs in the background and does
-/// not hold readiness back either.
 /// `GET /$/role/{name}` (#217), open like `/$/ready`, for a load balancer to send writes to
 /// the server that takes them: 200 `leader` when this server takes writes to the dataset
 /// (and serves its log to replicas, when on disk), 503 `follower` for a read replica,
@@ -1317,10 +1325,18 @@ fn role(state: &State, name: &str) -> Reply {
     Reply::bytes(status, "text/plain", role.to_vec())
 }
 
-/// `/$/ready`: 200 when every dataset is open and indexed, 503 before. With `report` it answers
-/// 200 either way, with the same body, for a page that shows the state: a browser logs a 503
-/// as a failed request (#420).
-fn ready(state: &State, report: bool) -> Reply {
+/// `/$/ready`: 200 once the server has started and every dataset is open and indexed, 503
+/// before. With `report` it answers 200 either way, with the same body, for a page that shows
+/// the state: a browser logs a 503 as a failed request (#420).
+///
+/// A dataset whose files failed their check does not hold readiness back (it answers
+/// queries, and its index may never build): it is listed under `damaged` and reported per
+/// dataset with the file. The check of a large store's files runs in the background and does
+/// not hold readiness back either.
+///
+/// Anyone may ask, and the status says the same to all. The datasets are named only to who sees
+/// them in `/$/datasets` or `/$/stats` (enterprise #256); `hidden` counts the others.
+fn ready(state: &State, caller: Option<&crate::auth::Caller>, report: bool) -> Reply {
     let registry = state.registry.read_unpoisoned();
     let starting = state.starting.load(Ordering::Relaxed);
     let stopping = state.stopping.load(Ordering::Relaxed);
@@ -1358,14 +1374,32 @@ fn ready(state: &State, report: bool) -> Reply {
         .filter(|(.., d)| d.is_some())
         .map(|(k, ..)| *k)
         .collect();
-    let body = json!({
+    // Without `--auth-config`, everyone may read every dataset.
+    let named = |name: &str| {
+        state.auth.is_none()
+            || (caller.is_some()
+                && (sees_figures(state, caller, &registry, name)
+                    || listed(state, caller, &registry, name).is_some()))
+    };
+    let hidden = json!({
+        "datasets": datasets.iter().filter(|(k, ..)| !named(k)).count(),
+        "copying": copying.iter().filter(|k| !named(k)).count(),
+        "damaged": damaged.iter().filter(|k| !named(k)).count(),
+    });
+    let any_hidden = datasets
+        .iter()
+        .map(|(k, ..)| *k)
+        .chain(&copying)
+        .any(|k| !named(k));
+    let mut body = json!({
         "ready": ready,
         "starting": starting,
         "stopping": stopping,
-        "damaged": damaged,
-        "copying": copying,
+        "damaged": damaged.iter().filter(|k| named(k)).collect::<Vec<_>>(),
+        "copying": copying.iter().filter(|k| named(k)).collect::<Vec<_>>(),
         "datasets": datasets
             .iter()
+            .filter(|(k, ..)| named(k))
             .map(|(k, index, check, damaged)| {
                 let mut v = json!({"spatial_index": index});
                 if let Some(check) = check {
@@ -1378,6 +1412,9 @@ fn ready(state: &State, report: bool) -> Reply {
             })
             .collect::<serde_json::Map<_, _>>(),
     });
+    if any_hidden {
+        body["hidden"] = hidden;
+    }
     json_reply(if ready || report { 200 } else { 503 }, &body)
 }
 
@@ -1414,7 +1451,8 @@ fn status(state: &State) -> Reply {
     Reply::bytes(200, "application/json", json.into_bytes())
 }
 
-fn server_info(state: &State) -> Reply {
+#[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+fn server_info(state: &State, admin: bool) -> Reply {
     let registry = state.registry.read_unpoisoned();
     let datasets: Vec<Value> = registry
         .datasets
@@ -1455,7 +1493,34 @@ fn server_info(state: &State) -> Reply {
     if let Some(log) = &state.audit {
         info["auditLog"] = audit_log_info(state, log);
     }
+    // For the Server page (enterprise #263): who holds the licence is for admins, not monitors.
+    #[cfg(feature = "enterprise")]
+    if admin {
+        info["license"] = license_info(state);
+    }
     json_reply(200, &info)
+}
+
+/// The enterprise licence as `GET /$/license` answers it: its standing, what it covers, and
+/// what goes on without it (row-level policies, a running audit log).
+#[cfg(feature = "enterprise")]
+fn license_info(state: &State) -> Value {
+    let status = state.options.license_status();
+    let mut license = status.to_json();
+    let in_use = state
+        .auth
+        .as_ref()
+        .is_some_and(crate::auth::Auth::has_row_rules);
+    license["rowPolicies"] = crate::row_policies::to_json(&state.options, in_use);
+    if state.options.audit_log.is_some() {
+        let licensed = status.allows(tripletrail_enterprise::features::AUDIT);
+        let mut audit = json!({ "running": true, "licensed": licensed });
+        if !licensed {
+            audit["message"] = crate::AUDIT_UNLICENSED.into();
+        }
+        license["auditLog"] = audit;
+    }
+    license
 }
 
 /// How the audit log is doing: `required` (`--audit-required`), whether it can be written now,
@@ -1651,6 +1716,7 @@ fn add_dataset(state: &State, params: &Params) -> Result<Reply, HttpError> {
     }
     crate::warm_row_rules(state, &entry);
     crate::shapes::follow_validity(state, &entry);
+    crate::on_violation::follow(state, &entry);
     // A dataset on disk is kept across restarts when the server has a --location for the
     // file (#1570); one in memory has nothing to come back to.
     let kept = entry.location.is_some() && state.options.location.is_some();
@@ -2064,6 +2130,7 @@ fn carry_shapes(state: &State, alias: &str, target: &str) {
                 previous.name, next.name
             );
         }
+        crate::on_violation::follow(state, &next);
     }
 }
 

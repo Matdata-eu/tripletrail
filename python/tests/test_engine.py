@@ -1,8 +1,10 @@
 """tripletrail against the acceptance test of issue #21."""
 
 import io
+import pickle
 import threading
 import time
+import warnings
 
 import tripletrail as ox
 import pytest
@@ -75,18 +77,18 @@ def test_load_into_named_graph_bytes_and_quads(engine):
     assert len(engine) == 5
 
 
-def test_load_keeps_blank_node_labels_unless_asked_to_rename():
-    # As pyoxigraph's Store.load: a second load can refer to `_:b1` of the first (#840).
+def test_load_keeps_blank_node_labels_only_when_asked_to():
+    # With the labels, a second load can refer to `_:b1` of the first (#840).
     nt = b'<http://example.com/a> <http://example.com/p> _:b1 .'
     count = "SELECT (COUNT(DISTINCT ?b) AS ?n) { ?s ?p ?b }"
     kept = Engine()
-    kept.load(nt, "nt")
-    kept.load(nt, "nt")
+    kept.load(nt, "nt", rename_blank_nodes=False)
+    kept.bulk_load(nt, "nt", rename_blank_nodes=False)
     assert next(kept.query(count))["n"].value == "1"
     assert ox.BlankNode("b1") in {q.object for q in kept.quads_for_pattern(None, None, None)}
     renamed = Engine()
-    renamed.load(nt, "nt", rename_blank_nodes=True)
-    renamed.bulk_load(nt, "nt", rename_blank_nodes=True)
+    renamed.load(nt, "nt")
+    renamed.bulk_load(nt, "nt")
     assert next(renamed.query(count))["n"].value == "2"
 
 
@@ -253,12 +255,72 @@ def test_results_in_another_thread():
 
 
 def test_language_tags_are_written_as_rfc_5646():
-    # As Jena writes them; the term itself keeps pyoxigraph's lower case (#2073).
+    # As Jena writes them (#2073), and the terms too (#2258).
     e = Engine()
     e.load(b'<http://e/a> <http://e/p> "colour"@en-gb .', format=ox.RdfFormat.N_TRIPLES)
     rows = list(e.query('SELECT ?l (LANG(?l) AS ?t) { ?s ?p ?l FILTER(LANG(?l) = "en-GB") }'))
-    assert [(r["l"].language, r["t"].value) for r in rows] == [("en-gb", "en-GB")]
+    assert [(r["l"].language, r["t"].value) for r in rows] == [("en-GB", "en-GB")]
     assert b'"colour"@en-GB' in e.dump(format=ox.RdfFormat.N_QUADS)
     assert b'"colour"@en-GB' in ox.serialize(iter(e), format=ox.RdfFormat.N_QUADS)
     results = e.query("SELECT ?l { ?s ?p ?l }").serialize(format=ox.QueryResultsFormat.JSON)
     assert b'"en-GB"' in results
+
+
+def test_terms_have_the_language_tag_lang_gives():
+    e = Engine()
+    tags = ["de-CH-1996", "en-GB", "fr", "zh-Hant-TW"]
+    for tag in tags:
+        e.load(f'<http://e/s> <http://e/p> "x"@{tag.upper()} .'.encode(), format=ox.RdfFormat.N_TRIPLES)
+    rows = list(e.query("SELECT ?o (LANG(?o) AS ?l) { ?s ?p ?o } ORDER BY LANG(?o)"))
+    assert [r["l"].value for r in rows] == tags
+    assert [r["o"].language for r in rows] == tags
+    assert sorted(t.object.language for t in e.query("CONSTRUCT WHERE { ?s ?p ?o }")) == tags
+    quads = list(e.quads_for_pattern(None, None, None, None))
+    assert sorted(q.object.language for q in quads) == tags
+    # The same term whatever the case, and written one way.
+    literal = ox.Literal("x", language="EN-gb")
+    assert literal == ox.Literal("x", language="en-GB") and hash(literal) == hash(ox.Literal("x", language="en-gb"))
+    assert literal in [q.object for q in quads]
+    assert (literal.language, str(literal), repr(literal)) == ("en-GB", '"x"@en-GB', "<Literal value=x language=en-GB>")
+    s, p = ox.NamedNode("http://e/s"), ox.NamedNode("http://e/p")
+    assert str(ox.Quad(s, p, literal)) == str(ox.Triple(s, p, literal)) == '<http://e/s> <http://e/p> "x"@en-GB'
+    assert '"x"@en-GB' in str(ox.Dataset([ox.Quad(s, p, literal)]))
+    assert pickle.loads(pickle.dumps(literal)) == literal
+    assert ox.Quad(s, p, literal) in e
+    # A term of another library with the tag in upper case is that term too.
+    other = type("Literal", (), {"value": "x", "language": "en-GB", "datatype": None})()
+    assert len(list(e.quads_for_pattern(None, None, other, None))) == 1
+
+
+MIXED = """PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX st: <http://w3id.org/tripletrail/st#>
+"""
+DISTANCE = 'st:ST_Distance(?w, "<http://www.opengis.net/def/crs/EPSG/0/28992> POINT(1 1)"^^geo:wktLiteral)'
+TWO_SYSTEMS = "Geometries in two coordinate systems, CRS84 and EPSG:28992"
+
+
+@pytest.mark.parametrize("read", [list, lambda r: r.serialize(format=ox.QueryResultsFormat.CSV)])
+def test_two_coordinate_systems_give_one_warning(engine, read):
+    """#2032: the text of the server's `TripleTrail-Warning`, at the line that reads the rows."""
+    query = MIXED + f"SELECT ({DISTANCE} AS ?d) {{ ?g geo:asWKT ?w }}"
+    for q in [query, engine.prepare(query)]:
+        with pytest.warns(UserWarning) as said:
+            read(engine.query(q))
+        assert len(said) == 1
+        assert str(said[0].message).startswith(TWO_SYSTEMS)
+        assert said[0].filename == __file__
+
+
+def test_two_coordinate_systems_in_ask_and_construct(engine):
+    with pytest.warns(UserWarning, match=TWO_SYSTEMS):
+        assert not engine.query(MIXED + f"ASK {{ ?g geo:asWKT ?w FILTER({DISTANCE} < 5) }}")
+    construct = MIXED + f"CONSTRUCT {{ ?g <http://e/d> ?d }} {{ ?g geo:asWKT ?w BIND({DISTANCE} AS ?d) }}"
+    with pytest.warns(UserWarning, match=TWO_SYSTEMS):
+        assert list(engine.query(construct)) == []
+
+
+def test_one_coordinate_system_gives_no_warning(engine):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rows = engine.query(MIXED + 'SELECT (st:ST_Distance(?w, "POINT(1 1)"^^geo:wktLiteral) AS ?d) { ?g geo:asWKT ?w }')
+        assert all(row["d"] is not None for row in rows)

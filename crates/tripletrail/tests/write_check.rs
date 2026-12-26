@@ -1,12 +1,15 @@
 //! Refusing writes that add a violation of the shapes (#1659).
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
 use tripletrail::oxigraph::model::{
     Graph, GraphName, GraphNameRef, Literal, NamedNode, Quad, Term, Triple,
 };
 use tripletrail::oxigraph::sparql::{CancellationToken, QueryResults};
-use tripletrail::{Engine, Error, Replace, WriteRefused};
+use tripletrail::shacl::Slow;
+use tripletrail::store::Dataset;
+use tripletrail::{Engine, Error, Replace, WriteRefused, WriteShapes};
 
 const PREFIXES: &str = "PREFIX ex: <http://example.com/>
 PREFIX sh: <http://www.w3.org/ns/shacl#>
@@ -145,7 +148,7 @@ fn a_refusal_names_what_the_write_adds() {
     };
     assert_eq!(found.count, 1);
     assert_eq!(
-        found.violations[0].path.as_deref(),
+        found.all()[0].path().as_deref(),
         Some("<http://example.com/email>")
     );
     assert!(err.to_string().contains("adds 1 violation of the shapes"));
@@ -376,4 +379,284 @@ fn a_dataset_closes_while_its_writes_are_checked() {
         Engine::from_store(store).query("ASK { ?s ?p ?o }").unwrap(),
         QueryResults::Boolean(true)
     ));
+}
+
+/// The shapes of a dataset: a fixed part, which `set` changes, and those the data holds.
+#[derive(Default)]
+struct Source {
+    own: std::sync::Mutex<(u64, Graph)>,
+}
+
+impl Source {
+    fn set(&self, shapes: &str) {
+        let mut own = self.own.lock().unwrap();
+        *own = (own.0 + 1, graph(shapes));
+    }
+}
+
+impl WriteShapes for Source {
+    fn version(&self) -> u64 {
+        self.own.lock().unwrap().0
+    }
+
+    fn shapes(&self, data: &Graph) -> Result<Graph, String> {
+        let mut all = self.own.lock().unwrap().1.clone();
+        all.extend(data);
+        Ok(all)
+    }
+}
+
+/// An engine with [`PEOPLE`] and the shapes `model` in a graph of its data.
+fn with_model(model: &str) -> (Engine, Arc<Source>) {
+    let e = Engine::new_tripletrail();
+    e.load_quads(quads(PEOPLE)).unwrap();
+    update(
+        &e,
+        &format!("INSERT DATA {{ GRAPH ex:model {{ {model} }} }}"),
+    )
+    .unwrap();
+    let source = Arc::new(Source::default());
+    let slow = e.check_writes_with(source.clone()).unwrap();
+    assert!(slow.is_empty(), "{slow:?}");
+    (e, source)
+}
+
+const NAMED: &str = "ex:S a sh:NodeShape ; sh:targetClass ex:Person ; sh:property ex:NameShape .
+    ex:NameShape sh:path ex:name ; sh:minCount 1 .";
+
+fn compiled(e: &Engine) -> u64 {
+    e.write_check_work().unwrap().1
+}
+
+#[test]
+fn an_update_is_judged_as_a_whole() {
+    let e = checked(SHAPES, PEOPLE);
+    // Between its operations `ex:a` has no name.
+    update(
+        &e,
+        r#"DELETE DATA { ex:a ex:name "A" } ; INSERT DATA { ex:a ex:name "A2" }"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_check_follows_the_shapes_in_the_data() {
+    let (e, _) = with_model(NAMED);
+    assert_eq!(
+        violations(update(&e, "INSERT DATA { ex:c a ex:Person }")),
+        ["c: MinCount"]
+    );
+    for i in 0..3 {
+        update(&e, &format!("INSERT DATA {{ ex:a ex:note {i} }}")).unwrap();
+    }
+    assert_eq!(compiled(&e), 1, "an ordinary write reads no shapes");
+
+    // The write that changes a shape is judged by the shapes it finds, the next by the new.
+    update(
+        &e,
+        "INSERT DATA { GRAPH ex:model { ex:S sh:property ex:MailShape .
+            ex:MailShape sh:path ex:email ; sh:minCount 1 } ex:a ex:email \"a3@x\" }",
+    )
+    .unwrap();
+    assert_eq!(
+        violations(update(&e, "DELETE WHERE { ex:a ex:email ?m }")),
+        ["a: MinCount"]
+    );
+    // A property shape that no quad had as its subject before, and a new shape.
+    update(
+        &e,
+        "INSERT DATA { GRAPH ex:model { ex:S sh:property ex:Later } } ;
+         INSERT DATA { GRAPH ex:other { ex:T sh:targetClass ex:Car ; sh:nodeKind sh:BlankNode } }",
+    )
+    .unwrap();
+    assert_eq!(
+        violations(update(&e, "INSERT DATA { ex:car a ex:Car }")),
+        ["car: NodeKind"]
+    );
+    // Without them, nothing is refused.
+    update(&e, "DROP GRAPH ex:model ; DROP GRAPH ex:other").unwrap();
+    update(&e, "INSERT DATA { ex:c a ex:Person , ex:Car }").unwrap();
+}
+
+#[test]
+fn a_write_that_breaks_the_shapes_in_the_data_is_refused() {
+    let (e, _) = with_model(NAMED);
+    let before = all(&e);
+    let refused = update(
+        &e,
+        "INSERT DATA { GRAPH ex:model { ex:NameShape sh:minCount \"many\" } }",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(refused.write_refused(), Some(WriteRefused::Shapes(_))),
+        "{refused}"
+    );
+    assert_eq!(all(&e), before);
+    assert_eq!(
+        violations(update(&e, "INSERT DATA { ex:c a ex:Person }")),
+        ["c: MinCount"]
+    );
+    // Nor can the check start with such shapes.
+    e.check_writes(None).unwrap();
+    update(
+        &e,
+        "INSERT DATA { GRAPH ex:model { ex:NameShape sh:minCount \"many\" } }",
+    )
+    .unwrap();
+    assert!(e.check_writes_with(Arc::new(Source::default())).is_err());
+    assert!(!e.checks_writes());
+    update(&e, "INSERT DATA { ex:c a ex:Person }").unwrap();
+    // A dataset that opens with them takes no write until they are repaired.
+    e.check_writes_from_now(Arc::new(Source::default()))
+        .unwrap();
+    let refused = update(&e, "INSERT DATA { ex:a ex:note 1 }").unwrap_err();
+    assert!(
+        matches!(refused.write_refused(), Some(WriteRefused::Failed(_))),
+        "{refused}"
+    );
+}
+
+#[test]
+fn the_check_follows_the_shapes_outside_the_data() {
+    let (e, source) = with_model(NAMED);
+    source.set("ex:Own sh:targetClass ex:Car ; sh:nodeKind sh:BlankNode .");
+    assert_eq!(
+        violations(update(&e, "INSERT DATA { ex:car a ex:Car }")),
+        ["car: NodeKind"]
+    );
+    source.set("");
+    update(&e, "INSERT DATA { ex:car a ex:Car }").unwrap();
+}
+
+#[test]
+fn shapes_that_a_leader_wrote_are_noticed() {
+    let (e, _) = with_model(NAMED);
+    update(&e, "INSERT DATA { ex:a ex:note 1 }").unwrap();
+    let Dataset::TripleTrail(store) = e.store() else {
+        unreachable!()
+    };
+    let quad = Quad::new(
+        NamedNode::new_unchecked("http://example.com/NameShape"),
+        NamedNode::new_unchecked("http://www.w3.org/ns/shacl#deactivated"),
+        Literal::from(true),
+        NamedNode::new_unchecked("http://example.com/model"),
+    );
+    store
+        .transaction_from_leader(|t| {
+            t.insert(&quad);
+            Ok::<_, tripletrail::store::StoreError>(())
+        })
+        .unwrap();
+    update(&e, "INSERT DATA { ex:c a ex:Person }").unwrap();
+}
+
+#[test]
+fn rules_run_only_for_a_write_that_needs_them() {
+    let shapes = "ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+        sh:rule [ a sh:TripleRule ; sh:subject sh:this ; sh:predicate ex:label ;
+            sh:object [ sh:path ex:name ] ] ;
+        sh:property [ sh:path ex:label ; sh:minCount 1 ; sh:maxCount 1 ] ;
+        sh:property [ sh:path ex:email ; sh:maxCount 1 ] .";
+    let e = checked(shapes, PEOPLE);
+    let runs = |e: &Engine| e.write_check_work().unwrap().0;
+    // No shape and no rule reads the predicate.
+    update(&e, "INSERT DATA { ex:a ex:note 1 }").unwrap();
+    assert_eq!(runs(&e), 0);
+    // A shape does.
+    assert_eq!(
+        violations(update(&e, r#"INSERT DATA { ex:a ex:email "second" }"#)),
+        ["a: MaxCount"]
+    );
+    assert_eq!(runs(&e), 1);
+    // A rule does.
+    assert_eq!(
+        violations(update(&e, "DELETE WHERE { ex:a ex:name ?n }")),
+        ["a: MinCount"]
+    );
+    assert_eq!(runs(&e), 3);
+    // What a rule infers already, written as data: the same one label, before and after.
+    update(&e, r#"INSERT DATA { ex:a ex:label "A" }"#).unwrap();
+    update(&e, r#"DELETE DATA { ex:a ex:label "A" }"#).unwrap();
+    assert_eq!(runs(&e), 5);
+    assert_eq!(
+        violations(update(&e, r#"INSERT DATA { ex:a ex:label "B" }"#)),
+        ["a: MaxCount"]
+    );
+}
+
+#[test]
+fn the_shapes_that_make_writes_slow_are_named() {
+    let e = Engine::new_tripletrail();
+    let source = Source::default();
+    source.set(
+        r#"ex:Plain a sh:NodeShape ; sh:targetClass ex:Person .
+        ex:Query a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:sparql [ sh:select "SELECT $this WHERE { $this <urn:p> 1 }" ] .
+        ex:Rule a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:rule [ a sh:TripleRule ; sh:subject sh:this ; sh:predicate ex:p ; sh:object 1 ] ."#,
+    );
+    let iri = |s: &str| NamedNode::new_unchecked(format!("http://example.com/{s}"));
+    assert_eq!(
+        e.check_writes_with(Arc::new(source)).unwrap(),
+        [(iri("Query"), Slow::Sparql), (iri("Rule"), Slow::Rules)]
+    );
+}
+
+/// What a reader of some graphs sees of a refusal.
+#[test]
+fn a_refusal_shows_only_what_the_write_names() {
+    let e = checked(SHAPES, PEOPLE);
+    let refused = |text: &str| {
+        let err = update(&e, text).unwrap_err();
+        let Some(WriteRefused::Violations(found)) = err.write_refused() else {
+            panic!("{err}")
+        };
+        assert!(!err.to_string().contains("example.com/a"), "{err}");
+        found.clone()
+    };
+    let seen = |found: &tripletrail::AddedViolations, reads: bool| -> Vec<String> {
+        let mut out: Vec<String> = found
+            .seen_by(&|_| reads)
+            .iter()
+            .map(|v| v.focus_node.map_or("-".to_owned(), Term::to_string))
+            .collect();
+        out.sort();
+        out
+    };
+    // `ex:a` has the email already: who writes did not name it.
+    let found = refused(r#"INSERT DATA { ex:b ex:email "a@x" }"#);
+    assert_eq!(seen(&found, false), ["-", "<http://example.com/b>"]);
+    // The report leaves it out too.
+    let mut triples = Vec::new();
+    found.report(&found.seen_by(&|_| false), &mut |t| triples.push(t));
+    let text: String = triples.iter().map(|t| format!("{t}\n")).collect();
+    assert!(text.contains("example.com/b>"), "{text}");
+    assert!(!text.contains("example.com/a>"), "{text}");
+    assert_eq!(text.matches("#sourceConstraintComponent>").count(), 2);
+    // What a write removes says something only to who reads the graph.
+    let found = refused("DELETE WHERE { ?s ex:name ?n }");
+    assert_eq!(seen(&found, false), ["-", "-"]);
+    assert_eq!(
+        seen(&found, true),
+        ["<http://example.com/a>", "<http://example.com/b>"]
+    );
+}
+
+#[test]
+fn a_refusal_names_the_node_that_was_judged() {
+    let e = checked(
+        "ex:S a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:car ; sh:property [ sh:path ex:plate ; sh:minCount 1 ] ] .",
+        "ex:a a ex:Person . ex:car1 a ex:Car .",
+    );
+    let err = update(&e, "INSERT DATA { ex:a ex:car ex:car1 }").unwrap_err();
+    let Some(WriteRefused::Violations(found)) = err.write_refused() else {
+        panic!("{err}")
+    };
+    let v = &found.violations[0];
+    assert!(v.focus_node.to_string().ends_with("car1>"), "{v:?}");
+    assert!(
+        v.judged_node.as_ref().unwrap().to_string().ends_with("/a>"),
+        "{v:?}"
+    );
 }

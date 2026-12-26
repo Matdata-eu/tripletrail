@@ -86,16 +86,34 @@ impl Caller {
         self.in_group(WRITER) || self.in_group(ADMIN)
     }
 
+    /// Whether the caller administers the server: an admin whose key or user is limited to
+    /// some datasets administers only those ([`Auth::access`]).
     pub fn is_admin(&self) -> bool {
-        self.in_group(ADMIN)
+        self.in_group(ADMIN) && self.datasets.is_none()
     }
 
-    /// Whether the caller may use the dataset (by its name, or an alias's): one its key or
-    /// user names, or one whose name starts with a `prefix*` pattern there (#1535).
+    /// Whether the caller may use the dataset, by the name it was asked for and its own: one
+    /// its key or user names, by either, or one whose own name starts with a `prefix*` pattern
+    /// there (#1535). An alias in the pattern leads only to a dataset in the pattern.
     pub fn may_use(&self, names: &[&str]) -> bool {
-        self.datasets
-            .as_ref()
-            .is_none_or(|allowed| allowed.iter().any(|a| names.iter().any(|n| covers(a, n))))
+        self.datasets.as_ref().is_none_or(|allowed| {
+            allowed.iter().any(|a| {
+                names.contains(&a.as_str()) || names.last().is_some_and(|own| covers(a, own))
+            })
+        })
+    }
+
+    /// Whether the caller is in the group `tripletrail:admin` for the dataset: its key or user
+    /// has no `datasets`, or they cover each of `names`, an alias and the dataset behind it.
+    fn is_admin_of(&self, names: &[&str]) -> bool {
+        self.in_group(ADMIN) && names.iter().all(|n| self.may_use(&[n]))
+    }
+
+    /// Whether one of `listed`, agents (IRIs) or groups, is this caller.
+    fn is_among(&self, listed: &[String]) -> bool {
+        listed
+            .iter()
+            .any(|a| self.agent.as_deref() == Some(a.as_str()) || self.groups.contains(a))
     }
 }
 
@@ -150,6 +168,50 @@ impl Config {
             .filter(|(key, _)| key.ends_with('*') && covers(key, name))
             .max_by_key(|(key, _)| key.len())
             .map(|(key, d)| (key.as_str(), d))
+    }
+
+    /// The access entries that decide for a dataset by `names`, the name it was asked for and
+    /// its own: that of the alias, when the configuration names it exactly, then that of the
+    /// dataset. A `prefix*` pattern counts for an alias by the dataset it points to, as the
+    /// alias may be pointed out of the pattern.
+    fn entries(&self, names: &[&str]) -> Vec<(&str, &DatasetAccess)> {
+        let Some((own, asked)) = names.split_last() else {
+            return Vec::new();
+        };
+        asked
+            .iter()
+            .filter(|n| *n != own)
+            .filter_map(|n| self.datasets.get_key_value(*n))
+            .map(|(key, d)| (key.as_str(), d))
+            .chain(self.dataset_entry(own))
+            .collect()
+    }
+
+    /// The policies that apply to a dataset by `names`: the first of its entries that has any,
+    /// else the file's.
+    fn policies(&self, names: &[&str]) -> &[Policy] {
+        self.entries(names)
+            .into_iter()
+            .find_map(|(_, d)| d.policies.as_ref())
+            .unwrap_or(&self.default_policies)
+    }
+
+    /// Whether `list` of the entries for `names` has the caller: that of the dataset, and that
+    /// of an alias with an entry of its own too.
+    fn lists(
+        &self,
+        names: &[&str],
+        caller: &Caller,
+        list: fn(&DatasetAccess) -> &Vec<String>,
+    ) -> bool {
+        names
+            .last()
+            .and_then(|own| self.dataset(own))
+            .is_some_and(|d| caller.is_among(list(d)))
+            && self
+                .entries(names)
+                .iter()
+                .all(|(_, d)| caller.is_among(list(d)))
     }
 }
 
@@ -292,7 +354,8 @@ impl Access {
 }
 
 struct Loaded {
-    config: Config,
+    /// Shared, so that a request that waits for a sign-on provider doesn't hold the lock.
+    config: Arc<Config>,
     /// Modification times of the configuration and its policy files.
     modified: Vec<Option<SystemTime>>,
     checked: Instant,
@@ -353,7 +416,7 @@ impl Auth {
             path: path.to_owned(),
             builtin,
             loaded: RwLock::new(Loaded {
-                config,
+                config: Arc::new(config),
                 modified,
                 checked: Instant::now(),
             }),
@@ -398,7 +461,7 @@ impl Auth {
                     keep_sign_in(&loaded.config, &mut config);
                     config
                 };
-                loaded.config = config;
+                loaded.config = Arc::new(config);
                 self.loads
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 eprintln!("tripletrail: reloaded {}", self.path.display());
@@ -422,7 +485,7 @@ impl Auth {
         #[cfg(feature = "enterprise")]
         keep_sign_in(&loaded.config, &mut config);
         loaded.modified = modified_all(&self.path, &config.files);
-        loaded.config = config;
+        loaded.config = Arc::new(config);
         loaded.checked = Instant::now();
         self.loads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -442,10 +505,7 @@ impl Auth {
     pub(crate) fn shared_callers(&self, names: &[&str]) -> Vec<Caller> {
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
         let config = &loaded.config;
-        let policies = names
-            .iter()
-            .find_map(|n| config.dataset(n)?.policies.as_ref())
-            .unwrap_or(&config.default_policies);
+        let policies = config.policies(names);
         let caller = |agent: Option<&str>, groups: Vec<String>, method| Caller {
             agent: agent.map(str::to_owned),
             groups,
@@ -640,10 +700,11 @@ impl Auth {
     /// the file's defaults apply.
     pub(crate) fn deciding_entry(&self, names: &[&str]) -> Option<String> {
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
-        names
-            .iter()
-            .find_map(|n| loaded.config.dataset_entry(n))
-            .map(|(key, _)| key.to_owned())
+        loaded
+            .config
+            .entries(names)
+            .first()
+            .map(|(key, _)| (*key).to_owned())
     }
 
     pub(crate) fn configures(&self, name: &str) -> bool {
@@ -912,14 +973,15 @@ impl Auth {
     /// Removes the API key whose id (the first 8 hex digits of its hash, as the access pages
     /// show it) is `id` from the configuration's `apiKeys`, asked by `caller`, who signed in with
     /// the key `own`. The last credential of the group `tripletrail:admin` stays, and the
-    /// caller's own key goes only when `confirmed` (#2103).
+    /// caller's own key goes only when `confirmed` (#2103). Answers the key's id and what the
+    /// configuration had for it.
     pub(crate) fn revoke_key(
         &self,
         id: &str,
         caller: Option<&Caller>,
         own: Option<&str>,
         confirmed: bool,
-    ) -> Result<(), HttpError> {
+    ) -> Result<(String, serde_json::Value), HttpError> {
         let id = id.to_ascii_lowercase();
         if self.builtin.iter().any(|k| to_hex(&k.sha256[..4]) == id) {
             return Err(HttpError(
@@ -930,6 +992,7 @@ impl Auth {
         }
         let mut found = 0;
         let mut kept = None;
+        let mut entry = serde_json::Value::Null;
         let edited = self.edit_config(|root| {
             let Some(keys) = auth_object(root)?
                 .get_mut("apiKeys")
@@ -948,7 +1011,9 @@ impl Auth {
                     // An error leaves the file as it is.
                     return Err(why.clone());
                 }
-                keys.retain(|k| !matches(k));
+                if let Some(at) = keys.iter().position(&matches) {
+                    entry = keys.remove(at);
+                }
             }
             Ok(())
         });
@@ -957,7 +1022,12 @@ impl Auth {
         }
         edited.map_err(|e| HttpError(422, e))?;
         match found {
-            1 => Ok(()),
+            1 => {
+                // The whole id: a key may be asked for by the first digits of it.
+                let hash = string(&entry, "sha256").unwrap_or_default();
+                let id = hash.get(..8).unwrap_or(&id).to_ascii_lowercase();
+                Ok((id, entry))
+            }
             0 => Err(HttpError(
                 404,
                 format!("No API key {id} in the configuration"),
@@ -978,16 +1048,20 @@ impl Auth {
         confirmed: bool,
     ) -> Option<String> {
         let now = SystemTime::now();
-        let admin = |groups: &[String], expires: Option<SystemTime>| {
-            groups.iter().any(|g| g == ADMIN) && expires.is_none_or(|e| e > now)
-        };
+        // An admin limited to some datasets does not manage access.
+        let admin =
+            |groups: &[String], datasets: &Option<Vec<String>>, expires: Option<SystemTime>| {
+                groups.iter().any(|g| g == ADMIN)
+                    && datasets.is_none()
+                    && expires.is_none_or(|e| e > now)
+            };
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
         let config = &loaded.config;
         let (this, others): (Vec<_>, Vec<_>) = config
             .keys
             .iter()
             .chain(&self.builtin)
-            .filter(|k| admin(&k.groups, k.expires))
+            .filter(|k| admin(&k.groups, &k.datasets, k.expires))
             .partition(|k| to_hex(&k.sha256[..4]) == id);
         // An admin who signed in without a key (by a proxy or an identity provider) can do so
         // again.
@@ -995,11 +1069,14 @@ impl Auth {
         if !this.is_empty()
             && others.is_empty()
             && !signs_in
-            && !config.users.iter().any(|u| admin(&u.groups, u.expires))
+            && !config
+                .users
+                .iter()
+                .any(|u| admin(&u.groups, &u.datasets, u.expires))
         {
             return Some(format!(
                 "The key {id} is the last way in for an administrator ({ADMIN}): nobody could \
-                 manage access any more. Create another admin key first"
+                 manage access any more. Create another admin key, not limited to datasets, first"
             ));
         }
         (own == Some(id) && !confirmed).then(|| {
@@ -1170,8 +1247,13 @@ impl Auth {
         remote: Option<IpAddr>,
     ) -> Result<Caller, HttpError> {
         self.reload_if_changed();
-        let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
-        let config = &loaded.config;
+        // Without the lock from here on: checking a token may ask its provider for the keys, and
+        // a reload that waits for the lock makes every other request wait too.
+        let config = {
+            let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(&loaded.config)
+        };
+        let config = &*config;
 
         // Only with users: otherwise a Basic header (one a proxy forwards, say) is not for
         // this server, and is ignored as before.
@@ -1447,25 +1529,19 @@ impl Auth {
             return false;
         }
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
-        let config = &loaded.config;
-        names
-            .iter()
-            .find_map(|n| config.dataset(n))
-            .is_some_and(|d| {
-                d.shape_editors.iter().any(|a| {
-                    caller.agent.as_deref() == Some(a.as_str()) || caller.groups.contains(a)
-                })
-            })
+        loaded.config.lists(names, caller, |d| &d.shape_editors)
     }
 
     /// What `caller` may do with a dataset, by the names it was asked for: the name in the
     /// URL (perhaps an alias, whose policies then apply, so a swap does not change who can
-    /// read) and the dataset's own.
+    /// read) and the dataset's own. An alias's admins need both, and a `prefix*` pattern counts
+    /// by the dataset's own name.
     pub(crate) fn access(&self, caller: &Caller, names: &[&str]) -> Access {
         if !caller.may_use(names) {
             return Access::default();
         }
-        if caller.is_admin() {
+        // Also one limited to datasets: this is one of them, by each of its names.
+        if caller.is_admin_of(names) {
             return Access {
                 read: true,
                 write: true,
@@ -1478,13 +1554,7 @@ impl Auth {
         }
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
         let config = &loaded.config;
-        let dataset = names.iter().find_map(|n| config.dataset(n));
-        let admin = dataset.is_some_and(|d| {
-            d.admins
-                .iter()
-                .any(|a| caller.agent.as_deref() == Some(a.as_str()) || caller.groups.contains(a))
-        });
-        if admin {
+        if config.lists(names, caller, |d| &d.admins) {
             return Access {
                 read: true,
                 write: true,
@@ -1507,10 +1577,7 @@ impl Auth {
                 partial_append: false,
             };
         }
-        let policies = names
-            .iter()
-            .find_map(|n| config.dataset(n)?.policies.as_ref())
-            .unwrap_or(&config.default_policies);
+        let policies = config.policies(names);
         let mut access = Access {
             read: writer,
             write: writer,
@@ -1597,10 +1664,7 @@ impl Auth {
         if !config.policies_on {
             return None;
         }
-        let policies = names
-            .iter()
-            .find_map(|n| config.dataset(n)?.policies.as_ref())
-            .unwrap_or(&config.default_policies);
+        let policies = config.policies(names);
         let mut shapes = None;
         let mut rules: Vec<tripletrail::RowRule> = Vec::new();
         for p in policies {
@@ -1625,10 +1689,7 @@ impl Auth {
         if !config.policies_on {
             return Vec::new();
         }
-        let policies = names
-            .iter()
-            .find_map(|n| config.dataset(n)?.policies.as_ref())
-            .unwrap_or(&config.default_policies);
+        let policies = config.policies(names);
         policies
             .iter()
             .filter(|p| p.applies_to(caller.agent.as_deref(), &caller.groups))
@@ -1664,10 +1725,7 @@ impl Auth {
     ) -> ReadableGraphs {
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
         let config = &loaded.config;
-        let policies = names
-            .iter()
-            .find_map(|n| config.dataset(n)?.policies.as_ref())
-            .unwrap_or(&config.default_policies);
+        let policies = config.policies(names);
         let mut readable = ReadableGraphs::default();
         for p in policies {
             if !p.applies_to(caller.agent.as_deref(), &caller.groups) {
@@ -1828,7 +1886,7 @@ pub(crate) fn view_as(
     if !caller.is_admin() {
         return Err(refuse(
             &caller,
-            "Viewing as someone else needs the group tripletrail:admin",
+            "Viewing as someone else needs the group tripletrail:admin, not limited to datasets",
         ));
     }
     let groups: Vec<String> = header(VIEW_AS_GROUPS)
@@ -2522,6 +2580,24 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Checking a token may wait for its provider: a reload of the configuration, and with it
+    /// every other request, doesn't wait for that.
+    #[test]
+    fn a_caller_is_identified_without_holding_the_configuration() {
+        let dir = tripletrail_testdir::tempdir("auth-lock");
+        let path = dir.join("auth.json");
+        std::fs::write(&path, r#"{"anonymous": true}"#).unwrap();
+        let auth = Auth::load(&path, None, None).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let header = |_: &str| {
+            asked.set(asked.get() + 1);
+            assert!(auth.loaded.try_write().is_ok());
+            None
+        };
+        assert!(auth.identify(&header, None).is_ok());
+        assert!(asked.get() > 0);
+    }
 
     #[test]
     fn dataset_patterns_pick_the_exact_name_then_the_longest_prefix() {

@@ -174,15 +174,17 @@ test("Query: a syntax error shows the server's message, not a table", async (t) 
   assert.equal(await page.locator(".yasr .tabulator-row").count(), 0);
 });
 
-test("Query: an update shows one line saying it succeeded, and a failed one its error (#995)", async (t) => {
+test("Query: an update says it is done, and a failed one shows its error (#995)", async (t) => {
   for (const width of [1440, 390]) {
     // Deletes a triple the store does not hold: it succeeds and changes nothing.
     const page = await openQuery(t, "DELETE DATA { <urn:tt:none> <urn:tt:p> <urn:tt:o> }");
     await page.setViewportSize({ width, height: 900 });
+    // The tab's endpoint is /ds/sparql, which takes queries only: the update goes to /ds/update.
+    const sent = page.waitForRequest((r) => r.method() === "POST" && /\/ds\/(sparql|update)$/.test(r.url()));
     await page.click(".yasgui-runButton");
-    const status = page.locator('.yasr [role="status"]');
+    assert.match((await sent).url(), /\/ds\/update$/, `${width}`);
+    const status = page.locator('.yasr [role="status"]', { hasText: /^Update done/ });
     await status.waitFor();
-    assert.equal((await status.innerText()).trim(), "Update succeeded.", `${width}`);
     const yasr = await page.locator(".yasr").innerText();
     assert.doesNotMatch(yasr, /Could not render results/, `${width}`);
     assert.doesNotMatch(yasr, /<h1>|<html>/, `${width}`);
@@ -193,7 +195,92 @@ test("Query: an update shows one line saying it succeeded, and a failed one its 
       cm.CodeMirror.setValue("DELETE DATA { ?s <urn:tt:p> <urn:tt:o> }"));
     await page.click(".yasgui-runButton");
     await page.locator(".yasr").getByText("400").first().waitFor();
-    assert.equal(await page.locator('.yasr [role="status"]').count(), 0, `${width}`);
+    assert.equal(await status.count(), 0, `${width}`);
+  }
+});
+
+test("Query: a query is saved in a dataset, whose /sparql takes queries only", async (t) => {
+  const page = await openQuery(t, STATIONS);
+  // What MatGUI's settings keep for "a workspace in a SPARQL endpoint".
+  await page.evaluate(async () => {
+    const { matgui } = await import("/$/ui/tools/query.js");
+    const yasgui = matgui();
+    yasgui.persistentConfig.addOrUpdateWorkspace({
+      id: "team", type: "sparql", label: "Team",
+      endpoint: yasgui.getTab().getEndpoint(), workspaceIri: "https://example.org/ws",
+    });
+    yasgui.getTab().saveManagedQueryOrSaveAsManagedQuery();
+  });
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("All stations");
+  const sent = page.waitForResponse((r) => (r.request().postData() ?? "").startsWith("update="));
+  await page.getByRole("button", { name: "Save", exact: true }).last().click();
+  const response = await sent;
+  assert.match(response.url(), /\/ds$/); // the address that takes both
+  assert.equal(response.status(), 200);
+  const saved = await fetch(base + "/ds/sparql", {
+    method: "POST",
+    headers: { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json" },
+    body: `ASK { ?q a <https://matdata.eu/ns/yasgui#ManagedQuery> ;
+             <http://www.w3.org/2000/01/rdf-schema#label> "All stations" }`,
+  });
+  assert.equal((await saved.json()).boolean, true);
+  // The saved query is no record: Search and Records list the classes they did before (#2295).
+  const { classes } = await (await fetch(base + "/ds/search/classes")).json();
+  const others = classes.map((c) => c.class).filter((c) => !c.startsWith(EX) && c.includes("yasgui"));
+  assert.deepEqual(others, []);
+});
+
+test("Query: the selects of MatGUI's dialogs show their whole text (#2296)", async (t) => {
+  const page = await openQuery(t, STATIONS);
+  // How much room each select shown lacks for one line of its text, in pixels.
+  const lacking = (selector) => page.locator(selector).evaluateAll((all) => all
+    .filter((el) => el.getClientRects().length)
+    .map((el) => {
+      const s = getComputedStyle(el);
+      const line = document.createElement("span");
+      line.textContent = "Steward queries";
+      line.style.cssText = `position: absolute; line-height: normal; font: ${s.font}`;
+      document.body.append(line);
+      const need = line.getBoundingClientRect().height;
+      line.remove();
+      const room = el.clientHeight - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom);
+      return { name: el.getAttribute("aria-label"), lacks: Math.max(0, need - room) };
+    }));
+  const sizes = await page.evaluate(() => ["#query-ds", "#query-examples"]
+    .map((id) => getComputedStyle(document.querySelector(id)).fontSize));
+  assert.equal(sizes[0], sizes[1], "Dataset and Examples… have one type size");
+  await page.evaluate(async () => {
+    const yasgui = (await import("/$/ui/tools/query.js")).matgui();
+    yasgui.persistentConfig.addOrUpdateWorkspace({
+      id: "team", type: "sparql", label: "Steward queries",
+      endpoint: yasgui.getTab().getEndpoint(), workspaceIri: "https://example.org/ws",
+    });
+  });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((theme) => { document.documentElement.dataset.theme = theme; }, theme);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(async () => {
+        (await import("/$/ui/tools/query.js")).matgui().getTab().saveManagedQueryOrSaveAsManagedQuery();
+      });
+      const save = page.locator(".saveManagedQueryModal");
+      await save.waitFor();
+      let found = await lacking(".saveManagedQueryModal select");
+      assert.equal(found.length, 1);
+      assert.ok(found.every((f) => f.lacks < 1), `${theme} ${width}: ${JSON.stringify(found)}`);
+      await save.getByRole("button", { name: "Cancel" }).click();
+
+      await page.evaluate(async () => {
+        (await import("/$/ui/tools/query.js")).matgui().getTab().openSettings("workspaces");
+      });
+      await page.getByRole("button", { name: "Add new workspace" }).click();
+      await page.locator(".workspaceConfigModal").waitFor();
+      found = await lacking(".tabSettingsModalOverlay select");
+      assert.ok(found.length >= 3, JSON.stringify(found));
+      assert.ok(found.every((f) => f.lacks < 1), `${theme} ${width}: ${JSON.stringify(found)}`);
+      await page.locator(".workspaceConfigModal").getByRole("button", { name: "Cancel" }).click();
+      await page.getByRole("button", { name: "Close settings" }).click();
+    }
   }
 });
 
@@ -223,6 +310,28 @@ SELECT ?km ?sections ?geometry WHERE {
   const lines = page.locator(".yasr .leaflet-overlay-pane path");
   await lines.first().waitFor();
   assert.equal(await lines.count(), 1);
+});
+
+test("Query: an answer without rows says so with the Geo tab selected (#1639)", async (t) => {
+  const page = await openQuery(t, `PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+SELECT ?wkt WHERE { ?s geo:asWKT ?wkt }`);
+  await page.click(".yasgui-runButton");
+  await page.locator(".yasr .tabulator-row").first().waitFor();
+  await page.locator(".yasr button", { hasText: "Geo" }).first().click();
+  await page.locator(".yasr .leaflet-container").waitFor();
+  await page.locator(".CodeMirror").evaluate((cm) =>
+    cm.CodeMirror.setValue("SELECT ?wkt WHERE { ?wkt <urn:tt:none> <urn:tt:none> }"));
+  await page.click(".yasgui-runButton");
+  await page.locator(".yasr").getByText("No results returned by the query").first().waitFor();
+  assert.doesNotMatch(await page.locator(".yasr").innerText(), /Could not render results/);
+});
+
+test("Query: the table shows a small number as it is, not as 0.00 (#1639)", async (t) => {
+  const page = await openQuery(t, "SELECT ?n WHERE { VALUES ?n { 0.00012 1.5e-7 } }");
+  await run(page, 2);
+  const text = await page.locator(".yasr .tabulator-table").innerText();
+  assert.doesNotMatch(text, /(^|\s)0\.0+(\s|$)/);
+  assert.match(text, /0\.00012/);
 });
 
 /**

@@ -8,6 +8,7 @@ use crate::xfn::Func;
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, Term};
 use oxsdatatypes::{Date, DateTime, Decimal, Time};
+use spareval::custom_function_value_fits as value_fits;
 use spargebra::algebra::{Expression, Function};
 use spargebra::term::Literal as AlgebraLiteral;
 use std::str::FromStr;
@@ -180,7 +181,9 @@ fn fill(template: &str, args: &[Term], encode: fn(&str) -> String) -> Option<Str
                 } else {
                     name.parse().ok()?
                 };
-                out.push_str(&encode(str_of(args.get(index)?)?));
+                let part = encode(str_of(args.get(index)?)?);
+                value_fits(out.len() + part.len()).then_some(())?;
+                out.push_str(&part);
             }
             c => out.push(c),
         }
@@ -657,13 +660,19 @@ fn to_literal(mut p: Parts, tz: Option<i64>) -> Option<Term> {
     }
 }
 
+/// `v` with zeros in front up to `width` digits, at most [`MAX_DIGITS`].
 fn pad(v: i64, width: usize) -> String {
-    if v < 0 {
-        format!("-{:0width$}", -v)
-    } else {
-        format!("{v:0width$}")
-    }
+    let digits = v.unsigned_abs().to_string();
+    let zeros = width.min(MAX_DIGITS).saturating_sub(digits.len());
+    format!(
+        "{}{}{digits}",
+        if v < 0 { "-" } else { "" },
+        "0".repeat(zeros)
+    )
 }
+
+/// The most digits of one number in a formatted date.
+const MAX_DIGITS: usize = 1 << 10;
 
 /// Formats date parts with a Java pattern.
 fn format_java(p: &Parts, pattern: &str) -> Option<String> {
@@ -1090,11 +1099,14 @@ fn pad_string(s: &str, width: i64, fill: &str, left: bool) -> Option<String> {
     if fill.is_empty() {
         return None;
     }
-    let padding: String = fill
-        .iter()
-        .cycle()
-        .take(usize::try_from(width - len).ok()?)
-        .collect();
+    // The bytes of the padding, to the next whole `fill`: asked before any of it is made.
+    let missing = usize::try_from(width - len).ok()?;
+    let bytes = missing
+        .div_ceil(fill.len())
+        .checked_mul(fill.iter().map(|c| c.len_utf8()).sum())?
+        .checked_add(s.len())?;
+    value_fits(bytes).then_some(())?;
+    let padding: String = fill.iter().cycle().take(missing).collect();
     Some(if left {
         format!("{padding}{s}")
     } else {

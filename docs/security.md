@@ -52,7 +52,17 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
 - **With only tokens:** `--update-token` guards writes and `--admin-token` the `/$/` admin
   calls. Queries stay open.
 - **With `--auth-config`:**
-  - Every request needs an identity, except `/$/ping`, `/$/ready` and `/$/role/{name}`.
+  - Every request needs an identity, except `/$/ping`, `/$/ready` and `/$/role/{name}`, and
+    the web UI's own pages and files.
+  - With `"anonymous": false`, a caller without credentials can still learn:
+    - from `/$/ready`, whether the server is ready, and how many datasets it has, and how
+      many of them are being copied or are damaged, but not their names;
+    - from `/$/role/{name}`, whether a dataset with a name that they guess exists, and whether
+      this server takes its writes: load balancers ask it without a key. Where names are
+      sensitive, let only the load balancer reach `/$/role/`;
+    - from the web UI's files and settings (`/$/ui/config.json`, `/~/config.json`), the version,
+      also with `--hide-version`, which leaves out the `Server` header, and the name, links and
+      ways to sign in that you configured.
   - Unknown keys and wrong passwords get 401, never anonymous access.
   - After 10 failures in a minute, an address gets 429.
   - Keys are compared by their SHA-256 hash in constant time.
@@ -146,6 +156,12 @@ TripleTrail cannot do these for you:
 
 - **Authentication** before the port is reachable by anyone who should not write:
   `--auth-config`, or at least `--update-token` and `--admin-token`.
+- **Addresses that write:** without tokens or `--auth-config`, whoever reaches one of these can
+  change data: `/{ds}/update`, `/{ds}`, `/{ds}/data`, `/{ds}/patch`, `/{ds}/api/…`,
+  `/{ds}/ogc/…`, `/{ds}/graphql`, `/{ds}/import/…`, `/{ds}/data-shape`, `/repositories/{ds}/…`,
+  and the admin API under `/$/`. On a server with one dataset, the services also answer without
+  `/{ds}` (`/update`, `/data`). `/{ds}/query` and `/{ds}/sparql` take queries only, so a proxy that
+  offers nothing but queries lets through those two and blocks the rest.
 - **TLS:** HTTPS from a reverse proxy or the server itself. Passwords and keys travel with
   every request.
 - **Host names:** `--allowed-host` with the names the server is reached by, and `--cors`

@@ -24,6 +24,8 @@ const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 const UOM: &str = "http://www.opengis.net/def/uom/OGC/1.0/";
 /// Fewest metres in a degree of latitude, so margins derived from it never fall short.
 const METRES_PER_DEGREE: f64 = 110_000.0;
+/// Half the equator in metres: how far Mercator reaches on each side of its middle, a little less.
+const HALF_EQUATOR: f64 = 20_037_000.0;
 
 /// A join whose sides cannot be evaluated separately is answered from all pairs of indexed
 /// geometries. Probing the R-tree with each of them (the fixed rules) gives up beyond this many
@@ -464,6 +466,14 @@ enum Margin {
 }
 
 impl Margin {
+    /// The margin for the side of a join that is not grown.
+    fn other_side(self) -> Self {
+        match self {
+            Margin::Metres(_) => Margin::Metres(0.0),
+            _ => Margin::None,
+        }
+    }
+
     fn envelope(self, geom: &Geom) -> Option<AABB<[f64; 2]>> {
         let rect = geom.geometry.bounding_rect()?;
         Some(self.around(
@@ -488,8 +498,8 @@ impl Margin {
                 };
                 (dx, dy)
             }
-            // On the ground (#1795): a metre is at most 1/cos(latitude) units, and up to 0.7%
-            // more to the north for the ellipsoid, at the latitude the margin reaches.
+            // On the ground (#1795): the most units a metre takes at the latitude the margin
+            // reaches.
             Margin::Metres(d) if tripletrail_geo::is_measured_on_the_ground(crs) => {
                 let latitude = |y| tripletrail_geo::ground_latitude(crs, y).abs();
                 let (a, b) = (latitude(y0), latitude(y1));
@@ -497,7 +507,7 @@ impl Margin {
                 let d = if a.is_nan() || b.is_nan() || lat >= 89.0 {
                     1e30
                 } else {
-                    d * 1.01 / lat.to_radians().cos()
+                    d * tripletrail_geo::most_units_per_metre(crs, lat)
                 };
                 (d, d)
             }
@@ -508,6 +518,18 @@ impl Margin {
                 (d, d)
             }
         };
+        // What is near over the 180 degree meridian is at the other end of the world, and what
+        // is wider than half of it may be a narrow one across the meridian (#2348).
+        let round = match self {
+            Margin::Metres(_) if crs.is_geographic() => 180.0,
+            Margin::Metres(_) if tripletrail_geo::is_measured_on_the_ground(crs) => {
+                HALF_EQUATOR / tripletrail_geo::metres_per_unit(crs).unwrap_or(1.0)
+            }
+            _ => f64::INFINITY,
+        };
+        if x0 - dx < -round || x1 + dx > round || x1 - x0 > round {
+            return AABB::from_corners([-1e30, y0 - dy], [1e30, y1 + dy]);
+        }
         AABB::from_corners([x0 - dx, y0 - dy], [x1 + dx, y1 + dy])
     }
 
@@ -766,6 +788,7 @@ fn searches(
     only: Option<&Crs>,
 ) -> Vec<Search> {
     let mut out = Vec::new();
+    let wide = matches!(plan.margin, Margin::Metres(_));
     let reached = |target: &Crs| same_space(target, crs) || plan.crosses_crs();
     if only.is_none() && plan.frame_per_crs() {
         // A distance across CRSs: each CRS of the frame with its own box.
@@ -774,6 +797,7 @@ fn searches(
                 out.push(Search::Frame {
                     only: Some(target),
                     envelope,
+                    wide,
                 });
             }
         }
@@ -785,7 +809,11 @@ fn searches(
             None if plan.crosses_crs() => None,
             None => Some(crs.clone()),
         };
-        out.push(Search::Frame { only, envelope });
+        out.push(Search::Frame {
+            only,
+            envelope,
+            wide,
+        });
     }
     for iri in index.own_trees() {
         let target = Crs::Other(iri.to_owned());
@@ -1283,6 +1311,199 @@ fn below_optional(p: &GraphPattern, used: &HashSet<Variable>) -> bool {
         } => !used.contains(variable) && below_optional(inner, used),
         _ => false,
     }
+}
+
+/// Whether `p` is a `BIND` of one of `used`.
+fn binds_one_of(p: &GraphPattern, used: &HashSet<Variable>) -> bool {
+    matches!(p, GraphPattern::Extend { variable, .. } if used.contains(variable))
+}
+
+/// What stays above the pattern a FILTER is planned on (see [`tests_below_binds`]).
+enum Above {
+    Bind(Variable, Expression),
+    Test(Expression),
+}
+
+/// Splits `FILTER(expr) { inner }` at the `BIND`s of the group: the tests to plan, the pattern
+/// to plan them on, and what applies above it, outermost first. The same rows: a test that
+/// does not read a `BIND`'s variable passes the same rows before the `BIND` as after it.
+///
+/// A `BIND` that no test reads goes above all of them. One that a test reads, such as the
+/// measure in `FILTER(sfIntersects(?a, ?b)) BIND(area(intersection(?a, ?b)) AS ?m)
+/// FILTER(?m > 1)`, goes above the spatial tests that do not read it: under it, they are
+/// planned on the join of the group's triples, as they are without the `BIND`.
+fn tests_below_binds(
+    expr: Expression,
+    inner: GraphPattern,
+) -> (Expression, GraphPattern, Vec<Above>) {
+    let mut above = Vec::new();
+    let mut tests = Vec::new();
+    split_and(expr, &mut tests);
+    // The variables of the tests between two geometries.
+    let mut joined = HashSet::new();
+    for test in &tests {
+        if joins_two(test) {
+            expression_variables(test, &mut joined);
+        }
+    }
+    let mut inner = if joined.is_empty() {
+        inner
+    } else {
+        binds_last(inner, &joined)
+    };
+    while let GraphPattern::Extend {
+        inner: under,
+        variable,
+        expression,
+    } = inner
+    {
+        let (reading, free): (Vec<_>, Vec<_>) = tests.iter().cloned().partition(|t| {
+            let mut read = HashSet::new();
+            !expression_variables(t, &mut read) || read.contains(&variable)
+        });
+        // A spatial test of what the BIND computes is planned together with the others,
+        // unless one of those is a join by itself.
+        let sinks = free.iter().any(joins_two)
+            || (free.iter().any(is_spatial_test) && !reading.iter().any(is_spatial_test));
+        if !reading.is_empty() && !sinks {
+            inner = GraphPattern::Extend {
+                inner: under,
+                variable,
+                expression,
+            };
+            break;
+        }
+        if let Some(test) = all_of(reading) {
+            above.push(Above::Test(test));
+        }
+        tests = free;
+        above.push(Above::Bind(variable, expression));
+        inner = *under;
+    }
+    let expr = all_of(tests).unwrap_or_else(|| Literal::from(true).into());
+    (expr, inner, above)
+}
+
+/// Whether `e` gives the same value each time for the same row: no `RAND()`, `UUID()`,
+/// `STRUUID()` or `BNODE()`, no `EXISTS`, and of the functions with an IRI only the geometry
+/// functions and casts (a user-defined function may call any of those).
+fn same_each_time(e: &Expression) -> bool {
+    use Expression as E;
+    match e {
+        E::Variable(_) | E::Bound(_) | E::NamedNode(_) | E::Literal(_) => true,
+        E::Exists(_)
+        | E::FunctionCall(
+            Function::Rand | Function::Uuid | Function::StrUuid | Function::BNode,
+            _,
+        ) => false,
+        E::FunctionCall(f, args) => {
+            custom(f).is_none_or(|iri| [GEOF, ST, XSD].iter().any(|ns| iri.starts_with(ns)))
+                && args.iter().all(same_each_time)
+        }
+        E::Coalesce(args) => args.iter().all(same_each_time),
+        E::In(a, list) => same_each_time(a) && list.iter().all(same_each_time),
+        E::Or(a, b)
+        | E::And(a, b)
+        | E::Equal(a, b)
+        | E::SameTerm(a, b)
+        | E::Greater(a, b)
+        | E::GreaterOrEqual(a, b)
+        | E::Less(a, b)
+        | E::LessOrEqual(a, b)
+        | E::Add(a, b)
+        | E::Subtract(a, b)
+        | E::Multiply(a, b)
+        | E::Divide(a, b) => same_each_time(a) && same_each_time(b),
+        E::UnaryPlus(a) | E::UnaryMinus(a) | E::Not(a) => same_each_time(a),
+        E::If(a, b, c) => [a, b, c].into_iter().all(|e| same_each_time(e)),
+    }
+}
+
+/// The conjunction of `tests`, if there are any.
+fn all_of(tests: Vec<Expression>) -> Option<Expression> {
+    tests
+        .into_iter()
+        .reduce(|a, b| Expression::And(Box::new(a), Box::new(b)))
+}
+
+/// Whether the index can answer `test`.
+fn is_spatial_test(test: &Expression) -> bool {
+    let mut found = Vec::new();
+    plans(test, &mut found);
+    !found.is_empty()
+}
+
+/// Whether `test` is one the index can answer between the geometries of two variables.
+fn joins_two(test: &Expression) -> bool {
+    let mut found = Vec::new();
+    plans(test, &mut found);
+    found
+        .iter()
+        .any(|p| matches!(p.shape(), Some(Shape::Join { .. })))
+}
+
+/// `p` with the `BIND`s among its join operands applied after the join, where that gives the
+/// same rows: `{ ?a … ?b … BIND(f(?a, ?b) AS ?m) ?a ex:name ?n }` binds `?m` last. A `BIND` of
+/// one of `used` stays where it is, and so does one that gives a new value each time, such as
+/// `BIND(STRUUID() AS ?id)`: after the join it would give one per joined row.
+fn binds_last(p: GraphPattern, used: &HashSet<Variable>) -> GraphPattern {
+    use GraphPattern as G;
+    /// Takes the `BIND`s that can go above a join with `other` off `p`, innermost first.
+    fn taken_off(
+        p: G,
+        other: &HashSet<Variable>,
+        used: &HashSet<Variable>,
+        out: &mut Vec<(Variable, Expression)>,
+    ) -> G {
+        let G::Extend {
+            inner,
+            variable,
+            expression,
+        } = p
+        else {
+            return p;
+        };
+        let mut read = HashSet::new();
+        // What it reads must be bound by its own side, whatever the other one binds.
+        let movable = !used.contains(&variable)
+            && !other.contains(&variable)
+            && same_each_time(&expression)
+            && expression_variables(&expression, &mut read)
+            && {
+                let bound = certain(&inner);
+                read.iter().all(|v| bound.contains(v) || !other.contains(v))
+            };
+        if !movable {
+            return G::Extend {
+                inner,
+                variable,
+                expression,
+            };
+        }
+        let inner = taken_off(*inner, other, used, out);
+        out.push((variable, expression));
+        inner
+    }
+    let G::Join { left, right } = p else {
+        return p;
+    };
+    let left = binds_last(*left, used);
+    let right = binds_last(*right, used);
+    let (in_left, in_right) = (in_scope(&left), in_scope(&right));
+    let mut binds = Vec::new();
+    let left = taken_off(left, &in_right, used, &mut binds);
+    let right = taken_off(right, &in_left, used, &mut binds);
+    let joined = G::Join {
+        left: Box::new(left),
+        right: Box::new(right),
+    };
+    binds
+        .into_iter()
+        .fold(joined, |inner, (variable, expression)| G::Extend {
+            inner: Box::new(inner),
+            variable,
+            expression,
+        })
 }
 
 /// The bytes a join on ids holds for `side` (#811): its rows, its geometries' boxes and the
@@ -1795,7 +2016,7 @@ fn parsed<'a>(
 }
 
 /// The rows of a join block: its `VALUES` rows, or those of the unions and joins of `VALUES`
-/// that [`pairs_pattern`] writes. A table of term ids (a join on ids) counts as none: it has
+/// that [`pairs_block`] writes. A table of term ids (a join on ids) counts as none: it has
 /// its own cap when it is made, not the blocks' budget.
 fn block_rows(p: &GraphPattern) -> usize {
     match p {
@@ -1834,29 +2055,6 @@ enum Pairs {
     Cancelled,
 }
 
-/// The bytes a block of `VALUES` holds, those of its unions and joins included.
-fn block_bytes(p: &GraphPattern) -> usize {
-    match p {
-        GraphPattern::Values {
-            variables,
-            bindings,
-        } => {
-            let text = |t: &Option<GroundTerm>| match t {
-                Some(GroundTerm::NamedNode(n)) => n.as_str().len(),
-                Some(GroundTerm::Literal(l)) => l.value().len() + l.datatype().as_str().len(),
-                _ => 0,
-            };
-            let row = size_of::<Vec<Option<GroundTerm>>>()
-                + variables.len() * size_of::<Option<GroundTerm>>();
-            bindings.len() * row + bindings.iter().flatten().map(text).sum::<usize>()
-        }
-        GraphPattern::Union { left, right } | GraphPattern::Join { left, right } => {
-            block_bytes(left) + block_bytes(right)
-        }
-        _ => 0,
-    }
-}
-
 /// Whether `p` is a sub-select.
 pub fn is_sub_select(p: &GraphPattern) -> bool {
     use GraphPattern as G;
@@ -1874,73 +2072,145 @@ fn has_sub_select(p: &GraphPattern) -> bool {
     }
 }
 
-/// Above this many bytes of literals, pairs are written per geometry (see [`pairs_pattern`]).
+/// Above this many bytes of terms, pairs are written per geometry (see [`pairs_block`]).
 const MAX_PAIRS_BYTES: usize = 64 << 20;
 
-/// The pairs of geometries passing a two-variable test, as `VALUES (?a ?b) { ... }`. When a
-/// geometry is in many pairs and is large (a country polygon containing 30,000 tracks), every
-/// row would hold its own copy of its literal: gigabytes for 400 kB polygons. They are then
-/// written once per geometry instead, as the union over the geometries of the side whose
-/// literals are larger of `VALUES ?a { g } VALUES ?b { its matches }`: the same solutions.
-fn pairs_pattern(
-    (probe_var, other_var): (&Variable, &Variable),
-    pairs: &[(&Literal, &Literal)],
-) -> GraphPattern {
-    let bytes = |l: &Literal| l.value().len() + 16;
-    let flat: usize = pairs.iter().map(|(p, o)| bytes(p) + bytes(o)).sum();
-    // Bytes when grouped on the probe side, and when grouped on the other side.
-    let grouped = |flip: bool| {
-        let mut seen: HashSet<&Literal> = HashSet::new();
-        pairs
-            .iter()
-            .map(|&(p, o)| {
-                let (k, v) = if flip { (o, p) } else { (p, o) };
-                bytes(v) + if seen.insert(k) { bytes(k) } else { 0 }
+/// The rows a side of a join gives for one of its geometries, and the bytes of their terms.
+struct GeometryRows {
+    rows: Vec<Vec<Option<GroundTerm>>>,
+    bytes: usize,
+}
+
+impl GeometryRows {
+    fn new(rows: Vec<Vec<Option<GroundTerm>>>) -> Self {
+        let bytes = rows.iter().map(|r| row_bytes(r)).sum();
+        Self { rows, bytes }
+    }
+}
+
+/// The bytes a row of `VALUES` holds.
+fn row_bytes(row: &[Option<GroundTerm>]) -> usize {
+    let text = |t: &Option<GroundTerm>| match t {
+        Some(GroundTerm::NamedNode(n)) => n.as_str().len(),
+        Some(GroundTerm::Literal(l)) => l.value().len() + l.datatype().as_str().len(),
+        _ => 0,
+    };
+    size_of::<Vec<Option<GroundTerm>>>() + size_of_val(row) + row.iter().map(text).sum::<usize>()
+}
+
+/// The pairs of geometries passing a two-variable test, as numbers of the distinct geometries of
+/// each side, with the rows that side gives for them.
+struct PairedRows {
+    sides: [Vec<GeometryRows>; 2],
+    pairs: Vec<[usize; 2]>,
+}
+
+impl PairedRows {
+    fn new(
+        pairs: &[(&Literal, &Literal)],
+        rows_of: impl Fn(usize, &Literal) -> Vec<Vec<Option<GroundTerm>>>,
+    ) -> Self {
+        // Geometries are told apart by where they are: a hash or a comparison per pair would
+        // read the text of a large one again each time.
+        let mut seen: [HashMap<*const Literal, usize>; 2] = [HashMap::new(), HashMap::new()];
+        let mut sides = [Vec::new(), Vec::new()];
+        let mut number = |side: usize, l: &Literal| {
+            *seen[side].entry(std::ptr::from_ref(l)).or_insert_with(|| {
+                sides[side].push(GeometryRows::new(rows_of(side, l)));
+                sides[side].len() - 1
             })
-            .sum::<usize>()
-    };
-    let (by_probe, by_other) = (grouped(false), grouped(true));
-    if flat <= MAX_PAIRS_BYTES || flat <= by_probe.min(by_other) * 2 {
-        return GraphPattern::Values {
-            variables: vec![probe_var.clone(), other_var.clone()],
-            bindings: pairs
-                .iter()
-                .map(|(p, o)| {
-                    vec![
-                        Some(GroundTerm::Literal((*p).clone())),
-                        Some(GroundTerm::Literal((*o).clone())),
-                    ]
-                })
-                .collect(),
         };
+        let pairs = pairs
+            .iter()
+            .map(|&(a, b)| [number(0, a), number(1, b)])
+            .collect();
+        Self { sides, pairs }
     }
-    let (key_var, value_var, flip) = if by_probe <= by_other {
-        (probe_var, other_var, false)
-    } else {
-        (other_var, probe_var, true)
-    };
-    // The matches of each key geometry, in the order the keys come.
-    let mut groups: Vec<(&Literal, Vec<&Literal>)> = Vec::new();
-    let mut position: HashMap<&Literal, usize> = HashMap::new();
-    for &(p, o) in pairs {
-        let (k, v) = if flip { (o, p) } else { (p, o) };
-        let i = *position.entry(k).or_insert_with(|| {
-            groups.push((k, Vec::new()));
-            groups.len() - 1
+
+    /// The rows of all pairs.
+    fn count(&self) -> usize {
+        let [a, b] = &self.sides;
+        self.pairs
+            .iter()
+            .map(|&[x, y]| a[x].rows.len() * b[y].rows.len())
+            .sum()
+    }
+
+    /// The bytes of one row per pair of rows, both sides' terms in each.
+    fn flat_bytes(&self) -> usize {
+        let [a, b] = &self.sides;
+        self.pairs
+            .iter()
+            .map(|&[x, y]| a[x].bytes * b[y].rows.len() + b[y].bytes * a[x].rows.len())
+            .sum()
+    }
+
+    /// The bytes with the rows of each geometry of `side` written once.
+    fn grouped_bytes(&self, side: usize) -> usize {
+        let keys: usize = self.sides[side].iter().map(|r| r.bytes).sum();
+        let values: usize = self
+            .pairs
+            .iter()
+            .map(|p| self.sides[1 - side][p[1 - side]].bytes)
+            .sum();
+        keys + values
+    }
+}
+
+/// `pairs` as `VALUES (?a ?b) { ... }`, `variables` those of each side's rows. When a geometry is
+/// in many pairs and its rows are large (a country polygon containing 30,000 tracks), every row
+/// would hold its own copy of its literal: gigabytes for 400 kB polygons. They are then written
+/// once per geometry instead, as the union over the geometries of one side of `VALUES ?a { g }
+/// VALUES ?b { its matches }`: the same solutions. `None`, before anything is written, when the
+/// block does not fit the query memory `budget` either way.
+fn pairs_block(
+    variables: [Vec<Variable>; 2],
+    pairs: &PairedRows,
+    budget: Option<usize>,
+) -> Option<GraphPattern> {
+    let past = |bytes: usize| budget.is_some_and(|b| bytes.saturating_mul(VALUES_COPIES) > b);
+    let flat = pairs.flat_bytes();
+    let grouped = [pairs.grouped_bytes(0), pairs.grouped_bytes(1)];
+    let key = usize::from(grouped[1] < grouped[0]);
+    let once = grouped[key];
+    if !past(flat) && (flat <= MAX_PAIRS_BYTES || flat <= once.saturating_mul(2)) {
+        let mut bindings = Vec::with_capacity(pairs.count());
+        for &[x, y] in &pairs.pairs {
+            for a in &pairs.sides[0][x].rows {
+                for b in &pairs.sides[1][y].rows {
+                    bindings.push(a.iter().chain(b).cloned().collect());
+                }
+            }
+        }
+        let [a, b] = variables;
+        return Some(GraphPattern::Values {
+            variables: a.into_iter().chain(b).collect(),
+            bindings,
         });
-        groups[i].1.push(v);
     }
-    let one = |var: &Variable, values: &mut dyn Iterator<Item = &Literal>| GraphPattern::Values {
-        variables: vec![var.clone()],
-        bindings: values
-            .map(|l| vec![Some(GroundTerm::Literal(l.clone()))])
-            .collect(),
-    };
-    let mut branches: Vec<GraphPattern> = groups
-        .into_iter()
-        .map(|(k, vs)| GraphPattern::Join {
-            left: Box::new(one(key_var, &mut std::iter::once(k))),
-            right: Box::new(one(value_var, &mut vs.into_iter())),
+    if past(once) {
+        return None;
+    }
+    // The matches of each key geometry.
+    let mut matches: Vec<Vec<usize>> = vec![Vec::new(); pairs.sides[key].len()];
+    for p in &pairs.pairs {
+        matches[p[key]].push(p[1 - key]);
+    }
+    let mut branches: Vec<GraphPattern> = pairs.sides[key]
+        .iter()
+        .zip(matches)
+        .map(|(k, values)| GraphPattern::Join {
+            left: Box::new(GraphPattern::Values {
+                variables: variables[key].clone(),
+                bindings: k.rows.clone(),
+            }),
+            right: Box::new(GraphPattern::Values {
+                variables: variables[1 - key].clone(),
+                bindings: values
+                    .into_iter()
+                    .flat_map(|v| pairs.sides[1 - key][v].rows.iter().cloned())
+                    .collect(),
+            }),
         })
         .collect();
     // A balanced union: no deep recursion over thousands of branches.
@@ -1958,10 +2228,24 @@ fn pairs_pattern(
         }
         branches = next;
     }
-    branches.pop().unwrap_or(GraphPattern::Values {
-        variables: vec![probe_var.clone(), other_var.clone()],
+    Some(branches.pop().unwrap_or_else(|| GraphPattern::Values {
+        variables: variables.into_iter().flatten().collect(),
         bindings: Vec::new(),
-    })
+    }))
+}
+
+/// [`pairs_block`] of the geometries alone.
+fn pairs_pattern(
+    (probe_var, other_var): (&Variable, &Variable),
+    pairs: &[(&Literal, &Literal)],
+    budget: Option<usize>,
+) -> Option<GraphPattern> {
+    let one = |_, l: &Literal| vec![vec![Some(GroundTerm::Literal(l.clone()))]];
+    pairs_block(
+        [vec![probe_var.clone()], vec![other_var.clone()]],
+        &PairedRows::new(pairs, one),
+        budget,
+    )
 }
 
 /// A spatial join on term ids that runs longer than this logs each step to standard error as
@@ -2116,7 +2400,10 @@ fn sweep_lazy(
         let (own, in_frame) = home(g);
         for (key, (_, side)) in spaces.iter_mut() {
             let bbox = if *key == own {
-                Some(Margin::None.around(&Crs::Crs84, in_frame.unwrap_or(g.bbox)))
+                Some(match in_frame {
+                    Some(f) => Margin::None.around(&Crs::Crs84, f),
+                    None => margin.other_side().around(&g.crs, g.bbox),
+                })
             } else if crosses_crs {
                 let to = key
                     .as_ref()
@@ -2431,12 +2718,14 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
                 Some((envelope.lower(), envelope.upper()))
             };
             for (l, g) in items {
-                let Some(bbox) = boxed(g, Margin::None) else {
+                let (Some(bbox), Some(own)) =
+                    (boxed(g, Margin::None), boxed(g, margin.other_side()))
+                else {
                     continue;
                 };
                 for (crs, _, side) in spaces.values_mut() {
                     let bbox = if same_space(&g.crs, crs) {
-                        Some(bbox)
+                        Some(own)
                     } else {
                         across(&g.crs, bbox, crs)
                     };
@@ -2523,7 +2812,15 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
                         continue;
                     };
                     side.0.push((key, index.geom(e)));
-                    side.1.push(e.bbox());
+                    let (lo, hi) = e.bbox();
+                    side.1.push(match place {
+                        Place::Own(_) => (lo, hi),
+                        _ => corners(
+                            margin
+                                .other_side()
+                                .around(&Crs::Crs84, [lo[0], lo[1], hi[0], hi[1]]),
+                        ),
+                    });
                 }
             }
         }
@@ -2616,7 +2913,7 @@ struct SideRows {
     pattern: GraphPattern,
     rows: usize,
     variables: Vec<Variable>,
-    by_geometry: HashMap<Literal, Vec<Vec<Option<GroundTerm>>>>,
+    by_geometry: HashMap<Literal, Vec<Vec<Option<GroundTerm>>>, FastBuildHasher>,
     /// Its geometries are computed by a `BIND` (#1796): its rows are bound from the block
     /// however few pairs each is in, or the evaluator would compute them again.
     computed: bool,
@@ -2861,7 +3158,8 @@ impl<'a> Rewriter<'a> {
         if rows.len() > MAX_MATERIALIZED_ROWS {
             return None;
         }
-        let mut by_geometry: HashMap<Literal, Vec<Vec<Option<GroundTerm>>>> = HashMap::new();
+        let mut by_geometry: HashMap<Literal, Vec<Vec<Option<GroundTerm>>>, FastBuildHasher> =
+            HashMap::default();
         for row in rows {
             let Some(Term::Literal(geometry)) = row.get(at).cloned().flatten() else {
                 return None;
@@ -2958,11 +3256,12 @@ impl<'a> Rewriter<'a> {
     /// several pairs, every variable of that side from its rows: those sides need not be
     /// looked up again for each pair, and their triples are dropped (returned). A side whose
     /// rows are mostly in one pair each keeps its triples, looked up from its geometry.
-    /// `None` if no side qualifies (or the block would be too large).
+    /// `None` if no side qualifies (or the block would be too large, for `budget` say).
     fn materialized(
         &mut self,
         (probe_var, other_var): (&Variable, &Variable),
         pairs: &[(&Literal, &Literal)],
+        budget: Option<usize>,
     ) -> Option<(GraphPattern, Vec<GraphPattern>)> {
         let reused = |var: &Variable| {
             self.side_rows
@@ -2972,16 +3271,6 @@ impl<'a> Rewriter<'a> {
         let sides = [reused(probe_var), reused(other_var)];
         if sides.iter().all(Option::is_none) {
             return None;
-        }
-        let mut total = 0usize;
-        for (a, b) in pairs {
-            let count = |side: Option<&SideRows>, l: &Literal| {
-                side.map_or(1, |r| r.by_geometry.get(l).map_or(0, Vec::len))
-            };
-            total += count(sides[0], a) * count(sides[1], b);
-            if total > MAX_MATERIALIZED_ROWS {
-                return None;
-            }
         }
         // A geometry written only in its side's triple and in the test answered here is not
         // needed further once the triple is dropped: leaving it out saves copying (and the
@@ -3008,21 +3297,16 @@ impl<'a> Rewriter<'a> {
                 None => vec![vec![Some(GroundTerm::Literal(l.clone()))]],
             }
         };
-        let mut bindings = Vec::with_capacity(total);
-        for (a, b) in pairs {
-            let (ra, rb) = (rows_of(0, a), rows_of(1, b));
-            for x in &ra {
-                for y in &rb {
-                    bindings.push(x.iter().chain(y).cloned().collect());
-                }
-            }
+        let paired = PairedRows::new(pairs, rows_of);
+        if paired.count() > MAX_MATERIALIZED_ROWS {
+            return None;
         }
-        let mut variables = Vec::new();
+        let mut variables = [Vec::new(), Vec::new()];
         let mut consumed = Vec::new();
         for (i, var) in [probe_var, other_var].into_iter().enumerate() {
             match sides[i] {
                 Some(r) => {
-                    variables.extend(
+                    variables[i].extend(
                         r.variables
                             .iter()
                             .zip(&keep[i])
@@ -3031,17 +3315,12 @@ impl<'a> Rewriter<'a> {
                     );
                     consumed.push(r.pattern.clone());
                 }
-                None => variables.push(var.clone()),
+                None => variables[i].push(var.clone()),
             }
         }
+        let block = pairs_block(variables, &paired, budget)?;
         self.stats.materialized += 1;
-        Some((
-            GraphPattern::Values {
-                variables,
-                bindings,
-            },
-            consumed,
-        ))
+        Some((block, consumed))
     }
 
     /// `VALUES (?a ?b) { ... }` with the pairs of geometries passing a two-variable test.
@@ -3796,19 +4075,14 @@ impl<'a> Rewriter<'a> {
             return None;
         }
         // The block of values is within the query memory as well (#1688): at least one term a
-        // pair, before it is made, then what it holds.
-        let past = |bytes: usize| budget.is_some_and(|b| bytes.saturating_mul(VALUES_COPIES) > b);
+        // pair, then what it holds, both before it is made.
         let count = pairs.as_ref().map_or(0, Vec::len);
         let met = pairs.iter().flatten().any(|(p, o)| p != o);
-        let found = pairs
-            .filter(|pairs| pairs.len() <= most)
-            .map(
-                |pairs| match self.materialized((probe_var, other_var), &pairs) {
-                    Some(found) => found,
-                    None => (pairs_pattern((probe_var, other_var), &pairs), Vec::new()),
-                },
-            )
-            .filter(|(block, _)| !past(block_bytes(block)));
+        let found = pairs.filter(|pairs| pairs.len() <= most).and_then(|pairs| {
+            let vars = (probe_var, other_var);
+            self.materialized(vars, &pairs, budget)
+                .or_else(|| Some((pairs_pattern(vars, &pairs, budget)?, Vec::new())))
+        });
         self.side_rows.clear();
         let Some(found) = found else {
             // Joined on term ids after all, in far less memory, where that is possible.
@@ -4589,6 +4863,10 @@ impl<'a> Rewriter<'a> {
             };
             asserted |= self.ctx.has_predicate(&format!("{GEO}{name}"));
             let (wa, wb) = (self.fresh(), self.fresh());
+            // Read by this test alone: a block of the pairs need not bind them, however often
+            // the lookups below write them.
+            self.mentions.insert(wa.as_str().to_owned(), 2);
+            self.mentions.insert(wb.as_str().to_owned(), 2);
             inner = join(inner, self.geometry_of(&t.subject, &wa, false));
             inner = join(inner, self.geometry_of(&t.object, &wb, false));
             let call = Self::relation_call(&name, &wa, &wb);
@@ -4763,14 +5041,17 @@ impl<'a> Rewriter<'a> {
                 inner,
                 variable,
                 expression,
-            } if !used.contains(&variable) && below_optional(&inner, used) => {
-                GraphPattern::Extend {
-                    inner: Box::new(self.push_below_optionals(test, *inner, used)),
-                    variable,
-                    expression,
+            } if !used.contains(&variable) => GraphPattern::Extend {
+                inner: Box::new(self.push_below_optionals(test, *inner, used)),
+                variable,
+                expression,
+            },
+            p => match binds_last(p, used) {
+                p @ GraphPattern::Extend { .. } if !binds_one_of(&p, used) => {
+                    self.push_below_optionals(test, p, used)
                 }
-            }
-            p => self.filter(test, p),
+                p => self.filter(test, p),
+            },
         }
     }
 
@@ -4849,36 +5130,17 @@ impl<'a> Rewriter<'a> {
                     }
                 }
                 let inner = self.walk(*inner);
-                // A FILTER applies to its whole group, BINDs included: the BINDs it does not
-                // read are applied after it, so the tests see the group's join itself (and its
-                // two sides apart) rather than an opaque BIND over it.
-                let mut used = HashSet::new();
-                let (mut inner, mut binds) = (inner, Vec::new());
-                if expression_variables(&expr, &mut used) {
-                    while let G::Extend {
-                        inner: i,
-                        variable,
-                        expression,
-                    } = inner
-                    {
-                        if used.contains(&variable) {
-                            inner = G::Extend {
-                                inner: i,
-                                variable,
-                                expression,
-                            };
-                            break;
-                        }
-                        binds.push((variable, expression));
-                        inner = *i;
-                    }
-                }
+                // A FILTER applies to its whole group, BINDs included. The tests that do not
+                // read a BIND are applied before it, so that the spatial ones see the group's
+                // join itself (and its two sides apart) rather than an opaque BIND over it.
+                let (expr, inner, above) = tests_below_binds(expr, inner);
                 // A distance BIND among them whose call a join on term ids compares: the join
                 // binds its variable to the distances it measured, and the BIND is dropped
                 // rather than computing them again (#1016).
-                let distance_binds = binds
+                let distance_binds = above
                     .iter()
-                    .filter_map(|(v, e)| {
+                    .filter_map(|step| {
+                        let Above::Bind(v, e) = step else { return None };
                         let call = fixed.distances.get(v).filter(|c| *c == e)?;
                         Some((v.clone(), fixed.substitute(call)))
                     })
@@ -4890,14 +5152,15 @@ impl<'a> Rewriter<'a> {
                 let mut out = self.filter_below_optionals(expr, inner);
                 let bound = std::mem::replace(&mut self.distance_bound, outer.1);
                 self.distance_binds = outer.0;
-                for (variable, expression) in binds.into_iter().rev() {
-                    if bound.as_ref() == Some(&variable) {
-                        continue;
-                    }
-                    out = G::Extend {
-                        inner: b(out),
-                        variable,
-                        expression,
+                for step in above.into_iter().rev() {
+                    out = match step {
+                        Above::Bind(variable, _) if bound.as_ref() == Some(&variable) => out,
+                        Above::Bind(variable, expression) => G::Extend {
+                            inner: b(out),
+                            variable,
+                            expression,
+                        },
+                        Above::Test(expr) => self.filter(expr, out),
                     };
                 }
                 out
@@ -5558,6 +5821,31 @@ pub fn knn(query: &Query) -> Option<Knn> {
 mod tests {
     use super::*;
 
+    /// A block of pairs is written only when it is within the query memory: with a large
+    /// geometry once when a copy for each pair is not, and not at all when that is past it too.
+    #[test]
+    fn a_block_of_pairs_is_within_the_query_memory() {
+        let zone = Literal::new_simple_literal("z".repeat(10_000));
+        let points: Vec<Literal> = (0..100).map(Literal::from).collect();
+        let pairs: Vec<(&Literal, &Literal)> = points.iter().map(|p| (p, &zone)).collect();
+        let (a, b) = (Variable::new_unchecked("a"), Variable::new_unchecked("b"));
+        let block = |budget| pairs_pattern((&a, &b), &pairs, budget);
+        assert!(matches!(
+            block(None),
+            Some(GraphPattern::Values { bindings, .. }) if bindings.len() == 100
+        ));
+        // A megabyte flat, some 20 kB with the zone once.
+        let Some(GraphPattern::Join { left, right }) = block(Some(VALUES_COPIES * 100_000)) else {
+            panic!("not written once for the zone")
+        };
+        let rows = |p: &GraphPattern| match p {
+            GraphPattern::Values { bindings, .. } => bindings.len(),
+            p => panic!("{p:?}"),
+        };
+        assert_eq!((rows(&left), rows(&right)), (1, 100));
+        assert!(block(Some(VALUES_COPIES * 10_000)).is_none());
+    }
+
     /// A join with more candidates than it may hold splits its probes and gives the pairs of
     /// one that holds them all, without testing pairs as the sweep finds them (#340). Only
     /// a cap below one probe's candidates falls back to that.
@@ -5794,7 +6082,7 @@ mod tests {
             .flat_map(|p| lines.iter().map(move |l| (l, p)))
             .collect();
         let (a, b) = (Variable::new_unchecked("a"), Variable::new_unchecked("b"));
-        let pattern = pairs_pattern((&a, &b), &pairs);
+        let pattern = pairs_pattern((&a, &b), &pairs, None).unwrap();
         // Grouped on the polygons: one VALUES row per polygon, not one per pair.
         let polygon_rows = |p: &GraphPattern| {
             fn count(p: &GraphPattern, var: &Variable) -> usize {
@@ -5826,7 +6114,7 @@ mod tests {
             Literal::new_simple_literal("y"),
         );
         let (a, b) = (Variable::new_unchecked("a"), Variable::new_unchecked("b"));
-        let pattern = pairs_pattern((&a, &b), &[(&x, &y), (&y, &x)]);
+        let pattern = pairs_pattern((&a, &b), &[(&x, &y), (&y, &x)], None).unwrap();
         assert!(
             matches!(&pattern, GraphPattern::Values { bindings, .. } if bindings.len() == 2),
             "{pattern:?}"

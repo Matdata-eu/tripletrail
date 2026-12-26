@@ -131,3 +131,60 @@ fn a_variable_that_is_not_grouped_is_named() {
         );
     }
 }
+
+/// A prologue may follow every `;` of an update, for the operations after it (#2175).
+#[test]
+fn prologues_between_the_operations_of_an_update() {
+    let e = Engine::new().unwrap();
+    e.update(
+        "PREFIX ex: <http://e/>
+         INSERT DATA { ex:a ex:b 1 } ;
+         PREFIX ex: <http://e/>
+         INSERT DATA { ex:a ex:b 2 }",
+    )
+    .unwrap();
+    assert_eq!(rows(&e, "SELECT * { ?s ?p ?o }").len(), 2);
+
+    // A prefix and a base that change, also for IRI().
+    let e = Engine::new().unwrap();
+    e.update(
+        "PREFIX p: <http://one/> BASE <http://base1/>
+         INSERT DATA { p:s <r> 1 } ;
+         INSERT { ?i a p:C } WHERE { BIND(IRI(CONCAT(\"i\", \"1\")) AS ?i) } ;
+         PREFIX p: <http://two/> PREFIX q: <http://q/> BASE <http://base2/x/>
+         INSERT DATA { p:s <r> q:o } ;
+         INSERT { ?i a ?j } WHERE { BIND(IRI(CONCAT(\"i\", \"2\")) AS ?i) BIND(IRI(p:C) AS ?j) } ;
+         BASE <../y/>
+         INSERT DATA { p:s <r> 3 }",
+    )
+    .unwrap();
+    let mut found = rows(&e, "SELECT ?s ?p { ?s ?p ?o }");
+    found.sort();
+    let a = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
+    assert_eq!(
+        found,
+        [
+            format!("<http://base1/i1> {a}"),
+            format!("<http://base2/x/i2> {a}"),
+            "<http://one/s> <http://base1/r>".into(),
+            "<http://two/s> <http://base2/x/r>".into(),
+            "<http://two/s> <http://base2/y/r>".into(),
+        ]
+    );
+
+    // The end of an update, and a prefix used before it is declared.
+    for ok in [
+        "CLEAR ALL ;",
+        "CLEAR ALL ; PREFIX a: <http://a/>",
+        "CLEAR ALL ; PREFIX a: <http://a/> BASE <http://b/> CLEAR ALL ; # done",
+        "PREFIX a: <http://a/>",
+    ] {
+        e.update(ok).unwrap_or_else(|err| panic!("{ok}: {err}"));
+    }
+    let early = "INSERT DATA { late:a late:b 1 } ; PREFIX late: <http://l/> CLEAR ALL";
+    let message = e.update(early).unwrap_err().to_string();
+    assert!(message.contains("unknown prefix late:"), "{message}");
+    for bad in ["CLEAR ALL ; ; CLEAR ALL", "CLEAR ALL PREFIX a: <http://a/>"] {
+        assert!(e.update(bad).is_err(), "{bad}");
+    }
+}

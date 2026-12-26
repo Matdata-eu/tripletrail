@@ -22,6 +22,8 @@ const COMPUTE: Duration = Duration::from_millis(400);
 static COMPUTES: AtomicUsize = AtomicUsize::new(0);
 /// Computes take no time.
 static FAST: AtomicBool = AtomicBool::new(false);
+/// Computes go on until they are cancelled.
+static ENDLESS: AtomicBool = AtomicBool::new(false);
 
 struct Slow;
 
@@ -48,9 +50,15 @@ impl RowCompiler for Slow {
         &self,
         snapshot: &Snapshot,
         _: &RowRules,
-        _: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<RowFilter, Error> {
         COMPUTES.fetch_add(1, Ordering::SeqCst);
+        if ENDLESS.load(Ordering::SeqCst) {
+            while !cancelled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            return Err(tripletrail::oxigraph::sparql::QueryEvaluationError::Cancelled.into());
+        }
         if !FAST.load(Ordering::SeqCst) {
             std::thread::sleep(COMPUTE);
         }
@@ -64,7 +72,7 @@ impl RowCompiler for Slow {
         _: &RowFilter,
         _: &[u64],
         _: &[u64],
-        _: &dyn Fn() -> bool,
+        _: &(dyn Fn() -> bool + Sync),
     ) -> Result<Option<RowFilter>, Error> {
         Ok(None)
     }
@@ -74,7 +82,7 @@ impl RowCompiler for Slow {
         snapshot: &Snapshot,
         _: &RowRules,
         resources: &[u64],
-        _: &dyn Fn() -> bool,
+        _: &(dyn Fn() -> bool + Sync),
     ) -> Result<RowFilter, Error> {
         Ok(Self::hidden(snapshot, Some(resources)))
     }
@@ -84,7 +92,7 @@ impl RowCompiler for Slow {
         _: &Snapshot,
         _: &RowRules,
         _: &[u64],
-        _: &dyn Fn() -> bool,
+        _: &(dyn Fn() -> bool + Sync),
     ) -> Result<Option<RowFilter>, Error> {
         Ok(None)
     }
@@ -363,4 +371,39 @@ fn steady_writes_keep_the_computes_of_one_reader_bounded() {
     assert!(reads > 20, "{reads}");
     // Let the last computes land before the next test counts.
     std::thread::sleep(COMPUTE * 2);
+}
+
+#[test]
+fn a_background_compute_that_takes_too_long_stops_and_is_not_repeated() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_dir, engine) = engine("rows-too-long");
+    let rules = rules("http://example.com/endless");
+    assert_eq!(names(&engine, &rules), ["a"]);
+    let before = COMPUTES.load(Ordering::SeqCst);
+    let limit = Duration::from_secs(2);
+    tripletrail::set_background_row_rules_limit(limit);
+    ENDLESS.store(true, Ordering::SeqCst);
+    let add = |name: &str| {
+        engine
+            .update(&format!(
+                "PREFIX ex: <http://example.com/> INSERT DATA {{ ex:{name} ex:name \"{name}\" }}"
+            ))
+            .unwrap();
+    };
+    add("c");
+    eventually(|| COMPUTES.load(Ordering::SeqCst) > before);
+    std::thread::sleep(limit + Duration::from_millis(300));
+    // It stopped: neither a write nor a read starts it again, and reads are answered.
+    add("d");
+    let started = COMPUTES.load(Ordering::SeqCst);
+    assert_eq!(names(&engine, &rules), ["a"]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(COMPUTES.load(Ordering::SeqCst), started);
+    // After as long again it is tried once more, for a read.
+    ENDLESS.store(false, Ordering::SeqCst);
+    std::thread::sleep(limit);
+    eventually(|| names(&engine, &rules) == ["a", "c", "d"]);
+    tripletrail::set_background_row_rules_limit(Duration::from_secs(1800));
 }

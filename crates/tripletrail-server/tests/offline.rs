@@ -101,6 +101,38 @@ fn query_runs_on_data_files() {
     );
 }
 
+/// #2032: the server's warning about two coordinate systems, once and only on standard error.
+#[test]
+fn query_warns_of_two_coordinate_systems() {
+    let dir = scratch("crs");
+    std::fs::write(
+        dir.join("g.ttl"),
+        r#"@prefix geo: <http://www.opengis.net/ont/geosparql#> . @prefix ex: <http://e/> .
+ex:a geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/28992> POINT(155000 463000)"^^geo:wktLiteral .
+ex:b geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/28992> POINT(155001 463000)"^^geo:wktLiteral ."#,
+    )
+    .unwrap();
+    let run = |point: &str| {
+        let query = format!(
+            r#"PREFIX geo: <http://www.opengis.net/ont/geosparql#> PREFIX st: <http://w3id.org/tripletrail/st#>
+SELECT (st:ST_Distance(?a, "{point}"^^geo:wktLiteral) AS ?d) {{ ?g geo:asWKT ?a }} ORDER BY ?g"#
+        );
+        let out = tripletrail(&dir, &["query", "--data", "g.ttl", "--query", &query]);
+        let said = String::from_utf8(out.stderr.clone()).unwrap();
+        (ok(out), said)
+    };
+    let (rows, said) = run("POINT(5.03 52.0378)");
+    assert_eq!(rows, "?d\n\n\n");
+    assert_eq!(said.matches("warning: ").count(), 1, "{said}");
+    assert!(
+        said.contains("Geometries in two coordinate systems, EPSG:28992 and CRS84"),
+        "{said}"
+    );
+    let (rows, said) = run("<http://www.opengis.net/def/crs/EPSG/0/28992> POINT(155000 463000)");
+    assert_eq!(rows.lines().count(), 3, "{rows}");
+    assert!(!said.contains("warning"), "{said}");
+}
+
 #[test]
 fn update_and_dump_a_dataset_on_disk() {
     let dir = scratch("update");
@@ -203,6 +235,111 @@ fn gzip(data: &[u8]) -> Vec<u8> {
     let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     std::io::Write::write_all(&mut out, data).unwrap();
     out.finish().unwrap()
+}
+
+const RELATIVE: &str = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:e="http://ex/">
+  <e:Breaker rdf:ID="_B1"><e:in rdf:resource="#_F1"/></e:Breaker>
+</rdf:RDF>"##;
+
+/// #2254: `--base` gives the relative IRIs of a file their address, in every command that reads
+/// files; without it the error says what is missing.
+#[test]
+fn a_base_is_given_to_files_with_relative_iris() {
+    let dir = scratch("base");
+    std::fs::write(dir.join("m.rdf"), RELATIVE).unwrap();
+    std::fs::write(
+        dir.join("shapes.ttl"),
+        "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://ex/> .
+         ex:S a sh:NodeShape ; sh:targetClass ex:Breaker ; sh:property [ sh:path ex:in ; sh:minCount 1 ] .",
+    )
+    .unwrap();
+    let commands: [&[&str]; 7] = [
+        &["load", "--location", "db", "m.rdf"],
+        &[
+            "query",
+            "--data",
+            "m.rdf",
+            "--query",
+            "ASK { <http://m/x#_B1> ?p <http://m/x#_F1> }",
+        ],
+        &[
+            "query",
+            "--data",
+            "m.rdf",
+            "a.ttl",
+            "--query",
+            "ASK { <http://m/x#_B1> ?p <http://m/x#_F1> }",
+        ],
+        &["validate", "--data", "m.rdf", "--shapes", "shapes.ttl"],
+        &["entail", "--data", "m.rdf"],
+        &["infer", "--data", "m.rdf", "--shapes", "shapes.ttl"],
+        &["diff", "m.rdf", "a.ttl"],
+    ];
+    for command in commands {
+        let out = tripletrail(&dir, command);
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "{command:?}");
+        assert!(
+            error.contains("m.rdf") && error.contains("no base address; give one with --base IRI"),
+            "{command:?}: {error}"
+        );
+        let mut with = command.to_vec();
+        with.splice(1..1, ["--base", "http://m/x"]);
+        let out = tripletrail(&dir, &with);
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        // `diff` ends with 1 when there are differences.
+        assert!(
+            out.status.success() || command[0] == "diff",
+            "{with:?}: {error}"
+        );
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        if command[0] == "query" {
+            assert!(said.contains("true"), "{said}");
+        }
+        if command[0] == "diff" {
+            assert!(!error.contains("base address"), "{error}");
+        }
+    }
+    let held = ok(tripletrail(
+        &dir,
+        &[
+            "query",
+            "--location",
+            "db",
+            "--query",
+            "SELECT ?s { ?s a <http://ex/Breaker> }",
+        ],
+    ));
+    assert!(held.contains("<http://m/x#_B1>"), "{held}");
+    let out = tripletrail(
+        &dir,
+        &["load", "--base", "x y", "--location", "db", "m.rdf"],
+    );
+    assert!(!out.status.success());
+}
+
+/// #2272: an unknown `rdf:parseType` is read as `Literal`, with one warning for each value.
+#[test]
+fn an_unknown_parse_type_is_a_literal_with_a_warning() {
+    let dir = scratch("parse-type");
+    std::fs::write(
+        dir.join("d.rdf"),
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:e="http://ex/">
+<rdf:Description rdf:about="http://ex/d"><e:f rdf:parseType="Statements"><e:x>1</e:x></e:f>
+<e:g rdf:parseType="Statements">two</e:g></rdf:Description></rdf:RDF>"#,
+    )
+    .unwrap();
+    let out = tripletrail(&dir, &["convert", "d.rdf", "--to", "nt"]);
+    let warned = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(
+        warned.matches("rdf:parseType=\"Statements\"").count(),
+        1,
+        "{warned}"
+    );
+    let triples = ok(out);
+    assert_eq!(triples.lines().count(), 2, "{triples}");
+    assert_eq!(triples.matches("XMLLiteral>").count(), 2, "{triples}");
 }
 
 /// #2063: the commands read `.gz` files, as the server writes its backups, and refuse one that
@@ -719,4 +856,48 @@ fn store_compact_drops_dead_terms() {
         &["store", "compact", "--location", "db", "--dataset", "x"],
     );
     assert!(!refused.status.success());
+}
+
+/// #2052, #2086: a predicate that RDF/XML can't write fails the command with its name, and
+/// leaves no half file; blank nodes keep apart and their labels are XML names.
+#[test]
+fn rdf_xml_is_whole_or_an_error() {
+    let dir = scratch("rdf-xml");
+    std::fs::write(
+        dir.join("bad.nt"),
+        "<http://ex/a> <http://ex/p> \"1\" .\n<http://ex/a> <http://ex/12> \"2\" .\n",
+    )
+    .unwrap();
+    for args in [
+        &["convert", "bad.nt", "--output", "bad.rdf"][..],
+        &["convert", "bad.nt", "--to", "rdf"],
+        &[
+            "query",
+            "--data",
+            "bad.nt",
+            "--query",
+            "CONSTRUCT WHERE { ?s ?p ?o }",
+            "--output",
+            "bad.rdf",
+        ],
+    ] {
+        let out = tripletrail(&dir, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("RDF/XML cannot write the predicate <http://ex/12>"),
+            "{error}"
+        );
+        assert!(!dir.join("bad.rdf").exists(), "{args:?}");
+    }
+    std::fs::write(
+        dir.join("nodes.nt"),
+        "_:03c2 <http://ex/p> _:x03c2 .\n_:x03c2 <http://ex/q> _:03c2 .\n",
+    )
+    .unwrap();
+    ok(tripletrail(
+        &dir,
+        &["convert", "nodes.nt", "--output", "nodes.rdf"],
+    ));
+    ok(tripletrail(&dir, &["diff", "nodes.nt", "nodes.rdf"]));
 }

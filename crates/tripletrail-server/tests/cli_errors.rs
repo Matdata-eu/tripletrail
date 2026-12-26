@@ -467,3 +467,24 @@ fn validate_and_infer_name_a_graph_that_does_not_exist() {
         }
     }
 }
+
+/// #2242: a call with a number of arguments the function does not take has no value, and the
+/// log says so once for the query, not for every row.
+#[test]
+fn a_wrong_number_of_arguments_is_logged_once() {
+    let dir = tripletrail_testdir::tempdir("cli-argument-count");
+    std::fs::write(dir.join("a.ttl"), "<urn:s> <urn:p> 1, 2, 3 .\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+        .current_dir(&dir)
+        .args(["query", "--data", "a.ttl", "--query"])
+        .arg(
+            "PREFIX st: <http://w3id.org/tripletrail/st#>
+             SELECT ?o ?v { ?s ?p ?o BIND(st:ST_DWithin(?o, ?o) AS ?v) }",
+        )
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let line = "function st:ST_DWithin called with 2 arguments, and it takes 3";
+    assert_eq!(stderr.matches(line).count(), 1, "{stderr}");
+}

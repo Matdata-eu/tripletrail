@@ -207,6 +207,51 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// How often a request in progress asks whether its query still runs.
+#[cfg(feature = "remote")]
+const ASK_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Runs `request`, which sends requests with `agent` and reads their answers, until it is done or
+/// the query it is for stops ([`tripletrail_geo::cancel`]): `None` then. The agent is of no more
+/// use after that.
+///
+/// It runs on a thread of its own, as a read that waits for the other side cannot look at
+/// anything else. Stopping closes its connections, which ends that thread too; one that is still
+/// connecting ends at the agent's connect timeout.
+#[cfg(feature = "remote")]
+pub fn until_stopped<T: Send + 'static>(
+    agent: &ureq::Agent,
+    request: impl FnOnce(&ureq::Agent) -> T + Send + 'static,
+) -> std::io::Result<Option<T>> {
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+    use tripletrail_geo::cancel;
+
+    if cancel::stopped_now() {
+        return Ok(None);
+    }
+    let (send, receive) = sync_channel(1);
+    let theirs = agent.clone();
+    std::thread::Builder::new()
+        .name("remote-request".to_owned())
+        .spawn(move || {
+            // Nobody receives what comes after the query stopped.
+            let _ = send.send(request(&theirs));
+        })?;
+    loop {
+        match receive.recv_timeout(ASK_EVERY) {
+            Ok(answer) => return Ok(Some(answer)),
+            Err(RecvTimeoutError::Timeout) if cancel::stopped_now() => {
+                agent.clone().shutdown();
+                return Ok(None);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(std::io::Error::other("the request failed"));
+            }
+        }
+    }
+}
+
 /// Sends `request` with `timeout` for the whole of it.
 #[cfg(feature = "remote")]
 fn run<S: ureq::AsSendBody>(
@@ -221,9 +266,41 @@ fn run<S: ureq::AsSendBody>(
     agent.run(request)
 }
 
-/// Reads `location` over HTTP, under `config` and the `http.*` options.
+/// Reads `location` over HTTP, under `config` and the `http.*` options, while the query it is for
+/// runs.
 #[cfg(feature = "remote")]
 pub(crate) fn fetch(
+    config: &RemoteLocations,
+    location: &str,
+    options: &Options,
+) -> Result<Fetched, FxError> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(config.timeout))
+        // ureq 2's connect timeout, kept with ureq 3 (which has none by default).
+        .timeout_connect(Some(std::time::Duration::from_secs(30)))
+        // Redirects are followed below, each checked against the allowlist.
+        .max_redirects(0)
+        .http_status_as_error(false)
+        // No proxy from the environment, as before ureq 3.
+        .proxy(None)
+        .user_agent(concat!("tripletrail/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into();
+    let (theirs, url, given) = (config.clone(), location.to_owned(), options.clone());
+    let failed = |source| FxError::Read {
+        path: location.to_owned(),
+        source,
+    };
+    until_stopped(&agent, move |agent| {
+        fetch_with(agent, &theirs, &url, &given)
+    })
+    .map_err(failed)?
+    .ok_or_else(|| failed(std::io::Error::other("the query stopped")))?
+}
+
+#[cfg(feature = "remote")]
+fn fetch_with(
+    agent: &ureq::Agent,
     config: &RemoteLocations,
     location: &str,
     options: &Options,
@@ -265,18 +342,6 @@ pub(crate) fn fetch(
     }
     let follow = options.flag("http.redirect", true)?;
     let mut url = with_query(location, options);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(config.timeout))
-        // ureq 2's connect timeout, kept with ureq 3 (which has none by default).
-        .timeout_connect(Some(std::time::Duration::from_secs(30)))
-        // Redirects are followed here, each checked against the allowlist.
-        .max_redirects(0)
-        .http_status_as_error(false)
-        // No proxy from the environment, as before ureq 3.
-        .proxy(None)
-        .user_agent(concat!("tripletrail/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into();
     let started = std::time::Instant::now();
     // Headers and credentials go only to the first URL's origin, as curl and browsers do: a
     // redirect to another host, even an allowed one, must not carry them.
@@ -310,11 +375,11 @@ pub(crate) fn fetch(
             Some(body) => request
                 .body(body.clone())
                 .map_err(|e| fail(&url, &e))
-                .and_then(|r| run(&agent, r, left).map_err(|e| fail(&url, &e))),
+                .and_then(|r| run(agent, r, left).map_err(|e| fail(&url, &e))),
             None => request
                 .body(())
                 .map_err(|e| fail(&url, &e))
-                .and_then(|r| run(&agent, r, left).map_err(|e| fail(&url, &e))),
+                .and_then(|r| run(agent, r, left).map_err(|e| fail(&url, &e))),
         }?;
         let status = response.status().as_u16();
         if status >= 400 {

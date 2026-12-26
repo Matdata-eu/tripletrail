@@ -16,6 +16,7 @@ updates:
     commit-message: { prefix: "chore(deps)" }
     ignore:
       - dependency-name: "oxigraph*"
+      - dependency-name: "oxjsonld"
       - dependency-name: "oxrdfxml"
       - dependency-name: "oxttl"
       - dependency-name: "sparesults"
@@ -23,6 +24,7 @@ updates:
       - dependency-name: "spargebra"
       - dependency-name: "sparopt"
       - dependency-name: "tiny_http"
+      - dependency-name: "i_overlay"
     groups:
       cargo-minor:
         update-types: [minor, patch]

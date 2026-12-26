@@ -25,7 +25,7 @@ window.TripleTrailShapes = (function () {
   const page = () => document.getElementById("page-shapes");
   const fill = (node, ...children) => node.replaceChildren(...children.flat().filter((c) => c != null && c !== false));
   const base = (ds) => "/$/datasets/" + encodeURIComponent(ds) + "/shapes";
-  const short = (iri) => (iri || "").replace(/^.*[/#:]/, "") || iri;
+  const short = (iri) => { const n = (iri || "").replace(/^.*[/#:]/, ""); try { return decodeURIComponent(n) || iri; } catch (e) { return n || iri; } };
   /**
    * A shape's label or name, else the last part of its IRI: several shapes can target one class
    * (#2089). The IRI of a generated shape is made from its class, whose name it gets.
@@ -1648,13 +1648,40 @@ window.TripleTrailShapes = (function () {
     state.dparents = new Map();
     ui.api("GET", base(state.ds) + "/diagram").then((r) => {
       state.dparents = new Map(r.shapes.map((s) => [s.iri, s.parents]));
-      if (state.mode !== "diagram") return;
-      // The drawing is drawn again: a box (or anything else) focused meanwhile keeps the focus (#1383).
-      const had = document.activeElement;
-      if (had && had.id && page().contains(had)) state.focus = state.focus || had.id;
-      draw();
+      showParents();
     }).catch(() => {});
     return state.dparents;
+  }
+  /** The superclasses that came after the page: only the drawing is drawn again, so that a form
+   *  keeps what is typed in it and a part being dragged from the palette arrives (#2177). */
+  function showParents() {
+    const wrap = state.mode === "diagram" && page().querySelector(".shapes-dgm-wrap");
+    if (!wrap) return;
+    // A box or a link being dragged is let go of first.
+    if (wrap.querySelector(".sdg-box:active")) {
+      const end = new AbortController();
+      // After the click that ends it, which the box still has to get.
+      const drawn = wrap.firstChild;
+      const later = () => {
+        end.abort();
+        // A drop draws the page itself, with the superclasses.
+        setTimeout(() => { if (drawn.isConnected) showParents(); });
+      };
+      for (const e of ["pointerup", "pointercancel"]) window.addEventListener(e, later, { signal: end.signal });
+      return;
+    }
+    // A box focused meanwhile keeps the focus (#1383).
+    const had = wrap.contains(document.activeElement) ? document.activeElement.id : null;
+    redrawDiagram();
+    if (had) document.getElementById(had)?.focus();
+    const of = document.getElementById("shapes-dgm-parents");
+    if (of) of.replaceWith(parentsLine(diagramModel(), state.dpick));
+  }
+  /** "Is a …", the superclasses' shapes of a box picked. */
+  function parentsLine(m, iri) {
+    const s = m.shapes.find((x) => x.iri === iri);
+    const names = ((s && s.parents) || []).map((p) => (m.shapes.find((x) => x.iri === p) || {}).name || short(p));
+    return el("p", { class: "small", id: "shapes-dgm-parents", hidden: !names.length }, "Is a ", names.join(", "));
   }
   /** What the diagram shows: the filters, as kept in the page. */
   function diagramModel() {
@@ -1702,7 +1729,7 @@ window.TripleTrailShapes = (function () {
     const fit = () => {
       const wrap = page().querySelector(".shapes-dgm-wrap");
       const w = wrap ? wrap.clientWidth - 4 : 900;
-      zoomTo(Math.min(1.5, w / b.w));
+      zoomTo(Math.min(1.5, w / Dgm.bounds(state.dpos).w));
     };
     const toolbar = el("div", { class: "shapes-dgm-tools", role: "toolbar", "aria-label": "Diagram" },
       canModel() ? palette() : null,
@@ -1716,7 +1743,7 @@ window.TripleTrailShapes = (function () {
       el("span", { class: "small muted" }, "Export"),
       el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-svg", onclick: () => exportSvg() }, "SVG"),
       el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-png", onclick: () => exportPng() }, "PNG"),
-      el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-mermaid", onclick: () => { state.dmermaid = true; showMermaid(m); } }, "Mermaid"));
+      el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-mermaid", onclick: () => { state.dmermaid = true; showMermaid(diagramModel()); } }, "Mermaid"));
     const picked = m.shapes.find((s) => s.iri === state.dpick);
     const wrap = el("div", { class: "shapes-dgm-wrap" }, diagramSvg(m, pos, b, zoom));
     if (canModel()) dropOn(wrap);
@@ -2014,7 +2041,14 @@ window.TripleTrailShapes = (function () {
       e.preventDefault();
       const p = path.value.trim();
       if (!looksIri(p)) { err.textContent = "Give the property as a full IRI, such as https://example.org/ns#aspect."; path.focus(); return; }
-      const [k, v] = values.value.split(" ");
+      let [k, v] = values.value.split(" ");
+      // The records of the target's class, so that a value of another kind does not conform
+      // (#2207); the node shape itself when it has no class, or another shape has that class too.
+      if (k === "node") {
+        const { classes } = m.shapes.find((o) => o.iri === v);
+        const only = classes.find((c) => m.shapes.every((o) => o.iri === v || !o.classes.includes(c)));
+        if (only) [k, v] = ["class", only];
+      }
       const fail = addProperty(s.iri, p, name.value.trim(), { [k]: v });
       if (fail) { err.textContent = fail; path.focus(); }
     };
@@ -2057,7 +2091,7 @@ window.TripleTrailShapes = (function () {
           draw();
         } })) : el("h4", {}, s.name),
       el("p", { class: "small" }, s.classes.map(short).join(", ") || "no target class", " · ", s.layer, s.instances != null ? " · " + ui.fmtNum(s.instances) + " instances" : ""),
-      s.parents.length ? el("p", { class: "small" }, "Is a ", s.parents.map(name).join(", ")) : null,
+      parentsLine(m, s.iri),
       el("h5", {}, "Properties"),
       items.length ? el("ul", { class: "small shapes-dgm-props" }, items) : el("p", { class: "muted small" }, "None yet."),
       incoming.length ? el("ul", { class: "small" }, incoming.map(([o, l]) => el("li", {}, "← ", o.name, " · ", l.name, " · ", l.multiplicity))) : null,

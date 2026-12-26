@@ -177,7 +177,8 @@ pub fn read_text(text: &str, format: RdfFormat) -> Result<Vec<Policy>, String> {
 pub fn read_texts(texts: &[(RdfFormat, String)]) -> Result<Vec<Policy>, String> {
     let mut quads = Vec::new();
     for (format, text) in texts {
-        quads.extend(parse(*format, text.as_bytes())?);
+        let parsed = oxttl::written::limited(|| parse(*format, text.as_bytes()));
+        quads.extend(parsed?);
     }
     policies(quads)
 }

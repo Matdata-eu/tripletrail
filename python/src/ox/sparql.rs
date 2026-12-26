@@ -6,6 +6,7 @@ use tripletrail::language::WriteFormatted as _;
 use crate::ox::errors::map_storage_error;
 use crate::ox::io::*;
 use crate::ox::model::*;
+use crate::ox::notes::Notes;
 use crate::ox::thread_bound::ThreadBound;
 use oxigraph::io::RdfSerializer;
 use oxigraph::model::Term;
@@ -182,16 +183,19 @@ pub fn query_results_to_python<'py>(
     py: Python<'py>,
     results: QueryResults<'static>,
     keep_alive: KeepAlive,
+    notes: Notes,
 ) -> PyResult<Bound<'py, PyAny>> {
     match results {
         QueryResults::Solutions(inner) => PyQuerySolutions {
             inner: PyQuerySolutionsVariant::Query(ThreadBound::new(UngilQuerySolutionIter(inner))),
             _keep_alive: keep_alive,
+            notes,
         }
         .into_bound_py_any(py),
         QueryResults::Graph(inner) => PyQueryTriples {
             inner: ThreadBound::new(UngilQueryTripleIter(inner)),
             _keep_alive: keep_alive,
+            notes,
         }
         .into_bound_py_any(py),
         QueryResults::Boolean(inner) => PyQueryBoolean { inner }.into_bound_py_any(py),
@@ -323,6 +327,8 @@ impl SolutionValueIter {
 pub struct PyQuerySolutions {
     inner: PyQuerySolutionsVariant,
     _keep_alive: KeepAlive,
+    // tripletrail: the warning about coordinate systems.
+    notes: Notes,
 }
 
 #[allow(clippy::large_enum_variant, clippy::allow_attributes)]
@@ -392,14 +398,15 @@ impl PyQuerySolutions {
         format: Option<PyQueryResultsFormatInput>,
         py: Python<'_>,
     ) -> PyResult<Option<Vec<u8>>> {
-        PyWritable::do_write(
+        let written = PyWritable::do_write(
             |output, file_path| {
                 let format = lookup_query_results_format(format, file_path.as_deref())?;
                 let serializer = QueryResultsSerializer::from_format(format);
                 match &mut self.inner {
                     PyQuerySolutionsVariant::Query(inner) => {
                         let inner = inner.get_mut()?;
-                        py.detach(move || {
+                        let notes = &self.notes;
+                        py.detach(move || notes.during(move || {
                             let mut serializer = serializer.serialize_solutions_to_writer(
                                 output,
                                 inner.0.variables().to_vec(),
@@ -408,7 +415,7 @@ impl PyQuerySolutions {
                                 serializer.serialize(&solution.map_err(map_evaluation_error)?)?;
                             }
                             Ok(serializer.finish()?)
-                        })
+                        }))
                     }
                     PyQuerySolutionsVariant::Reader { iter, file_path } => {
                         let iter = iter.get_mut().unwrap_or_else(PoisonError::into_inner);
@@ -427,7 +434,9 @@ impl PyQuerySolutions {
             },
             output,
             py,
-        )
+        )?;
+        self.notes.tell(py)?;
+        Ok(written)
     }
 
     fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
@@ -435,10 +444,11 @@ impl PyQuerySolutions {
     }
 
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyQuerySolution>> {
-        Ok(match &mut self.inner {
+        let notes = &self.notes;
+        let solution = match &mut self.inner {
             PyQuerySolutionsVariant::Query(inner) => {
                 let inner = inner.get_mut()?;
-                py.detach(move || inner.0.next())
+                py.detach(move || notes.during(|| inner.0.next()))
                     .transpose()
                     .map_err(map_evaluation_error)
             }
@@ -448,8 +458,9 @@ impl PyQuerySolutions {
                     .transpose()
                     .map_err(|e| map_query_results_parse_error(e, file_path.clone()))
             }
-        }?
-        .map(move |inner| PyQuerySolution { inner }))
+        }?;
+        self.notes.tell(py)?;
+        Ok(solution.map(move |inner| PyQuerySolution { inner }))
     }
 }
 
@@ -530,6 +541,8 @@ impl PyQueryBoolean {
 pub struct PyQueryTriples {
     inner: ThreadBound<UngilQueryTripleIter>,
     _keep_alive: KeepAlive,
+    // tripletrail: the warning about coordinate systems.
+    notes: Notes,
 }
 
 struct UngilQueryTripleIter(QueryTripleIter<'static>);
@@ -572,21 +585,24 @@ impl PyQueryTriples {
         format: Option<PyRdfFormatInput>,
         py: Python<'_>,
     ) -> PyResult<Option<Vec<u8>>> {
-        PyWritable::do_write(
+        let written = PyWritable::do_write(
             |output, file_path| {
                 let format = lookup_rdf_format(format, file_path.as_deref())?;
                 let inner = self.inner.get_mut()?;
-                py.detach(move || {
+                let notes = &self.notes;
+                py.detach(move || notes.during(move || {
                     let mut serializer = RdfSerializer::from_format(format).for_writer(output);
                     for triple in &mut inner.0 {
                         serializer.write_triple(&triple.map_err(map_evaluation_error)?)?;
                     }
                     Ok(serializer.finish()?)
-                })
+                }))
             },
             output,
             py,
-        )
+        )?;
+        self.notes.tell(py)?;
+        Ok(written)
     }
 
     fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
@@ -595,11 +611,13 @@ impl PyQueryTriples {
 
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyTriple>> {
         let inner = self.inner.get_mut()?;
-        Ok(py
-            .detach(move || inner.0.next())
+        let notes = &self.notes;
+        let triple = py
+            .detach(move || notes.during(|| inner.0.next()))
             .transpose()
-            .map_err(map_evaluation_error)?
-            .map(Into::into))
+            .map_err(map_evaluation_error)?;
+        self.notes.tell(py)?;
+        Ok(triple.map(Into::into))
     }
 }
 
@@ -648,6 +666,7 @@ pub fn parse_query_results(
                 file_path: path,
             },
             _keep_alive: None,
+            notes: Notes::default(),
         }
         .into_bound_py_any(py),
         ReaderQueryResultsParserOutput::Boolean(inner) => {

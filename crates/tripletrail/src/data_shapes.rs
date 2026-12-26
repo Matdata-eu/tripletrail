@@ -359,6 +359,69 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// The shapes that `view` holds, every graph read: for the check of a write, whose views no
+    /// cache keeps. It stops with this engine's token.
+    pub(crate) fn data_shapes_in(&self, view: &Snapshot) -> Result<DataShapes, Error> {
+        Reader {
+            engine: self,
+            view: Some(view),
+            readable: None,
+        }
+        .read()
+    }
+}
+
+/// Tells whether a changed quad may change the shapes that the data holds.
+pub(crate) struct Watch {
+    /// The nodes whose triples were read, and those that would be if they had any.
+    nodes: HashSet<Term>,
+}
+
+impl Watch {
+    pub(crate) fn new(shapes: &DataShapes) -> Self {
+        let followed: HashSet<NamedNode> = SHAPE_LINKS
+            .iter()
+            .chain(&["sparql", "target", "prefixes"])
+            .map(|l| NamedNode::new_unchecked(format!("{SH}{l}")))
+            .chain([NamedNode::new_unchecked(
+                "http://www.w3.org/2002/07/owl#imports",
+            )])
+            .collect();
+        let mut nodes = HashSet::new();
+        for t in shapes.graph.iter() {
+            nodes.insert(t.subject.into_owned().into());
+            if matches!(t.object, TermRef::BlankNode(_))
+                || (matches!(t.object, TermRef::NamedNode(_))
+                    && followed.contains(&t.predicate.into_owned()))
+            {
+                nodes.insert(t.object.into_owned());
+            }
+        }
+        Self { nodes }
+    }
+
+    /// Whether a quad with `predicate` may make its subject a node shape, whatever it is, when
+    /// its object is the one given, if any.
+    pub(crate) fn declares(predicate: &NamedNode) -> Option<Option<Term>> {
+        let sh = |local: &str| predicate.as_str().strip_prefix(SH) == Some(local);
+        if sh("targetClass") || sh("property") {
+            return Some(None);
+        }
+        (predicate.as_ref() == rdf::TYPE)
+            .then(|| Some(NamedNode::new_unchecked(format!("{SH}NodeShape")).into()))
+    }
+
+    /// Whether the triples of `subject` are part of the shapes.
+    pub(crate) fn holds(&self, subject: &Term) -> bool {
+        self.nodes.contains(subject)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+}
+
 struct Reader<'a> {
     engine: &'a Engine,
     view: Option<&'a Snapshot>,

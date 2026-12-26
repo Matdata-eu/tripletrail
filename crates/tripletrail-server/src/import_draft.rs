@@ -205,6 +205,7 @@ pub(crate) fn stem(file: &str) -> &str {
 /// The drafted CONSTRUCT for `sample` of the file `file`, read through `service`, with IRIs in
 /// `namespace`; `graph` is all of the file, for the types of its values and its keys. `keys`
 /// names the key column of kinds by their name (`None`: no key column, absent: found).
+/// `comma`: numbers may have a decimal comma (#2100).
 pub(crate) fn draft(
     file: &str,
     service: &str,
@@ -212,6 +213,7 @@ pub(crate) fn draft(
     keys: &HashMap<String, Option<String>>,
     sample: &Sample,
     graph: &FxGraph,
+    comma: bool,
 ) -> Draft {
     let mut namespace = namespace.to_owned();
     if !namespace.ends_with(['/', '#']) {
@@ -227,8 +229,10 @@ pub(crate) fn draft(
             kind.blank_rows = true;
         }
     }
-    choose_types(&mut kinds, graph, &nodes);
-    choose_keys(&mut kinds, keys, graph, &nodes, &mut warnings);
+    choose_types(&mut kinds, graph, &nodes, comma, &mut warnings);
+    // The numbers of a sheet that is read so are as those of a CSV file (#2415).
+    let numbers = service.contains("spreadsheet.typed-numbers=true");
+    choose_keys(&mut kinds, keys, graph, &nodes, numbers, &mut warnings);
     lost_in_arrays(&kinds, graph, &nodes, &mut warnings);
     if kinds.iter().all(Kind::is_empty) {
         warnings.push(format!(
@@ -815,12 +819,14 @@ fn key_score(name: &str) -> Option<u8> {
 
 /// Gives each kind its key column: the caller's choice, else the one that names each record. That
 /// one is on every record of the whole file, not only of the sample, with a value of its own each
-/// (#2046), and named as an id is (`id`, `code`, `key`, `…_id`, `…Code`).
+/// (#2046), and named as an id is (`id`, `code`, `key`, `…_id`, `…Code`). With `numbers`, a column
+/// of numbers may be found too.
 fn choose_keys(
     kinds: &mut [Kind],
     chosen: &HashMap<String, Option<String>>,
     graph: &FxGraph,
     nodes: &Nodes<'_>,
+    numbers: bool,
     warnings: &mut Vec<String>,
 ) {
     // The columns that may be it, the best first.
@@ -846,7 +852,7 @@ fn choose_keys(
                         .filter(|(_, c)| {
                             single(c)
                                 && c.present == kind.members
-                                && (kind.features || c.texts.is_some())
+                                && (kind.features || numbers || c.texts.is_some())
                         })
                         .filter_map(|(i, c)| key_score(&c.name).map(|s| (s, i)))
                         .collect();
@@ -1081,6 +1087,10 @@ struct Cast {
     datatype: &'static str,
     /// Values in the file that it does not take, which keep their text.
     kept: usize,
+    /// They have a decimal comma, which the cast makes a point.
+    comma: bool,
+    /// They have points between their thousands, which the cast leaves out (#2279).
+    groups: bool,
 }
 
 /// The datatypes a column can get, the first that fits first.
@@ -1128,15 +1138,78 @@ impl Tally {
         (self.fit[i] * 2 > self.values && !(number && self.codes)).then(|| Cast {
             datatype: TYPES[i],
             kept: self.values - self.fit[i],
+            comma: false,
+            groups: false,
         })
     }
 }
 
+/// The values of a column with a point for each comma.
+#[derive(Default)]
+struct Commas {
+    tally: Tally,
+    /// The same without the points.
+    grouped: Tally,
+    /// The first number with a decimal comma, and the first with a point between thousands too.
+    example: Option<String>,
+    both: Option<String>,
+    /// Some have a point: `1.234` beside `1,5` may be a thousand.
+    points: bool,
+    /// Some have a point that is not between thousands.
+    other_points: bool,
+}
+
+impl Commas {
+    fn add(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if self.example.is_none() && crate::decimal_comma::pointed(trimmed).is_some() {
+            self.example = Some(trimmed.to_owned());
+        }
+        let both = crate::decimal_comma::has_both(trimmed);
+        if both && self.both.is_none() {
+            self.both = Some(trimmed.to_owned());
+        }
+        let point = trimmed.contains('.') && trimmed.bytes().any(|b| b.is_ascii_digit());
+        self.points |= point;
+        self.other_points |= point && !both && !crate::decimal_comma::is_grouped(trimmed);
+        self.tally.add(&text.replace(',', "."));
+        self.grouped.add(&text.replace('.', "").replace(',', "."));
+    }
+
+    /// The type of the numbers, and one with a comma.
+    fn cast(self) -> Option<(Cast, String)> {
+        let groups = self.both.is_some() && !self.other_points;
+        let example = self.both.or(self.example);
+        let example = example.filter(|_| groups || !self.points)?;
+        let cast = if groups { self.grouped } else { self.tally }.cast()?;
+        matches!(cast.datatype, "decimal" | "double").then_some((
+            Cast {
+                comma: true,
+                groups,
+                ..cast
+            },
+            example,
+        ))
+    }
+}
+
 /// Gives each column with only text the datatype that most of its values in the file look like.
-fn choose_types(kinds: &mut [Kind], graph: &FxGraph, nodes: &Nodes<'_>) {
+/// With `comma`, a column with decimal commas and no points but those of thousands gets the type of its numbers with
+/// points in their place, and `warnings` names it.
+fn choose_types(
+    kinds: &mut [Kind],
+    graph: &FxGraph,
+    nodes: &Nodes<'_>,
+    comma: bool,
+    warnings: &mut Vec<String>,
+) {
     let typed = |c: &Column| {
         let mut texts = c.texts.iter().flatten();
-        texts.any(|t| TYPES.iter().any(|datatype| looks_like(t.trim(), datatype)))
+        texts.any(|t| {
+            let t = t.trim();
+            TYPES.iter().any(|datatype| looks_like(t, datatype))
+                || (comma && crate::decimal_comma::pointed(t).is_some())
+        })
     };
     let wanted = Wanted::new(
         kinds.iter().enumerate().flat_map(|(k, kind)| {
@@ -1148,15 +1221,35 @@ fn choose_types(kinds: &mut [Kind], graph: &FxGraph, nodes: &Nodes<'_>) {
     if wanted.is_empty() {
         return;
     }
-    let mut tallies: HashMap<(usize, usize), Tally> = HashMap::new();
+    let mut tallies: HashMap<(usize, usize), (Tally, Commas)> = HashMap::new();
     wanted.each(kinds, graph, nodes, |column, l| {
         // Values the file itself types are not cast.
         if is_plain(l) {
-            tallies.entry(column).or_default().add(l.value());
+            let (tally, commas) = tallies.entry(column).or_default();
+            tally.add(l.value());
+            if comma {
+                commas.add(l.value());
+            }
         }
     });
-    for ((k, c), tally) in tallies {
-        kinds[k].columns[c].cast = tally.cast();
+    let mut read: Vec<((usize, usize), String)> = Vec::new();
+    for ((k, c), (tally, commas)) in tallies {
+        let cast = commas.cast().map(|(cast, example)| {
+            read.push(((k, c), example));
+            cast
+        });
+        kinds[k].columns[c].cast = cast.or_else(|| tally.cast());
+    }
+    read.sort();
+    if let Some((_, example)) = read.first() {
+        let mut names: Vec<&str> = Vec::new();
+        for ((k, c), _) in &read {
+            let name = kinds[*k].columns[*c].name.as_str();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        warnings.push(crate::decimal_comma::read_so(&names, example));
     }
 }
 
@@ -1440,10 +1533,22 @@ fn value(column: &Column, node: &str, raw: &str, value: &str, out: &mut String) 
         format!("?{node} {} ?{raw} .", key_path(&column.under, &column.iri))
     };
     match &column.cast {
-        Some(Cast { datatype: t, .. }) => {
+        Some(Cast {
+            datatype: t,
+            comma,
+            groups,
+            ..
+        }) => {
+            let text = if *groups {
+                format!("REPLACE(REPLACE(STR(?{raw}), \"[.]\", \"\"), \",\", \".\")")
+            } else if *comma {
+                format!("REPLACE(STR(?{raw}), \",\", \".\")")
+            } else {
+                format!("STR(?{raw})")
+            };
             let _ = write!(
                 out,
-                "{reach} FILTER(STR(?{raw}) != \"\") BIND(COALESCE(xsd:{t}(STR(?{raw})), ?{raw}) AS ?{value})"
+                "{reach} FILTER(STR(?{raw}) != \"\") BIND(COALESCE(xsd:{t}({text}), ?{raw}) AS ?{value})"
             );
         }
         None if column.texts.is_some() => {
@@ -1508,7 +1613,7 @@ fn write_query(file: &str, service: &str, namespace: &str, kinds: &[Kind], whole
         for column in &kind.columns {
             let v = var(&mut taken, &[subject, &column.name]);
             let _ = write!(template, " ;\n    {} ?{v}", term(namespace, &column.name));
-            if let Some(Cast { datatype, kept }) = column.cast
+            if let Some(Cast { datatype, kept, .. }) = column.cast
                 && kept > 0
             {
                 let _ = writeln!(
@@ -1689,6 +1794,28 @@ mod tests {
         // By most of them.
         assert_eq!(t(&["1", "2", "2.5", "NA"]), Some("decimal"));
         assert_eq!(t(&["NA", "2026-03-01", "2026-03-02"]), Some("date"));
+    }
+
+    #[test]
+    fn numbers_with_a_decimal_comma() {
+        let t = |v: &[&str]| {
+            let mut commas = Commas::default();
+            v.iter().for_each(|v| commas.add(v));
+            commas.cast().map(|(c, e)| (c.datatype, c.kept, e))
+        };
+        let read = |datatype, kept, example: &str| Some((datatype, kept, example.to_owned()));
+        assert_eq!(t(&["12", "", "23,689"]), read("decimal", 0, "23,689"));
+        assert_eq!(t(&["1,5e3", "2,5"]), read("double", 0, "2,5"));
+        assert_eq!(t(&["1,5", "2,5", "n/a"]), read("decimal", 1, "1,5"));
+        assert_eq!(t(&["1,234,567", "2,5", "3,5"]), read("decimal", 1, "2,5"));
+        // No commas, thousands with points, and lists.
+        assert_eq!(t(&["12", "13"]), None);
+        assert_eq!(t(&["1.234", "2,5"]), None);
+        assert_eq!(t(&["1.234,5", "2.5"]), None);
+        // Points between thousands (#2279).
+        assert_eq!(t(&["2,5", "1.234,56"]), read("decimal", 0, "1.234,56"));
+        assert_eq!(t(&["1.234,5", "2.000"]), read("decimal", 0, "1.234,5"));
+        assert_eq!(t(&["a,b", "2,5"]), None);
     }
 
     #[test]

@@ -1,0 +1,1 @@
+- `st:ST_Snap` of an empty geometry gives that geometry instead of an error (#2359).
