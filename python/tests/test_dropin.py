@@ -383,3 +383,85 @@ def test_rdflib_store_gives_a_triple_of_two_graphs_once(store):
         half = len(rows) // 2
         assert rows[:half] == rows[half:]
         assert len(rows[-1]) == 50 + 27, "one row per graph"
+
+
+@pytest.mark.parametrize("extension", ["nq", "trig", "jsonld", "ttl", "nt", "rdf"])
+def test_dump_takes_the_format_of_the_extension(tmp_path, extension):
+    """#2426: as pyoxigraph, and as `load(path=...)` reads the file again."""
+    quad = ox.Quad(ox.NamedNode(EX + "s"), ox.NamedNode(EX + "p"), ox.Literal("o"))
+    store = ox.Store()
+    store.add(quad)
+    for name, graph in [("all", None), ("one", ox.DefaultGraph())]:
+        path = tmp_path / f"{name}.{extension}"
+        store.dump(path, from_graph=graph)
+        again = ox.Store()
+        again.load(path=path)
+        assert list(again) == [quad]
+
+
+@pytest.mark.parametrize("name", ["out.nq.gz", "out.foo", "out"])
+def test_dump_to_an_unknown_extension_writes_no_file(tmp_path, name):
+    with pytest.raises(ValueError):
+        ox.Store().dump(str(tmp_path / name))
+    assert not (tmp_path / name).exists()
+    ox.Store().dump(str(tmp_path / name), ox.RdfFormat.N_QUADS)
+    assert (tmp_path / name).exists()
+
+
+def test_errors_are_of_the_classes_of_pyoxigraph(tmp_path):
+    """#2429"""
+    missing = str(tmp_path / "missing.ttl")
+    for call in [
+        lambda: ox.Store().load(path=missing),
+        lambda: ox.Store.read_only(missing),
+        lambda: ox.Store().dump(str(tmp_path / "no-folder" / "out.nq")),
+    ]:
+        with pytest.raises(FileNotFoundError) as error:
+            call()
+        assert error.value.errno == 2
+        assert str(tmp_path) in error.value.filename
+    for value in [("a", "b", "c"), "a", 1, None]:
+        with pytest.raises(TypeError, match="Quad"):
+            ox.Store().add(value)
+        with pytest.raises(TypeError, match="Quad"):
+            ox.Store().extend([value])
+
+
+@pytest.mark.parametrize("extension", ["ttl", "nt", "nq"])
+def test_a_syntax_error_says_where_it_is(tmp_path, extension):
+    """#2429, also in a file large enough to be parsed in parts."""
+    line = "<http://e/s> <http://e/p> <http://e/o> .\n"
+    for before in [2, 150_000]:
+        text = line * before + "<http://e/s> oops .\n" + line * before
+        bad = tmp_path / f"bad.{extension}"
+        bad.write_text(text)
+        with pytest.raises(SyntaxError) as error:
+            ox.Store().load(path=bad)
+        assert error.value.filename == str(bad)
+        assert error.value.lineno == before + 1
+        assert error.value.offset == 14
+        with pytest.raises(SyntaxError) as error:
+            ox.Store().load(text, extension)
+        assert error.value.filename is None
+        assert error.value.lineno == before + 1
+
+
+def test_a_store_of_pyoxigraph_is_told_apart_and_left_alone(tmp_path):
+    """#2428"""
+    pyoxigraph = pytest.importorskip("pyoxigraph")
+    path = tmp_path / "kg"
+    store = pyoxigraph.Store(str(path))
+    store.load(NQ.encode(), pyoxigraph.RdfFormat.N_QUADS)
+    del store
+    gc.collect()
+    files = {f.name: f.stat().st_mtime_ns for f in path.iterdir()}
+    for opens in [ox.Store, ox.Store.read_only]:
+        with pytest.raises(OSError, match="store of Oxigraph"):
+            opens(str(path))
+    assert {f.name: f.stat().st_mtime_ns for f in path.iterdir()} == files
+    # The steps of the README.
+    dump = str(tmp_path / "kg.nq")
+    pyoxigraph.Store.read_only(str(path)).dump(dump)
+    moved = ox.Store(str(tmp_path / "moved"))
+    moved.bulk_load(path=dump)
+    assert len(moved) == 3
