@@ -1,13 +1,15 @@
 //! Geometries in two coordinate systems that a function refused (#1763). The PostGIS-style
 //! `st:` functions give no value for them, as PostGIS stops with an error: a FILTER then drops
 //! the row, and the answer looks as if nothing was near. A query run in [`noting_mixed_crs`]
-//! can say so. The same goes for a nearest edge measured in degrees.
+//! can say so. The same goes for a nearest edge measured in degrees, and for compatibility rules
+//! that no edge has a value for.
 
 use crate::Crs;
 use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
-/// What a query's user should know of its coordinate systems, and of the query's text (#1997). Read without a lock once it is
+/// What a query's user should know of its coordinate systems, of the query's text (#1997) and of
+/// the compatibility rules (#2029). Read without a lock once it is
 /// known, as a join of two systems refuses every pair (#1928).
 #[derive(Debug, Default)]
 pub struct MixedCrs {
@@ -21,6 +23,8 @@ pub struct MixedCrs {
     heights: OnceLock<(Crs, Crs)>,
     /// The system in degrees in which `pgr_findCloseEdges` measured.
     degrees: OnceLock<Crs>,
+    /// That no edge of a network has a value for the compatibility rules (#2029).
+    unused_rules: OnceLock<String>,
     /// What the text of the query already shows.
     query: OnceLock<String>,
 }
@@ -34,6 +38,11 @@ impl MixedCrs {
     /// Notes that the closest edges were looked for in `crs`, whose unit is the degree.
     pub fn note_degrees(&self, crs: &Crs) {
         self.degrees.get_or_init(|| crs.clone());
+    }
+
+    /// Notes that compatibility rules had nothing to compare: `text` says which, for the user.
+    pub fn note_unused_rules(&self, text: &str) {
+        self.unused_rules.get_or_init(|| one_line(text));
     }
 
     /// Notes what the query's text shows, on one line of ASCII.
@@ -54,6 +63,7 @@ impl MixedCrs {
             || self.grouped.get().is_some()
             || self.unmeasured.get().is_some()
             || self.heights.get().is_some()
+            || self.unused_rules.get().is_some()
     }
 
     /// What to tell the user, on one line of ASCII; `None` when there is nothing.
@@ -99,12 +109,27 @@ impl MixedCrs {
             )
         });
         let query = self.query.get().cloned();
-        let notes: Vec<String> = [query, refused, grouped, unmeasured, heights, degrees]
-            .into_iter()
-            .flatten()
-            .collect();
+        let notes: Vec<String> = [
+            query,
+            refused,
+            grouped,
+            unmeasured,
+            heights,
+            degrees,
+            self.unused_rules.get().cloned(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         (!notes.is_empty()).then(|| notes.join(" "))
     }
+}
+
+/// `text` without the characters a header can't hold.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .collect()
 }
 
 /// `EPSG:31370`, `CRS84`, or the IRI without the characters a header can't hold.

@@ -282,6 +282,7 @@ pub(crate) fn rejects(
             reads: FilterReads::Rows,
             grades: None,
             rules_checked: 0,
+            unused_rules: None,
         });
     }
     let data = data_graph(store, union, request);
@@ -300,6 +301,10 @@ pub(crate) fn rejects(
         FilterReads::Predicates(std::mem::take(&mut checks.reads))
     };
     let (row_focus, foci) = foci(network, request)?;
+    let unused_rules = match &checks.compiled {
+        Some(c) => unused_rules(request, c, &data, &checks.inferred, &foci)?,
+        None => None,
+    };
     let rules = checks.compiled.take().filter(|_| request.graded());
     if rules.is_some() {
         // Each rule by itself, below.
@@ -320,6 +325,7 @@ pub(crate) fn rejects(
             reads,
             grades: None,
             rules_checked: 0,
+            unused_rules,
         });
     };
     let single = SingleRules {
@@ -367,7 +373,63 @@ pub(crate) fn rejects(
             penalties,
         }),
         rules_checked,
+        unused_rules,
     })
+}
+
+/// What to tell the user when no focus node has a value for any of the vehicle's rules: they
+/// then let every edge pass that they don't refuse for having none, which is nearly always a
+/// forgotten `tt:focus` (#2029). Stops at the first node that has one.
+fn unused_rules(
+    request: &Request,
+    compiled: &compat::Compiled,
+    data: &StoreGraph,
+    inferred: &Inferred,
+    foci: &[&Term],
+) -> Result<Option<String>, PgrError> {
+    if foci.is_empty() || compiled.edge_paths.is_empty() {
+        return Ok(None);
+    }
+    for batch in foci.chunks(BATCH) {
+        let found = data.read(|g| {
+            let g = Union(vec![g, inferred]);
+            Ok::<_, PgrError>(batch.iter().any(|f| compiled.has_edge_value(&g, f)))
+        })?;
+        if found {
+            return Ok(None);
+        }
+    }
+    /// The paths named; a profile may have dozens.
+    const NAMED: usize = 5;
+    let paths = &compiled.edge_paths;
+    let mut named: Vec<String> = paths.iter().take(NAMED).map(|p| p.to_sparql()).collect();
+    if paths.len() > NAMED {
+        named.push(format!("{} more", paths.len() - NAMED));
+    }
+    let rules = request.rules.as_ref().map_or("", NamedNode::as_str);
+    let (focus, what) = match &request.focus {
+        Some(c) => (
+            format!("?{c} (tt:focus)"),
+            "Check that this column is the node that has them.",
+        ),
+        None => (
+            "?id".to_owned(),
+            "If they are on another node, such as the track of a section, project it as a ?c_ \
+             column of the edges and name that with tt:focus.",
+        ),
+    };
+    Ok(Some(format!(
+        "The compatibility rules of <{rules}> compared nothing: no edge has a value for any of \
+         them. Looked for {} of {focus}. {what}",
+        named.join(", ")
+    )))
+}
+
+/// Tells the query's user `text`, when there is one and somebody asks.
+pub(crate) fn tell(text: Option<&str>) {
+    if let (Some(text), Some(notes)) = (text, tripletrail_geo::mixed_crs_notes()) {
+        notes.note_unused_rules(text);
+    }
 }
 
 /// The evaluation of a vehicle's rules one by one (decision record 0021): what each says of
@@ -873,6 +935,9 @@ impl<'a> Reporter<'a> {
             None => None,
         };
         let (row_focus, foci) = foci(network, request)?;
+        if let Some(c) = &checks.compiled {
+            tell(unused_rules(request, c, &data, &checks.inferred, &foci)?.as_deref());
+        }
         Ok(Self {
             network,
             request,
