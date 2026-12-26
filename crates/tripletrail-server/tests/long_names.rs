@@ -112,6 +112,11 @@ fn updates(long: usize, n: usize) -> Vec<String> {
         format!("INSERT DATA {{ GRAPH <{long}> {{ {short} }} }}"),
         format!("WITH <{long}> DELETE {{ {short} }} WHERE {{}}"),
         format!("WITH <{long}> INSERT {{ {short} }} WHERE {{}}"),
+        // Another base address than the first one goes into each call.
+        format!(
+            "BASE <http://e/> CLEAR DEFAULT ; BASE <{long}> INSERT {{ ?s <urn:p> 1 }} WHERE {{ {} }}",
+            many(n, |i| format!("BIND(IRI('n{i}') AS ?s{i}) "))
+        ),
     ]
 }
 
