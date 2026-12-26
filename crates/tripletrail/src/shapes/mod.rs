@@ -812,8 +812,12 @@ fn property_shape_of(
         add(graph, sh("maxCount"), integer(max).into());
     }
     let facet = if let Some(values) = &property.distinct_values {
-        let head = list(graph, values.iter().cloned());
-        add(graph, sh("in"), head);
+        // Only a list that every instance was read for: the values of a sample would report
+        // each rarer code of the data it was made from (#2421).
+        if property.distinct_values_all {
+            let head = list(graph, values.iter().cloned());
+            add(graph, sh("in"), head);
+        }
         Some("Facet-Values")
     } else if literals > 0
         && property
