@@ -3,7 +3,8 @@
 //! (planar, in the units of the CRS) unless a function says otherwise.
 
 use crate::functions::{
-    Func, FunctionTable, GEOF, ST, boolean, double, func, geom, integer, num, one_space,
+    Func, FunctionTable, GEOF, ST, boolean, double, func, geom, integer, nothing_near, num,
+    one_space,
 };
 use crate::literal::{Crs, crs_from_iri, wkt_literal};
 use crate::solid::P3;
@@ -1031,19 +1032,24 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a] = args else { return None };
             let g = geom(a)?;
-            let rings: Vec<&LineString<f64>> = match &g.geometry {
-                Geometry::Polygon(p) => {
-                    std::iter::once(p.exterior()).chain(p.interiors()).collect()
+            // From 0, as the sum of nothing is -0.
+            fn outlines(g: &Geometry<f64>) -> f64 {
+                use geo::line_measures::Length;
+                let polygon = |p: &geo::Polygon<f64>| {
+                    std::iter::once(p.exterior())
+                        .chain(p.interiors())
+                        .fold(0.0, |sum, r| sum + Euclidean.length(r))
+                };
+                match g {
+                    Geometry::Polygon(p) => polygon(p),
+                    Geometry::MultiPolygon(m) => m.0.iter().fold(0.0, |sum, p| sum + polygon(p)),
+                    Geometry::GeometryCollection(c) => {
+                        c.0.iter().fold(0.0, |sum, g| sum + outlines(g))
+                    }
+                    _ => 0.0,
                 }
-                Geometry::MultiPolygon(m) => {
-                    m.0.iter()
-                        .flat_map(|p| std::iter::once(p.exterior()).chain(p.interiors()))
-                        .collect()
-                }
-                _ => Vec::new(),
-            };
-            use geo::line_measures::Length;
-            double(rings.iter().map(|r| Euclidean.length(*r)).sum())
+            }
+            double(outlines(&g.geometry))
         }),
     );
     add(
@@ -1084,6 +1090,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
+            (!nothing_near(&a, &b)).then_some(())?;
             double(a.geometry.hausdorff_distance(&b.geometry))
         }),
     );
@@ -1104,6 +1111,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
+            (!nothing_near(&a, &b)).then_some(())?;
             double(max_distance(&a.geometry, &b.geometry))
         }),
     );
@@ -1114,7 +1122,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a, b, d] = args else { return None };
             let (a, b) = (geom(a)?, geom(b)?);
             one_space(&a, &b).then_some(())?;
-            boolean(max_distance(&a.geometry, &b.geometry) <= num(d)?)
+            let d = num(d)?;
+            boolean(!nothing_near(&a, &b) && max_distance(&a.geometry, &b.geometry) <= d)
         }),
     );
     add(
