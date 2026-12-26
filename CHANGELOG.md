@@ -790,6 +790,9 @@ version by name. No change to the store format is planned between this candidate
   a value for every row. The names with `Agg` stay, and so do the functions of two geometries (#2242).
 - The log says it when a query calls a `st:`, `geof:` or `tt:` function with a number of arguments it
   does not take, as it does for an unknown function. Such a call has no value (#2242).
+- Heights (Z) are no longer lost when a geometry is read from or written to GeoJSON, GML or KML,
+  or written by `ST_AsText` or `ST_AsEWKT`. The OGC API and the REST API give and take them too
+  (#2281).
 
 ## 0.7.0 - 2026-12-23
 

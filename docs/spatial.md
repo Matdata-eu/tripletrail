@@ -279,10 +279,19 @@ Computations are 2-D, but Z and M ordinates are kept: a result vertex takes them
 from the input vertex at the same position, or interpolates them along the input segment it lies
 on, so `geof:transform`/`ST_Transform`, `ST_LineSubstring`, `ST_LineInterpolatePoint`,
 `ST_Reverse`, `ST_Simplify` and the like return `LINESTRING Z (...)` for 3-D input. Z and M are matched by (x, y) position, so two
-vertices at the same position share them. A result with a
-vertex found on no input (a buffer, for example) is 2-D, as are `ST_Centroid`, `ST_Envelope` and
-`ST_Force2D`, as in PostGIS. `nan` ordinates are read (GeoPackage writes an unknown M that way); a
+vertices at the same position share them. A
+result with a vertex found on no input is 2-D: the buffers, `ST_OffsetCurve`,
+`ST_StraightSkeleton`, `ST_ApproximateMedialAxis`, `ST_MinkowskiSum`, the Voronoi functions, the
+bounding, inscribed and largest empty circles, `ST_OrientedEnvelope` and `ST_GeneratePoints`, and
+where they find a new point `ST_PointOnSurface` and `ST_GeometricMedian`. So are `ST_Centroid`,
+`ST_Envelope`, `ST_Expand`, `ST_AsMVTGeom` and `ST_Force2D`, as in PostGIS. `nan` ordinates are read (GeoPackage writes an unknown M that way); a
 geometry with a NaN X or Y (`nan`, `+nan` or `-nan`) is invalid.
+
+GeoJSON, GML and KML are read and written with their heights: a third number in each GeoJSON
+position and KML coordinate, and `srsDimension="3"` in GML. These formats have no M, so it is not
+written. A geometry in which some positions have a height and others don't is read as 2-D.
+`ST_AsText` writes every ordinate (`POINT Z (1 2 3)`), and `ST_AsEWKT` writes them as PostGIS does
+(`POINT(1 2 3)`, `POINTM(1 2 3)`), which `ST_GeomFromEWKT` and `ST_GeomFromText` also read.
 
 ## Jena (`spatialf:`)
 
