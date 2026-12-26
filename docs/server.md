@@ -259,8 +259,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 - `--timeout` (seconds) cancels queries and updates that run longer, with a 503; a request
   can ask for a shorter one with `?timeout=`, never a longer one. Query, update and form bodies
   over `--max-body` (16 MiB by default) are answered with 413. Cancellation is checked at each
-  store access, while the spatial rewrite plans the query, in the routing algorithms and in
-  long-running geo functions.
+  store access, while the spatial rewrite plans the query, in the routing algorithms, in the
+  sub-selects of the built-in services (`pgr`, `st`, `window`, `path`) and in long-running geo
+  functions.
 - On Linux, a query also stops when its client closes the connection, whichever path it came by
   (SPARQL, explain, RDF4J, REST, GraphQL, search, MCP), also while its answer is being sent. So
   does an update, as long as it has not started to commit: it then writes nothing, and once it
@@ -367,7 +368,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   the write, with `"stale": true`, and starts the map's warm-up again at once in the
   background; the request after it ends is answered the new counts. One warm-up of a
   dataset runs at a time, whichever started it (#476). Counts with a computed facet that
-  timed out are kept too, with its error, as it would time out again on the same data. So is
+  timed out are kept too, with its error, as it would time out again on the same data, until
+  the collection's facet index is ready: that has its values (#2193). So is
   a new `bbox` alone (#501): each collection keeps its facet index of the data before the write
   until the warm-up has made the new one, and a box is answered from it with `"stale": true`
   (on RINF's eight countries, after a `PUT` of one country's graph: 12 to 37 ms for the
@@ -3742,7 +3744,8 @@ version.
 - **Timeouts**: `--timeout` seconds for every query and update; `?timeout=` on a request
   can ask for less, never for more.
 - **Query memory**: `--query-memory` (`TRIPLETRAIL_QUERY_MEMORY`, e.g. `256M`) bounds the
-  memory of one query's intermediate rows. Joins on term ids that would pass it are
+  memory of one query's intermediate rows, also those of the sub-selects in a built-in
+  service. Joins on term ids that would pass it are
   evaluated row by row instead: slower, but in little memory and cancelled at the timeout.
   A side of a spatial join on term ids is the exception: it is joined in parts of its
   features instead (#340), as row by row it would run far past the timeout. Such a join
@@ -3780,7 +3783,12 @@ version.
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
   once it is done with them. A join on ids has the limit to itself, and so has a function of
-  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Without the option,
+  the `pgr` service, whose paths and rows count (without the option up to 1 GB). Texts of 1 KiB
+  or more that a query computes in a `BIND` or `SELECT` expression count in that total too,
+  each different text once, until the query ends. One value (a string, an IRI or a geometry's
+  text) may take a quarter of the limit, at least 16 MiB and at most 256 MiB, and 256 MiB
+  without a limit: a query that computes a longer one fails with 400 ("computes a value longer
+  than the limit"), also when a `COALESCE` would replace it. Without the option,
   id joins take up to 1 GB and the evaluator has no limit, as
   before. On a shared server with many concurrent queries, a lower value caps what each
   query takes before its timeout. Raise it for ETL queries with
@@ -4181,8 +4189,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   timings and the spatial and range decisions. MatGUI's own **Explain** tab of the results asks
   `/{ds}/explain` too, as it recognises the server by its `Server` header (its Engine list
   reads "Detect (TripleTrail)"), and draws the plan as a tree of steps with their rows and times.
-  An update that succeeds shows one line, "Update succeeded.", as a status, in place of the
-  server's HTML answer (which other clients still get, as from Fuseki); one that fails shows the
+  An update that succeeds shows "Update done" with the time it took and the server's message, as
+  text and not as the HTML that other clients get, as from Fuseki; one that fails shows the
   server's error.
 - **Map** (`/$/ui/map/{ds}`): the dataset's features on a map, a layer per collection (see
   [Vector tiles](#vector-tiles); without `{ds}` it opens the dataset shown last, else
@@ -4469,8 +4477,8 @@ that opens shows what the caller may read (#1806): the **Datasets** page lists t
 `/$/datasets` and leaves out the figures of `/$/stats` and `/$/server` to a caller they are
 refused to, such as the admins of some datasets only, and the **Server** page says which key it
 needs.
-MatGUI 6.15.0 (MIT) is built into the binary, so the UI works without internet access;
-`--matgui-url https://cdn.jsdelivr.net/npm/@matdata/yasgui@6.15.0/build/` loads it from a CDN
+MatGUI 6.19.0 (MIT) is built into the binary, so the UI works without internet access;
+`--matgui-url https://cdn.jsdelivr.net/npm/@matdata/yasgui@6.19.0/build/` loads it from a CDN
 instead. `--ui` chooses the web UIs (below); `--ui none`, or `--no-ui`, turns them off.
 
 ### The tools app at `/~/`
@@ -4787,7 +4795,8 @@ URLs, never HTML.
 | `--banner-link URL` | `TRIPLETRAIL_BANNER_LINK` | Where the banner's text links to. |
 | `--site-link "LABEL\|URL"` | `TRIPLETRAIL_SITE_LINKS` (one per line) | A link in the footer of the web UI and of the OGC API and describe pages, such as Privacy, Terms, Imprint or Contact. Repeatable. The label is plain text of at most 40 characters. |
 | `--support-url URL` | `TRIPLETRAIL_SUPPORT_URL` | Where the About dialog's "Found a bug, missing a feature or have a question?" points, in place of TripleTrail's GitHub issues. |
-| `--docs-url URL` | `TRIPLETRAIL_DOCS_URL` | Where the web UI's documentation links point: the top bar's Documentation link, About, and the guide links of the Access, Tasks and Backups pages (#1222). An http(s) URL or a path on this server (`/docs`) of a site whose home page is the user guide, with its chapters under `guide/` (the Documentation link opens the chapter that shows the page it is on, and About the site's home); `https://docs.tripletrail.eu` by default. |
+| `--docs-url URL` | `TRIPLETRAIL_DOCS_URL` | Where the web UI's documentation links point: the top bar's Documentation link, About, and the guide links of the Access, Tasks and Backups pages (#1222). An http(s) URL or a path on this server (`/docs`) of a site whose home page is the user guide, with its chapters under `guide/` (the Documentation link opens the chapter that shows the page it is on, and About the site's home); `https://docs.tripletrail.eu` by default, or this server's own copy with `--docs-dir`. |
+| `--docs-dir DIR` | `TRIPLETRAIL_DOCS_DIR` | Serves the user guide at `/$/docs/` from this folder, for a server without internet access (#2064): the pages of the documentation site, with its `index.html` at the top. The web UI's documentation links then open it, unless `--docs-url` says otherwise. The pages load nothing from another host, and need no credentials, as they hold no data: put nothing else in the folder. The server does not start when the folder has no `index.html`. |
 | `--contact-email ADDRESS` | `TRIPLETRAIL_CONTACT_EMAIL` | Shown in the About dialog, and each dataset's `dcat:contactPoint` in the DCAT catalog (a `vcard:Kind` with `vcard:hasEmail`, named by `--site-name`) when `--catalog` gives none. |
 | `--ui-home PAGE` | `TRIPLETRAIL_UI_HOME` | The page `/` and `/$/ui/` open: `datasets` (the default), `query`, `map`, `search` or `explore`. The top bar's name links there too. |
 | `--default-dataset NAME` | `TRIPLETRAIL_DEFAULT_DATASET` | The dataset the Query, Map, Search, Explore, Records and Import pages and the top search open on, in place of the first in the list, when the viewer may see it and has not picked another. |
@@ -5631,14 +5640,16 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   2,000,000 features together takes their place; the kept orders count in the dataset's `mapCaches` and go first under memory
   pressure, after the tiles and feature lists (`ogcItemOrders` in the log).
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
-  `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
+  `/{ds}/ogc/conformance` lists the conformance classes, with the two of Part 4 only for a
+  caller who may do every write (#2199). The definition lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
   `timeout`, `f`, and `area`, `rel` and `dist` for the items, #367) and their `400`; the
   `{id}.{key}` filters of an `area=layer:{id}` are the other collection's and are not listed. For a
   caller who may write a collection (the writes `OPTIONS` allows them, see Writes below), it
   also lists that collection's Part 4 operations (#1429): `POST` on the items, `PUT`, `PATCH`
   and `DELETE` on a feature, with their GeoJSON (or merge patch) bodies, `dry`, `timeout`,
-  `If-Match`, `Content-Crs` and answers; a reader's definition has the reads only. Queries run
+  `If-Match`, `Content-Crs` and answers; a reader's definition has the reads only, and that of
+  a caller who may only add has `POST` and `PATCH`. Queries run
   under the dataset's limits and timeout, like any other read.
 - **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457): `type` (`about:blank`),
   `title` (the status's name), `status` and `detail`, such as `No collection Nope` or
@@ -5660,7 +5671,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   feature's) and `DELETE` removes it (204). `OPTIONS` on the items or a feature answers `Allow`
   with the methods the caller may use: the writes only when the caller may write the dataset
   (`--update-token`, or a policy that lets them write a graph), the dataset is not read-only,
-  no row rules apply to the caller and the class is in the REST API; an `OPTIONS` that cannot be
+  no row rules apply to the caller and the class is in the REST API. A caller who may only add
+  (`sg:appendAllGraphs`, `sg:appendGraph`) gets `POST` and `PATCH`, which can add a value, and
+  neither `PUT` nor `DELETE` (#2199). An `OPTIONS` that cannot be
   answered for the caller (a CORS preflight, without credentials) offers the reads. A write is
   a write of the [REST API](#rest-api-json-ld) on the record of the same class: each property is
   the REST key of the same path (one whose path is not one predicate, or its inverse, is
@@ -5864,6 +5877,8 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
 - The web UI's Map page asks `/{ds}/tiles/version` every 30 seconds while it is visible and
   when it shows again, takes the `TripleTrail-Tile-Version` of its style, facets and search
   answers, and on a new version moves its tiles to it (#869), once more when `tilesBehind` ends.
+  Its Refresh button, and the interval of the link's `refresh` (5, 30 or 60 seconds; off without
+  it), also load the counts, the Overview and the open feature again (#2070).
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
@@ -6000,8 +6015,9 @@ contain (generated for other plain and language-tagged strings, such as names):
   query page. A computed facet (`tts:select`) whose query fails, such as one too slow for the
   data, comes with no values and its `error`, and the others still answer. Its queries, and
 every count and tile filtered or coloured by it, get at most 10 seconds (less under a shorter `--timeout`), and a timeout is remembered per caller,
-filter and data version: until the data or the shapes change, the same request answers the
-same error at once. Other failures (a memory limit) are tried again on the next request. Facets are counted
+filter and data version: until the collection's facet index is ready (it is made after a start or a
+change, and holds most computed facets' values), or the data or the shapes change, the same request
+answers the same error at once. Other failures (a memory limit) are tried again on the next request. Facets are counted
   in parallel, a query each (those counted in memory, below, on the request's own thread, #490); values tied at the 50th place come in the store's order. On RINF's DE+FR running
   tracks (234,811, 44 facets) this takes about 0.5 s unfiltered and 0.8 to 1.7 s under a
   filter, and repeats come from the result cache in milliseconds. A facet's own pattern

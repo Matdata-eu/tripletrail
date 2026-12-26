@@ -328,6 +328,14 @@ geometry says so in its Layers panel and links to the datasets that have layers.
 - **Fresh tiles**: the browser keeps the tiles it has seen, so panning back costs no request.
   After a write to the dataset, the page moves to the new data by itself within 30 seconds
   (at once when you change a filter, or come back to the tab), with no reload.
+- **Refresh**, the round arrows among the map's buttons, loads the tiles, the counts, the
+  Overview and the feature open beside the map again, and leaves the view and the filters as
+  they are. The line at the bottom left says when the data is from ("Data as of 21:35:10"), or
+  that a refresh failed. For data that changes all the time, such as the positions of vehicles,
+  the clock under the button does the same **every 5 seconds**, **every 30 seconds** or **every
+  minute**. It is off at first, rests while the page is hidden, and asks only whether anything
+  changed until something did. The interval is in the page's link (`refresh=5`), so a screen on
+  the wall can open the map with it.
 - **Layers**: the eye beside a layer shows or hides it (**Show all** and **Hide all** do every
   layer). A layer drawn only from a closer zoom is greyed out until then, with a magnifier
   that zooms in to it. The funnel opens the layer's filters and shows how many are on.
@@ -350,8 +358,8 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   OpenStreetMap. Esc or a click elsewhere closes it, and Shift+right-click gives the browser's
   own menu.
 - The feature open beside the map is outlined in navy.
-- The page's link keeps the view, the filters, hidden layers, the base map, the area and the
-  feature open beside the map (`feature=IRI`), so it can be shared: **Share** in the top bar
+- The page's link keeps the view, the filters, hidden layers, the base map, the area, the
+  refresh interval and the feature open beside the map (`feature=IRI`), so it can be shared: **Share** in the top bar
   copies it.
 
 The map fetches its background from OpenStreetMap, which then learns where viewers look. For
@@ -1667,7 +1675,8 @@ In a browser, the same URLs are HTML pages you can click through, starting from
 A dataset you may write is also editable from QGIS (3.32 or later), through OGC API – Features
 Part 4. Add the layer as above and toggle editing: adding features, moving vertices, changing
 attributes and deleting features are saved to the dataset when you save the layer's edits.
-A reader who may not write gets a read-only layer. QGIS finds out by asking with `OPTIONS`,
+A reader who may not write gets a read-only layer, and the API's conformance page and OpenAPI
+definition then name no writes. QGIS finds out by asking with `OPTIONS`,
 whose `Allow` lists the methods you may use:
 
 <!-- test: run -->
@@ -3868,7 +3877,8 @@ The map counts it, filters on it and colours by it like any other facet. The pat
 when the map asks, for each feature it draws or counts, so keep it to the feature and its
 neighbours. Its count gets at most 10 seconds: a computed facet that fails (too slow for the
 data) comes without values while the others still show; after a timeout it is not counted
-again until the data or the shapes change. It is no property of the features in the OGC API, REST or
+again until the server's indexes for the map are ready, which it makes after a start or a change and
+which hold the facet's values, or until the data or the shapes change. It is no property of the features in the OGC API, REST or
 GraphQL: `tts:onlyFor tts:Reader-Map` keeps the other readers from the path it names.
 
 The pattern is checked when the shapes are saved: it must parse, bind `?value`

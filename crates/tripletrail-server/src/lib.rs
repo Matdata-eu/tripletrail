@@ -53,6 +53,7 @@ pub mod database_sources;
 mod dcat;
 mod decimal_comma;
 mod describe_view;
+pub mod docs_site;
 pub mod examples;
 mod facet_index;
 mod facet_reach;
@@ -316,6 +317,9 @@ pub struct Options {
     pub time_offsets: Vec<(String, i64)>,
     /// Serve the admin web UI at `/$/ui/` (and redirect `/` to it).
     pub ui: bool,
+    /// `--docs-dir` (#2064): the folder of the documentation site, as [`docs_site::folder`] gives
+    /// it, to serve at `/$/docs/`.
+    pub docs_dir: Option<std::path::PathBuf>,
     /// Serve the tools app at `/~/` (#1334): search, map, explore, describe and query, for
     /// readers. Without the admin UI, `/` redirects to it.
     pub tools: bool,
@@ -515,6 +519,7 @@ impl Default for Options {
             text_properties: Vec::new(),
             time_offsets: Vec::new(),
             ui: true,
+            docs_dir: None,
             tools: false,
             mcp: false,
             matgui_url: None,
@@ -1609,6 +1614,7 @@ impl From<tripletrail::Error> for HttpError {
             _ if message.contains("read-only") => Self(405, "The dataset is read-only".to_owned()),
             _ if message.contains("cancelled") => Self(503, TIMED_OUT.to_owned()),
             _ if message.contains("more memory than its limit") => Self(503, message),
+            _ if message.contains("longer than the limit of") => Self(400, message),
             _ if damaged_file(&message).is_some() => Self::damaged(&message),
             // A SERVICE the server may not call is the query's fault; a remote endpoint that
             // failed is a bad gateway.
@@ -2265,8 +2271,8 @@ fn ogc_write(
     let view = View::of(context);
     if method == Method::Options {
         context.operation = Some(Operation::Read);
-        let may_write = ogc_may_write(state, request, context, read_only);
-        let allow = ogc::allow(state, entry, &segments[2..], &view, may_write)?;
+        let writes = ogc_writes(state, request, context, read_only);
+        let allow = ogc::allow(state, entry, &segments[2..], &view, writes)?;
         let mut reply = Reply::empty(204);
         reply.content_type = None;
         reply.headers.push(("Allow", allow));
@@ -2319,16 +2325,26 @@ fn ogc_write(
     )
 }
 
-/// Whether the caller may use the OGC API's Part 4 writes (#1087): the `OPTIONS` that lists
-/// them and the OpenAPI definition that describes them (#1429) ask alike.
-fn ogc_may_write(state: &State, request: &Request, context: &Context, read_only: bool) -> bool {
-    !read_only
-        && context.row_rules.is_none()
-        && context
-            .writable
+/// The OGC API's Part 4 writes (#1087) the caller may use: the `OPTIONS` that lists them, the
+/// OpenAPI definition that describes them (#1429) and the conformance classes (#2199) ask alike.
+fn ogc_writes(state: &State, request: &Request, context: &Context, read_only: bool) -> ogc::Writes {
+    // Every graph (`None`), or one at least.
+    let some = |graphs: &Option<tripletrail::ReadableGraphs>| {
+        graphs
             .as_ref()
-            .is_none_or(|w| w.default_graph || !w.named.is_empty())
-        && may_write_as(state, request, context).is_ok()
+            .is_none_or(|g| g.default_graph || !g.named.is_empty())
+    };
+    if read_only
+        || context.row_rules.is_some()
+        || !some(&context.writable)
+        || may_write_as(state, request, context).is_err()
+    {
+        ogc::Writes::None
+    } else if some(&context.deletable) {
+        ogc::Writes::All
+    } else {
+        ogc::Writes::Add
+    }
 }
 
 /// Whether `url` is under a dataset's OGC API (`/{ds}/ogc`) or REST API (`/{ds}/api`), whose
@@ -3411,6 +3427,12 @@ fn route(
         return Ok(reply);
     }
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    // The user guide holds no data: it needs no credentials, and no limit meant for the API.
+    if let (Some(folder), ["$", "docs", rest @ ..]) = (&state.options.docs_dir, segments.as_slice())
+        && matches!(method, Method::Get | Method::Head)
+    {
+        return docs_site::serve(folder, path, rest);
+    }
     // Browser sign-in (#198) is how a browser gets credentials: it needs none.
     #[cfg(feature = "enterprise")]
     if let ["$", "sso", rest @ ..] = segments.as_slice() {
@@ -4278,9 +4300,12 @@ fn route(
                 fg_first,
                 &view,
                 &lang,
-                // Only the OpenAPI definition asks (#1429).
-                segments.get(2..) == Some(&["api"][..])
-                    && ogc_may_write(state, request, context, read_only),
+                // Only the OpenAPI definition (#1429) and the conformance classes (#2199) ask.
+                if matches!(segments.get(2..), Some(["api" | "conformance"])) {
+                    ogc_writes(state, request, context, read_only)
+                } else {
+                    ogc::Writes::None
+                },
                 api_security::Security::of(state, &[asked, entry.name.as_str()]),
             ))
             .map(|reply| gzipped(request, reply));
