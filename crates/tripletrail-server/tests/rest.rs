@@ -1295,6 +1295,152 @@ fn records_in_named_graphs_are_written_where_they_are() {
     assert_eq!(send("PATCH", &one, Some(&json!([1]))).0, 400);
 }
 
+/// The classes' descriptions are kept across writes that don't change them (#2245), and never
+/// answer for one that does: after each write, the answers of a server that kept them are those
+/// of one that has just started on the same data.
+#[test]
+fn a_write_after_a_write_sees_what_it_changed() {
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data().as_bytes()).unwrap();
+    let base = start(engine);
+    let api = format!("{base}/kg/api/v1");
+    let id = |name: &str| format!("http%3A%2F%2Fexample.com%2F{name}");
+    let station = |name: &str| format!("{api}/Station/{}", id(name));
+    let as_new = |step: &str| {
+        let dump = ureq::get(&format!("{base}/kg/data"))
+            .set("Accept", "application/n-quads")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap();
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::NQuads, dump.as_bytes()).unwrap();
+        let other = start(engine);
+        for path in [
+            "Station?limit=100",
+            "Operator",
+            "Platform?limit=100",
+            "Yard",
+        ] {
+            let kept = raw(&format!("{api}/{path}")).2.replace(&base, "");
+            let made = raw(&format!("{other}/kg/api/v1/{path}"))
+                .2
+                .replace(&other, "");
+            // Without the blank nodes' names, which a load gives anew.
+            let plain = |text: &str| -> Value {
+                let value: Value = serde_json::from_str(text).unwrap();
+                fn strip(v: &mut Value) {
+                    match v {
+                        Value::Object(o) => {
+                            o.retain(|_, v| !v.as_str().is_some_and(|s| s.starts_with("_:")));
+                            o.values_mut().for_each(strip);
+                        }
+                        Value::Array(a) => a.iter_mut().for_each(strip),
+                        _ => {}
+                    }
+                }
+                let mut value = value;
+                strip(&mut value);
+                value
+            };
+            assert_eq!(plain(&kept), plain(&made), "{step}: {path}");
+        }
+    };
+    let patch = |name: &str, body: Value| {
+        let (status, _, answer) = write("PATCH", &station(name), &body);
+        assert_eq!(status, 200, "{body}: {answer}");
+        answer
+    };
+    // Values of the same kind.
+    assert_eq!(patch("s1", json!({ "tracks": 7 }))["tracks"], 7);
+    patch("s1", json!({ "tracks": 8, "country": "NL" }));
+    as_new("values");
+    // A first link to a class the key had none of, then one more value of it.
+    let (status, answer) = send(
+        "PUT",
+        &format!("{api}/Operator/{}", id("o9")),
+        Some(&json!({ "label": "New" })),
+    );
+    assert_eq!(status, 201, "{answer}");
+    patch(
+        "s1",
+        json!({ "hasOperator": { "id": "http://example.com/o9" } }),
+    );
+    as_new("a new record and a link to it");
+    // One value each of a key that had several.
+    for i in 0..12 {
+        let one = json!([{ "id": format!("http://example.com/p{i}a") }]);
+        patch(&format!("s{i}"), json!({ "platform": one }));
+    }
+    as_new("one value each");
+    // The last values of a key.
+    for i in 0..12 {
+        patch(&format!("s{i}"), json!({ "opened": null }));
+    }
+    as_new("no value left");
+    // A new property that a SPARQL update adds is a key for the REST write after it, and a new
+    // class has its records.
+    let update = |text: &str| {
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(text);
+        assert_eq!(r.unwrap().status(), 200);
+    };
+    patch("s2", json!({ "tracks": 9 }));
+    update(
+        "PREFIX ex: <http://example.com/> INSERT DATA { \
+         ex:s2 ex:depth 4 . ex:y1 a ex:Yard ; ex:size 3 }",
+    );
+    assert_eq!(patch("s3", json!({ "depth": 5 }))["depth"], 5);
+    let (status, answer) = send(
+        "PATCH",
+        &format!("{api}/Yard/{}", id("y1")),
+        Some(&json!({ "size": 4 })),
+    );
+    assert_eq!((status, &answer["size"]), (200, &json!(4)), "{answer}");
+    as_new("a SPARQL update between");
+    // The last record of a class: its dataset goes.
+    let (status, _) = send("DELETE", &format!("{api}/Yard/{}", id("y1")), None);
+    assert_eq!(status, 204);
+    assert_eq!(get(&format!("{api}/Yard")).0, 404);
+}
+
+/// A write that only changes a value does not read the whole dataset again (#2245): with
+/// many classes beside it, it takes about as long as with none.
+#[test]
+fn a_write_does_not_take_longer_with_more_classes() {
+    let median = |classes: usize| {
+        let mut ttl = data();
+        for c in 0..classes {
+            for r in 0..20 {
+                ttl.push_str(&format!(
+                    "ex:c{c}r{r} a ex:C{c} ; ex:k{c}a {r} ; ex:k{c}b \"v{r}\" .\n"
+                ));
+            }
+        }
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let base = start(engine);
+        let url = format!("{base}/kg/api/v1/Station/http%3A%2F%2Fexample.com%2Fs1");
+        let mut times: Vec<_> = (0..41)
+            .map(|i| {
+                let started = std::time::Instant::now();
+                let (status, _, answer) = write("PATCH", &url, &json!({ "tracks": 100 + i }));
+                assert_eq!((status, &answer["tracks"]), (200, &json!(100 + i)));
+                started.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        times[times.len() / 2]
+    };
+    let (few, many) = (median(0), median(400));
+    eprintln!("a PATCH: {few:?}, with 400 more classes {many:?}");
+    assert!(
+        many < few * 4 + std::time::Duration::from_millis(5),
+        "{few:?}, {many:?}"
+    );
+}
+
 #[test]
 fn blank_nodes_are_embedded_objects() {
     let ttl = "@prefix ex: <http://example.com/> .\n\

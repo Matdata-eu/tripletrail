@@ -1716,7 +1716,8 @@ fn collection_bytes(c: &Collection) -> usize {
 /// write (a new store generation, the same shapes), the collections made before it are
 /// answered while [`refresh_collections`] makes new ones in the background: making them
 /// profiles the data, seconds on a large dataset, which every request after every write
-/// would otherwise pay. A class that a write adds or removes shows up once they are made.
+/// would otherwise pay. A class that a write adds or removes shows up once they are made;
+/// the lists of collections wait a moment for that ([`wait_for_change`]).
 /// A change of the shapes makes them again at once. If a rebuild fails or panics, the next
 /// request after it starts another and the kept collections keep answering meanwhile, so its
 /// error is not shown to clients (a failure without kept collections is).
@@ -1870,6 +1871,32 @@ pub(crate) fn refresh_collections(state: &Arc<State>, entry: &Arc<Entry>, reader
             keep_collections(&entry, reader, version, &Arc::new(collections), empty);
         }
     });
+}
+
+/// How long a request for the list of collections waits for the ones of a write just before it.
+const COLLECTIONS_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Lets a request that a write just before it may change the answer of wait for the rebuild that
+/// [`refresh_collections`] started (#2280), [`COLLECTIONS_WAIT`] at most: the lists of collections,
+/// the map's style, and any request for a collection that the kept ones don't have. Tiles,
+/// and the features of a known collection, are answered from the kept ones at once. `path` is what follows
+/// `/{ds}/ogc` or `/{ds}/tiles` (`service`).
+pub(crate) fn wait_for_change(entry: &Entry, reader: Reader, service: &str, path: &[&str]) {
+    if !rebuilding(entry, reader) {
+        return;
+    }
+    let named = match (service, path) {
+        ("tiles", ["style.json"]) => None,
+        ("tiles", _) => return,
+        (_, ["collections", name, _, ..]) => Some(*name),
+        _ => None,
+    };
+    if named.is_some_and(|name| {
+        kept_collections(entry, reader).is_some_and(|(_, all)| all.iter().any(|c| c.id == name))
+    }) {
+        return;
+    }
+    wait_for_collections(entry, reader, std::time::Instant::now() + COLLECTIONS_WAIT);
 }
 
 /// Waits until the rebuild of the collections of `reader` that [`refresh_collections`] started
