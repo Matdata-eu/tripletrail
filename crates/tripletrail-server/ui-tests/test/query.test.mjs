@@ -174,7 +174,7 @@ test("Query: a syntax error shows the server's message, not a table", async (t) 
   assert.equal(await page.locator(".yasr .tabulator-row").count(), 0);
 });
 
-test("Query: an update shows one line saying it succeeded, and a failed one its error (#995)", async (t) => {
+test("Query: an update says it is done, and a failed one shows its error (#995)", async (t) => {
   for (const width of [1440, 390]) {
     // Deletes a triple the store does not hold: it succeeds and changes nothing.
     const page = await openQuery(t, "DELETE DATA { <urn:tt:none> <urn:tt:p> <urn:tt:o> }");
@@ -183,9 +183,8 @@ test("Query: an update shows one line saying it succeeded, and a failed one its 
     const sent = page.waitForRequest((r) => r.method() === "POST" && /\/ds\/(sparql|update)$/.test(r.url()));
     await page.click(".yasgui-runButton");
     assert.match((await sent).url(), /\/ds\/update$/, `${width}`);
-    const status = page.locator('.yasr [role="status"]');
+    const status = page.locator('.yasr [role="status"]', { hasText: /^Update done/ });
     await status.waitFor();
-    assert.equal((await status.innerText()).trim(), "Update succeeded.", `${width}`);
     const yasr = await page.locator(".yasr").innerText();
     assert.doesNotMatch(yasr, /Could not render results/, `${width}`);
     assert.doesNotMatch(yasr, /<h1>|<html>/, `${width}`);
@@ -196,7 +195,7 @@ test("Query: an update shows one line saying it succeeded, and a failed one its 
       cm.CodeMirror.setValue("DELETE DATA { ?s <urn:tt:p> <urn:tt:o> }"));
     await page.click(".yasgui-runButton");
     await page.locator(".yasr").getByText("400").first().waitFor();
-    assert.equal(await page.locator('.yasr [role="status"]').count(), 0, `${width}`);
+    assert.equal(await status.count(), 0, `${width}`);
   }
 });
 
@@ -311,6 +310,28 @@ SELECT ?km ?sections ?geometry WHERE {
   const lines = page.locator(".yasr .leaflet-overlay-pane path");
   await lines.first().waitFor();
   assert.equal(await lines.count(), 1);
+});
+
+test("Query: an answer without rows says so with the Geo tab selected (#1639)", async (t) => {
+  const page = await openQuery(t, `PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+SELECT ?wkt WHERE { ?s geo:asWKT ?wkt }`);
+  await page.click(".yasgui-runButton");
+  await page.locator(".yasr .tabulator-row").first().waitFor();
+  await page.locator(".yasr button", { hasText: "Geo" }).first().click();
+  await page.locator(".yasr .leaflet-container").waitFor();
+  await page.locator(".CodeMirror").evaluate((cm) =>
+    cm.CodeMirror.setValue("SELECT ?wkt WHERE { ?wkt <urn:tt:none> <urn:tt:none> }"));
+  await page.click(".yasgui-runButton");
+  await page.locator(".yasr").getByText("No results returned by the query").first().waitFor();
+  assert.doesNotMatch(await page.locator(".yasr").innerText(), /Could not render results/);
+});
+
+test("Query: the table shows a small number as it is, not as 0.00 (#1639)", async (t) => {
+  const page = await openQuery(t, "SELECT ?n WHERE { VALUES ?n { 0.00012 1.5e-7 } }");
+  await run(page, 2);
+  const text = await page.locator(".yasr .tabulator-table").innerText();
+  assert.doesNotMatch(text, /(^|\s)0\.0+(\s|$)/);
+  assert.match(text, /0\.00012/);
 });
 
 /**
