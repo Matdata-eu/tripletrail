@@ -255,7 +255,10 @@ pub fn staged_routes(
     }
     targets
         .iter()
-        .map(|t| ends[t].map(|end| reached.path(end)))
+        .map(|t| {
+            let route = reached.path(ends[t]?);
+            reached.held.path(&route.path).then_some(route)
+        })
         .collect()
 }
 
