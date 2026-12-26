@@ -180,6 +180,12 @@ version by name. No change to the store format is planned between this candidate
   tabs and all views work with the keyboard and a screen reader. An update says "Update done" with
   its time. See [MatGUI's release notes](https://github.com/Matdata-eu/MatGUI/releases). If you load
   your own MatGUI with `--matgui-url`, use 6.19.0 there too.
+- **Change in behaviour:** `--keep-alive-timeout` (60 seconds by default) also ends a request whose
+  client is stuck: a body that brings less than 240 bytes a second over that time is answered
+  408, and a connection whose client takes nothing of its answer for that long is closed. Uploads
+  and downloads that keep moving are not cut off. `0` bounds neither, as before.
+- **Change in behaviour:** a request line and its headers may be 1 MiB together. A longer one is
+  answered 431.
 
 ### Deprecated
 
@@ -779,6 +785,8 @@ version by name. No change to the store format is planned between this candidate
   in **Set value** or in a number filter of Records, Search or the Map page is 22.5, and
   `1.234,5` is refused with a message. In a browser in English, a Records form and **Edit cells**
   stored 225, without a warning (#2226).
+- Requests whose clients send their body or take their answer slowly no longer hold up others: a
+  thread that waits for its client gets a stand-in.
 
 ## 0.7.0 - 2026-12-23
 
