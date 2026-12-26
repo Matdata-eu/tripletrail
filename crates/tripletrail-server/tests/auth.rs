@@ -5132,7 +5132,10 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
                sg:readAllGraphs true ; sg:appendAllGraphs true .
              ex:Loggers a sg:Policy ; sg:group \"loggers\" ; sg:appendGraph <urn:log> .
              ex:Editors a sg:Policy ; sg:group \"editors\" ;
-               sg:writeGraph <urn:wip> ; sg:appendGraph <urn:log> ."
+               sg:writeGraph <urn:wip> ; sg:appendGraph <urn:log> .
+             ex:Readers a sg:Policy ; sg:group \"readers\" ; sg:readAllGraphs true .
+             ex:Writers a sg:Policy ; sg:group \"writers\" ;
+               sg:readAllGraphs true ; sg:writeAllGraphs true ."
         ),
     )
     .unwrap();
@@ -5145,7 +5148,9 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
     std::fs::write(
         dir.join("guard.json"),
         format!(
-            r#"{{"auth": {{"apiKeys": [{}, {}, {}]}}, "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            r#"{{"auth": {{"apiKeys": [{}, {}, {}, {}, {}]}}, "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            key("reader", "readers"),
+            key("writer", "writers"),
             key("recorder", "recorders"),
             key("logger", "loggers"),
             key("editor", "editors"),
@@ -5160,7 +5165,9 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
             &b"@prefix ex: <http://example.com/> .
                @prefix geo: <http://www.opengis.net/ont/geosparql#> .
                <urn:release> { ex:a a ex:Asset ; ex:name \"first\" ;
-                 geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] . }
+                 geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .
+                 ex:unnamed a ex:Asset ;
+                 geo:hasGeometry [ geo:asWKT \"POINT(4.6 50.6)\"^^geo:wktLiteral ] . }
                <urn:wip> { <urn:w> <urn:in> \"wip\" . }
                <urn:log> { <urn:l> <urn:in> \"log\" . }"[..],
         )
@@ -5381,6 +5388,53 @@ fn an_append_grant_adds_but_never_removes_or_replaces() {
         "recorder",
         "ASK { ?f <http://example.com/name> \"fourth\" }"
     ));
+    // `OPTIONS`, the OpenAPI definition and the conformance classes name to each caller the
+    // writes it may do (#2199): Part 4's classes ask for replace and delete too.
+    for (key, on_items, on_one, classes) in [
+        ("reader", &[][..], &[][..], 0),
+        ("recorder", &["post"], &["patch"], 0),
+        ("writer", &["post"], &["delete", "patch", "put"], 2),
+    ] {
+        let ask = |method: &str, path: &str| {
+            ureq::request(method, &format!("{base}/assets/ogc/{path}"))
+                .set("X-API-Key", key)
+                .call()
+                .unwrap()
+        };
+        let definition: serde_json::Value =
+            serde_json::from_reader(ask("GET", "api").into_reader()).unwrap();
+        for (path, url, writes) in [
+            ("items", "items".to_owned(), on_items),
+            ("items/{featureId}", format!("items{a}"), on_one),
+        ] {
+            let item = &definition["paths"][format!("/collections/Asset/{path}")];
+            let described: Vec<&str> = item
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .filter(|m| *m != "get")
+                .collect();
+            assert_eq!(described, writes, "{key} {path}");
+            let options = ask("OPTIONS", &format!("collections/Asset/{url}"));
+            let mut allowed: Vec<String> = options
+                .header("Allow")
+                .unwrap()
+                .split(", ")
+                .filter(|m| !["GET", "HEAD", "OPTIONS"].contains(m))
+                .map(str::to_lowercase)
+                .collect();
+            allowed.sort();
+            assert_eq!(allowed, writes, "{key} {path}");
+        }
+        let conformance = ask("GET", "conformance").into_string().unwrap();
+        let named = conformance.matches("ogcapi-features-4/1.0/conf/").count();
+        assert_eq!(named, classes, "{key}: {conformance}");
+    }
+    // The `PATCH` an adding caller is offered: a value the feature has not.
+    let more = serde_json::json!({ "properties": { "name": "fifth" } });
+    let (code, body) = ogc("PATCH", "/http%3A%2F%2Fexample.com%2Funnamed", Some(more));
+    assert_eq!(code, 200, "{body}");
 
     // RDF Patch: only added rows pass; a patch that deletes is refused as a whole.
     let patch = |text: &str| {

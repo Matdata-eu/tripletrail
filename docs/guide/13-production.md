@@ -68,9 +68,9 @@ The **Tasks & backups** page of the web UI does the same by hand. It says what e
 and links to this chapter, as the Access pages link to [Access control](12-access-control.md);
 the book button in the top bar opens the guide where it shows the page you are on (the Map page
 opens [The Map page](10-maps-and-apis.md#the-map-page)). Those links go to docs.tripletrail.eu: a
-server whose users cannot reach it, or that serves its own copy of the guide, points them
-elsewhere with `--docs-url` (an http(s) URL, or a path on the server such as `/docs`). See
-[backups](../server.md#backups).
+server whose users cannot reach it serves [its own copy](#without-internet-access) with
+`--docs-dir`, or points them elsewhere with `--docs-url` (an http(s) URL, or a path on the server
+such as `/docs`). See [backups](../server.md#backups).
 
 ## New data without downtime
 
@@ -381,7 +381,8 @@ tripletrail serve --keep-alive-timeout=-1
   without either), and the paths and rows of a routing function have the same limit. A query
   whose joins, sorts and groups together would hold more fails with 503 instead of taking the
   server's memory, and so does a spatial join of two large sides that would not fit even read
-  in parts:
+  in parts. Long texts that a query computes count too, and one computed value may take a
+  quarter of the limit (at least 16 MiB and at most 256 MiB): a longer one fails with 400:
 
 <!-- test: run -->
 ```sh
@@ -830,6 +831,37 @@ proxy auto-config (PAC) file, is not supported: run a local helper such as
 [px](https://github.com/genotrance/px) or [cntlm](https://cntlm.sourceforge.net/) that does the
 Windows sign-in, and point `--outbound-proxy` at it. See
 [outbound proxy](../server.md#outbound-proxy) for every setting.
+
+## Without internet access
+
+TripleTrail runs on a server that reaches no other host: it asks for no licence or update, and the
+web UI is in the binary. Two things come from the internet unless you say otherwise, the map's
+background and the guide that the documentation links open. Carry these files over from a machine
+that does have access, all of the same [release](https://github.com/Matdata-eu/tripletrail/releases):
+
+- the archive for your platform, or the Docker image as a file
+  (`docker save ghcr.io/matdata-eu/tripletrail:<version> -o tripletrail.tar`, then
+  `docker load -i tripletrail.tar` on the server);
+- the release's source archive: its `docs` folder is this guide and the reference, as Markdown
+  (`SHA256SUMS` does not list it);
+- `SHA256SUMS`. [Check its signature](01-install.md#check-a-download) before you carry it over, as
+  that needs the internet; on the server, `sha256sum --check --ignore-missing SHA256SUMS` then
+  shows that the files are the ones you checked;
+- for scripts, the Python package with what it needs
+  (`pip download tripletrail==<version> -d wheels`, then
+  `pip install --no-index --find-links wheels tripletrail` on the server; both with the same
+  Python version and platform), and the JavaScript client (`npm pack @matdata/tripletrail-client`
+  gives a file that `npm install` takes).
+
+Start the server without the map's background:
+
+```sh
+tripletrail serve --location data --map-tiles none
+```
+
+With a tile server on your own network, give its address instead of `none`. If you have the pages of
+the documentation site as files, add `--docs-dir` with their folder: the guide is then at
+`http://localhost:7878/$/docs/`, and every documentation link of the web UI opens it there.
 
 ## Upgrading and rolling back
 

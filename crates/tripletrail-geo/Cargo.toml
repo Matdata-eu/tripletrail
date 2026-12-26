@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 oxigraph.workspace = true
+spareval.workspace = true
 tripletrail-routing.workspace = true
 geo.workspace = true
 wkt.workspace = true
