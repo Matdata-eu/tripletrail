@@ -6658,7 +6658,7 @@ fn io_to_http(e: std::io::Error) -> HttpError {
 
 /// The graph a Graph Store Protocol request is about: `Some(graph)`, or `None` for the
 /// whole dataset.
-fn target_graph(params: &Params) -> Result<Option<GraphName>, HttpError> {
+pub(crate) fn target_graph(params: &Params) -> Result<Option<GraphName>, HttpError> {
     if let Some(iri) = params.get("graph") {
         if iri == "default" {
             return Ok(Some(GraphName::DefaultGraph));

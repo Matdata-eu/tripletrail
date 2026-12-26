@@ -222,7 +222,12 @@ impl PyDataset {
     }
 
     fn __str__(&self) -> String {
-        self.inner.to_string()
+        let shown: Dataset = self
+            .inner
+            .iter()
+            .map(|q| crate::ox::model::shown_quad(&q.into_owned()))
+            .collect();
+        shown.to_string()
     }
 
     fn __bool__(&self) -> bool {

@@ -2,7 +2,10 @@
 //! referencing along M, 3-D measures, trajectories), bounding-box operators and further
 //! coordinate editors, under their `st:ST_*` names.
 
-use crate::functions::{Func, GEOF, ST, boolean, double, func, geom, integer, num, one_space};
+use crate::functions::{
+    Func, GEOF, ST, boolean, double, func, geom, integer, nothing_near, num, one_space,
+    plane_distance,
+};
 use crate::literal::{Crs, Geom, geom_literal};
 use crate::postgis::{crs_of_srid, envelope, int, out, polygon, string};
 use crate::postgis_processing::{
@@ -1986,7 +1989,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "ST_3DDWithin",
         func(move |args| {
             let [a, b, d] = args else { return None };
-            boolean(distance3(a, b)? <= num(d)?)
+            let d = num(d)?;
+            let (ga, gb) = pair(a, b)?;
+            boolean(!nothing_near(&ga, &gb) && distance3(a, b)? <= d)
         }),
     );
     let max3 = |a: &Term, b: &Term| -> Option<(P3, P3, Crs)> {
@@ -2205,7 +2210,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, b] = args else { return None };
             let (a, b) = pair(a, b)?;
-            double(Euclidean.distance(&a.geometry, &b.geometry))
+            double(plane_distance(&a, &b)?)
         }),
     );
 }

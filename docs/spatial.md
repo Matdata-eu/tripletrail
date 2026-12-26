@@ -114,6 +114,10 @@ More PostGIS functions:
   `ST_Rotate` (radians, counter-clockwise), `ST_Expand`. The point that `ST_Scale` and `ST_Rotate`
   work about is in the geometry's coordinate system; the system of a point with factors does not
   count.
+- An empty geometry is near nothing, as in PostGIS: the distances to it (`ST_Distance`,
+  `ST_DistanceSphere`, `ST_MaxDistance`, `ST_HausdorffDistance`, `geof:distance`) have no value, and
+  `ST_DWithin`, `ST_DWithinSphere` and `ST_DFullyWithin` are false (#2276). `ST_Length` measures lines
+  and `ST_Perimeter` polygons, also those in a collection; the other of the two is 0.
 - Measures: `ST_Perimeter`, `ST_Azimuth`, `ST_Project` (metres along the geodesic on
   geographic data), `ST_HausdorffDistance`, `ST_FrechetDistance`, `ST_MaxDistance`,
   `ST_DFullyWithin`, `ST_DistanceSpheroid`, `ST_Relate` (the DE-9IM string, or a pattern test).
