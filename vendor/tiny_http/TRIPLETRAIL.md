@@ -90,3 +90,10 @@ Issue ent#275: a client that was slow within a request had no time limit. Now:
 - `src/client.rs`: a request line and its headers have at most 1 MiB, else a 431.
 - `src/lib.rs`, `src/util/refined_tcp_stream.rs`: `on_client_wait(f)` names a function told when
   a thread starts and stops waiting for a client.
+
+Issue ent#282: a body in chunks was read by the `chunked_transfer` crate, without a limit on the
+lines between the chunks. Now:
+
+- `src/util/chunked.rs`, `src/request.rs`: a reader of our own, with a limit on what is not data. An
+  invalid or cut body is an error, and the connection ends after it. The rest of an unread body is
+  dropped, as that of one with a length is. `chunked_transfer` writes the answers still.

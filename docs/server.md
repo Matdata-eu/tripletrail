@@ -565,7 +565,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   answer for that long is closed. An upload or a download over a slow line goes on for as long
   as it moves (and as `--timeout` lets its query run). With `0`, neither is bounded: leave that
   to a proxy in front (nginx's `client_body_timeout` and `send_timeout`). A request line and
-  its headers may be 1 MiB together; more is refused with a `431`. On
+  its headers may be 1 MiB together; more is refused with a `431`. A body in chunks
+  (`Transfer-Encoding: chunked`) that is cut or not valid is refused with a `400`, and the
+  connection ends. On
   Linux the server closes an idle connection without an answer; on other systems it may
   answer `408 Request Timeout` first. Clients and proxies that keep connections open
   reconnect, as they do after any server's keep-alive timeout; set their idle timeout below
