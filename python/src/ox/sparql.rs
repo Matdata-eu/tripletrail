@@ -2,6 +2,7 @@
 // MIT OR Apache-2.0, Copyright (c) Oxigraph contributors. Classes registered in the `tripletrail`
 // module instead of `pyoxigraph`; see python/src/ox/README.md.
 
+use tripletrail::language::WriteFormatted as _;
 use crate::ox::errors::map_storage_error;
 use crate::ox::io::*;
 use crate::ox::model::*;
@@ -30,7 +31,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::vec::IntoIter;
-use tripletrail::language::WriteFormatted as _;
 
 pub fn prepare_sparql_query(
     evaluator: SparqlEvaluator,
@@ -406,19 +406,16 @@ impl PyQuerySolutions {
                     PyQuerySolutionsVariant::Query(inner) => {
                         let inner = inner.get_mut()?;
                         let notes = &self.notes;
-                        py.detach(move || {
-                            notes.during(move || {
-                                let mut serializer = serializer.serialize_solutions_to_writer(
-                                    output,
-                                    inner.0.variables().to_vec(),
-                                )?;
-                                for solution in &mut inner.0 {
-                                    serializer
-                                        .serialize(&solution.map_err(map_evaluation_error)?)?;
-                                }
-                                Ok(serializer.finish()?)
-                            })
-                        })
+                        py.detach(move || notes.during(move || {
+                            let mut serializer = serializer.serialize_solutions_to_writer(
+                                output,
+                                inner.0.variables().to_vec(),
+                            )?;
+                            for solution in &mut inner.0 {
+                                serializer.serialize(&solution.map_err(map_evaluation_error)?)?;
+                            }
+                            Ok(serializer.finish()?)
+                        }))
                     }
                     PyQuerySolutionsVariant::Reader { iter, file_path } => {
                         let iter = iter.get_mut().unwrap_or_else(PoisonError::into_inner);
@@ -593,15 +590,13 @@ impl PyQueryTriples {
                 let format = lookup_rdf_format(format, file_path.as_deref())?;
                 let inner = self.inner.get_mut()?;
                 let notes = &self.notes;
-                py.detach(move || {
-                    notes.during(move || {
-                        let mut serializer = RdfSerializer::from_format(format).for_writer(output);
-                        for triple in &mut inner.0 {
-                            serializer.write_triple(&triple.map_err(map_evaluation_error)?)?;
-                        }
-                        Ok(serializer.finish()?)
-                    })
-                })
+                py.detach(move || notes.during(move || {
+                    let mut serializer = RdfSerializer::from_format(format).for_writer(output);
+                    for triple in &mut inner.0 {
+                        serializer.write_triple(&triple.map_err(map_evaluation_error)?)?;
+                    }
+                    Ok(serializer.finish()?)
+                }))
             },
             output,
             py,

@@ -2,6 +2,7 @@
 // MIT OR Apache-2.0, Copyright (c) Oxigraph contributors. Classes registered in the `tripletrail`
 // module instead of `pyoxigraph`; see python/src/ox/README.md.
 
+use tripletrail::language::WriteFormatted as _;
 use crate::ox::model::{PyQuad, PyTriple};
 use oxigraph::io::{
     JsonLdProfile, JsonLdProfileSet, RdfFormat, RdfParseError, RdfParser, RdfSerializer,
@@ -19,7 +20,6 @@ use std::fs::File;
 use std::io::{self, BufWriter, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use tripletrail::language::WriteFormatted as _;
 
 /// Parses RDF graph and dataset serialization formats.
 ///
