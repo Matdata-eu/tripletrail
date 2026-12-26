@@ -342,11 +342,16 @@ Other numbers with a decimal comma (`23,689`) are read as numbers in a file with
 the cells. The page names their columns, and the drafted query converts them:
 `xsd:decimal(REPLACE(STR(?km), ",", "."))`. **Decimal sign** beside the encoding changes that: with
 *point* they stay text, which cannot be compared or added up. In a file with commas between the
-cells, `"1,234"` may also be a thousand, so there it stays text until you choose *comma*. A column
-that has numbers with a point too always stays text.
+cells, `"1,234"` may also be a thousand, so there it stays text until you choose *comma*; the page
+says so when a column has numbers that can't be thousands, such as `"1,5"`. Larger numbers may have
+points between their thousands: when a column has one such as `1.234,56`, the query leaves those
+points out. A column that has numbers with a decimal point too always stays text.
 
 In a spreadsheet (`.xlsx`, `.xls`, `.ods` and the like), the first row of each sheet names its
-columns. A workbook with several sheets gives a class for each, named after the sheet.
+columns. A workbook with several sheets gives a class for each, named after the sheet. Dates and
+times are what they are in the sheet: `07:30` is an `xsd:time`, a column of days has `xsd:date`
+values, and a column with times too has `xsd:dateTime` values. They have no time zone, as a sheet
+has none.
 
 A shapefile goes in as a zip of its files: at least the `.shp`, `.shx` and `.dbf`, the
 `.prj` that names its coordinate system, and the `.cpg` that names the encoding of its text. Each record becomes a feature with its attributes

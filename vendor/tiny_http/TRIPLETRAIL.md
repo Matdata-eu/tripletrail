@@ -75,3 +75,7 @@ must be answered at once. Now:
 - `src/request.rs`, `src/client.rs`: a request that offers to upgrade the connection is read as
   any other, by its `Content-Length` or its chunks, and the connection stays open after it.
   `Request::upgrade` is gone: the server upgrades no connection.
+
+Issue ent#280: the rest of a body that the server did not read is dropped in small pieces:
+
+- `src/util/equal_reader.rs`: through a buffer of 8 KiB.

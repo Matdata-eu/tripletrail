@@ -18,6 +18,7 @@
 //! [`write`]).
 
 mod batch;
+mod by_time;
 pub(crate) mod graphql;
 mod import;
 mod import_geometry;

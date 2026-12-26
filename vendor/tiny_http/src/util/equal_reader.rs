@@ -59,6 +59,9 @@ where
     }
 }
 
+/// tripletrail (ent#280): the bytes of an unread body that are read and dropped at a time.
+const DROPPED_AT_ONCE: usize = 8 << 10;
+
 impl<R> Drop for EqualReader<R>
 where
     R: Read,
@@ -66,10 +69,12 @@ where
     fn drop(&mut self) {
         let mut remaining_to_read = self.size;
 
+        // tripletrail (ent#280): through a buffer of a fixed size
+        let mut buf = vec![0; remaining_to_read.min(DROPPED_AT_ONCE)];
         while remaining_to_read > 0 {
-            let mut buf = vec![0; remaining_to_read];
+            let most = remaining_to_read.min(buf.len());
 
-            match self.reader.read(&mut buf) {
+            match self.reader.read(&mut buf[..most]) {
                 Err(e) => {
                     self.last_read_signal.send(Err(e)).ok();
                     break;
@@ -127,5 +132,21 @@ mod tests {
         let mut string = String::new();
         org_reader.read_to_string(&mut string).unwrap();
         assert_eq!(string, " world");
+    }
+
+    /// tripletrail (ent#280)
+    #[test]
+    fn the_rest_is_dropped_in_small_pieces() {
+        struct Pieces<'a>(&'a [u8], usize);
+        impl Read for Pieces<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.1 = self.1.max(buf.len());
+                self.0.read(buf)
+            }
+        }
+        let body = vec![b'x'; 100_000];
+        let mut reader = Pieces(&body, 0);
+        drop(EqualReader::new(reader.by_ref(), 99_999));
+        assert_eq!((reader.0.len(), reader.1), (1, super::DROPPED_AT_ONCE));
     }
 }
