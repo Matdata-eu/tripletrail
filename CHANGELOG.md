@@ -1030,6 +1030,11 @@ version by name. No change to the store format is planned between this candidate
   shapes, import mappings, the MCP tools, the explanation of an empty answer and the edge queries
   and constraints of routing.
 - While a single sign-on provider is slow to answer, requests that don't need it no longer wait.
+- A remote `SERVICE` gets the arithmetic of a query with its brackets. `(?a + 1) * 2` was sent as
+  `?a + 1 * 2`, and the endpoint answered that (#2405).
+- `/{ds}/why-empty` takes a query with a long chain of `||`, `&&` or `UNION`, as `/{ds}/query` does.
+- A named network whose `tt:edgeQuery` cannot be read answers 400 and names the network. It
+  answered 500.
 
 ## 0.7.0 - 2026-12-23
 
