@@ -87,6 +87,10 @@ impl AggregateFunctionAccumulator for StoppingAggregate {
     fn finish(&mut self) -> Option<Term> {
         limited_call(&self.check, || self.accumulator.finish())
     }
+
+    fn held_bytes(&self) -> usize {
+        self.accumulator.held_bytes()
+    }
 }
 
 /// The bytes one call may hold when its query has no lower limit.
