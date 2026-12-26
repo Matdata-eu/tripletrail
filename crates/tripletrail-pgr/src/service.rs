@@ -1,3 +1,4 @@
+use crate::held::HeldRows;
 use crate::network::{
     BuildStats, Constrained, Network, NetworkCache, Renewed, edge_key, number, predicates_read,
 };
@@ -375,6 +376,7 @@ impl PgrService {
             pattern,
             directed,
             prefix,
+            &HeldRows::new(self.cancellation.as_ref()),
         )?;
         Ok(Renewed::Changed(Box::new(built)))
     }
@@ -505,9 +507,12 @@ impl PgrService {
         let mut list = Vec::new();
         // Rows of the per-position shape, grouped by ?id.
         let mut sequences: std::collections::BTreeMap<String, Sequence> = Default::default();
+        let held = HeldRows::new(self.cancellation.as_ref());
         for solution in solutions {
             let solution = solution.map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             let values = solution.values();
+            held.add_row(values)
+                .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             if let Some(p) = path {
                 let Some(Term::Literal(l)) = &values[p] else {
                     continue;
@@ -581,9 +586,12 @@ impl PgrService {
         };
         let (pid, edge, fraction) = (position("pid")?, position("edge")?, position("fraction")?);
         let mut points = Vec::new();
+        let held = HeldRows::new(self.cancellation.as_ref());
         for solution in solutions {
             let solution = solution.map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             let values = solution.values();
+            held.add_row(values)
+                .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
             let (Some(p), Some(e), Some(f)) = (&values[pid], &values[edge], &values[fraction])
             else {
                 continue;
@@ -615,10 +623,14 @@ impl PgrService {
             unreachable!()
         };
         let variables = solutions.variables().to_vec();
+        let held = HeldRows::new(self.cancellation.as_ref());
         let mut rows = Vec::new();
         for solution in solutions {
             let solution = solution.map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
-            rows.push(solution.values().to_vec());
+            let row = solution.values().to_vec();
+            held.add_row(&row)
+                .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
+            rows.push(row);
         }
         Ok((variables, rows))
     }

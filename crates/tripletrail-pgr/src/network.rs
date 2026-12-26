@@ -1,5 +1,6 @@
 use crate::affected::{self, Plan};
 use crate::constraint::Constraint;
+use crate::held::HeldRows;
 use crate::service::PgrError;
 use oxigraph::model::{Term, Variable};
 use oxigraph::sparql::{QueryDataset, QueryResults, SparqlEvaluator};
@@ -243,6 +244,9 @@ struct EdgeRow {
     geom: Option<Term>,
 }
 
+/// The bytes of an [`EdgeRow`] besides its terms.
+const EDGE_BYTES: usize = size_of::<EdgeRow>() - 4 * size_of::<Option<Term>>();
+
 /// Which optional columns an edge set projects.
 #[derive(Clone, Default)]
 struct Columns {
@@ -265,14 +269,16 @@ impl Network {
         pattern: &GraphPattern,
         directed: bool,
     ) -> Result<Self, PgrError> {
-        Self::build_prefixed(store, None, None, evaluator, pattern, directed, "")
+        let held = HeldRows::new(None);
+        Self::build_prefixed(store, None, None, evaluator, pattern, directed, "", &held)
     }
 
     /// Like [`Network::build`], reading the columns whose names start with `prefix`
     /// (`?fine_id ?fine_source ...` for the fine network of hierarchical routing).
     /// `dataset`: the graphs the edge sub-select reads (a caller limited to some graphs,
     /// #203); `None` reads the store's own. `rows`: what a caller under row rules sees
-    /// (#202); `None` reads every row.
+    /// (#202); `None` reads every row. `held` counts the edges' memory.
+    #[allow(clippy::too_many_arguments)]
     pub fn build_prefixed(
         store: &Dataset,
         dataset: Option<&QueryDataset>,
@@ -281,6 +287,7 @@ impl Network {
         pattern: &GraphPattern,
         directed: bool,
         prefix: &str,
+        held: &HeldRows,
     ) -> Result<Self, PgrError> {
         let start = Instant::now();
         // One view for all branches, whose generation says which data the network is of.
@@ -294,6 +301,7 @@ impl Network {
             dataset,
             rows,
             prefix,
+            held,
         };
         let parts = union_branches(pattern);
         let rows: Vec<(Vec<EdgeRow>, Columns)> = if parts.len() == 1 {
@@ -425,6 +433,7 @@ impl Network {
         let mut ids = FxSet::default();
         let mut columns = None;
         let mut rows = Vec::new();
+        let held = HeldRows::new(None);
         tripletrail_store::table_scope(|| {
             let read = Read {
                 store,
@@ -432,6 +441,7 @@ impl Network {
                 dataset,
                 rows: None,
                 prefix,
+                held: &held,
             };
             for (_, plan) in &source.branches {
                 plan.edges(store, &view, dataset, evaluator, &changed, limit, &mut ids)?;
@@ -731,6 +741,8 @@ struct Read<'a> {
     rows: Option<&'a RowView>,
     /// What the names of the columns start with.
     prefix: &'a str,
+    /// Counts the memory of the edges.
+    held: &'a HeldRows,
 }
 
 /// Evaluates (part of) an edge sub-select and keeps the rows that make an edge.
@@ -845,7 +857,7 @@ fn edge_rows(
             Some((a, b, c2, d)) => (get(a).zip(get(b)), get(c2).zip(get(d))),
             None => (None, None),
         };
-        rows.push(EdgeRow {
+        let row = EdgeRow {
             id: i.clone(),
             source: s.clone(),
             target: t.clone(),
@@ -859,7 +871,14 @@ fn edge_rows(
                 .map(|&(i, _)| values[i].clone())
                 .collect(),
             geom: geom.and_then(|p| values[p].clone()),
-        });
+        };
+        let terms = [&row.id, &row.source, &row.target].map(Some);
+        let terms = terms.into_iter().chain([row.geom.as_ref()]);
+        let extra = row.extra.iter().map(Option::as_ref);
+        read.held
+            .add(terms.chain(extra), EDGE_BYTES)
+            .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?;
+        rows.push(row);
     }
     Ok((rows, columns))
 }

@@ -281,7 +281,9 @@ The answer of some functions grows much faster than the network: every pair of v
 service finds counts against the
 [query memory](server.md#operations): `--query-memory` or the dataset's `queryMemory`, else
 1 GiB. Past it the query fails with "needs more memory than its limit" (503 over HTTP): ask for
-fewer vertices or paths, or give the edges of a part of the network. All functions stop at the
+fewer vertices or paths, or give the edges of a part of the network. When a limit is set, the rows
+of the call's sub-selects, such as the edges of the network, count against it as well, on their
+own. All functions stop at the
 query's timeout.
 
 ### More shortest paths
