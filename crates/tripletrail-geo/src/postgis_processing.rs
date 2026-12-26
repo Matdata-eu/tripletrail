@@ -400,7 +400,12 @@ fn clip_to(g: &Geometry<f64>, r: Rect<f64>, first: bool) -> Vec<Geometry<f64>> {
 }
 
 fn subdivide(g: Geometry<f64>, max: usize, depth: usize, out: &mut Vec<Geometry<f64>>) {
-    if g.coords_count() <= max || depth > 50 {
+    let coords = g.coords_count();
+    if crate::cancel::stopped_after(coords) {
+        return;
+    }
+    if coords <= max || depth > 50 {
+        crate::cancel::hold(size_of::<Geometry<f64>>() + coords * size_of::<Coord<f64>>());
         out.push(g);
         return;
     }

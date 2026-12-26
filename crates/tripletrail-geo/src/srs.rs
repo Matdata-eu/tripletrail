@@ -329,6 +329,16 @@ pub fn lookup(code: &str) -> Option<Srs> {
 
 /// PostGIS's `postgis_srs_all()`: every supported CRS, by authority and code.
 pub fn all() -> Vec<Srs> {
+    known().to_vec()
+}
+
+/// [`all`], made once.
+fn known() -> &'static [Srs] {
+    static KNOWN: std::sync::OnceLock<Vec<Srs>> = std::sync::OnceLock::new();
+    KNOWN.get_or_init(make_all)
+}
+
+fn make_all() -> Vec<Srs> {
     let mut codes: Vec<u32> = vec![3006, 3035, 3857, 4258, 4326, 4937];
     codes.extend(25828..=25838);
     codes.extend(32601..=32660);
@@ -350,13 +360,14 @@ pub fn search(bounds: &Term, auth_name: Option<&str>) -> Option<Vec<Srs>> {
     let ll = crate::crs::to_lon_lat(&g.geometry, &g.crs)?;
     let r = ll.bounding_rect()?;
     let (min, max) = (r.min(), r.max());
-    let mut found: Vec<Srs> = all()
-        .into_iter()
+    let mut found: Vec<Srs> = known()
+        .iter()
         .filter(|s| s.projected)
         .filter(|s| auth_name.is_none_or(|a| a.eq_ignore_ascii_case(s.auth_name)))
         .filter(|s| {
             s.area[0] <= min.x && s.area[1] <= min.y && max.x <= s.area[2] && max.y <= s.area[3]
         })
+        .cloned()
         .collect();
     found.sort_by(|a, b| {
         a.degrees_squared()

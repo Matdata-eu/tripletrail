@@ -1,25 +1,43 @@
 //! PostGIS set-returning and window functions (`ST_Dump`, `ST_DumpPoints`, `ST_HexagonGrid`,
 //! `ST_ClusterDBSCAN`, ...), as plain functions over geometry literals. SPARQL functions return
 //! one value, so the engine exposes these through a `SERVICE` that turns them into rows.
+//!
+//! They run in the query's [`cancel::scope`]: their loops ask [`cancel::stopped`], and what they
+//! make counts against its budget ([`cancel::hold`]). What a stopped function returns is
+//! incomplete, and the service drops it.
 
+use crate::cancel;
 use crate::functions::geom;
 use crate::literal::{Geom, geom_literal};
 use geo::line_measures::{Distance, Euclidean};
 use geo::{
-    BoundingRect, Centroid, Coord, Geometry, GeometryCollection, Intersects, Line, LineString,
-    Point, Polygon, Rect,
+    BoundingRect, Centroid, Coord, CoordsIter, Geometry, GeometryCollection, Intersects, Line,
+    LineString, Point, Polygon, Rect,
 };
 use oxigraph::model::Term;
 use std::sync::Arc;
 
 fn literal(src: &Geom, g: Geometry<f64>) -> Term {
-    geom_literal(&Geom {
+    counted(geom_literal(&Geom {
         geometry: g,
         crs: src.crs.clone(),
         zm: src.zm.clone(),
         surface: None,
         prepared: Default::default(),
-    })
+    }))
+}
+
+/// `t`, a value of the answer, counted against the query's memory.
+fn counted(t: Term) -> Term {
+    if let Term::Literal(l) = &t {
+        cancel::hold(size_of::<Term>() + l.value().len() + l.datatype().as_str().len());
+    }
+    t
+}
+
+/// About the bytes of a geometry in memory.
+pub fn geometry_bytes(g: &Geometry<f64>) -> usize {
+    size_of::<Geom>() + g.coords_count() * size_of::<Coord<f64>>()
 }
 
 /// A PostGIS array path such as `{1,2}`.
@@ -55,10 +73,13 @@ fn dump_into(
     kind: DumpKind,
     g: &Geometry<f64>,
     prefix: &mut Vec<usize>,
-    out: &mut Vec<(String, Geometry<f64>)>,
+    out: &mut impl FnMut(String, Geometry<f64>),
 ) {
     if let Some(parts) = children(g) {
         for (i, p) in parts.iter().enumerate() {
+            if cancel::stopped() {
+                return;
+            }
             prefix.push(i + 1);
             dump_into(kind, p, prefix, out);
             prefix.pop();
@@ -66,9 +87,12 @@ fn dump_into(
         return;
     }
     let mut emit = |extra: &[usize], g: Geometry<f64>| {
+        if cancel::stopped() {
+            return;
+        }
         let mut p = prefix.clone();
         p.extend_from_slice(extra);
-        out.push((path(&p), g));
+        out(path(&p), g);
     };
     let rings = |g: &Geometry<f64>| -> Vec<LineString<f64>> {
         match g {
@@ -140,12 +164,10 @@ pub fn dump(kind: DumpKind, g: &Term) -> Option<Vec<(String, Term)>> {
         return None;
     }
     let mut out = Vec::new();
-    dump_into(kind, &src.geometry, &mut Vec::new(), &mut out);
-    Some(
-        out.into_iter()
-            .map(|(p, g)| (p, literal(&src, g)))
-            .collect(),
-    )
+    dump_into(kind, &src.geometry, &mut Vec::new(), &mut |p, g| {
+        out.push((p, literal(&src, g)));
+    });
+    Some(out)
 }
 
 /// `ST_HexagonGrid` / `ST_SquareGrid`: the cells (geometry, i, j) touching the bounding box of
@@ -178,11 +200,15 @@ pub fn grid(hexagons: bool, size: f64, bounds: &Term) -> Option<Vec<(Term, i64, 
             (r.max().y / size).floor() as i64,
         )
     };
-    let cells = (i1 - i0 + 1).saturating_mul(j1 - j0 + 1);
+    let count = |from: i64, to: i64| to.saturating_sub(from).saturating_add(1);
+    let cells = count(i0, i1).saturating_mul(count(j0, j1));
     (cells <= 10_000_000).then_some(())?;
     let mut out = Vec::new();
     for i in i0..=i1 {
         for j in j0..=j1 {
+            if cancel::stopped() {
+                return None;
+            }
             let p = cell(i, j);
             let b = p.bounding_rect()?;
             let touches = b.min().x < r.max().x
@@ -192,7 +218,7 @@ pub fn grid(hexagons: bool, size: f64, bounds: &Term) -> Option<Vec<(Term, i64, 
                 || (r.width() == 0.0 || r.height() == 0.0) && p.intersects(&r.to_polygon());
             if touches {
                 let g = Geometry::Polygon(p);
-                out.push((geom_literal(&Geom::new(g, src.crs.clone())), i, j));
+                out.push((counted(geom_literal(&Geom::new(g, src.crs.clone()))), i, j));
             }
         }
     }
@@ -200,13 +226,26 @@ pub fn grid(hexagons: bool, size: f64, bounds: &Term) -> Option<Vec<(Term, i64, 
 }
 
 fn parsed(geoms: &[Term]) -> Vec<Option<Arc<Geom>>> {
-    geoms.iter().map(geom).collect()
+    geoms
+        .iter()
+        .map(|t| {
+            if cancel::stopped() {
+                return None;
+            }
+            let g = geom(t)?;
+            cancel::hold(geometry_bytes(&g.geometry));
+            Some(g)
+        })
+        .collect()
 }
 
 /// Whether all the geometries that a cluster function gets are in one coordinate space; the
 /// query's user is told when they are not (#2249).
 pub fn one_system(geoms: &[Term]) -> bool {
-    let mut geoms = geoms.iter().filter_map(geom);
+    let mut geoms = geoms
+        .iter()
+        .take_while(|_| !cancel::stopped())
+        .filter_map(geom);
     let Some(first) = geoms.next() else {
         return true;
     };
@@ -293,7 +332,7 @@ pub fn cluster_dbscan(geoms: &[Term], eps: f64, min_points: usize) -> Vec<Option
     let mut neighbours: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (k, &(i, bi)) in order.iter().enumerate() {
         for &(j, bj) in &order[k + 1..] {
-            if bj.min().x > bi.max().x + eps {
+            if bj.min().x > bi.max().x + eps || cancel::stopped() {
                 break;
             }
             if bj.min().y > bi.max().y + eps || bi.min().y > bj.max().y + eps {
@@ -302,7 +341,12 @@ pub fn cluster_dbscan(geoms: &[Term], eps: f64, min_points: usize) -> Vec<Option
             let (Some(a), Some(b)) = (g[i].as_ref(), g[j].as_ref()) else {
                 continue;
             };
+            if cancel::stopped_after(a.geometry.coords_count() + b.geometry.coords_count()) {
+                return vec![None; n];
+            }
             if Euclidean.distance(&a.geometry, &b.geometry) <= eps {
+                // An index in either list, which may have room for as many again.
+                cancel::hold(4 * size_of::<usize>());
                 neighbours[i].push(j);
                 neighbours[j].push(i);
             }
@@ -340,7 +384,8 @@ pub fn cluster_dbscan(geoms: &[Term], eps: f64, min_points: usize) -> Vec<Option
 }
 
 /// `ST_ClusterKMeans`: `k` clusters of the geometries' centroids (k-means++ from a fixed seed).
-/// With `max_radius`, `k` grows until no cluster is wider than it.
+/// With `max_radius`, `k` grows until no cluster is wider than it: by one, then by twice as much
+/// each time, and then back to the fewest clusters that do between the last two.
 pub fn cluster_kmeans(geoms: &[Term], k: usize, max_radius: Option<f64>) -> Vec<Option<i64>> {
     let pts: Vec<Option<Coord<f64>>> = parsed(geoms)
         .iter()
@@ -351,23 +396,42 @@ pub fn cluster_kmeans(geoms: &[Term], k: usize, max_radius: Option<f64>) -> Vec<
     if xs.is_empty() || k == 0 {
         return vec![None; geoms.len()];
     }
-    let mut k = k.min(xs.len());
-    loop {
-        let (assign, centers) = kmeans(&xs, k);
-        let fits = max_radius.is_none_or(|r| {
+    let fits = |assign: &[usize], centers: &[Coord<f64>]| {
+        max_radius.is_none_or(|r| {
             xs.iter()
-                .zip(&assign)
+                .zip(assign)
                 .all(|(p, &c)| Euclidean.distance(*p, centers[c]) <= r)
-        });
-        if fits || k >= xs.len() {
-            let mut out = vec![None; geoms.len()];
-            for (slot, &i) in valid.iter().enumerate() {
-                out[i] = Some(assign[slot] as i64);
+        })
+    };
+    // The most clusters known to be too few, and the assignment to the fewest that do.
+    let (mut low, mut step) = (k.min(xs.len()), 1);
+    let (mut assign, centers) = kmeans(&xs, low);
+    if low < xs.len() && !fits(&assign, &centers) {
+        let mut high = loop {
+            let k = (low + step).min(xs.len());
+            let (next, centers) = kmeans(&xs, k);
+            let done = k == xs.len() || fits(&next, &centers);
+            assign = next;
+            if done || cancel::stopped_now() {
+                break k;
             }
-            return out;
+            (low, step) = (k, step * 2);
+        };
+        while high - low > 1 && !cancel::stopped_now() {
+            let k = low + (high - low) / 2;
+            let (next, centers) = kmeans(&xs, k);
+            if fits(&next, &centers) {
+                (high, assign) = (k, next);
+            } else {
+                low = k;
+            }
         }
-        k += 1;
     }
+    let mut out = vec![None; geoms.len()];
+    for (slot, &i) in valid.iter().enumerate() {
+        out[i] = Some(assign[slot] as i64);
+    }
+    out
 }
 
 fn kmeans(xs: &[Coord<f64>], k: usize) -> (Vec<usize>, Vec<Coord<f64>>) {
@@ -380,16 +444,16 @@ fn kmeans(xs: &[Coord<f64>], k: usize) -> (Vec<usize>, Vec<Coord<f64>>) {
     };
     let d2 = |a: Coord<f64>, b: Coord<f64>| (a.x - b.x).powi(2) + (a.y - b.y).powi(2);
     let mut centers = vec![xs[0]];
+    // How far each point is from the nearest centre so far.
+    let mut w = vec![f64::INFINITY; xs.len()];
     while centers.len() < k {
-        let w: Vec<f64> = xs
-            .iter()
-            .map(|&p| {
-                centers
-                    .iter()
-                    .map(|&c| d2(p, c))
-                    .fold(f64::INFINITY, f64::min)
-            })
-            .collect();
+        if cancel::stopped_after(xs.len()) {
+            break;
+        }
+        let last = centers[centers.len() - 1];
+        for (w, &p) in w.iter_mut().zip(xs) {
+            *w = w.min(d2(p, last));
+        }
         let total: f64 = w.iter().sum();
         if total == 0.0 {
             break;
@@ -409,6 +473,9 @@ fn kmeans(xs: &[Coord<f64>], k: usize) -> (Vec<usize>, Vec<Coord<f64>>) {
     for _ in 0..100 {
         let mut changed = false;
         for (i, &p) in xs.iter().enumerate() {
+            if cancel::stopped_after(centers.len()) {
+                return (assign, centers);
+            }
             let best = (0..centers.len())
                 .min_by(|&a, &b| d2(p, centers[a]).total_cmp(&d2(p, centers[b])))
                 .unwrap_or(0);
@@ -456,10 +523,10 @@ pub fn collect_clusters(geoms: &[Term], ids: &[Option<i64>]) -> Vec<Term> {
         .into_iter()
         .zip(crs)
         .filter_map(|(p, c)| {
-            Some(geom_literal(&Geom::new(
+            Some(counted(geom_literal(&Geom::new(
                 Geometry::GeometryCollection(GeometryCollection(p)),
                 c?,
-            )))
+            ))))
         })
         .collect()
 }
@@ -505,7 +572,7 @@ pub fn coverage(kind: CoverageKind, geoms: &[Term], param: f64) -> Vec<Option<Te
     };
     let mut out = vec![None; geoms.len()];
     for ((slot, from), r) in present.iter().zip(results) {
-        out[*slot] = r.map(|r| geom_literal(&Geom::new(r, from.crs.clone())));
+        out[*slot] = r.map(|r| counted(geom_literal(&Geom::new(r, from.crs.clone()))));
     }
     out
 }
@@ -651,4 +718,48 @@ pub(crate) fn validity(g: &Geometry<f64>) -> Option<(String, Option<Coord<f64>>)
     crate::postgis_processing::polygons_of(g)
         .iter()
         .find_map(flat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `max_radius` finds enough clusters, and few, also where one more at a time takes long.
+    #[test]
+    fn kmeans_within_a_radius() {
+        let points: Vec<Term> = (0..600)
+            .map(|i| {
+                geom_literal(&Geom::new(
+                    Point::new(f64::from(i), 0.0).into(),
+                    crate::literal::Crs::Crs84,
+                ))
+            })
+            .collect();
+        let clusters = |k: usize, radius: f64| {
+            let ids = cluster_kmeans(&points, k, Some(radius));
+            let mut ends = std::collections::HashMap::new();
+            for (i, id) in ids.iter().enumerate() {
+                let e = ends.entry(id.unwrap()).or_insert((i, i));
+                e.1 = i;
+            }
+            assert!(ends.values().all(|(a, b)| (b - a) as f64 <= 2.0 * radius));
+            ends.len()
+        };
+        assert_eq!(clusters(3, 1_000.0), 3);
+        assert_eq!(clusters(1, 0.1), 600);
+        let some = clusters(2, 10.0);
+        assert!((29..=90).contains(&some), "{some}");
+    }
+
+    #[test]
+    fn a_stopped_function_ends() {
+        let stop: cancel::Check = Arc::new(|| true);
+        let square = "POLYGON((0 0,3000 0,3000 3000,0 3000,0 0))";
+        let bounds: Term =
+            oxigraph::model::Literal::new_typed_literal(square, crate::literal::WKT_LITERAL).into();
+        cancel::scope(Some(cancel::Control::new(stop)), || {
+            assert!(grid(false, 1.0, &bounds).is_none());
+        });
+        assert_eq!(grid(false, 1_000.0, &bounds).unwrap().len(), 9);
+    }
 }

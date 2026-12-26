@@ -1571,6 +1571,7 @@ dependencies = [
  "json-event-parser",
  "oxiri",
  "oxrdf",
+ "oxttl",
  "ryu-js",
  "thiserror 2.0.21",
 ]
@@ -2456,6 +2457,7 @@ dependencies = [
  "oxilangtag",
  "oxiri",
  "oxrdf",
+ "oxttl",
  "peg",
  "rand",
  "thiserror 2.0.21",

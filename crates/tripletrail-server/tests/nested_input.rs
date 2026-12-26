@@ -50,6 +50,11 @@ fn peak() -> usize {
     0
 }
 
+/// How much higher the peak is than `before`. The kernel's figure may go down by a page or two.
+fn more_than(before: usize) -> usize {
+    peak().saturating_sub(before)
+}
+
 fn nested(open: &str, middle: &str, close: &str, levels: usize) -> String {
     format!("{}{middle}{}", open.repeat(levels), close.repeat(levels))
 }
@@ -107,7 +112,7 @@ fn bodies_that_nest_deep_or_grow_are_refused() {
         }
     }
     assert!(started.elapsed() < Duration::from_secs(20));
-    assert!(peak() - before < 100, "{} MiB more", peak() - before);
+    assert!(more_than(before) < 100, "{} MiB more", more_than(before));
 
     // A long list at the deepest level allowed is not kept once for each level.
     let list = format!("[{}1]", "1,".repeat(100_000));
@@ -115,7 +120,7 @@ fn bodies_that_nest_deep_or_grow_are_refused() {
     let before = peak();
     let (code, text) = send("POST", &places[1].1, JSON_LD, &body);
     assert!(code < 300, "{text}");
-    assert!(peak() - before < 200, "{} MiB more", peak() - before);
+    assert!(more_than(before) < 200, "{} MiB more", more_than(before));
 
     // The shapes graph of a request counts against the query memory.
     let before = peak();
@@ -125,7 +130,7 @@ fn bodies_that_nest_deep_or_grow_are_refused() {
     let (code, text) = send("POST", &places[0].1, "text/turtle", &body);
     assert_eq!(code, 503, "{text}");
     assert!(text.contains("memory"), "{text}");
-    assert!(peak() - before < 400, "{} MiB more", peak() - before);
+    assert!(more_than(before) < 400, "{} MiB more", more_than(before));
     for (method, url) in &places {
         for value in [
             nested("(", "1", ")", 400_000),
@@ -134,10 +139,24 @@ fn bodies_that_nest_deep_or_grow_are_refused() {
             let body = format!("<urn:s> <urn:p> {value} .");
             let before = peak();
             let (code, text) = send(method, url, "text/turtle", &body);
-            assert!(peak() - before < 300, "{} MiB more", peak() - before);
+            assert!(more_than(before) < 300, "{} MiB more", more_than(before));
             // The one for shapes may run into the query memory first.
             assert!(matches!(code, 400 | 503), "{url}: {code} {text}");
             assert!(text.contains("65536") || text.contains("memory"), "{text}");
+        }
+        for value in [
+            nested("(", "1", ")", 400_000),
+            nested("[<urn:p> ", "1", "]", 400_000),
+            nested("{<urn:s> <urn:p> ", "1", "}", 400_000),
+        ] {
+            let body = format!("<urn:s> <urn:p> {value} .");
+            let before = peak();
+            let (code, text) = send(method, url, "text/n3", &body);
+            assert!(more_than(before) < 300, "{} MiB more", more_than(before));
+            assert!(
+                code == 400 && text.contains("65536"),
+                "{url}: {code} {text}"
+            );
         }
     }
 
