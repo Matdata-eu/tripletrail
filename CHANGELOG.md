@@ -11,16 +11,20 @@ Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `relea
 the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
 
-## 1.0.0-rc.1 - 2026-12-24
+## 1.0.0-rc.1 - 2026-12-27
 
-The first release candidate of 1.0: 0.7.0 with fixes and speed, and no new features. Please try it
-beside your current version, on a copy of your data, and report what you find. It is a pre-release:
-the `latest` image, npm's `latest` and `pip install tripletrail` stay on 0.7.x, so ask for this
-version by name. No change to the store format is planned between this candidate and 1.0.0.
+The first release candidate of 1.0: 0.7.x made faster, with the fixes of several rounds of user
+tests, and no large new features. Some answers and defaults change, so read the upgrade notes first.
+Please try it beside your current version, on a copy of your data, and report what you find. It is a
+pre-release: the `latest` image, npm's `latest` and `pip install tripletrail` stay on 0.7.x, so ask
+for this version by name. No change to the store format is planned between this candidate and 1.0.0.
 
 ### Upgrading from 0.7.x
 
 - **Store format.** Unchanged: 1.0.0-rc.1 opens 0.7.x datasets as they are, with no upgrade step.
+  To go back, stop the server and start 0.7.x on the same directory: it opens the datasets with
+  everything written since, without `store rollback` or a backup. See
+  [rolling back](docs/guide/13-production.md#4-roll-back).
 - **Behaviour that changes.** Check your scripts and monitoring for these:
   - **`/{dataset}/sparql` takes queries only**, as on Fuseki. A client that sends updates there gets
     `400` (a form) or `415` (`application/sparql-update`): have it send them to `/{dataset}/update`.
@@ -66,12 +70,96 @@ version by name. No change to the store format is planned between this candidate
     GraphQL APIs, OpenAPI and Search, where it was text (#2056).
   - A class of GeoSPARQL geometries that all belong to other resources is no OGC API collection
     and no class to search (#1815).
+  - **A routing answer that needs more than 1 GiB is refused with `503`** on a server without
+    `--query-memory`, such as a very large cost matrix, where it was computed (enterprise#253). To
+    allow more, start the server with a higher `--query-memory` (`4G`), or set the dataset's
+    `queryMemory`. Either one also limits the joins, sorts and groups of other queries.
+  - Language tags keep the form of RFC 5646, `en-GB`, where they were given in lower case: a filter
+    such as `LANG(?l) = "en-gb"` no longer matches (#2073).
+  - `DESCRIBE` also gives the triples in the named graphs, as Fuseki does.
+  - What is asked in metres of a geometry in Web Mercator (EPSG:3857) is measured on the ground, where
+    it was in units of the projection (#1795). The third argument of `st:ST_Point` is an SRID, where it
+    was read as a height (#1746).
+  - **Slow and very large requests.** `--keep-alive-timeout` (60 seconds by default) also ends a
+    request whose client is stuck or sends less than 240 bytes a second (`408`). A request line and
+    its headers may be 1 MiB together (`431`). A client of HTTP/1.0 gets answers of 64 MiB at most:
+    behind nginx, set `proxy_http_version 1.1`.
+  - **`--query-memory` counts more**: the rows and results of the built-in services (`pgr`, `path`,
+    `window`, `st`), long computed texts, and more of SHACL and of the exports. If a query that
+    worked is refused with `503`, raise the limit. Without one, what the `st` and `path` services
+    make may take 1 GiB.
+  - Queries and documents have limits on their size and on how deep they nest, far above normal use.
+    What is past them gets `400`. The [reference](docs/server.md#endpoints) names the depth for each
+    RDF format.
+  - With a kept entailment (`--rdfs`, `--owl-rl`), a write that leads to too many inferred triples
+    is refused with `422`, and one whose entailment takes longer than `--timeout` with `503`. Without
+    `--max-upload`, a compressed file sent to `/repositories/{id}/statements` may unpack to 256 MiB,
+    or 100 times its size if that is more.
+  - A query with an `OFFSET` that hits its timeout or memory limit answers `503`, where it gave no
+    rows or too few, and an error inside `EXISTS`, `NOT EXISTS` or `MINUS` ends the query.
+  - **Geometry answers follow PostGIS** where they differed. An intersection of areas that only touch
+    is their common line or point, where it was empty, and can be a collection:
+    `ST_CollectionExtract(…, 3)` keeps the polygons (#2345). The union of a group merges lines and
+    points, so lengths over it are smaller (#2347). `st:ST_Length` of a polygon is 0, and a distance
+    to an empty geometry has no value (#2276). The hull of points on one line is that line (#2353).
+    `st:ST_AsTWKB` keeps 5 decimals in degrees (#2350).
+  - Measures in metres take the short way across 180 degrees. Relations, `bbox` and `area` filters
+    still take a wide box as it is drawn (#2348).
+  - A length or area in metres has no value in a coordinate system that TripleTrail does not know,
+    where it was the raw number (#2248).
+  - In Search and Records, `before` and `after` a day, month or year leave that whole period out. Use
+    `from` and `until` to take it in (#2215).
+  - The Import page offers the dataset itself (its default graph) first while there are no named
+    graphs, where it made a graph for the file (#2209).
+  - The Import page reads a calculated cell of an Excel or ODS workbook as its value (#2413), and whole
+    numbers as `xsd:integer`, others as `xsd:decimal` (#2415). IRIs made from such a column change, from
+    `…/1056.0` to `…/1056`: when you import a workbook again, remove the records of the earlier import
+    first, or you have both.
+  - A property that a shape links with `sh:node` to a class's node shape is a reference in the REST
+    API, also once the class has records (#2207).
+  - A GraphQL, REST or Search client sees the datatype that a shape declares, also when a value in
+    the data is of another type (#2243).
+  - Python: `Engine.load` and `bulk_load` give each document its own blank nodes, where `_:b0` of two
+    files became one node. Pass `rename_blank_nodes=False` to keep the labels, for example to load a
+    dump in parts (#2424). The `language` of a term is `en-GB`, where it was `en-gb` (#2258).
+  - **Rust: an application that embeds the engine needs two more lines in `[patch.crates-io]`**, for
+    `i_overlay` and `oxjsonld`, as [docs/library.md](docs/library.md#add-it-to-your-project) shows.
+    Without `i_overlay` the build fails.
+  - Rust: the `validate…` methods give an error for a graph that does not exist (#2240), and a write
+    to a store from inside a transaction of the same store is an error (#2236).
 - `expires` of a key or user in the access configuration must be a date that exists: `2027-02-30` was read
   as 2 March, and now stops the server from starting, with the entry named. A key with a date alone
   works one day longer than before, through the end of that day in UTC (#2066).
 - A key or user in `tripletrail:admin` that has `datasets` administers those datasets only. If you
   use such a key for the Access page or anything else server-wide, give that work a key without
   `datasets`.
+- In the access configuration, a `prefix*` pattern counts for an alias by the dataset it points to. If
+  you have a pattern for aliases only, name each alias exactly, or cover the datasets behind them. A
+  key or user in `tripletrail:admin` whose `datasets` names only an alias may read through it. To let
+  it write or administer, name the dataset as well.
+
+### Known issues
+
+- On a server that needs a key, the Query page cannot save queries in the dataset or list the saved
+  ones. Queries in its tabs work. The fix needs a later version of MatGUI (#2224).
+- `ST_Contains`, `ST_Relate` and the other relations can be wrong for a geometry collection with
+  members of different kinds (#2391), and in rare cases for a line that crosses a polygon or another
+  line (#2400). Polygons with polygons are right.
+- The union of polygons that touch in one point can be one ring that touches itself, which
+  `ST_IsValid` and other GIS tools refuse. Its area is right, and `st:ST_MakeValid` repairs it (#2435).
+- A replica that restarts while its leader takes several writes a second may not get ready
+  (`/$/ready`) as long as those writes go on, on a dataset with hundreds of thousands of geometries.
+  Each spatial query then builds the index again: the answers are right but slow. A server that did
+  not stop normally has the same. 0.7.x does so too (#2434).
+- With shapes of your own, a nested object without an `rdf:type`, such as an address, is missing from
+  REST, GraphQL and Records once a record in the data has one (#2411). Deleting its record, or
+  clearing the key, leaves the triples of that object in the dataset (#2412). Giving such objects a
+  type avoids the second.
+- A record that is made or imported on the Records page goes to the default graph, also when the other
+  records of its class are in a named graph. Someone whose key reads only that graph does not see it.
+  The REST API takes `?graph=` (#2417).
+- The generated shape of a class with more than 200 records can leave rare codes out of its `sh:in`
+  list, so validation with it reports records that are right (#2421).
 
 ### Changed
 
@@ -285,9 +373,9 @@ version by name. No change to the store format is planned between this candidate
 - `geof:buffer` in metres on longitude and latitude has the width `geof:distance` measures. It was up
   to 0.5 % too wide, so a search in a buffer found a few more features than a search by distance
   (#1797).
-- A GeoSPARQL function of two geometries in different coordinate systems no longer runs for minutes, or
-  out of memory, for a line that goes to and fro many times or has coordinates that are not on earth.
-  `st:ST_Segmentize` gives no value when it would add more than 10 million points (#1966).
+- A GeoSPARQL function of two geometries in different coordinate systems does a bounded amount of work
+  for every geometry. `st:ST_Segmentize` gives no value when it would add more than 10 million points
+  (#1966).
 - `st:ST_AsEncodedPolyline` gives no value for coordinates that are too large for an encoded polyline,
   and `st:ST_LineFromEncodedPolyline` none for a text with such coordinates. Before, they gave other
   coordinates (#1990, #1993).
@@ -546,7 +634,7 @@ version by name. No change to the store format is planned between this candidate
   counted those of every graph, so a class with records only in named graphs had a count there and
   an empty list. Classes with a shape of the dataset's own have a `count` now too (#1738).
 - The documentation says how a Rust project depends on the `tripletrail` crate: from Git at a
-  release's tag, with six `[patch.crates-io]` lines. Without those it does not compile (#1724, see
+  release's tag, with the `[patch.crates-io]` lines it needs. Without those it does not compile (#1724, see
   [the library](docs/library.md#add-it-to-your-project)).
 - The Map page's *Colour by* draws the colours of its key when a property has the same value in two
   datatypes, such as `160` and `"160"`: every feature stayed in the layer's own colour. The key and
@@ -1077,6 +1165,8 @@ version by name. No change to the store format is planned between this candidate
   is drawn (#2348).
 - An update may declare prefixes and a base again after each `;`, as SPARQL and Fuseki allow. It was
   a syntax error (#2175).
+- New function `fn:resolve-uri(relative, base)`: the address that a relative one stands for, seen from
+  a base address, as a string (#2175).
 - `st:ST_LargestEmptyCircle` finds the largest circle where a larger one would fit outside the hull:
   the search looked for it there and gave a smaller one (#2355).
 - `st:ST_BuildArea` keeps a hole that touches the outer ring in a point. The hole was filled.

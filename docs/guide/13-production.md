@@ -879,7 +879,7 @@ With Docker, change the image tag (a fixed version, not `latest`, so that you kn
 back to):
 
 ```sh
-# in compose.yaml: image: ghcr.io/matdata-eu/tripletrail:0.7.0
+# in compose.yaml: image: ghcr.io/matdata-eu/tripletrail:0.7.1
 docker compose pull && docker compose up -d
 ```
 
@@ -887,11 +887,13 @@ With Helm, set the chart's image tag, in a [checkout](../../deploy/helm/tripletr
 the same release:
 
 ```sh
-helm upgrade tripletrail deploy/helm/tripletrail --reuse-values --set image.tag=0.7.0
+helm upgrade tripletrail deploy/helm/tripletrail --reuse-values --set image.tag=0.7.1
 ```
 
 With [read replicas](#read-replicas), upgrade the replicas first and the leader last: a replica
-stops applying the log of a leader newer than itself until it is upgraded too.
+stops applying the log of a leader with a newer store format until it is upgraded too. For a
+cluster that fails over by itself, see
+[upgrading a cluster](14-high-availability.md#upgrading-a-cluster).
 
 ### 3. Check
 
@@ -1031,9 +1033,19 @@ A raise of the store format needs the dataset closed: the server answers `409` f
 
 ### 4. Roll back
 
-An older TripleTrail refuses a store a newer one wrote, before it reads or changes anything in
-it, so the dataset an upgrade rewrote does not open with the older binary as it is. Go back to
-the restore point first: stop the new server, and run `tripletrail store rollback` with the new
+Most releases leave the files of a store as they are; **Upgrading from** in the
+[release notes](../../CHANGELOG.md) says so. Then there is nothing to undo: stop the new server and
+start the older binary on the same directory. It opens the datasets with everything written since
+the upgrade. This is so between 1.0 and 0.7.x. Don't put the backup back in that case, as that
+would drop those writes.
+
+You can also see it on the dataset. If the new server rewrote it, it wrote `upgrade:` lines in its
+log at its first start, and `tripletrail store info` shows a `restore point`. If you are not sure,
+start the older binary: a store that it can't read is refused before anything in it is read or
+changed.
+
+An older TripleTrail refuses a dataset that an upgrade rewrote in a newer format. Go back to
+the restore point then: stop the new server, and run `tripletrail store rollback` with the new
 binary. It makes the checkpoint and log of before the upgrade current again (here on the copy
 upgraded above):
 
@@ -1057,8 +1069,8 @@ store backup, and set up replicas again from it. Once the new release has run lo
 (`store info` shows how much); the next upgrade replaces it too. A rollback uses the restore
 point up, so it cannot be run twice.
 
-Without a restore point (removed, or a dataset upgraded by a release before 0.4), go back to the
-backup of step 1. An older TripleTrail says why it refuses a store (here a copy marked as
+When the older binary refuses the dataset and there is no restore point (removed, or a dataset
+upgraded by a release before 0.4), go back to the backup of step 1. An older TripleTrail says why it refuses a store (here a copy marked as
 format 2):
 
 <!-- test: run fails -->
@@ -1072,7 +1084,7 @@ tripletrail load --location old --dataset rail_v1 network.ttl
 is in format 2, written by a newer TripleTrail
 ```
 
-So roll back with the backup. Stop the new server, put its dataset directory aside
+Then roll back with the backup. Stop the new server, put its dataset directory aside
 (it holds what was written since the upgrade, should you need it), and put the store backup in
 its place. A store backup is a dataset directory:
 
@@ -1142,8 +1154,8 @@ go with it:
 
 ```dockerfile
 FROM debian:bookworm-slim
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.7.0 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.7.0 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.7.1 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.7.1 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
 ```
 
 Pin a version tag rather than `latest`, so a rebuild gets the same command. The image is
