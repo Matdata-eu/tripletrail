@@ -1201,6 +1201,8 @@ version by name. No change to the store format is planned between this candidate
   address, was left out of the answer from then on, and could not be written (#2411).
 - "Features in view" on the Map page follows a write also when the last tile to come had not changed. It
   kept the old list until the map was moved (#2466).
+- The union and the symmetric difference of areas that touch in one point are valid: areas of their
+  own instead of one ring that passes the point twice (#2435).
 
 ## 0.7.0 - 2026-12-23
 
