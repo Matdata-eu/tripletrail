@@ -1009,6 +1009,11 @@ version by name. No change to the store format is planned between this candidate
   size: names of more than 256 bytes that prefixes, base addresses and JSON-LD contexts write out
   in full may take 32 MiB and 16 times the size of the text; past that the answer is `400`. Files
   that you load yourself are read as before.
+- The start and end values that `VALUES` or a sub-select gives to `SERVICE
+  <http://w3id.org/tripletrail/pgr>` and `SERVICE <http://w3id.org/tripletrail/path>` are kept
+  within the query's memory and timeout, and lists of them that have no variable in common are
+  no longer combined first. What the path service finds counts against the query memory
+  (`--query-memory`, `queryMemory`, else 1 GiB); past it the query answers 503.
 
 ## 0.7.0 - 2026-12-23
 

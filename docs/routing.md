@@ -234,8 +234,8 @@ service finds counts against the
 1 GiB. Past it the query fails with "needs more memory than its limit" (503 over HTTP): ask for
 fewer vertices or paths, or give the edges of a part of the network. When a limit is set, the rows
 of the call's sub-selects, such as the edges of the network, count against it as well, on their
-own. All functions stop at the
-query's timeout.
+own. So do the answers joined with the values of variable starts and ends ([vertices from the
+data](#vertices-from-the-data)). All functions stop at the query's timeout.
 
 ### More shortest paths
 
@@ -883,7 +883,9 @@ Outputs, each bound to a variable: `path:path` (the path's number, from 1), `pat
 `path:end`, `path:length`, and per edge `path:step` (from 1), `path:from`, `path:edge` and
 `path:to`, in the direction walked. With a per-edge output there is a row for each edge (a
 path of no edges gives one row with them unbound); without one, a row for each path. A call
-returning more than a million edges in all is refused; it stops with the query's timeout.
+returning more than a million edges in all is refused. The paths and their rows count against the
+[query memory](server.md#operations) (else 1 GiB), as those of the `pgr` service do: past it the
+query fails with "need more memory than its limit" (503 over HTTP). It stops at the query's timeout.
 
 Over every predicate, a shortest path from one source to one target is searched breadth first
 from both ends at once, a whole level of the smaller side at a time, until the two meet. It
