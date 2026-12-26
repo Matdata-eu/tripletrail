@@ -31,7 +31,7 @@ const CROSSING_BYTES: usize = 256;
 /// Crossings that take no more are no matter: less than half a second.
 const FEW_BYTES: usize = 64 << 20;
 /// The memory an edge takes there.
-const EDGE_BYTES: usize = 160;
+pub(crate) const EDGE_BYTES: usize = 160;
 /// Many areas over nearly the same place take the library far longer than their crossings say, so
 /// a union takes no more than this at once.
 const FEW_IN_UNION: usize = 1 << 14;

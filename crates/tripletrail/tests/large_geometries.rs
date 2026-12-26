@@ -51,9 +51,9 @@ fn an_operation_on_large_geometries_keeps_to_the_memory_limit() {
     let n = 700;
     let line = wkt(&format!("LINESTRING({})", spread(n)));
     let points = wkt(&format!("MULTIPOINT({})", spread(n)));
-    let first = spread(n);
-    let first = first.split(", ").next().unwrap();
-    let area = wkt(&format!("POLYGON(({}, {first}))", spread(n)));
+    let ring = spread(1500);
+    let first = ring.split(", ").next().unwrap();
+    let area = wkt(&format!("POLYGON(({ring}, {first}))"));
     let small = wkt("POLYGON((1 1, 2 1, 2 2, 1 2, 1 1))");
     for engine in [Engine::new_tripletrail(), Engine::new_oxigraph().unwrap()] {
         let data = format!(

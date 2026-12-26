@@ -455,6 +455,14 @@ enum Graph {
 
 const LARGE: usize = 1 << 12;
 
+/// A geometry by its address, with its graph and [`stretches`].
+struct Kept {
+    key: usize,
+    geometry: Geometry<f64>,
+    graph: Graph,
+    stretches: Vec<Rect<f64>>,
+}
+
 thread_local! {
     /// The topology graphs of the large geometries this thread related last, by address
     /// (#703): a spatial join relates one large polygon with many candidates, and `relate`
@@ -462,7 +470,7 @@ thread_local! {
     /// `Send`, hence per thread. The address only finds the entry: it is used only if its
     /// geometry is equal, so a geometry dropped and another allocated at its address is
     /// never mistaken for it: each entry has a copy of its geometry beside the graph.
-    static GRAPHS: std::cell::RefCell<Vec<(usize, Geometry<f64>, Graph, Vec<Rect<f64>>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static GRAPHS: std::cell::RefCell<Vec<Kept>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// So many edges in a row have one box in [`stretches`].
@@ -500,7 +508,7 @@ fn with_graph(g: &Geom, other: &Geometry<f64>) -> IntersectionMatrix {
     GRAPHS.with_borrow_mut(|graphs| {
         let at = graphs
             .iter()
-            .position(|(k, kept, ..)| *k == key && *kept == g.geometry);
+            .position(|kept| kept.key == key && kept.geometry == g.geometry);
         let at = match at {
             Some(i) => i,
             None if !graph_fits(&g.geometry) => {
@@ -517,19 +525,24 @@ fn with_graph(g: &Geom, other: &Geometry<f64>) -> IntersectionMatrix {
                 if graphs.len() == GRAPHS_KEPT {
                     graphs.remove(0);
                 }
-                graphs.push((key, g.geometry.clone(), graph, stretches(&g.geometry)));
+                graphs.push(Kept {
+                    key,
+                    geometry: g.geometry.clone(),
+                    graph,
+                    stretches: stretches(&g.geometry),
+                });
                 graphs.len() - 1
             }
         };
         let near = |place: Rect<f64>| {
-            let near = graphs[at].3.iter().filter(|r| r.intersects(&place));
+            let near = graphs[at].stretches.iter().filter(|r| r.intersects(&place));
             near.count() * STRETCH
         };
         let near = other.bounding_rect().map_or(0, near);
         if near.saturating_mul(other.coords_count()) > FEW_PAIRS {
             pair_fits(&g.geometry, other);
         }
-        match &graphs[at].2 {
+        match &graphs[at].graph {
             Graph::Plain(graph) if other.coords_count() < LARGE => graph.relate(other),
             Graph::Plain(_) => ticking(&g.geometry).relate(&ticking(other)),
             Graph::Ticking(graph) => graph.relate(&ticking(other)),

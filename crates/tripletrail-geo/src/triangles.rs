@@ -58,7 +58,7 @@ pub(crate) fn between(lines: &Vec<Line<f64>>) -> Option<Vec<Triangle<f64>>> {
 /// The Voronoi cells of `points`, none of them twice, cut off at `clip`.
 #[expect(
     clippy::disallowed_methods,
-    reason = "takes about as long as `delaunay`, which stops, and then cuts each cell"
+    reason = "about half a second for 60,000 points, and the values of a query have a longest size"
 )]
 pub(crate) fn voronoi_cells(
     points: Vec<Coord<f64>>,
