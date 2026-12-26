@@ -3811,7 +3811,14 @@ version.
   same way. The values an aggregate keeps count too: the text of `GROUP_CONCAT` and the
   values a `DISTINCT` aggregate (`COUNT(DISTINCT …)`) has seen, and a count of a
   property path (`COUNT(*) { ?a :p+ ?b }`) whose edges would pass the limit goes to the
-  evaluator. An `ORDER BY` under a `LIMIT`
+  evaluator. So do the values and geometries that TripleTrail's own aggregates keep, such as
+  `tt:median`, `tt:mode` (each different value once) or `st:ST_UnionAgg`; a box
+  (`st:ST_Extent`, `geof:aggBoundingBox`) keeps no geometry.
+  Answers that are made whole before they are sent count what they hold as well, on their
+  own: the rows of a GeoParquet file, and the triples of a `CONSTRUCT` as RDF/JSON. The other
+  formats go out row by row. In a SHACL validation the triples that rules make and the
+  solutions of SPARQL constraints count together, and an inference counts the triples of its
+  rules. An `ORDER BY` under a `LIMIT`
   holds only about twice the rows the `LIMIT` and `OFFSET` read (#874). These parts of the
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
