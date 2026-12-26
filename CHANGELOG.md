@@ -954,6 +954,12 @@ version by name. No change to the store format is planned between this candidate
   a value for every row. The names with `Agg` stay, and so do the functions of two geometries (#2242).
 - The log says it when a query calls a `st:`, `geof:` or `tt:` function with a number of arguments it
   does not take, as it does for an unknown function. Such a call has no value (#2242).
+- The map has 24 colours for its layers, no longer 12, so from the thirteenth class on a layer does not
+  look like one of the first (#2255). The first twelve keep their colours.
+- The temporal extent of an OGC API collection has an open beginning when a feature has an end and no
+  start, as its end is open for one with a start and no end. The time sliders of the Map page then
+  start at the earliest start or end that is known. `tts:time` marks on a shape without a geometry
+  count for the extent and for JSON-FG's `time` too (#2257).
 
 ## 0.7.0 - 2026-12-23
 
