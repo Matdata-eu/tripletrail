@@ -139,6 +139,20 @@ fn bodies_that_nest_deep_or_grow_are_refused() {
             assert!(matches!(code, 400 | 503), "{url}: {code} {text}");
             assert!(text.contains("65536") || text.contains("memory"), "{text}");
         }
+        for value in [
+            nested("(", "1", ")", 400_000),
+            nested("[<urn:p> ", "1", "]", 400_000),
+            nested("{<urn:s> <urn:p> ", "1", "}", 400_000),
+        ] {
+            let body = format!("<urn:s> <urn:p> {value} .");
+            let before = peak();
+            let (code, text) = send(method, url, "text/n3", &body);
+            assert!(peak() - before < 300, "{} MiB more", peak() - before);
+            assert!(
+                code == 400 && text.contains("65536"),
+                "{url}: {code} {text}"
+            );
+        }
     }
 
     // Each node copies the context: the timeout ends it, though the document is one step.

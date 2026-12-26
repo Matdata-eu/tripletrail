@@ -1035,6 +1035,7 @@ version by name. No change to the store format is planned between this candidate
 - `/{ds}/why-empty` takes a query with a long chain of `||`, `&&` or `UNION`, as `/{ds}/query` does.
 - A named network whose `tt:edgeQuery` cannot be read answers 400 and names the network. It
   answered 500.
+- N3 whose lists, blank nodes or formulas nest more than 65,536 deep is refused, as Turtle is.
 
 ## 0.7.0 - 2026-12-23
 
