@@ -382,7 +382,8 @@ tripletrail serve --keep-alive-timeout=-1
   network that a routing function reads has to fit in the limit you set. A query
   whose joins, sorts and groups together would hold more fails with 503 instead of taking the
   server's memory, and so does a spatial join of two large sides that would not fit even read
-  in parts:
+  in parts. Long texts that a query computes count too, and one computed value may take a
+  quarter of the limit (at least 16 MiB and at most 256 MiB): a longer one fails with 400:
 
 <!-- test: run -->
 ```sh

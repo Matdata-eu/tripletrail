@@ -250,6 +250,7 @@
     let answered = {}; // the server's last problems, by key
     let warned = false; // they are the shapes' violations, which do not stop a save
     const unpicked = new Map(); // a reference box whose text names no record: its id → key
+    const misread = new Map(); // a number box whose text is no number: its id → [key, message]
     const pending = new Set(); // the lookups of reference boxes just left (#578)
     const redraw = []; // each field's draw
     /** Asks the server whether the record as edited would be written (`?dry=true`). */
@@ -280,6 +281,7 @@
       else if (refused) show(byServer, false);
       else show(flagged, true);
       status.textContent = unpicked.size ? "Pick the records marked below."
+        : misread.size ? "Fix the fields marked below."
         : refused ? "Fix the fields marked below."
         : r.status === 200 && notChecked(r.json && r.json.violations) ? "Can be saved, but could not be checked against the shapes."
         : r.status === 200 && Object.keys(flagged).length ? "Can be saved, but breaks the shapes as marked below."
@@ -295,6 +297,7 @@
       const byKey = {};
       for (const [k, list] of Object.entries(answered)) byKey[k] = list.map((m) => [m, warned]);
       for (const k of new Set(unpicked.values())) (byKey[k] ||= []).unshift(["Pick a record from the list, or give an IRI.", false]);
+      for (const [k, message] of misread.values()) (byKey[k] ||= []).unshift([message, false]);
       const draw = (node, list) => {
         node.replaceChildren(...list.map(([m, w]) => el("span", w ? { class: "warn" } : {}, m)));
         node.hidden = !list.length;
@@ -308,7 +311,7 @@
     function control(f, i) {
       const list = values[f.key];
       const id = "records-edit-" + f.key + "-" + i;
-      const set = (v) => { list[i] = v; later(); };
+      const set = (v) => { list[i] = v; if (misread.delete(id)) show(); later(); };
       if (f.lang) {
         const row = list[i];
         return el("span", { class: "records-edit-lang" },
@@ -318,7 +321,8 @@
       }
       if (f.kind === "reference" || f.kind === "iri") return picker(f, list[i], set, id);
       const value = list[i];
-      return Forms.editor({ ...f, multiple: false }, { el, id, value: value, name: f.label, editable: true, set });
+      return Forms.editor({ ...f, multiple: false }, { el, id, value: value, name: f.label, editable: true, set,
+        misread: (message) => { misread.set(id, [f.key, message]); show(); status.textContent = "Fix the fields marked below."; } });
     }
 
     /** A reference: the label shown, a box that finds records of the target class by label. */
@@ -405,7 +409,7 @@
       const rows = el("div", { class: "records-edit-values" });
       const draw = () => {
         const list = values[f.key]; // replaced after "Keep mine"
-        for (const k of [...unpicked.keys()]) if (k.startsWith("records-edit-" + f.key + "-")) unpicked.delete(k);
+        for (const boxes of [unpicked, misread]) for (const k of [...boxes.keys()]) if (k.startsWith("records-edit-" + f.key + "-")) boxes.delete(k);
         if (!list.length && (f.single || f.lang || f.required)) list.push(f.lang ? { lang: "", text: "" } : f.kind === "boolean" ? null : "");
         rows.replaceChildren(...list.map((_, i) => el("div", { class: "records-edit-value" }, control(f, i),
           f.single && !f.lang ? null : el("button", { type: "button", class: "icon-btn", "aria-label": "Remove this value of " + f.label, title: "Remove",
@@ -458,6 +462,7 @@
       clearTimeout(checking);
       if (pending.size) await Promise.all([...pending]);
       if (unpicked.size) { show(); status.textContent = "Not saved: pick the records marked below."; return; }
+      if (misread.size) { show(); status.textContent = "Not saved: fix the fields marked below."; return; }
       const body = payload();
       if (geo && geo.error) { show(); status.textContent = "Not saved: fix the geometry."; return; }
       const geometry = geoChanged();
