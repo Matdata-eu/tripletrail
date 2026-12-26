@@ -5,11 +5,17 @@
     "new": [
       "A query stops when its client closes the connection, so keep the connection open both ways until the answer is in.",
       "What a routing function finds counts against the query memory: 1 GiB unless --query-memory or the dataset's queryMemory says otherwise.",
-      "An admin key that is limited to some datasets administers those datasets only."
+      "An admin key that is limited to some datasets administers those datasets only.",
+      "A client that sends or reads next to nothing for the keep-alive time (60 seconds) is cut off, and a request line with its headers may be 1 MiB.",
+      "One value that a query computes has a longest size: a quarter of the query memory, at most 256 MiB."
     ],
     "fixed": [
       "A record or feature that is read and sent back with PUT keeps everything, also what the read did not show.",
       "On a full disk a write is refused with a clear message, and nothing of it comes back after a restart.",
+      "Clients that send or read slowly no longer hold up others.",
+      "A SHACL validation stops at the request's timeout, or when its client goes away.",
+      "A relation such as geo:sfWithin with a large zone takes about as much memory and time as the same query with a FILTER.",
+      "A dataset opens again after a lenient load of IRIs that are not valid.",
       "Health checks, replicas and writes no longer wait while long queries keep the server busy.",
       "COPY SILENT and MOVE SILENT of a missing graph leave their target as it is, and RDF4J updates use the values bound to their variables.",
       "GeoSPARQL functions of two geometries in different coordinate systems do a bounded amount of work. Updating is recommended for servers that others can query."
