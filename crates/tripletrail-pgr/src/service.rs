@@ -1,4 +1,4 @@
-use crate::held::HeldRows;
+use crate::held::{self, Ended, HeldRows};
 use crate::network::{
     BuildStats, Constrained, Grades, Network, NetworkCache, Renewed, edge_key, number,
     predicates_read,
