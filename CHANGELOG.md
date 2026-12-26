@@ -757,6 +757,8 @@ version by name. No change to the store format is planned between this candidate
 - A read replica logs a warning when its leader has a shape pack or own shapes, which a replica
   does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
   place that a replica takes its leader's shapes; it now says how to put them on the new leader.
+- A relation triple such as `?b geo:sfWithin ?zone` now takes about as much memory and time as the
+  same query with a `FILTER`, also when the zone has many vertices.
 
 ## 0.7.0 - 2026-12-23
 
