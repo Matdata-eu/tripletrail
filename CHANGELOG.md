@@ -757,6 +757,9 @@ version by name. No change to the store format is planned between this candidate
 - A read replica logs a warning when its leader has a shape pack or own shapes, which a replica
   does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
   place that a replica takes its leader's shapes; it now says how to put them on the new leader.
+- Long texts that a query computes count against `--query-memory`, and one computed value has a
+  longest size: a quarter of that limit, at least 16 MiB and at most 256 MiB. A query past it
+  ends with an error that says so. See [operations](docs/server.md#operations).
 
 ## 0.7.0 - 2026-12-23
 
