@@ -259,8 +259,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 - `--timeout` (seconds) cancels queries and updates that run longer, with a 503; a request
   can ask for a shorter one with `?timeout=`, never a longer one. Query, update and form bodies
   over `--max-body` (16 MiB by default) are answered with 413. Cancellation is checked at each
-  store access, while the spatial rewrite plans the query, in the routing algorithms and in
-  long-running geo functions.
+  store access, while the spatial rewrite plans the query, in the routing algorithms, in the
+  sub-selects of the built-in services (`pgr`, `st`, `window`, `path`) and in long-running geo
+  functions.
 - On Linux, a query also stops when its client closes the connection, whichever path it came by
   (SPARQL, explain, RDF4J, REST, GraphQL, search, MCP), also while its answer is being sent. So
   does an update, as long as it has not started to commit: it then writes nothing, and once it
@@ -3741,7 +3742,8 @@ version.
 - **Timeouts**: `--timeout` seconds for every query and update; `?timeout=` on a request
   can ask for less, never for more.
 - **Query memory**: `--query-memory` (`TRIPLETRAIL_QUERY_MEMORY`, e.g. `256M`) bounds the
-  memory of one query's intermediate rows. Joins on term ids that would pass it are
+  memory of one query's intermediate rows, also those of the sub-selects in a built-in
+  service. Joins on term ids that would pass it are
   evaluated row by row instead: slower, but in little memory and cancelled at the timeout.
   A side of a spatial join on term ids is the exception: it is joined in parts of its
   features instead (#340), as row by row it would run far past the timeout. Such a join
