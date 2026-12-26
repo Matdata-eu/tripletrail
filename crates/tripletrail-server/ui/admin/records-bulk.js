@@ -51,6 +51,9 @@
     return String(text).replace(re, regex ? replacement : () => replacement);
   }
 
+  /** Whether a number's text has more digits than a number of the browser keeps (#2270). */
+  const long = (t) => /\d(?:\.?\d){15}/.test(t) && !/e/i.test(t);
+
   /** The value Set value writes for key `p` from what was typed: `null` for an empty box (the
    *  value goes), a number for a number key, `true`/`false` for a boolean, a reference by its
    *  IRI. Throws when the text is not such a value. */
@@ -58,9 +61,10 @@
     const t = typeof input === "string" ? input.trim() : input;
     if (t === "" || t == null) return null;
     if (p.kind === "number") {
-      const n = Number(String(t).replace(/^([-+]?\d+),(\d+)$/, "$1.$2")); // a decimal comma (#2226)
+      const text = String(t).replace(/^([-+]?\d+),(\d+)$/, "$1.$2"); // a decimal comma (#2226)
+      const n = Number(text);
       if (isNaN(n)) throw new Error(p.key + " takes a number, such as 22.5 or 22,5.");
-      return n;
+      return long(text) ? text : n;
     }
     if (p.kind === "boolean") {
       if (t === true || /^(yes|true|1)$/i.test(t)) return true;

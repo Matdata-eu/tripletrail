@@ -155,7 +155,7 @@
     const r = await fetch(path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
     const text = await r.text();
     let json = null;
-    try { json = JSON.parse(text); } catch (e) { /* text */ }
+    try { json = window.TripleTrailKit.parseJson(text); } catch (e) { /* text */ }
     if (r.status === 401) ui.openToken("Writing records needs a token that may write.");
     // An error is a problem (RFC 9457): its detail says what is wrong.
     const said = json && typeof json.detail === "string" ? json.detail : text.trim();

@@ -2191,25 +2191,15 @@ pub(crate) fn results(
             }
             v
         }
-        Some(Term::Literal(l)) => {
+        Some(term @ Term::Literal(l)) => {
             let dt = l.datatype().as_str();
             let number = matches!(
                 dt.strip_prefix("http://www.w3.org/2001/XMLSchema#"),
                 Some("integer" | "decimal" | "double" | "float" | "int" | "long" | "short")
             );
-            if number
-                && let Some(n) = l
-                    .value()
-                    .parse::<f64>()
-                    .ok()
-                    .and_then(serde_json::Number::from_f64)
-            {
-                if dt.ends_with("#integer")
-                    && let Ok(i) = l.value().parse::<i64>()
-                {
-                    return i.into();
-                }
-                return serde_json::Value::Number(n);
+            // With all its digits, as the REST API gives it (#2270).
+            if number && let Some(n @ serde_json::Value::Number(_)) = crate::ogc::value(term) {
+                return n;
             }
             if dt.ends_with("#boolean") {
                 return (l.value() == "true" || l.value() == "1").into();
@@ -2316,6 +2306,9 @@ fn csv_reply(class: &str, columns: &[Value], rows: &[Value], distance: bool) -> 
                 .and_then(|i| i.as_str())
                 .unwrap_or_default()
                 .to_owned(),
+            serde_json::Value::Number(n) => {
+                crate::json_number::plain(n.as_str()).unwrap_or_else(|| n.to_string())
+            }
             other => other.to_string(),
         }
     }

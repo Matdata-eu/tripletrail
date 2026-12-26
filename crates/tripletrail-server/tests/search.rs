@@ -546,6 +546,46 @@ fn builder_results_carry_columns_values_and_the_sparql() {
     );
 }
 
+/// Numbers of more than 15 digits come as they are stored (#2270), as the REST API gives them.
+#[test]
+fn builder_results_keep_all_digits_of_a_number() {
+    let numbers = [
+        "12345678901234567890",
+        "123456789012345678.123456789",
+        "9007199254740993",
+        "0.0000001",
+        "4",
+    ];
+    let data: String = numbers
+        .iter()
+        .enumerate()
+        .map(|(i, n)| format!("<http://x/{i}> a <http://x/Measure> ; <http://x/value> {n} .\n"))
+        .collect();
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("net".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let model = json!({"class": "Measure", "where": [], "show": ["value"]});
+    let (_, _, body) = find(&base, &model, None);
+    let csv = ureq::get(&format!("{base}/net/search/results"))
+        .query("m", &model.to_string())
+        .query("f", "csv")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    for n in numbers {
+        assert!(body.contains(&format!("\"value\":{n}}}")), "{n}: {body}");
+        assert!(csv.contains(&format!(",{n}\r\n")), "{n}: {csv}");
+    }
+}
+
 #[test]
 fn builder_results_are_limited_and_counted() {
     let base = network();
