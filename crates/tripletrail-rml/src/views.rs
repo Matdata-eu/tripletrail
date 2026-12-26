@@ -6,12 +6,12 @@
 //! the value among those the field made from its parent record. Sibling fields multiply, as
 //! do the values of nested fields; a field that makes no value leaves its keys out (null).
 
-use crate::RmlError;
 use crate::jsonpath::Path;
 use crate::mapping::{
     Field, FieldKind, Formulation, LogicalSource, LogicalView, Mapping, Part, SourceRef, TermMap,
     Value, absolute, absolute_names,
 };
+use crate::{Held, RmlError};
 use oxigraph::model::Term;
 use serde_json::{Map, Value as Json};
 use std::cell::RefCell;
@@ -195,17 +195,13 @@ impl<'m, 'r> Builder<'m, 'r> {
             }
         };
         let mut rows = Vec::new();
+        let mut held = Held::default();
         for (i, record) in base.iter().enumerate() {
             let mut row = Row::new();
             row.insert("#".into(), i.into());
-            rows.extend(self.expand(
-                &v.fields,
-                "",
-                record,
-                &formulation,
-                &formulation,
-                vec![row],
-            )?);
+            let made = self.expand(&v.fields, "", record, &formulation, &formulation, vec![row])?;
+            held.add(made.iter().map(row_bytes).sum())?;
+            rows.extend(made);
         }
         for j in &v.joins {
             let parent = self.views[j.parent]
@@ -219,6 +215,7 @@ impl<'m, 'r> Builder<'m, 'r> {
                 }
             }
             let mut joined = Vec::with_capacity(rows.len());
+            let mut joined_held = Held::default();
             for row in rows {
                 let record = Json::Object(row);
                 let mut matches: Vec<usize> = Vec::new();
@@ -246,28 +243,33 @@ impl<'m, 'r> Builder<'m, 'r> {
                     };
                     let mut values = Vec::new();
                     for &m in &matches {
+                        crate::go_on()?;
                         let p = Json::Object(parent[m].clone());
                         values.extend(self.eval(map, &p, &Formulation::View)?);
                     }
                     if values.is_empty() {
                         continue;
                     }
-                    rows = rows
-                        .iter()
-                        .flat_map(|row| {
-                            values.iter().enumerate().map(|(i, v)| {
-                                let mut row = row.clone();
-                                row.insert(f.name.clone(), v.clone());
-                                row.insert(format!("{}.#", f.name), i.into());
-                                row
-                            })
-                        })
-                        .collect();
+                    let mut next = Vec::new();
+                    let mut next_held = Held::default();
+                    for row in &rows {
+                        for (i, v) in values.iter().enumerate() {
+                            let mut row = row.clone();
+                            row.insert(f.name.clone(), v.clone());
+                            row.insert(format!("{}.#", f.name), i.into());
+                            next_held.add(row_bytes(&row))?;
+                            next.push(row);
+                        }
+                    }
+                    rows = next;
                 }
+                joined_held.add(rows.iter().map(row_bytes).sum())?;
                 joined.extend(rows);
             }
             rows = joined;
+            held = joined_held;
         }
+        held.keep()?;
         Ok(rows)
     }
 
@@ -301,7 +303,8 @@ impl<'m, 'r> Builder<'m, 'r> {
             }
             let expression = matches!(f.kind, FieldKind::Expression(_));
             let child_origin = if expression { origin } else { &formulation };
-            let mut next = Vec::with_capacity(rows.len() * records.len());
+            let mut next = Vec::new();
+            let mut held = Held::default();
             for row in &rows {
                 for (i, r) in records.iter().enumerate() {
                     let mut row = row.clone();
@@ -309,14 +312,10 @@ impl<'m, 'r> Builder<'m, 'r> {
                         row.insert(name.clone(), r.clone());
                     }
                     row.insert(format!("{name}.#"), i.into());
-                    next.extend(self.expand(
-                        &f.fields,
-                        &name,
-                        r,
-                        child_origin,
-                        &formulation,
-                        vec![row],
-                    )?);
+                    let made =
+                        self.expand(&f.fields, &name, r, child_origin, &formulation, vec![row])?;
+                    held.add(made.iter().map(row_bytes).sum())?;
+                    next.extend(made);
                 }
             }
             rows = next;
@@ -364,10 +363,15 @@ impl<'m, 'r> Builder<'m, 'r> {
                         Part::Reference(r) => {
                             let values: Vec<String> =
                                 reference(r)?.iter().filter_map(text).collect();
-                            texts = texts
-                                .iter()
-                                .flat_map(|s| values.iter().map(move |v| format!("{s}{v}")))
-                                .collect();
+                            let mut next = Vec::new();
+                            let mut held = Held::default();
+                            for s in &texts {
+                                for v in &values {
+                                    held.add(size_of::<String>() + s.len() + v.len())?;
+                                    next.push(format!("{s}{v}"));
+                                }
+                            }
+                            texts = next;
                         }
                     }
                 }
@@ -429,19 +433,30 @@ impl<'m, 'r> Builder<'m, 'r> {
                 .iter()
                 .filter_map(text)
                 .collect();
-            keys = keys
-                .iter()
-                .flat_map(|k| {
-                    values.iter().map(move |v| {
-                        let mut k = k.clone();
-                        k.push(v.clone());
-                        k
-                    })
-                })
-                .collect();
+            let mut next = Vec::new();
+            let mut held = Held::default();
+            for k in &keys {
+                for v in &values {
+                    held.add((k.len() + 1) * size_of::<String>() + v.len())?;
+                    let mut k: Vec<String> = k.clone();
+                    k.push(v.clone());
+                    next.push(k);
+                }
+            }
+            keys = next;
         }
         Ok(keys)
     }
+}
+
+/// About the bytes a row takes.
+fn row_bytes(row: &Row) -> usize {
+    row.iter()
+        .map(|(k, v)| {
+            // An entry's share of the map's nodes, and what its value has outside it.
+            96 + k.len() + v.as_str().map_or(0, str::len)
+        })
+        .sum()
 }
 
 /// The text of a value, as templates and joins use it.
