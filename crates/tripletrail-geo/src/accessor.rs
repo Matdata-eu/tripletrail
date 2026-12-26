@@ -68,8 +68,8 @@ impl Geom {
         self.geometry.is_empty()
     }
 
-    /// `geof:metricLength`, in metres for geographic coordinates, else in the units of the CRS.
-    pub fn metric_length(&self) -> f64 {
+    /// `geof:metricLength`, in metres; `None` in a CRS whose unit is not known.
+    pub fn metric_length(&self) -> Option<f64> {
         metric_length(self)
     }
 }

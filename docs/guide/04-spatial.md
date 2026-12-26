@@ -150,10 +150,10 @@ The point may be in another coordinate system than the stations. `geof:distance`
 second geometry into the first's system and measures there, so the Atomium given in Belgian
 Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. National
 grids and the UTM zones measure true to within a few metres in a kilometre in their own area.
-Mercator, such as the system of web maps (EPSG:3857) and World Mercator (EPSG:3395), and
-equidistant cylindrical (EPSG:4087) have no true metres to measure in: a distance in metres from
-a geometry in one of them is taken on the ground. The other systems of a continent or the world
-are measured in their plane, which can be some percent off: 3 % in EPSG:3034 near Belgium. The `st:` functions refuse two systems instead,
+The projections of the whole world, such as Mercator (EPSG:3857, the system of web maps, and
+EPSG:3395), equidistant cylindrical (EPSG:4087) and equal-area (EPSG:6933), have no true metres to
+measure in: a distance in metres from a geometry in one of them is taken on the ground. The systems
+of a continent are measured in their plane, which can be some percent off: 3 % in EPSG:3034 near Belgium. The `st:` functions refuse two systems instead,
 as PostGIS does (the row is left out, and the Query page shows a warning that names the two
 systems), and `tripletrail serve --strict-crs` makes the `geof:` ones refuse them too:
 
@@ -362,7 +362,9 @@ metres, and `geof:transform` takes the system's IRI. Besides WGS 84, Web Mercato
 and ETRS89-LAEA, TripleTrail knows 65 national grids, with their datum shifts: Belgian Lambert 72
 and 2008 (31370, 3812), Lambert-93, RD New, Gauss-Krüger, LV95, the British National Grid and
 more (the list is in [the spatial reference](../spatial.md#jena-spatialf)), and most other projected
-coordinate systems of the EPSG registry by their code. The midpoint above in
+coordinate systems of the EPSG registry by their code. A geometry in a system it does not know has no
+length or area in metres, and heights are copied, not transformed: the Query page shows a warning
+for both. The midpoint above in
 Belgian Lambert 72 and 2008, rounded to the centimetre:
 
 <!-- test: query -->

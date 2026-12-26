@@ -203,6 +203,22 @@ fn parsed(geoms: &[Term]) -> Vec<Option<Arc<Geom>>> {
     geoms.iter().map(geom).collect()
 }
 
+/// Whether all the geometries that a cluster function gets are in one coordinate space; the
+/// query's user is told when they are not (#2249).
+pub fn one_system(geoms: &[Term]) -> bool {
+    let mut geoms = geoms.iter().filter_map(geom);
+    let Some(first) = geoms.next() else {
+        return true;
+    };
+    match geoms.find(|g| !crate::functions::same_space(&first, g)) {
+        Some(other) => {
+            crate::mixed::grouped(&first.crs, &other.crs);
+            false
+        }
+        None => true,
+    }
+}
+
 fn find(parent: &mut [usize], mut i: usize) -> usize {
     while parent[i] != i {
         parent[i] = parent[parent[i]];

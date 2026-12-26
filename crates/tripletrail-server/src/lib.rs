@@ -2127,6 +2127,8 @@ fn takes_writer_lock(request: &Request) -> bool {
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     let service = match segments.as_slice() {
         ["$", ..] => return false,
+        // The RDF4J API of a dataset called `api` or `ogc`.
+        ["repositories", "api" | "ogc", ..] => return false,
         [_, "api", ..] => "api",
         // OGC API Features Part 4 writes (#1087) are REST writes.
         [_, "ogc", ..] => "api",
@@ -2306,6 +2308,7 @@ fn ogc_write(
         deletable: context.deletable.clone(),
         row_rules: context.row_rules.clone(),
         substitutions: Vec::new(),
+        substitute_in_sub_selects: false,
     };
     ogc::write(
         state,
@@ -2348,14 +2351,13 @@ fn ogc_writes(state: &State, request: &Request, context: &Context, read_only: bo
 }
 
 /// Whether `url` is under a dataset's OGC API (`/{ds}/ogc`) or REST API (`/{ds}/api`), whose
-/// 4xx answers are `application/problem+json` (#659).
-fn answers_problems(url: &str) -> bool {
+/// 4xx answers are `application/problem+json` (#659). `/repositories/api` is not one: the RDF4J
+/// API of a dataset called `api` (#2290), unless a dataset is called `repositories`.
+fn answers_problems(url: &str, is_dataset: impl Fn(&str) -> bool) -> bool {
     let path = url.split_once('?').map_or(url, |(p, _)| p);
-    let mut segments = path.split('/').filter(|s| !s.is_empty());
-    matches!(
-        (segments.next(), segments.next()),
-        (Some(ds), Some("ogc" | "api")) if ds != "$"
-    )
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    matches!(segments.as_slice(), [ds, "ogc" | "api", ..] if *ds != "$")
+        && rdf4j::matches(&segments, is_dataset).is_none()
 }
 
 /// An error as `application/problem+json` (RFC 9457): `type`, `title`, `status`, `detail`.
@@ -2450,7 +2452,10 @@ fn handle(state: &Arc<State>, mut request: Request) {
         trace.enter();
     }
     // OGC API and REST errors are JSON for the clients of those APIs (#659).
-    let problem_json = answers_problems(request.url());
+    let problem_json = answers_problems(request.url(), |name| {
+        let registry = state.registry.read_unpoisoned();
+        registry.resolve(name).is_some() || registry.opening(name).is_some()
+    });
     // Held until the answer is written: a compaction does not replace the data of the
     // dataset this request reads while it reads ids of it (#760).
     let _reading = request_reading(state, request.url());
@@ -3918,6 +3923,7 @@ fn route(
                     deletable: context.deletable.clone(),
                     row_rules: context.row_rules.clone(),
                     substitutions: Vec::new(),
+                    substitute_in_sub_selects: false,
                 };
                 let write = if csv { rest::import } else { rest::batch };
                 return write(
@@ -3950,6 +3956,7 @@ fn route(
                     deletable: context.deletable.clone(),
                     row_rules: context.row_rules.clone(),
                     substitutions: Vec::new(),
+                    substitute_in_sub_selects: false,
                 };
                 return rest::write(
                     state,
@@ -4095,6 +4102,7 @@ fn route(
                             deletable: context.deletable.clone(),
                             row_rules: context.row_rules.clone(),
                             substitutions: Vec::new(),
+                            substitute_in_sub_selects: false,
                         },
                     })
                 }
@@ -4347,34 +4355,7 @@ fn route(
             if service == "get" && !matches!(method, Method::Get | Method::Head) {
                 return Err(HttpError(405, "Read-only endpoint".to_owned()));
             }
-            let reading = matches!(method, Method::Get | Method::Head);
-            if !reading && read_only {
-                return Err(HttpError(405, "The dataset is read-only".to_owned()));
-            }
-            context.operation = Some(if reading {
-                Operation::Read
-            } else {
-                Operation::Upload
-            });
-            if method == Method::Delete {
-                // Removing a graph is how a dataset gets back under its quota.
-                may_write_as(state, request, context)?;
-            } else if !reading {
-                may_write(state, request, context)?;
-            }
-            return graph_store(
-                engine,
-                request,
-                &method,
-                &params,
-                context.limits.max_upload,
-                context.readable.as_ref(),
-                context.writable.as_ref(),
-                context.deletable.as_ref(),
-                row_view(engine, context)?,
-                context.row_rules.as_ref(),
-                &on_violation::Refusal::of(request, context),
-            );
+            return graph_store_service(state, request, &params, context, engine, read_only);
         }
         _ => {}
     }
@@ -4388,6 +4369,48 @@ fn route(
         service,
         path,
         read_only,
+    )
+}
+
+/// The Graph Store Protocol on a dataset's `engine`, with the caller's rights checked: `/{ds}/data`,
+/// and the RDF4J API's `rdf-graphs` (#2286).
+pub(crate) fn graph_store_service(
+    state: &Arc<State>,
+    request: &mut Request,
+    params: &Params,
+    context: &mut Context,
+    engine: &Engine,
+    read_only: bool,
+) -> Result<Reply, HttpError> {
+    let method = request.method().clone();
+    let reading = matches!(method, Method::Get | Method::Head);
+    if !reading && read_only {
+        return Err(HttpError(405, "The dataset is read-only".to_owned()));
+    }
+    context.operation = Some(if reading {
+        Operation::Read
+    } else {
+        Operation::Upload
+    });
+    if method == Method::Delete {
+        // Removing a graph is how a dataset gets back under its quota.
+        may_write_as(state, request, context)?;
+    } else if !reading {
+        may_write(state, request, context)?;
+    }
+    let refusal = on_violation::Refusal::of(request, context);
+    graph_store(
+        engine,
+        request,
+        &method,
+        params,
+        context.limits.max_upload,
+        context.readable.as_ref(),
+        context.writable.as_ref(),
+        context.deletable.as_ref(),
+        row_view(engine, context)?,
+        context.row_rules.as_ref(),
+        &refusal,
     )
 }
 
@@ -4541,6 +4564,7 @@ pub(crate) fn protocol(
         deletable: context.deletable.clone(),
         row_rules: context.row_rules.clone(),
         substitutions: substitutions.clone(),
+        substitute_in_sub_selects: false,
     };
     query_options.substitutions = substitutions;
     // A request may ask for another timeout, up to the dataset's cap: with `?timeout=`, or

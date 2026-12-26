@@ -51,7 +51,8 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
   object or a path. `format` is an `RdfFormat`, media type or extension. Blank node labels are
   kept, as pyoxigraph's `Store.load` keeps them; `rename_blank_nodes=True` gives the document
   its own blank nodes, as `tripletrail load`, the server's uploads and Jena do. `lenient=True`
-  skips some validation (of IRIs, among others), as in pyoxigraph. A document that does not
+  skips some validation (of IRIs, among others), as in pyoxigraph; the store keeps such IRIs as
+  they are. A document that does not
   parse raises `SyntaxError`.
 - `flush()` does nothing: each write is already in the store's log on disk when it returns.
   `optimize()` folds that log into a new checkpoint of a store on disk.

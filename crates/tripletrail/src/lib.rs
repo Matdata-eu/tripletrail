@@ -21,6 +21,7 @@ pub use cache::{CacheStatus, ResultCacheStats};
 pub use direct::IdSolutions;
 #[doc(hidden)]
 pub use direct::with_answer_cells;
+pub use graph_use::graphs_named;
 pub use hints::{Hints, without_defines};
 pub mod bind_join;
 mod count;
@@ -192,6 +193,9 @@ pub struct QueryOptions {
     /// replaced by its value wherever the query reads it, and a selected one returns it. A
     /// variable the query does not use, or binds itself, is an error (#1522).
     pub substitutions: Vec<(Variable, Term)>,
+    /// Whether `substitutions` also reach a sub-select that does not select the variable, as
+    /// on RDF4J (#2285). Without it such a sub-select has a variable of its own by that name.
+    pub substitute_in_sub_selects: bool,
     /// The base IRI relative IRIs in the query resolve against (the query's own `BASE` still
     /// wins).
     pub base_iri: Option<String>,
@@ -480,6 +484,27 @@ pub struct UpdateOptions {
     /// literals), as [`QueryOptions::substitutions`], in their templates too (#1522). The
     /// checks of `readable`, `writable` and `deletable` see the values.
     pub substitutions: Vec<(Variable, Term)>,
+    /// As [`QueryOptions::substitute_in_sub_selects`], for [`Engine::update_all`]'s values too.
+    pub substitute_in_sub_selects: bool,
+}
+
+/// Refuses an update with a `LOAD`: the request's fault, told before anything is written
+/// (#2067). With `SILENT` it goes on, as SPARQL has it.
+fn refuse_load(update: &spargebra::Update) -> Result<(), Error> {
+    if update.operations.iter().any(|o| {
+        matches!(
+            o,
+            spargebra::GraphUpdateOperation::Load { silent: false, .. }
+        )
+    }) {
+        return Err(Error::Request(
+            "LOAD is not supported: nothing is fetched from an address. Fetch the file and \
+             send it to the Graph Store (POST /{dataset}/data?graph=IRI), or use the Import \
+             page or tripletrail load"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Why a caller with access to only some graphs may not call a user-defined function whose
@@ -924,6 +949,9 @@ pub enum Error {
     #[error("GeoParquet: {0}")]
     GeoParquet(String),
 }
+
+/// The most bytes of terms that the rows of one side of a spatial join are read into.
+const MAX_ROWS_BYTES: usize = 256 << 20;
 
 const MAKE_LINE: &str = "http://w3id.org/tripletrail/st#ST_MakeLine";
 const MAKE_LINE_AGG: &str = "http://w3id.org/tripletrail/st#ST_MakeLineAgg";
@@ -2180,13 +2208,17 @@ impl Engine {
 
     /// As [`Engine::check_update`], with values for its variables
     /// ([`UpdateOptions::substitutions`]). Those of variables the update does not have are
-    /// taken out of `substitutions`, for a protocol that ignores them.
+    /// taken out of `substitutions`, for a protocol that ignores them. A `LOAD`, which running
+    /// the update would refuse, is an error here too. `in_sub_selects` is
+    /// [`UpdateOptions::substitute_in_sub_selects`].
     pub fn check_bound_update(
         update: &str,
         substitutions: &mut Vec<(Variable, Term)>,
+        in_sub_selects: bool,
     ) -> Result<(), Error> {
         let update = Self::parse_update(update)?;
-        bindings::keep_used(&update, substitutions)
+        refuse_load(&update)?;
+        bindings::keep_used(&update, substitutions, in_sub_selects)
     }
 
     /// Whether every operation of `update` only removes data: `DELETE DATA`, `DELETE WHERE`,
@@ -2440,7 +2472,8 @@ impl Engine {
     ) -> Result<(QueryResults<'static>, CacheStatus), Error> {
         // The caller's values in place of their variables (#1522), before the checks and
         // rewrites below read the query: they see the values, and the shortcuts apply.
-        bindings::bind_query(&mut query, &std::mem::take(&mut options.substitutions))?;
+        let values = std::mem::take(&mut options.substitutions);
+        bindings::bind_query(&mut query, &values, options.substitute_in_sub_selects)?;
         // An outer variable that a sub-select under LATERAL does not see (#1997), for who asks.
         if let Some(notes) = tripletrail_geo::mixed_crs_notes()
             && let Some(text) = lateral_scope::warning(&query)
@@ -4287,7 +4320,11 @@ impl Engine {
                     let mut update =
                         Self::parse_update_with_base(text, options.base_iri.as_deref())?;
                     if !substitutions.is_empty() {
-                        bindings::bind_update(&mut update, substitutions)?;
+                        bindings::bind_update(
+                            &mut update,
+                            substitutions,
+                            options.substitute_in_sub_selects,
+                        )?;
                     }
                     all.base_iri = update.base_iri.or(all.base_iri);
                     all.operations.append(&mut update.operations);
@@ -4303,21 +4340,7 @@ impl Engine {
         mut update: spargebra::Update,
         options: &UpdateOptions,
     ) -> Result<Option<UpdateCounts>, Error> {
-        // The request's fault, before anything is written (#2067). With SILENT it goes on, as
-        // SPARQL has it.
-        if update.operations.iter().any(|o| {
-            matches!(
-                o,
-                spargebra::GraphUpdateOperation::Load { silent: false, .. }
-            )
-        }) {
-            return Err(Error::Request(
-                "LOAD is not supported: nothing is fetched from an address. Fetch the file and \
-                 send it to the Graph Store (POST /{dataset}/data?graph=IRI), or use the Import \
-                 page or tripletrail load"
-                    .into(),
-            ));
-        }
+        refuse_load(&update)?;
         if let Some((default, named)) = &options.using {
             for operation in &mut update.operations {
                 if let spargebra::GraphUpdateOperation::DeleteInsert { using, .. } = operation {
@@ -4338,7 +4361,11 @@ impl Engine {
         // The caller's values in place of their variables (#1522), before the access
         // checks and rewrites see the update.
         if !options.substitutions.is_empty() {
-            bindings::bind_update(&mut update, &options.substitutions)?;
+            bindings::bind_update(
+                &mut update,
+                &options.substitutions,
+                options.substitute_in_sub_selects,
+            )?;
         }
         // A misspelt TripleTrail property function in a WHERE matched nothing, so the update
         // wrote nothing; it is refused as in a query (#723).
@@ -5125,10 +5152,30 @@ impl Engine {
         let QueryResults::Solutions(solutions) = self.execute_in(query, dataset, rows)? else {
             return None;
         };
+        // Each row holds its own text of its terms: a large geometry that many rows share would
+        // take the memory of all of them. Past the limit the caller reads the geometries alone.
+        let most = self
+            .query_memory()
+            .map_or(MAX_ROWS_BYTES, |b| (b / 4).min(MAX_ROWS_BYTES));
+        let mut bytes = 0usize;
         let mut out = Vec::new();
         for solution in solutions {
             let solution = solution.ok()?;
-            out.push(variables.iter().map(|v| solution.get(v).cloned()).collect());
+            let row: Vec<Option<oxigraph::model::Term>> =
+                variables.iter().map(|v| solution.get(v).cloned()).collect();
+            bytes += row
+                .iter()
+                .flatten()
+                .map(|t| match t {
+                    oxigraph::model::Term::NamedNode(n) => n.as_str().len(),
+                    oxigraph::model::Term::Literal(l) => l.value().len(),
+                    _ => 0,
+                })
+                .sum::<usize>();
+            if bytes > most {
+                return None;
+            }
+            out.push(row);
         }
         Some(out)
     }
