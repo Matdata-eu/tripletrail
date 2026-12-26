@@ -1160,6 +1160,9 @@ version by name. No change to the store format is planned between this candidate
   operation instead of all together. The message of a refusal says what to do instead. The
   operations also no longer slow down as their number grows: 4,000 take 0.2 s instead of 20 s
   (#2441).
+- `ST_VoronoiPolygons` and `ST_VoronoiLines` have no answer for points so close together or so far
+  apart that the distances between them can't be computed, instead of a wrong or failing one
+  (#2454).
 
 ## 0.7.0 - 2026-12-23
 
