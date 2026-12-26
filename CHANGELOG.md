@@ -180,6 +180,9 @@ version by name. No change to the store format is planned between this candidate
   tabs and all views work with the keyboard and a screen reader. An update says "Update done" with
   its time. See [MatGUI's release notes](https://github.com/Matdata-eu/MatGUI/releases). If you load
   your own MatGUI with `--matgui-url`, use 6.19.0 there too.
+- **Change in behaviour:** `before` and `after` a day, month or year in `/{ds}/search/results` and on
+  the Records page leave that whole day, month or year out. `after 2026-12-27` had records of the
+  27th. Use the new `from` and `until` to take it in (#2215).
 
 ### Deprecated
 
@@ -757,6 +760,15 @@ version by name. No change to the store format is planned between this candidate
 - A read replica logs a warning when its leader has a shape pack or own shapes, which a replica
   does not copy, and when a dataset without them is promoted (#2179). The documentation said in one
   place that a replica takes its leader's shapes; it now says how to put them on the new leader.
+- Search and Records filter and sort dates and times by when they are, whatever UTC offset each is
+  written with; one without an offset follows `--time-offset`. They compared the text, so times
+  with different offsets were found, left out or ordered wrongly (#2214).
+- The date boxes of a Search filter read *from* and *until*, and take in both days: the same day in
+  both finds that day, where it found nothing. For a property with times, each has a box for a
+  time of day (#2215).
+- Durations and times of day (`xsd:duration` and its kinds, `xsd:time`) sort by value in Search and
+  Records, and Search filters them from and to, also with `lt`, `le`, `gt`, `ge` and `between` in
+  the API (#2266).
 
 ## 0.7.0 - 2026-12-23
 
