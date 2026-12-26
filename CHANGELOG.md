@@ -1136,6 +1136,8 @@ version by name. No change to the store format is planned between this candidate
 - `geof:boundingCircle`, `geof:aggBoundingCircle`, `st:ST_MinimumBoundingCircle` and
   `st:ST_MinimumBoundingRadius` are fast for detailed borders and stop with their query, and the
   circle is more exact in a coordinate system in metres.
+- The union and the symmetric difference of areas that touch in one point are valid: areas of their
+  own instead of one ring that passes the point twice (#2435).
 
 ## 0.7.0 - 2026-12-23
 
