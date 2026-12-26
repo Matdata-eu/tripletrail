@@ -6170,6 +6170,7 @@ fn run_query(
     #[cfg(not(feature = "otel"))]
     let (results, cache) = prepare()?;
     let mut cut = false;
+    let mut warnings = Vec::new();
     // The first rows are evaluated before answering (the rest while the body is sent).
     let evaluate = || -> Result<(&'static str, Body, Option<usize>), HttpError> {
         Ok(match results {
@@ -6213,12 +6214,13 @@ fn run_query(
                 let rows: Vec<_> = rows.iter().map(|s| s.values().to_vec()).collect();
                 // Written in full before answering, so an error becomes the status.
                 let mut file = Vec::new();
-                tripletrail::geoparquet::write_geoparquet(
+                let stats = tripletrail::geoparquet::write_geoparquet(
                     &names,
                     &rows,
                     &mut file,
                     &tripletrail::geoparquet::ExportOptions::default(),
                 )?;
+                warnings = stats.warnings;
                 let length = file.len();
                 (PARQUET, Box::new(std::io::Cursor::new(file)), Some(length))
             }
@@ -6385,9 +6387,22 @@ fn run_query(
         ));
     }
     // What was evaluated before answering, which is all of an empty or a small answer.
-    if let Some(warning) = mixed.warning() {
-        eprintln!("query: {warning}");
-        headers.push(("TripleTrail-Warning", warning));
+    warnings.extend(mixed.warning());
+    if !warnings.is_empty() {
+        for warning in &warnings {
+            eprintln!("query: {warning}");
+        }
+        // A header holds ASCII; a name in another script is percent-encoded.
+        let text = warnings.join(" ");
+        let ascii = text.chars().fold(String::new(), |mut out, c| {
+            if c.is_ascii() {
+                out.push(c);
+            } else {
+                out.push_str(&crate::rest::percent_encode(c.encode_utf8(&mut [0; 4])));
+            }
+            out
+        });
+        headers.push(("TripleTrail-Warning", ascii));
     }
     Ok(Reply {
         status: 200,
