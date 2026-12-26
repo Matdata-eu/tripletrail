@@ -13,7 +13,7 @@
 // text typed is no value of the field (else the box says so itself), and
 // `custom(field, ctx)`, which may answer a control of its own before the registry is asked.
 
-import { pointed } from "./kit.js";
+import { exactNumber, isNumber, pointed } from "./kit.js";
 
 const editors = new Map();
 const viewers = new Map();
@@ -51,7 +51,22 @@ function editor(f, ctx) {
     const own = ctx.custom(f, ctx);
     if (own) return own;
   }
+  if (misfit(f, ctx.value)) return oddValue(f, ctx);
   return editors.get(editorName(f))(f, ctx);
+}
+
+/** Whether `value` is text that a date's box would leave out: "last year" in a column of dates
+ *  (#2243). A number's box is a text box, which shows any text and reads it again when changed. */
+function misfit(f, value) {
+  if (typeof value !== "string" || value === "") return false;
+  return ["DatePickerEditor", "DateTimePickerEditor"].includes(editorName(f)) && !/^-?\d{4,}-\d\d-\d\d/.test(value);
+}
+
+/** A text box with a value that is not of the field's datatype, so that it is seen and can be
+ *  corrected. */
+function oddValue(f, ctx) {
+  return ctx.el("input", { ...common(f, ctx), type: "text", value: ctx.value, "aria-label": ctx.name || null,
+    onchange: (e) => ctx.set(e.target.value.trim()) });
 }
 
 /** The field's value, read-only. */
@@ -109,11 +124,12 @@ function readNumber(f, typed) {
   const integer = !["decimal", "double", "float"].includes(f.datatype);
   const name = f.label || "This field";
   const example = integer ? "a whole number, such as 120" : "a number, such as 22.5 or 22,5";
-  const value = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(text) ? Number(text) : NaN;
-  if (!Number.isFinite(value) || (integer && !Number.isInteger(value))) return { error: `${name} takes ${example}: “${text}” is not one.` };
+  const value = isNumber(text) ? Number(text) : NaN;
+  if (!Number.isFinite(value) || (integer && (!Number.isInteger(value) || /\.\d*[1-9]\d*$/.test(text)))) return { error: `${name} takes ${example}: “${text}” is not one.` };
   if (f.min != null && value < f.min) return { error: `${name} takes ${f.min} or more.` };
   if (f.max != null && value > f.max) return { error: `${name} takes ${f.max} or less.` };
-  return { value };
+  // With more digits than a number of the browser keeps, as it was typed (#2270).
+  return { value: /e/i.test(text) ? value : exactNumber(text) };
 }
 
 // A number's box is a text box: one of type `number` drops a key that the browser's language has

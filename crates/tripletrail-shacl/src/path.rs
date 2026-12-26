@@ -6,7 +6,12 @@ use crate::graph::DataGraph;
 use crate::vocab::{rdf, sh};
 use oxigraph::model::{BlankNode, Graph, NamedNode, Term, Triple};
 use rustc_hash::FxHashSet;
+use std::cell::Cell;
 use std::collections::BTreeSet;
+
+/// The most steps of one path. Lists and paths that share their nodes are written out, so a few
+/// triples may otherwise stand for a path that never ends.
+const MAX_STEPS: usize = 10_000;
 
 /// A property path (SHACL 2.3.1).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -69,14 +74,25 @@ pub(crate) fn well_formed_list(g: &dyn DataGraph, head: &Term) -> Option<Vec<Ter
 impl Path {
     /// Reads the path whose node is `node` in the shapes graph.
     pub fn parse(g: &dyn DataGraph, node: &Term) -> Result<Self, ShaclError> {
-        Self::parse_depth(g, node, 0)
+        Self::parse_depth(g, node, 0, &Cell::new(MAX_STEPS))
     }
 
-    fn parse_depth(g: &dyn DataGraph, node: &Term, depth: usize) -> Result<Self, ShaclError> {
+    fn parse_depth(
+        g: &dyn DataGraph,
+        node: &Term,
+        depth: usize,
+        left: &Cell<usize>,
+    ) -> Result<Self, ShaclError> {
+        let Some(rest) = left.get().checked_sub(1) else {
+            return Err(ShaclError::Shape(format!(
+                "a path has more than {MAX_STEPS} steps (at {node})"
+            )));
+        };
+        left.set(rest);
         if depth > 64 {
             return Err(ShaclError::Shape(format!("path {node} is nested too deep")));
         }
-        let sub = |n: &Term| Self::parse_depth(g, n, depth + 1).map(Box::new);
+        let sub = |n: &Term| Self::parse_depth(g, n, depth + 1, left).map(Box::new);
         match node {
             Term::NamedNode(n) => return Ok(Self::Predicate(n.clone())),
             Term::BlankNode(_) => {}
@@ -85,7 +101,7 @@ impl Path {
         if g.has_object(node, rdf::FIRST) {
             let mut members = list(g, node)?
                 .iter()
-                .map(|m| Self::parse_depth(g, m, depth + 1))
+                .map(|m| Self::parse_depth(g, m, depth + 1, left))
                 .collect::<Result<Vec<_>, _>>()?;
             return match members.len() {
                 0 => Err(ShaclError::Shape("an empty sequence path".into())),
@@ -101,7 +117,7 @@ impl Path {
         if let Some(n) = g.object(node, sh::ALTERNATIVE_PATH) {
             let members = list(g, &n)?
                 .iter()
-                .map(|m| Self::parse_depth(g, m, depth + 1))
+                .map(|m| Self::parse_depth(g, m, depth + 1, left))
                 .collect::<Result<Vec<_>, _>>()?;
             if members.is_empty() {
                 return Err(ShaclError::Shape("an empty alternative path".into()));
@@ -164,23 +180,46 @@ impl Path {
 
     /// The value nodes of `focus` through the path, without repeats.
     pub fn values(&self, g: &dyn DataGraph, focus: &Term) -> Vec<Term> {
+        self.values_until(g, focus, &|| false)
+    }
+
+    /// [`Path::values`], which ends early, with only some of them, once `stop` says so.
+    pub(crate) fn values_until(
+        &self,
+        g: &dyn DataGraph,
+        focus: &Term,
+        stop: &dyn Fn() -> bool,
+    ) -> Vec<Term> {
         let mut out = Vec::new();
         if let Self::Predicate(p) = self {
             g.objects(focus, p.as_ref(), &mut out);
             dedup(&mut out);
             return out;
         }
-        self.eval(g, std::slice::from_ref(focus), true, &mut out);
+        self.eval(g, std::slice::from_ref(focus), true, &mut out, stop);
         out
     }
 
     /// Appends the nodes reached from `from` (forwards, or against the path when `!forward`)
     /// to `out`, without repeats.
-    fn eval(&self, g: &dyn DataGraph, from: &[Term], forward: bool, out: &mut Vec<Term>) {
+    fn eval(
+        &self,
+        g: &dyn DataGraph,
+        from: &[Term],
+        forward: bool,
+        out: &mut Vec<Term>,
+        stop: &dyn Fn() -> bool,
+    ) {
+        if stop() {
+            return;
+        }
         let start = out.len();
         match self {
             Self::Predicate(p) => {
                 for n in from {
+                    if stop() {
+                        break;
+                    }
                     if forward {
                         g.objects(n, p.as_ref(), out);
                     } else {
@@ -188,7 +227,7 @@ impl Path {
                     }
                 }
             }
-            Self::Inverse(p) => p.eval(g, from, !forward, out),
+            Self::Inverse(p) => p.eval(g, from, !forward, out, stop),
             Self::Sequence(list) => {
                 let mut current = from.to_vec();
                 let mut steps: Box<dyn Iterator<Item = &Path>> = if forward {
@@ -199,7 +238,7 @@ impl Path {
                 let mut next = Vec::new();
                 for step in &mut steps {
                     next.clear();
-                    step.eval(g, &current, forward, &mut next);
+                    step.eval(g, &current, forward, &mut next, stop);
                     std::mem::swap(&mut current, &mut next);
                     if current.is_empty() {
                         break;
@@ -209,12 +248,12 @@ impl Path {
             }
             Self::Alternative(list) => {
                 for p in list {
-                    p.eval(g, from, forward, out);
+                    p.eval(g, from, forward, out, stop);
                 }
             }
             Self::ZeroOrOne(p) => {
                 out.extend(from.iter().cloned());
-                p.eval(g, from, forward, out);
+                p.eval(g, from, forward, out, stop);
             }
             Self::ZeroOrMore(p) | Self::OneOrMore(p) => {
                 let mut seen: FxHashSet<Term> = FxHashSet::default();
@@ -228,7 +267,7 @@ impl Path {
                     out.extend(frontier.iter().cloned());
                 } else {
                     let mut first = Vec::new();
-                    p.eval(g, from, forward, &mut first);
+                    p.eval(g, from, forward, &mut first, stop);
                     for n in first {
                         if seen.insert(n.clone()) {
                             out.push(n.clone());
@@ -239,7 +278,7 @@ impl Path {
                 let mut next = Vec::new();
                 while !frontier.is_empty() {
                     next.clear();
-                    p.eval(g, &frontier, forward, &mut next);
+                    p.eval(g, &frontier, forward, &mut next, stop);
                     frontier.clear();
                     for n in next.drain(..) {
                         if seen.insert(n.clone()) {

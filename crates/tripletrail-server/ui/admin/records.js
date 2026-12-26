@@ -269,13 +269,14 @@ window.TripleTrailRecords = (function () {
   function expects(kind, op) {
     if (kind === "number") return op === "between" ? "two numbers, such as 20..60" : "a number, such as 120";
     if (kind === "year") return op === "between" ? "two years, such as 1900..1950" : "a year, such as 1900";
-    if (kind === "date") return "a date, such as " + new Date().toISOString().slice(0, 10);
+    if (kind === "date") return "a date, such as " + new Date().toISOString().slice(0, 10) + ", with or without a time (" + new Date().toISOString().slice(0, 16) + ")";
     if (kind === "reference" || kind === "iri") return "a label or an IRI";
     return "some text";
   }
   /** Whether a key has a value at all: what every kind takes (#1486). */
   const PRESENCE = [{ op: "exists", says: "has a value" }, { op: "missing", says: "has no value" }];
-  /** The operators a key of `kind` takes: the search's `op`, how a chip writes it, and whether
+  /** The operators a key of `kind` takes: the search's `op`, how a chip writes it (and the list, if
+   *  not so: `listed`), and whether
    *  it has a value (and what that looks like). The same as the Search app's builder (#1486). */
   function opsOf(kind) {
     if (kind === "number") return [
@@ -284,8 +285,11 @@ window.TripleTrailRecords = (function () {
       { op: "between", says: "between", hint: "20..60" }, ...PRESENCE];
     if (kind === "year") return opsOf("number").map((o) => (o.hint ? { ...o, hint: o.op === "between" ? "1900..1950" : "1900" } : o));
     if (kind === "boolean") return [{ op: "true", says: "is yes" }, { op: "false", says: "is no" }, ...PRESENCE];
-    if (kind === "date") return [{ op: "on", says: "on", hint: "YYYY-MM-DD" }, { op: "before", says: "before", hint: "YYYY-MM-DD" },
-      { op: "after", says: "after", hint: "YYYY-MM-DD" }, ...PRESENCE];
+    // Whether the day itself is in is said in the list (#2215).
+    const day = "YYYY-MM-DD, or with a time: YYYY-MM-DDThh:mm";
+    if (kind === "date") return [{ op: "on", says: "on", hint: day }, { op: "from", says: "from", listed: "from (included)", hint: day },
+      { op: "until", says: "until", listed: "until (included)", hint: day }, { op: "before", says: "before", listed: "before (not included)", hint: day },
+      { op: "after", says: "after", listed: "after (not included)", hint: day }, ...PRESENCE];
     // A reference or an IRI: its label or its IRI holds the text (#1217).
     if (kind === "reference" || kind === "iri") return [{ op: "contains", says: "contains", hint: "label or IRI" }, ...PRESENCE];
     // A geometry or a nested object: only whether there is one.
@@ -376,7 +380,7 @@ window.TripleTrailRecords = (function () {
             // The class's count changes too: the classes are read again, then the grid.
             imported: () => { if (state.cls && state.cls.id === c.id) reclass(state.cls); },
             // Show them in the grid (#1494): the grid keeps to the imported records.
-            show: (ids) => { if (state.cls && state.cls.id === c.id) { state.ids = ids; refilter(); } } })) : null,
+            show: (ids) => { if (state.cls && state.cls.id === c.id) { state.ids = ids; refilter(); } recount(); } })) : null,
         // A column is a property shape of the class's node shape (#1487): added as the Shapes
         // page adds one, then the classes are read again for the new column.
         c.writable && c.shape && window.TripleTrailRecordColumn ? item("records-add-column", "Add a column…", "Add a property to the class's node shape, as a new column",
@@ -452,7 +456,7 @@ window.TripleTrailRecords = (function () {
     const undo = state.undo && state.undo.ds === state.ds && state.undo.cls === c.id ? state.undo.batch : null;
     const cells = editing ? Grid.setup(ui, { ds: state.ds, cls: c, bar, undo, table: () => state.table,
       keys, model: () => last || searchModel([]),
-      reload: reread,
+      reload: written,
       saved: (batch) => { state.undo = batch ? { ds: state.ds, cls: c.id, batch } : null; } }) : null;
     state.gridEdit = cells;
     const menu = [
@@ -471,7 +475,7 @@ window.TripleTrailRecords = (function () {
       // A class whose members are all blank nodes (#1382): none has an IRI to list or open.
       placeholder: c.blankNodes
         ? "No records: this class's members are blank nodes, which have no IRI to list. Describe shows them on the resources they belong to."
-        : "No records",
+        : el("span", { class: "records-none" }, window.TripleTrailKit.elsewhere([c], state.ds) || "No records"),
       index: "iri",
       ...(pages
         ? { pagination: true, paginationMode: "remote", paginationSize: size, paginationSizeSelector: SIZES }
@@ -492,7 +496,10 @@ window.TripleTrailRecords = (function () {
         last = m;
         state.total = out.count;
         // "11 of 12 records" while a search or a chip narrows the class.
-        const all = m.q || m.where.length || m.ids ? c.count : null;
+        const narrow = m.q || m.where.length || m.ids;
+        // The rail says what the heading says (#2234).
+        if (!narrow && c.count !== out.count) { c.count = out.count; if (state.cls === c) navigator(); }
+        const all = narrow ? c.count : null;
         count.textContent = all != null && all !== out.count
           ? ui.fmtNum(out.count) + " of " + ui.fmtNum(all) + (all === 1 ? " record" : " records")
           : ui.fmtNum(out.count) + (out.count === 1 ? " record" : " records");
@@ -590,6 +597,25 @@ window.TripleTrailRecords = (function () {
   function reread() {
     if (state.table && state.table.initialized) state.table.setData();
   }
+  /** After a write: the grid's records and the rail's numbers. */
+  function written() {
+    reread();
+    recount();
+  }
+  /** Reads the rail's numbers again after a write (#2234), and once more a little later: the
+   *  server counts large classes on the side, and answers the counts it had until then. */
+  async function recount(again = true) {
+    const { ds } = state;
+    let fresh;
+    try { fresh = (await ui.api("GET", base() + "/search/classes")).classes; } catch (e) { return; }
+    if (!state || state.ds !== ds) return;
+    const counts = new Map(fresh.map((c) => [c.class, c.count]));
+    for (const c of state.classes) if (c !== state.cls || state.total == null || narrowed()) c.count = counts.has(c.class) ? counts.get(c.class) : 0;
+    navigator();
+    if (again) setTimeout(() => { if (state && state.ds === ds) recount(false); }, 2500);
+  }
+  /** Whether a search or a chip leaves records out of the grid. */
+  const narrowed = () => !!state.q || state.chips.length > 0 || !!state.ids;
   /** Reads the grid again from its first page, after the search or the chips changed. */
   function refilter() {
     writeLink();
@@ -633,7 +659,7 @@ window.TripleTrailRecords = (function () {
     const said = el("span", { class: "small error", role: "status" });
     const kindOf = () => (keys.find((p) => p.key === key.value) || {}).kind;
     const ops = () => {
-      op.replaceChildren(...opsOf(kindOf()).map((o) => el("option", { value: o.op }, o.says)));
+      op.replaceChildren(...opsOf(kindOf()).map((o) => el("option", { value: o.op }, o.listed || o.says)));
       hint();
     };
     const hint = () => {
@@ -1103,9 +1129,9 @@ window.TripleTrailRecords = (function () {
     Promise.resolve(window.TripleTrailRecordEdit.open(ui, {
       box, ds: state.ds, cls, iri, label: label || null, field: focus, current,
       // An answer that arrives once something else is open changes the grid only (#1980).
-      saved: (id) => { reread(); if (current()) record(id, { cls }).then(() => { if (focus) recheck(id, cls); }); },
+      saved: (id) => { written(); if (current()) record(id, { cls }).then(() => { if (focus) recheck(id, cls); }); },
       closed: () => { if (current()) { if (iri) record(iri, { cls }); else shut(); } },
-      deleted: () => { if (current()) shut(); reread(); },
+      deleted: () => { if (current()) shut(); written(); },
     })).then(() => { if (current()) reveal(box); });
   }
 

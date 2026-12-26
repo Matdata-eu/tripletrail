@@ -61,6 +61,7 @@ cli convert --validate
 cli convert <inputs>
 cli diff
 cli diff --added
+cli diff --base
 cli diff --format [default: json]
 cli diff --removed
 cli diff --store [default: tripletrail]
@@ -85,6 +86,7 @@ cli dump --location
 cli dump --output
 cli dump --store [default: tripletrail]
 cli entail
+cli entail --base
 cli entail --data
 cli entail --dataset [default: ds]
 cli entail --into [default: urn:tripletrail:inferred]
@@ -115,6 +117,7 @@ cli import-shiro
 cli import-shiro <file>
 cli infer
 cli infer --all-constructed
+cli infer --base
 cli infer --data
 cli infer --data-graph
 cli infer --dataset [default: ds]
@@ -147,6 +150,7 @@ cli lift --url-timeout [default: 30]
 cli lift --values -v
 cli lift <queries>
 cli load
+cli load --base
 cli load --bbox
 cli load --class
 cli load --dataset [default: ds]
@@ -185,6 +189,7 @@ cli pipeline run --url-timeout [default: 30]
 cli pipeline run --values -v
 cli pipeline run <file>
 cli query
+cli query --base
 cli query --data
 cli query --dataset [default: ds]
 cli query --format
@@ -413,6 +418,7 @@ cli tools-bundle --base-path [default: /]
 cli tools-bundle --endpoint [default: ]
 cli tools-bundle <dir>
 cli update
+cli update --base
 cli update --data
 cli update --dataset [default: ds]
 cli update --format
@@ -423,6 +429,7 @@ cli update --text-properties
 cli update --union-default-graph
 cli update --update
 cli validate
+cli validate --base
 cli validate --data
 cli validate --data-graph
 cli validate --dataset [default: ds]

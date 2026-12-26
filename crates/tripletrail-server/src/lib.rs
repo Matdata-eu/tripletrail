@@ -48,6 +48,7 @@ mod browser;
 mod class_crs;
 mod class_names;
 pub mod config;
+mod crew;
 #[cfg(feature = "postgres")]
 pub mod database_sources;
 mod dcat;
@@ -179,6 +180,7 @@ pub fn check_dataset_name(name: &str) -> Result<(), String> {
 pub fn check_catalog(text: &str) -> Result<(), String> {
     dcat::parse(text, "http://localhost/").map(|_| ())
 }
+use crew::Crew;
 use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
@@ -242,8 +244,9 @@ pub struct Options {
     pub timeout: Option<Duration>,
     /// Worker threads answering requests.
     pub threads: usize,
-    /// How long a connection may send nothing, between requests or within one, before it is
-    /// closed (#1037); `None` keeps it open until the client closes it. Each open connection
+    /// How long a connection may send nothing, between requests or within one, or take nothing
+    /// of its answer, before it is closed (#1037); a body has to bring at least 240 bytes a
+    /// second over it. `None` keeps it open until the client closes it. Each open connection
     /// holds a thread.
     pub keep_alive_timeout: Option<Duration>,
     /// Adds `Access-Control-Allow-Origin: *` and answers CORS preflight requests.
@@ -1174,7 +1177,7 @@ impl Server {
                     .server_addr()
                     .to_ip()
                     .ok_or("--tls-cert: the HTTP listener has no IP address")?;
-                tls.serve(listener, inner);
+                tls.serve(listener, inner, options.keep_alive_timeout);
                 Some(tls)
             }
             _ => None,
@@ -1338,23 +1341,14 @@ impl Server {
         let (writes, queue) = mpsc::channel::<(Request, Running)>();
         let writes = Arc::new(writes);
         let queue = Arc::new(Mutex::new(queue));
+        // Threads held by a client on a slow line get stand-ins (enterprise #275).
+        tiny_http::on_client_wait(crew::client_wait);
+        let (readers, writers) = (Arc::<Crew>::default(), Arc::<Crew>::default());
         let mut threads: Vec<_> = (0..self.threads)
             .map(|_| {
-                let queue = Arc::clone(&queue);
-                let state = Arc::clone(&self.state);
-                spawn_deep(move || {
-                    loop {
-                        // Taken in a statement of its own: the queue's lock is let go before
-                        // the write runs, so the write threads run writes at the same time.
-                        let next = queue.lock_unpoisoned().recv();
-                        // Ends once every worker has, and the queue is empty.
-                        let Ok((request, running)) = next else {
-                            break;
-                        };
-                        let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(&state, request)));
-                        drop(running);
-                    }
-                })
+                let (queue, state) = (Arc::clone(&queue), Arc::clone(&self.state));
+                let writers = Arc::clone(&writers);
+                spawn_deep(move || answer_writes(&queue, &state, writers.join()))
             })
             .collect();
         // Neither these writes nor the requests answered at once wait for a worker (ent#251):
@@ -1387,33 +1381,37 @@ impl Server {
             Some(request)
         });
         threads.extend((0..self.threads).map(|_| {
-            let http = Arc::clone(&self.http);
-            let state = Arc::clone(&self.state);
-            let writes = Arc::clone(&writes);
-            spawn_deep(move || {
-                while !state.stopping.load(Ordering::Relaxed) {
-                    match http.recv_timeout(Duration::from_millis(250)) {
-                        Ok(Some(request)) if takes_writer_lock(&request) => {
-                            // Counted in flight from here on, so that a shutdown waits for it.
-                            let running = Running::new(&state);
-                            if let Err(mpsc::SendError((request, running))) =
-                                writes.send((request, running))
-                            {
-                                handle(&state, request);
-                                drop(running);
-                            }
-                        }
-                        Ok(Some(request)) => {
-                            // `handle` answers a panic itself; this keeps the worker
-                            // alive should sending the answer panic too.
-                            let _ =
-                                panic::catch_unwind(AssertUnwindSafe(|| handle(&state, request)));
-                        }
-                        Ok(None) => {}
-                        Err(_) => break,
-                    }
+            let (http, state) = (Arc::clone(&self.http), Arc::clone(&self.state));
+            let (writes, readers) = (Arc::clone(&writes), Arc::clone(&readers));
+            spawn_deep(move || answer_requests(&http, &state, &writes, readers.join()))
+        }));
+        let (http, state) = (Arc::clone(&self.http), Arc::clone(&self.state));
+        threads.push(spawn_deep(move || {
+            let mut looked = Instant::now();
+            while !state.stopping.load(Ordering::Relaxed) {
+                thread::sleep(crew::LOOK_EVERY);
+                let elapsed = looked.elapsed();
+                looked = Instant::now();
+                for _ in 0..readers.missing(elapsed) {
+                    let (http, state) = (Arc::clone(&http), Arc::clone(&state));
+                    let writes = Arc::clone(&writes);
+                    stand_in(&readers, move |member| {
+                        answer_requests(&http, &state, &writes, member);
+                    });
                 }
-            })
+                for _ in 0..writers.missing(elapsed) {
+                    let (queue, state) = (Arc::clone(&queue), Arc::clone(&state));
+                    stand_in(&writers, move |member| {
+                        answer_writes(&queue, &state, member);
+                    });
+                }
+            }
+            // The write threads end once nobody can send them a write. A shutdown waits for
+            // this thread, and so for the stand-ins.
+            drop(writes);
+            while !(readers.alone() && writers.alone()) {
+                thread::sleep(Duration::from_millis(10));
+            }
         }));
         threads
     }
@@ -2001,6 +1999,72 @@ pub(crate) struct UpdateGate {
     pub(crate) max: usize,
 }
 
+/// How long a thread waits for a request before it looks whether it is still needed.
+const LOOK_UP_EVERY: Duration = Duration::from_millis(250);
+
+/// Runs `work` on a thread of its own as one of the stand-ins of `crew`.
+fn stand_in(crew: &Arc<Crew>, work: impl FnOnce(crew::Member) + Send + 'static) {
+    let member = Arc::clone(crew);
+    // No thread to be had: the next look tries again.
+    if panic::catch_unwind(AssertUnwindSafe(|| {
+        run_deep(move || work(member.stand_in()));
+    }))
+    .is_err()
+    {
+        crew.not_started();
+    }
+}
+
+/// What a worker does: answers requests until the server stops, or a stand-in until it is no
+/// longer needed.
+fn answer_requests(
+    http: &tiny_http::Server,
+    state: &Arc<State>,
+    writes: &mpsc::Sender<(Request, Running)>,
+    mut member: crew::Member,
+) {
+    while !state.stopping.load(Ordering::Relaxed) && !member.dismissed() {
+        match http.recv_timeout(LOOK_UP_EVERY) {
+            Ok(Some(request)) if takes_writer_lock(&request) => {
+                // Counted in flight from here on, so that a shutdown waits for it.
+                let running = Running::new(state);
+                if let Err(mpsc::SendError((request, running))) = writes.send((request, running)) {
+                    handle(state, request);
+                    drop(running);
+                }
+            }
+            Ok(Some(request)) => {
+                // `handle` answers a panic itself; this keeps the worker alive should sending
+                // the answer panic too.
+                let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(state, request)));
+            }
+            Ok(None) => {}
+            Err(_) => break,
+        }
+    }
+}
+
+/// What a write thread does: answers the writes in `queue` until every worker has ended and
+/// the queue is empty, or a stand-in until it is no longer needed.
+fn answer_writes(
+    queue: &Mutex<mpsc::Receiver<(Request, Running)>>,
+    state: &Arc<State>,
+    mut member: crew::Member,
+) {
+    while !member.dismissed() {
+        // Taken in a statement of its own: the queue's lock is let go before the write runs, so
+        // the write threads run writes at the same time.
+        let next = queue.lock_unpoisoned().recv_timeout(LOOK_UP_EVERY);
+        let (request, running) = match next {
+            Ok(next) => next,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(state, request)));
+        drop(running);
+    }
+}
+
 /// Counts a request as running until dropped.
 struct InFlight<'a>(&'a AtomicUsize);
 
@@ -2127,6 +2191,8 @@ fn takes_writer_lock(request: &Request) -> bool {
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     let service = match segments.as_slice() {
         ["$", ..] => return false,
+        // The RDF4J API of a dataset called `api` or `ogc`.
+        ["repositories", "api" | "ogc", ..] => return false,
         [_, "api", ..] => "api",
         // OGC API Features Part 4 writes (#1087) are REST writes.
         [_, "ogc", ..] => "api",
@@ -2349,14 +2415,13 @@ fn ogc_writes(state: &State, request: &Request, context: &Context, read_only: bo
 }
 
 /// Whether `url` is under a dataset's OGC API (`/{ds}/ogc`) or REST API (`/{ds}/api`), whose
-/// 4xx answers are `application/problem+json` (#659).
-fn answers_problems(url: &str) -> bool {
+/// 4xx answers are `application/problem+json` (#659). `/repositories/api` is not one: the RDF4J
+/// API of a dataset called `api` (#2290), unless a dataset is called `repositories`.
+fn answers_problems(url: &str, is_dataset: impl Fn(&str) -> bool) -> bool {
     let path = url.split_once('?').map_or(url, |(p, _)| p);
-    let mut segments = path.split('/').filter(|s| !s.is_empty());
-    matches!(
-        (segments.next(), segments.next()),
-        (Some(ds), Some("ogc" | "api")) if ds != "$"
-    )
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    matches!(segments.as_slice(), [ds, "ogc" | "api", ..] if *ds != "$")
+        && rdf4j::matches(&segments, is_dataset).is_none()
 }
 
 /// An error as `application/problem+json` (RFC 9457): `type`, `title`, `status`, `detail`.
@@ -2451,7 +2516,10 @@ fn handle(state: &Arc<State>, mut request: Request) {
         trace.enter();
     }
     // OGC API and REST errors are JSON for the clients of those APIs (#659).
-    let problem_json = answers_problems(request.url());
+    let problem_json = answers_problems(request.url(), |name| {
+        let registry = state.registry.read_unpoisoned();
+        registry.resolve(name).is_some() || registry.opening(name).is_some()
+    });
     // Held until the answer is written: a compaction does not replace the data of the
     // dataset this request reads while it reads ids of it (#760).
     let _reading = request_reading(state, request.url());
@@ -2896,7 +2964,7 @@ fn send_reply(
         .headers
         .iter()
         .any(|(name, _)| *name == "X-Result-Incomplete");
-    let close = !finish_expected_body(&mut request);
+    let close = !finish_expected_body(&mut request) || status == 408;
     if let Some(t) = &reply.content_type {
         // Turtle and N3 are UTF-8, and HTTP clients that know the old default of `text/*` take
         // them for Latin-1 unless told (#2055). As Fuseki does.
@@ -3450,7 +3518,7 @@ fn route(
             &serde_json::json!({ "signIn": [], "signedIn": null }),
         ));
     }
-    browser::cross_site_change(state, request, &method)?;
+    browser::cross_site_change(state, request, &method, &segments)?;
     if let ["$", "ready"] = segments.as_slice() {
         context.caller = caller_if_known(state, request);
     }
@@ -4241,6 +4309,7 @@ fn route(
                 tripletrail::shapes::Reader::OgcFeatures
             };
             ogc::refresh_collections(state, &entry, reader);
+            ogc::wait_for_change(&entry, reader, service, &segments[2..]);
             // The request's end (#878): its queries stop after --map-timeout, or when its client
             // closes the connection; what they made then is not kept.
             let stop = stop::current().unwrap_or_else(|| stop::Stop::new(None).0);
@@ -4351,34 +4420,7 @@ fn route(
             if service == "get" && !matches!(method, Method::Get | Method::Head) {
                 return Err(HttpError(405, "Read-only endpoint".to_owned()));
             }
-            let reading = matches!(method, Method::Get | Method::Head);
-            if !reading && read_only {
-                return Err(HttpError(405, "The dataset is read-only".to_owned()));
-            }
-            context.operation = Some(if reading {
-                Operation::Read
-            } else {
-                Operation::Upload
-            });
-            if method == Method::Delete {
-                // Removing a graph is how a dataset gets back under its quota.
-                may_write_as(state, request, context)?;
-            } else if !reading {
-                may_write(state, request, context)?;
-            }
-            return graph_store(
-                engine,
-                request,
-                &method,
-                &params,
-                context.limits.max_upload,
-                context.readable.as_ref(),
-                context.writable.as_ref(),
-                context.deletable.as_ref(),
-                row_view(engine, context)?,
-                context.row_rules.as_ref(),
-                &on_violation::Refusal::of(request, context),
-            );
+            return graph_store_service(state, request, &params, context, engine, read_only);
         }
         _ => {}
     }
@@ -4392,6 +4434,48 @@ fn route(
         service,
         path,
         read_only,
+    )
+}
+
+/// The Graph Store Protocol on a dataset's `engine`, with the caller's rights checked: `/{ds}/data`,
+/// and the RDF4J API's `rdf-graphs` (#2286).
+pub(crate) fn graph_store_service(
+    state: &Arc<State>,
+    request: &mut Request,
+    params: &Params,
+    context: &mut Context,
+    engine: &Engine,
+    read_only: bool,
+) -> Result<Reply, HttpError> {
+    let method = request.method().clone();
+    let reading = matches!(method, Method::Get | Method::Head);
+    if !reading && read_only {
+        return Err(HttpError(405, "The dataset is read-only".to_owned()));
+    }
+    context.operation = Some(if reading {
+        Operation::Read
+    } else {
+        Operation::Upload
+    });
+    if method == Method::Delete {
+        // Removing a graph is how a dataset gets back under its quota.
+        may_write_as(state, request, context)?;
+    } else if !reading {
+        may_write(state, request, context)?;
+    }
+    let refusal = on_violation::Refusal::of(request, context);
+    graph_store(
+        engine,
+        request,
+        &method,
+        params,
+        context.limits.max_upload,
+        context.readable.as_ref(),
+        context.writable.as_ref(),
+        context.deletable.as_ref(),
+        row_view(engine, context)?,
+        context.row_rules.as_ref(),
+        &refusal,
     )
 }
 
@@ -4476,6 +4560,9 @@ pub(crate) fn protocol(
     }
     let query = query.or_else(|| params.get("query").map(str::to_owned));
     let update = update.or_else(|| params.get("update").map(str::to_owned));
+    if update.is_some() {
+        browser::cross_site_update(state, request)?;
+    }
     // The protocol's dataset: default-graph-uri and named-graph-uri for a query,
     // using-graph-uri and using-named-graph-uri for an update.
     let (default_graphs, named_graphs) = (
@@ -5669,7 +5756,12 @@ pub(crate) fn read_bytes(
     {
         return Err(too_large(limit));
     }
-    let unreadable = |e: std::io::Error| HttpError::bad_request(format!("Unreadable body: {e}"));
+    let slow = |e: &std::io::Error| {
+        (e.kind() == std::io::ErrorKind::TimedOut).then(|| HttpError(408, SLOW_BODY.to_owned()))
+    };
+    let unreadable = |e: std::io::Error| {
+        slow(&e).unwrap_or_else(|| HttpError::bad_request(format!("Unreadable body: {e}")))
+    };
     if zipped {
         return match gunzip(request.as_reader(), limit) {
             Ok(Unzipped::Whole(body)) => Ok(body),
@@ -5677,9 +5769,11 @@ pub(crate) fn read_bytes(
                 413,
                 format!("The request body unpacks to more than the limit of {limit} bytes"),
             )),
-            Err(e) => Err(HttpError::bad_request(format!(
-                "Unreadable body: it is sent with Content-Encoding: gzip, but {e}"
-            ))),
+            Err(e) => Err(slow(&e).unwrap_or_else(|| {
+                HttpError::bad_request(format!(
+                    "Unreadable body: it is sent with Content-Encoding: gzip, but {e}"
+                ))
+            })),
         };
     }
     let mut body = Vec::with_capacity(length.unwrap_or(0).min(1 << 24));
@@ -5696,6 +5790,9 @@ pub(crate) fn read_bytes(
     }
     Ok(body)
 }
+
+/// The message of a body that was given up (enterprise #275): the connection ends with it.
+const SLOW_BODY: &str = "The request body came too slowly (see --keep-alive-timeout)";
 
 /// Whether the body is gzipped, by its `Content-Encoding`. Any other encoding is a 415: its
 /// bytes would only fail to parse, with an error that doesn't say why.
@@ -6147,6 +6244,7 @@ fn run_query(
     #[cfg(not(feature = "otel"))]
     let (results, cache) = prepare()?;
     let mut cut = false;
+    let mut warnings = Vec::new();
     // The first rows are evaluated before answering (the rest while the body is sent).
     let evaluate = || -> Result<(&'static str, Body, Option<usize>), HttpError> {
         Ok(match results {
@@ -6190,12 +6288,13 @@ fn run_query(
                 let rows: Vec<_> = rows.iter().map(|s| s.values().to_vec()).collect();
                 // Written in full before answering, so an error becomes the status.
                 let mut file = Vec::new();
-                tripletrail::geoparquet::write_geoparquet(
+                let stats = tripletrail::geoparquet::write_geoparquet(
                     &names,
                     &rows,
                     &mut file,
                     &tripletrail::geoparquet::ExportOptions::default(),
                 )?;
+                warnings = stats.warnings;
                 let length = file.len();
                 (PARQUET, Box::new(std::io::Cursor::new(file)), Some(length))
             }
@@ -6362,9 +6461,22 @@ fn run_query(
         ));
     }
     // What was evaluated before answering, which is all of an empty or a small answer.
-    if let Some(warning) = mixed.warning() {
-        eprintln!("query: {warning}");
-        headers.push(("TripleTrail-Warning", warning));
+    warnings.extend(mixed.warning());
+    if !warnings.is_empty() {
+        for warning in &warnings {
+            eprintln!("query: {warning}");
+        }
+        // A header holds ASCII; a name in another script is percent-encoded.
+        let text = warnings.join(" ");
+        let ascii = text.chars().fold(String::new(), |mut out, c| {
+            if c.is_ascii() {
+                out.push(c);
+            } else {
+                out.push_str(&crate::rest::percent_encode(c.encode_utf8(&mut [0; 4])));
+            }
+            out
+        });
+        headers.push(("TripleTrail-Warning", ascii));
     }
     Ok(Reply {
         status: 200,
@@ -6546,7 +6658,7 @@ fn io_to_http(e: std::io::Error) -> HttpError {
 
 /// The graph a Graph Store Protocol request is about: `Some(graph)`, or `None` for the
 /// whole dataset.
-fn target_graph(params: &Params) -> Result<Option<GraphName>, HttpError> {
+pub(crate) fn target_graph(params: &Params) -> Result<Option<GraphName>, HttpError> {
     if let Some(iri) = params.get("graph") {
         if iri == "default" {
             return Ok(Some(GraphName::DefaultGraph));
@@ -6629,6 +6741,29 @@ fn read_parts<'a>(parts: Vec<FormPart<'a>>, budget: usize) -> Result<Vec<Part<'a
     Ok(out)
 }
 
+/// A parser of a Graph Store request's body: its relative IRIs are resolved against `?base=`
+/// (#2254), else against the IRI of the graph it goes to, as the protocol says.
+fn graph_store_parser(
+    format: RdfFormat,
+    params: &Params,
+    graph: Option<&GraphName>,
+) -> Result<RdfParser, HttpError> {
+    let parser = RdfParser::from_format(format);
+    let base = match (params.get("base").filter(|b| !b.is_empty()), graph) {
+        (Some(base), _) => base,
+        (None, Some(GraphName::NamedNode(n))) => n.as_str(),
+        _ => return Ok(parser),
+    };
+    parser
+        .with_base_iri(base)
+        .map_err(|e| HttpError::bad_request(format!("The base address <{base}>: {e}")))
+}
+
+/// The answer to a Graph Store request whose body can't be read.
+fn unreadable(error: &impl std::fmt::Display) -> HttpError {
+    HttpError::bad_request(rdf_formats::read_error(error, "?base="))
+}
+
 /// Graph Store Protocol writes under row rules (#202): they name one graph, `PUT` and
 /// `DELETE` remove only the quads the caller sees of it, and all of it goes through the checks
 /// of updates under row rules ([`Engine::write_graph_rows`]). A graph with nothing visible in
@@ -6638,6 +6773,7 @@ fn graph_store_rows(
     engine: &Engine,
     request: &mut Request,
     method: &Method,
+    params: &Params,
     max_upload: Option<usize>,
     target: Option<GraphName>,
     view: tripletrail::store::Snapshot,
@@ -6662,18 +6798,13 @@ fn graph_store_rows(
             let body = read_bytes(request, max_upload)?;
             let mut quads = Vec::new();
             for (format, part) in upload_parts(request, &body, max_upload)? {
-                let mut parser = RdfParser::from_format(format).rename_blank_nodes();
-                if let GraphName::NamedNode(n) = &graph {
-                    parser = parser
-                        .with_base_iri(n.as_str())
-                        .map_err(|e| HttpError::bad_request(e.to_string()))?;
-                }
+                let parser = graph_store_parser(format, params, Some(&graph))?.rename_blank_nodes();
                 for quad in parser
                     .with_default_graph(graph.clone())
                     .for_slice(&part)
                     .with_document_loader(tripletrail::store::no_remote_context)
                 {
-                    let quad = quad.map_err(|e| HttpError::bad_request(e.to_string()))?;
+                    let quad = quad.map_err(|e| unreadable(&e))?;
                     if quad.graph_name != graph {
                         return Err(HttpError(
                             403,
@@ -6818,7 +6949,7 @@ pub(crate) fn graph_store(
             )
         })?;
         return graph_store_rows(
-            engine, request, method, max_upload, target, view, rules, refusal,
+            engine, request, method, params, max_upload, target, view, rules, refusal,
         );
     }
     let store = engine.store();
@@ -6907,12 +7038,7 @@ pub(crate) fn graph_store(
                 _ => SMALL_UPLOAD,
             };
             let parser = |format: RdfFormat| -> Result<RdfParser, HttpError> {
-                let mut parser = RdfParser::from_format(format);
-                if let Some(GraphName::NamedNode(n)) = &target {
-                    parser = parser
-                        .with_base_iri(n.as_str())
-                        .map_err(|e| HttpError::bad_request(e.to_string()))?;
-                }
+                let parser = graph_store_parser(format, params, target.as_ref())?;
                 Ok(match target.clone() {
                     Some(graph) => parser.with_default_graph(graph),
                     None => parser,
@@ -6930,7 +7056,7 @@ pub(crate) fn graph_store(
                     .for_slice(part)
                     .with_document_loader(tripletrail::store::no_remote_context)
                 {
-                    let quad = quad.map_err(|e| HttpError::bad_request(e.to_string()))?;
+                    let quad = quad.map_err(|e| unreadable(&e))?;
                     // With write access to some graphs only (#201), a quad body may not name
                     // another graph than the target.
                     if writable.is_some() && Some(&quad.graph_name) != target.as_ref() {

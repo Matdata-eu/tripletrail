@@ -300,7 +300,8 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   speed), and a range for numbers (length).
 - **Overview**, at the top left of the map, opens a summary of what the layers shown hold in
   the map's view, under the filters, the area and the time: how many features of each layer,
-  how many per value of its facets (the most frequent first), and the span of its numbers. It
+  how many per value of its facets (the most frequent first), and the span of its numbers and
+  dates. It
   counts again as you pan, zoom, filter or show a layer, from the same facet index as the
   counts beside the layers, so a large layer costs no more than a small one. **GeoJSON** and
   **CSV** under it download the listed features (up to 50,000), each with its layer; the CSV
@@ -575,11 +576,14 @@ The **filter panel** left of the results has a facet for each property of the cl
   many results it would leave given the other filters. Ticking values keeps the results with any
   of them, and **no value** keeps those without one. A link's facet has a box to find a value by
   name, and **Show more** lists more values.
-- A number or a year has a from and to pair (both ends included), and a date an after and
-  before pair. Above the pair of a number or a year, a small bar chart shows how its values spread among the results the
+- A number, a year, a duration (`PT1H30M`) or a time of day (`07:30`) has a from and to pair, both
+  ends included. A date has a from and until pair that takes in both days, so the same day in both
+  finds that day. When the property holds times as well, each day has a box for a time beside
+  it; leave it empty for the whole day. Times are compared by when they are, also when they are
+  written with different UTC offsets. Above the pair of a number or a year, a small bar chart shows how its values spread among the results the
   other filters leave: click a bar, or drag over several, to set the range to them (an end at
   the lowest or highest value leaves that side open). The bars of the chosen range are
-  highlighted.
+  highlighted. `22,5` is read as 22.5. Text that is no number is flagged at its box, and the results stay.
 - **Where**, the first facet of a class with geometries, keeps the results by where they are:
   see [below](#searching-by-place).
 - **Geometry**, for the same classes, keeps the results by what they are on the map:
@@ -997,8 +1001,9 @@ Above the grid are the class's name and count, **Edit cells**, the **⋯** menu 
   property of the class is in the list, not only the grid's columns, each named as the grid heads
   it: the name first (as the name column, *Station*), then the columns, then *Geometry* and nested
   objects. A number takes `=`, `≠`, `>`, `≥`, `<`, `≤` or
-  *between* (`20..60`), a yes-or-no property *is yes* or *is no*, a date *on*, *before* or
-  *after* (`2026-12-21`), text *contains*, *is* (the exact text) or *starts with*, and a
+  *between* (`20..60`), a yes-or-no property *is yes* or *is no*, a date *on*, *from* or
+  *until* (that day included), *before* or *after* (that day not included), as `2026-12-21` or with
+  a time, `2026-12-21T06:00`, text *contains*, *is* (the exact text) or *starts with*, and a
   reference (*from*, *to*) *contains*, which looks in the linked resource's label and IRI. Every
   property, a geometry too, also takes *has a value* and *has no value*: `Geometry has no value`
   lists the stations still to be put on the map. Text is found case aside, except with *is*. A
@@ -1144,7 +1149,9 @@ browser's, and you can pick UTC or no zone. The form is headed by the record's n
 (*Edit Brussels-Central*). A reference shows the record it holds by name, `S05` for a section
 without a label, with its IRI when you hover the box. A reference to another record is found by
 its name: type a few letters and pick it from the list. A name typed in full is taken when you
-leave the box, if exactly one record has it (whatever its case); when several do, pick one. A key the dataset's own shapes require
+leave the box, if exactly one record has it (whatever its case); when several do, pick one.
+A link to records of several classes, such as a work order's equipment, finds them by name in any
+class. A key the dataset's own shapes require
 (`sh:minCount`) is marked with `*`. The generated shapes require nothing: that every record has
 a key now does not stop you from removing it (see [The REST API](#the-rest-api) below).
 
@@ -1158,6 +1165,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   the shape's message (its `sh:message`, else "Breaks the shapes") under each value concerned,
   for a record saved that way and for one loaded so. The page runs the edit form's check with
   no change for it (`PATCH {}` with `?dry=true`); a record that breaks nothing shows nothing new.
+- A column has the datatype that your shape gives it, also when some of its values are of
+  another type: "large" in a column of numbers is shown as it is, in a text box, and the number
+  you put in its place is saved as a number.
 - On a dataset that keeps its RDFS or OWL entailment, a value that only follows from another key
   is shown without a box, with where it comes from: "Derived from title: change it there." Save
   a new title, and the label follows.
@@ -1167,7 +1177,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
 - A new record takes the IRI you give it, else one from the shape's `tts:iriTemplate`, else a
   `urn:uuid:` IRI.
 - **Delete…** first says how many links from other resources would be left pointing at the
-  record (the links you can see: those you may not read are not counted).
+  record (the links you can see: those you may not read are not counted). A record of two classes,
+  such as a room that is also a space, goes from both, with its geometry. When it has values that
+  the form does not show, those stay, and the dialog says so before you delete.
 - The geometry is a WKT box with a map under it. Type the WKT in WGS 84, longitude then
   latitude, and the map follows it; a WKT that cannot be read is named next to the box, and Save
   writes nothing until it can. On the map, **Point**, **Line** and **Polygon** draw a new part
@@ -1330,7 +1342,8 @@ the box, a chip for each class of the dataset gives its number of instances, the
 named as the dataset's shapes name it (a filter box narrows a long list): click a chip and the
 box lists that class's resources, and words typed then search that class only. A resource
 without a label is listed by the last part of its IRI (`S07` for the sections of the sample
-network), marked "no label", and typing that name finds it. Backspace in the empty box goes back
+network), marked "no label", and typing that name finds it. Labels in several languages are shown
+in your browser's, else in English. Backspace in the empty box goes back
 to all classes.
 
 <http://localhost:7878/$/ui/explore/ds?iri=https://example.org/rail%23BXC> draws the graph
@@ -2438,7 +2451,8 @@ curl -s -X POST 'http://localhost:7878/ds/api/v1/Station?dry=true' \
 "violations":[]
 ```
 
-A dry `DELETE` also says how many links to the record would be left (`referencedBy`). The
+A dry `DELETE` also says how many links to the record would be left (`referencedBy`), and what
+stays of the record when it has values that its class's keys don't show (`stays`). The
 API's definition (`/ds/api/openapi.json`) lists `dry` and `timeout` on every write, with the
 dry run's 200, so a client generated from it can make dry runs too.
 
@@ -3380,7 +3394,8 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/files/Station.ttl' | grep -c
 A profile is made in the same request that puts a shape in it. Readers then take `profile=`
 to read only that use case's shapes (and those in no profile). Putting a shape in a profile only
 chooses where it shows: a shape file that says no more than `tts:inProfile` about a class keeps
-the class's geometry and properties.
+the class's geometry and properties. So does one that only says something about the class, such
+as its `tts:labelPath` or `tts:color`, and lists no properties itself.
 
 <!-- test: file profile.json -->
 ```json
@@ -4181,7 +4196,7 @@ TripleTrail-Ignored: datetime
 ```
 
 On the Map page, the clock button above the zoom shows the time: two sliders over the span of
-the layers' times, or a date typed, or **One day**. The map, its counts, the OGC API links and
+the layers' times, from the earliest start or end that is known, or a date typed, or **One day**. The map, its counts, the OGC API links and
 the page's link follow it (`datetime=` in the link). Layers without a `tts:time` keep all of
 their features.
 
