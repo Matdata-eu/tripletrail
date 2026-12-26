@@ -772,6 +772,9 @@ version by name. No change to the store format is planned between this candidate
 - Deleting a record of two classes, in Records or over the APIs, no longer leaves a record without a
   name in the other class, or its geometry as a record of its own. When the record has values that
   the form does not show, they stay, and the dialog and the dry run (`stays`) say so (#2212).
+- A link to records of several classes, such as a work order's equipment, no longer disappears from
+  Records and Search when those records lead to a geometry. It is a column, a filter, a facet and a
+  field of the form, its values show their names, and a value is found by name in any class (#2208).
 
 ## 0.7.0 - 2026-12-23
 
