@@ -279,6 +279,19 @@ pub fn has_constant(pattern: &GraphPattern, predicates: &[&str]) -> bool {
     found
 }
 
+/// Whether `pattern` asks for the `tt:` function `name` (not in a sub-select).
+pub(crate) fn asks_for(pattern: &GraphPattern, name: &str) -> bool {
+    let mut found = false;
+    walk(pattern, &mut |p| {
+        if let GraphPattern::Bgp { patterns } = p {
+            found |= patterns.iter().any(|t| {
+                matches!(&t.object, TermPattern::NamedNode(n) if n.as_str().strip_prefix(crate::TT) == Some(name))
+            });
+        }
+    });
+    found
+}
+
 fn walk(pattern: &GraphPattern, f: &mut impl FnMut(&GraphPattern)) {
     f(pattern);
     if let GraphPattern::Join { left, right } = pattern {
@@ -383,6 +396,12 @@ pub(crate) fn is_vehicle_values(pattern: &GraphPattern) -> bool {
 /// or `VALUES` block that is none of a call's other tables.
 pub(crate) fn is_rule_choice(pattern: &GraphPattern) -> bool {
     projected(pattern).iter().any(|v| v.as_str() == "rule")
+}
+
+/// Whether `pattern` gives the places to change vehicles (#947): `?h_node`, in a sub-select or
+/// `VALUES` block.
+pub(crate) fn is_handovers(pattern: &GraphPattern) -> bool {
+    projected(pattern).iter().any(|v| v.as_str() == "h_node")
 }
 
 /// The part of `pattern` that gives the values of named vehicles, if any.

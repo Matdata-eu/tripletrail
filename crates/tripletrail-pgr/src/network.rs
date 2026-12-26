@@ -140,6 +140,11 @@ pub struct Constrained {
 }
 
 impl Constrained {
+    /// What the rules add to the costs, by edge id, when the request gives any penalty.
+    pub fn penalties(&self) -> Option<&[f64]> {
+        self.grades.as_ref()?.penalties.as_deref()
+    }
+
     /// Whether the hierarchy has been customized for this graph yet.
     pub fn is_customized(&self) -> bool {
         self.hierarchy.get().is_some()

@@ -609,7 +609,9 @@ The search takes the cheapest route with the penalties in it, and the answer kee
   It is there without penalties too, for every call with a vehicle and rules.
 
 This works with `tt:route` and `pgr_dijkstra`, `pgr_dijkstraVia`, `pgr_KSP` and
-`tt:alternativeRoutes`, also with `tt:engine "ch"`. The last two order their routes by the cost with
+`tt:alternativeRoutes`, also with `tt:engine "ch"`, and with
+[`tt:routeStaged`](#one-route-over-several-vehicles-ttroutestaged). `pgr_KSP` and
+`tt:alternativeRoutes` order their routes by the cost with
 penalties, and `tt:max_shared` and `tt:max_stretch` compare those costs. In
 [`tt:paretoRoutes`](#multi-criteria-routes) `penalty` can be a criterion, and
 [`tt:routeBlockers`](#why-there-is-no-route-ttrouteblockers) counts only the edges that no price keeps.
@@ -714,7 +716,8 @@ VALUES (?v_property ?v_value) { (ex:weight 30) (ex:height 4.0) }
 With `tt:vehicle` too, a property given in the query replaces that vehicle's values in the
 store, and its other properties are read from the store. A third column, `?vehicle`, says whose
 value each row is, for several vehicles; `tt:vehicle` then names one of them, or is a variable
-for a run of each (`tt:vehicle ?v`). A row without a property or a value is left out. This
+for a run of each (`tt:vehicle ?v`), and [`tt:routeStaged`](#one-route-over-several-vehicles-ttroutestaged)
+takes them all in one route. A row without a property or a value is left out. This
 goes for every function that takes `tt:vehicle`.
 
 Rail works the same way:
@@ -858,6 +861,48 @@ It is one search per start on the network that `tt:route` keeps, so asking after
 does not build it again. Points, several starts and ends, and a vehicle variable work as in `tt:route`. With penalties, the
 cheapest is the cheapest with the penalties of the edges in it, and `pgr:agg_cost` is without them. When the
 start and the end are the same vertex there is nothing to say, and no row.
+
+#### One route over several vehicles: `tt:routeStaged`
+
+Some journeys need more than one vehicle: cargo that changes trains where the gauge does, an
+electric locomotive that hands over to a diesel one, a load that goes on in a smaller truck.
+`tt:routeStaged` (#947) finds the cheapest route over all of them at once, with the places to change.
+It is written in `tt:` only.
+
+```sparql
+[] tt:function tt:routeStaged ; pgr:start_vid ex:A ; pgr:end_vid ex:D ; tt:rules ex:roadRules ;
+   tt:max_handovers 1 ;
+   pgr:seq ?seq ; pgr:node ?node ; pgr:edge ?edge ; pgr:cost ?cost ; pgr:agg_cost ?agg_cost ;
+   tt:leg ?leg ; tt:vehicle ?with .
+VALUES (?vehicle ?v_property ?v_value) { (ex:truck ex:weight 30) (ex:van ex:weight 3) }
+VALUES (?h_node ?h_from ?h_to ?h_cost) { (ex:Depot ex:truck ex:van 5) }
+{ SELECT ?id ?source ?target ?cost WHERE { ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost } }
+```
+
+- **The vehicles** are a sub-select or `VALUES` block with `?vehicle`, as for
+  [a vehicle given in the query](#a-vehicle-given-in-the-query), at most 16. For a vehicle that is
+  in the store, a row without a value is enough: `(ex:truck UNDEF UNDEF)`. The route may start
+  with any of them and end with any.
+- **The places to change** are a sub-select or `VALUES` block:
+
+  | Column | Value |
+  |---|---|
+  | `?h_node` | the vertex, or a point of the call |
+  | `?h_from`, `?h_to` | the vehicles before and after. Unbound, or without the column: any |
+  | `?h_cost` | what the change costs, in the unit of the edges' `?cost`; at least 0 |
+
+  A row changes one way only. Rows with a place that is not in the network, or a vehicle that is not in the
+  call, are left out, so one table can serve many calls.
+- **`tt:max_handovers`** is how often a route may change: 2 unless given.
+
+The rows are those of `tt:route`, with `tt:leg`, which counts from 1, and `tt:vehicle`, the vehicle of the
+row. A change has a row of its own: the place as `pgr:node`, no `pgr:edge`, what it costs as
+`pgr:cost`, and the leg and the vehicle before it. So `pgr:agg_cost` includes the changes, and of
+routes that cost the same the one with the fewest changes is given. Without a route there are no rows.
+
+Each vehicle runs on the filtered network that `tt:route` keeps for it. Several starts and ends,
+points, `tt:shapes`, `tt:constraint` and [penalties](#penalties-instead-of-leaving-edges-out) work
+as in `tt:route`, for all vehicles alike; `tt:engine "ch"` does not.
 
 Shapes can also be written by hand: `tt:shapes <graph>` validates each edge's focus node
 against the shapes of a named graph, by their targets (`sh:targetClass`, ...), or against
