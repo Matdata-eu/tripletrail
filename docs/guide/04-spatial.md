@@ -703,6 +703,9 @@ tripletrail export --data network.ttl --split-crs stations.parquet --query '
 10 rows, geometry columns: geometry_crs84, geometry_epsg31370
 ```
 
+A line of one point or a ring of fewer than four, with which GeoPandas and QGIS cannot open the
+file, is left empty, and a warning names its row.
+
 The file is GeoParquet 2.0: each geometry column has Parquet's own `GEOMETRY` type with its
 system (`EPSG:31370` here), which DuckDB and other readers take as the column's type, and the
 `geo` metadata GeoParquet 1.x readers use. Loading it gives each geometry back in its own

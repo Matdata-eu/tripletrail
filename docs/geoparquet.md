@@ -24,6 +24,12 @@ of Parquet's `GEOMETRY` type. Import reads both.
   `geom_epsg31370`, `geom_unknown`), each row's geometry in the column of its CRS and null in
   the others, or `--crs <IRI, EPSG:code or CRS84>` (`ExportOptions::crs`, Python `crs=`) transforms every geometry to
   one CRS (a geometry that does not transform is an error naming its row).
+  A line of one point, or a ring of fewer than four, is written as null: GeoPandas, QGIS and
+  other readers that use GEOS cannot open a file with one. The export then warns with the number
+  of such rows and the first one, and it warns when a geometry literal that cannot be read makes
+  a column text. The command writes the warning to standard error, the server sends it as
+  `TripleTrail-Warning` and logs it, Python gives a `UserWarning`, and in Rust it is in
+  `ExportStats::warnings` (#2283).
 - **Import**: each row gets a subject from an IRI template (`http://example.org/station/{id}`,
   values percent-encoded, or `{+feature}` for a column of IRIs, used as is), a
   `<predicate_prefix><column>` triple per value, an optional `rdf:type`, and each WKB geometry
