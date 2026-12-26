@@ -1100,6 +1100,37 @@ version by name. No change to the store format is planned between this candidate
 - A named network whose `tt:edgeQuery` cannot be read answers 400 and names the network. It
   answered 500.
 - N3 whose lists, blank nodes or formulas nest more than 65,536 deep is refused, as Turtle is.
+- The query memory (`--query-memory`) covers more of what a request keeps: the values of
+  TripleTrail's own aggregates, the rows of a GeoParquet result, a `CONSTRUCT` as RDF/JSON, and
+  the results of SPARQL constraints and the triples of rules in SHACL. Past it, the request
+  answers 503. A `DELETE … INSERT … WHERE` of many rows takes less memory, and so do
+  `st:ST_Extent`, `st:ST_3DExtent` and `geof:aggBoundingBox`.
+- Geometry functions and their aggregates stop at the query's timeout, and hold no more than the
+  query's memory limit (at most 1 GiB per call), also in spatial joins and in the
+  map's filters by area. `tt:levenshtein`, `tt:jaroWinkler`, `tt:ngramSimilarity` and joins of
+  `apf:strSplit` stop at the timeout too, and splitting a text into many parts is faster
+  (enterprise #288, #307).
+- Without `--max-upload`, a gzip or zip file sent to `/repositories/{id}/statements` may unpack to
+  256 MiB, or to 100 times its size if that is more, and gets a 413 past that. Set `--max-upload`
+  for files that unpack to more.
+- A CSV file or a sheet with very many columns is read in a moment, where 100,000 columns took
+  ten seconds and more. A header that names thousands of columns alike is refused with the reason.
+- The Import page's endpoint refuses a file over the largest size it says it takes (256 MiB)
+  also when `--max-body` is higher.
+- A write to a dataset that keeps its RDFS or OWL 2 RL entailment (`--rdfs`, `--owl-rl`) is
+  refused when it leads to too many inferred triples: at most 10 million, plus 3 for each quad
+  the dataset holds and 10 for each triple the write adds. It gets a `422`. The entailment of a
+  write of up to 100,000 triples also keeps to `--timeout`, with a `503`. A refused write leaves
+  the dataset as it was (enterprise #295).
+- With a kept entailment, a load of up to 100,000 triples is entailed from its own triples where
+  it can be, no longer from the whole dataset.
+- Row rules (TripleTrail Enterprise) that take more than half an hour to compute in the background
+  are stopped, with a line in the log that names their shapes, and tried again half an hour
+  later. They used to keep the server's cores busy for as long as they took.
+- A long check of SHACL shapes in a routing query (`tt:shapes`, `tt:shaclRules`), or a long run
+  of SHACL rules, no longer makes writes to the dataset, and the reads after them, wait for it.
+- `geof:asDGGS` and `st:ST_H3Cells` keep to the timeout and the memory of a query for many areas that
+  overlap.
 
 ## 0.7.0 - 2026-12-23
 
