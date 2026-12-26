@@ -788,6 +788,8 @@ version by name. No change to the store format is planned between this candidate
   start, as its end is open for one with a start and no end. The time sliders of the Map page then
   start at the earliest start or end that is known. `tts:time` marks on a shape without a geometry
   count for the extent and for JSON-FG's `time` too (#2257).
+- Routing and path calls whose start and end vertices are both variables, as for an origin-destination
+  matrix from the data, take time in step with the number of pairs. It grew with their square (#2205).
 
 ## 0.7.0 - 2026-12-23
 
