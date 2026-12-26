@@ -6772,10 +6772,11 @@ tripletrail serve --location /data --dataset kg \
 - Each call sends the SERVICE pattern as a `SELECT *` query (POST,
   `application/sparql-query`) and reads SPARQL JSON, XML or TSV results.
 - `--service-timeout` (30 s) bounds a call, and `--service-max-bytes` (64 MiB) bounds its
-  answer. A larger answer is an error, never a cut result.
+  answer. A larger answer is an error, never a cut result. A call also ends with its query, at
+  the query's own timeout (503, also with `SILENT`) or when its client leaves.
 - `--service-cache-seconds` (0, off by default) reuses an answer for the same endpoint and
   query for that long, for up to 256 answers.
-- `SERVICE SILENT` turns a failed call into no rows. `SERVICE ?endpoint` calls each endpoint
+- `SERVICE SILENT` turns a failed call into one empty solution. `SERVICE ?endpoint` calls each endpoint
   the patterns before it in its group bind, once per row of them, as Fuseki does
   (`?project void:sparqlEndpoint ?endpoint SERVICE ?endpoint { ... }`), also under `OPTIONAL`,
   with or without more patterns in its group, where a row whose endpoint answers nothing

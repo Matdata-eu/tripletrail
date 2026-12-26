@@ -170,6 +170,8 @@ version the rest of the workspace uses).
    function that hears of a comparison or a difference of two dates or times without a value
    because only one has a timezone (`compare`, `temporal_equals` and the subtraction in
    `src/expression.rs`). The values do not change.
+28. **A `SERVICE` call that ended with its query did not fail** (`src/eval.rs`): the query ends as
+   cancelled, also with `SILENT`, which stands for a call that failed.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

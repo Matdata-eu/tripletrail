@@ -1973,6 +1973,7 @@ impl Engine {
             fx: self.fx.clone(),
             #[cfg(feature = "remote-service")]
             remote: self.remote.clone(),
+            cancellation: self.cancellation.clone(),
         };
         let mut evaluator = functions.clone();
         for f in self.udf.iter() {
@@ -6773,6 +6774,8 @@ struct Services {
     fx: Option<FxService>,
     #[cfg(feature = "remote-service")]
     remote: Option<remote::RemoteService>,
+    /// The calls end with the query.
+    cancellation: Option<CancellationToken>,
 }
 
 /// A SERVICE call that failed.
@@ -6784,6 +6787,23 @@ impl oxigraph::sparql::DefaultServiceHandler for Services {
     type Error = ServiceError;
 
     fn handle(
+        &self,
+        service_name: &NamedNode,
+        pattern: &spargebra::algebra::GraphPattern,
+        base_iri: Option<&oxiri::Iri<String>>,
+    ) -> Result<oxigraph::sparql::QuerySolutionIter<'static>, ServiceError> {
+        use tripletrail_geo::cancel;
+
+        let control = self.cancellation.clone().map(|token| {
+            let stopped: cancel::Check = Arc::new(move || token.is_cancelled());
+            cancel::Control::new(stopped)
+        });
+        cancel::scope(control, || self.call(service_name, pattern, base_iri))
+    }
+}
+
+impl Services {
+    fn call(
         &self,
         service_name: &NamedNode,
         pattern: &spargebra::algebra::GraphPattern,
