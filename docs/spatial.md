@@ -107,7 +107,9 @@ More PostGIS functions:
   `ST_DWithin`, `ST_DWithinSphere` and `ST_DFullyWithin` are false (#2276). `ST_Length` measures lines
   and `ST_Perimeter` polygons, also those in a collection; the other of the two is 0.
 - Measures: `ST_Perimeter`, `ST_Azimuth`, `ST_Project` (metres along the geodesic on
-  geographic data), `ST_HausdorffDistance`, `ST_FrechetDistance`, `ST_MaxDistance`,
+  geographic data), `ST_HausdorffDistance` (from each vertex to the nearest point of the other
+  geometry's lines, as in PostGIS; an optional third argument above 0 and up to 1 also measures from
+  points at that part of each segment), `ST_FrechetDistance`, `ST_MaxDistance`,
   `ST_DFullyWithin`, `ST_DistanceSpheroid`, `ST_Relate` (the DE-9IM string, or a pattern test).
 - CRS: `ST_SetSRID`, `ST_Transform` (SRIDs are EPSG codes; 4326 means CRS84 order).
 - Formats: `ST_AsEWKT`, `ST_GeomFromEWKT`, `ST_AsBinary`/`ST_AsWKB`/`ST_AsEWKB` (WKB as
@@ -129,7 +131,8 @@ More PostGIS functions:
 - Validation and processing: `ST_MakeValid` (its rings start at their least vertex, by x then
   y, and its polygons come in that order, so the same input gives the same answer, #911), `ST_SimplifyPreserveTopology` (Douglas-Peucker,
   keeping a part as it is where simplifying would make it invalid), `ST_OrientedEnvelope`,
-  `ST_DelaunayTriangles`, `ST_VoronoiPolygons`, `ST_VoronoiLines`, `ST_OffsetCurve` (mitred
+  `ST_DelaunayTriangles`, `ST_VoronoiPolygons` (one cell for each distinct point, of two points
+  or more), `ST_VoronoiLines`, `ST_OffsetCurve` (mitred
   joins; loops on the inner side of bends tighter than the offset are not removed),
   `ST_LineInterpolatePoints`, `ST_GeneratePoints` (repeatable with a seed),
   `ST_GeometricMedian`.

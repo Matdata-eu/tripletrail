@@ -19,6 +19,7 @@ mod geosparql11;
 mod gml;
 mod grid;
 mod hash;
+mod hausdorff;
 mod hull3d;
 mod jena;
 mod letters;
@@ -41,6 +42,7 @@ mod skeleton;
 mod solid;
 pub mod srs;
 pub mod sync;
+mod voronoi;
 mod wkt_out;
 /// Cooperative cancellation, shared with the routing algorithms.
 pub use accessor::Accessor;
