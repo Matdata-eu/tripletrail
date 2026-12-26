@@ -118,6 +118,10 @@ fn own(e: &Expression) -> bool {
     }
 }
 
+/// The bytes of the longest text that the kernels put together: past it they give up, and the
+/// evaluator, which counts long texts against the query's memory limit, computes the rows.
+const LONGEST_TEXT: usize = 1 << 20;
+
 /// `geof:geometryType(?g)` or `geof:isEmpty(?g)` (#1692), whose value is no number.
 fn geometry_text<'e>(
     f: &Function,
@@ -305,6 +309,9 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
                         Some(_) => {}
                         None => language = Some(tag),
                     }
+                    if value.len() + text.len() > LONGEST_TEXT {
+                        return None;
+                    }
                     value.push_str(&text);
                 }
                 Some(Ok(match language.flatten() {
@@ -380,9 +387,16 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
                     return Some(Err(()));
                 };
                 // The replacement string as Jena reads it (#726); an invalid one is an error.
-                let text = match spareval::regex_replace(&regex, &text, &replacement) {
+                let long = std::cell::Cell::new(false);
+                let fits = |bytes| {
+                    long.set(bytes > LONGEST_TEXT);
+                    !long.get()
+                };
+                let text = match spareval::regex_replace_within(&regex, &text, &replacement, &fits)
+                {
                     Some(std::borrow::Cow::Owned(replaced)) => replaced,
                     Some(std::borrow::Cow::Borrowed(_)) => text,
+                    None if long.get() => return None,
                     None => return Some(Err(())),
                 };
                 Some(Ok(match tag {
@@ -539,7 +553,11 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
         Expression::FunctionCall(F::EncodeForUri, args) if args.len() == 1 => {
             let a = compile(&args[0], t, snapshot)?;
             Box::new(move |row| {
-                Some(string_and_language(a(row)?).map(|(text, _)| {
+                let text = string_and_language(a(row)?);
+                if text.as_ref().is_ok_and(|(t, _)| t.len() > LONGEST_TEXT / 3) {
+                    return None;
+                }
+                Some(text.map(|(text, _)| {
                     let mut out = String::with_capacity(text.len());
                     for c in text.bytes() {
                         match c {
@@ -694,7 +712,9 @@ pub(crate) fn evaluator_kernel<'k>(
 ) -> Option<TermKernel<'k>> {
     let (variables, tuple) = evaluated_inputs(e, t)?;
     let kernel = spareval::expression_kernel(snapshot, e, &variables)?;
-    Some(Box::new(move |row| Some(kernel(&tuple(row)?).ok_or(()))))
+    Some(Box::new(move |row| {
+        kernel(&tuple(row)?).map(|t| t.ok_or(()))
+    }))
 }
 
 /// An `IF` or `COALESCE` as the evaluator computes a `BIND` of it (#11): the id of the term it
@@ -753,14 +773,14 @@ pub(crate) fn id_kernel<'k>(
     }
     let (variables, tuple) = evaluated_inputs(e, t)?;
     if let Some(kernel) = spareval::internal_kernel(snapshot, e, &variables) {
-        return Some(Box::new(move |row| Some(kernel(&tuple(row)?))));
+        return Some(Box::new(move |row| kernel(&tuple(row)?)));
     }
     // A branch computed: the branch picked, a variable as written (#11), when `written`.
     if !written {
         return None;
     }
     let kernel = spareval::bound_kernel(snapshot, e, &variables)?;
-    Some(Box::new(move |row| Some(kernel(&tuple(row)?))))
+    Some(Box::new(move |row| kernel(&tuple(row)?)))
 }
 
 /// The effective boolean value of `e` ([`evaluated`]) with the evaluator's own code, as a
@@ -772,7 +792,7 @@ pub(crate) fn evaluator_condition<'k>(
 ) -> Option<crate::idtree::Kernel<'k>> {
     let (variables, tuple) = evaluated_inputs(e, t)?;
     let kernel = spareval::condition_kernel(snapshot, e, &variables)?;
-    Some(Box::new(move |row| Some(kernel(&tuple(row)?))))
+    Some(Box::new(move |row| kernel(&tuple(row)?)))
 }
 
 /// The variables `e` ([`evaluated`]) reads, and the tuple of their ids in a row of `t`

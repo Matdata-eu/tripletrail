@@ -201,4 +201,8 @@ function skipLink() {
   });
 }
 
-export { skipLink, gridRoles, showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };
+/** A number typed with a decimal comma, with a point (#2226): "22,5" is 22.5, as the CSV import
+ *  reads it. Other text is left as it is, "1.234,5" too. */
+const pointed = (text) => String(text ?? "").trim().replace(/^([-+]?\d+),(\d+)$/, "$1.$2");
+
+export { pointed, skipLink, gridRoles, showCurrentTab, store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client, profiled, fetcher };

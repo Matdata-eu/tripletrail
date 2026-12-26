@@ -14,6 +14,7 @@ use oxsdatatypes::{
     Date, DateTime, DayTimeDuration, Decimal, Double, Duration, Float, Integer, Time,
     TimezoneOffset,
 };
+use spareval::custom_function_value_fits as value_fits;
 use spargebra::algebra::{
     AggregateExpression, Expression, Function, GraphPattern, OrderExpression,
 };
@@ -730,6 +731,13 @@ fn normalize_space(s: &str) -> String {
     s.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// `parts` with `sep` between them.
+fn join(parts: &[&str], sep: &str) -> Option<String> {
+    let bytes = parts.iter().map(|p| p.len()).sum::<usize>()
+        + sep.len().checked_mul(parts.len().saturating_sub(1))?;
+    value_fits(bytes).then(|| parts.join(sep))
+}
+
 fn translate(s: &str, map: &str, trans: &str) -> String {
     let map: Vec<char> = map.chars().collect();
     let trans: Vec<char> = trans.chars().collect();
@@ -852,6 +860,9 @@ fn grouping(int_picture: &str, is_digit: impl Fn(char) -> bool) -> (Vec<(usize, 
     (positions, regular)
 }
 
+/// The most digits a picture or a precision asks for: what Rust's formatting takes.
+const MAX_DIGITS: usize = u16::MAX as usize;
+
 /// `fn:format-number(value, picture)` with the default decimal format: digits `0`-`9`, `#`,
 /// `.` and `,`, `%` and `‰`, and a negative sub-picture after `;`. Rounds half to even.
 fn format_number(x: Num, picture: &str) -> Option<String> {
@@ -886,6 +897,7 @@ fn format_number(x: Num, picture: &str) -> Option<String> {
         .chars()
         .filter(|c| c.is_ascii_digit() || *c == '#')
         .count();
+    (min_int.max(max_frac) <= MAX_DIGITS).then_some(())?;
     let (positions, regular) = grouping(int_pic, |c| c.is_ascii_digit() || c == '#');
     let factor = if percent {
         100
@@ -1013,6 +1025,7 @@ fn format_integer(n: i64, picture: &str) -> Option<String> {
         return None;
     }
     let min = picture.chars().filter(char::is_ascii_digit).count();
+    (min <= MAX_DIGITS).then_some(())?;
     let (positions, regular) = grouping(picture, is_digit);
     let mut digits = n.unsigned_abs().to_string();
     while digits.len() < min {
@@ -1073,6 +1086,13 @@ fn sprintf(format: &str, args: &[Term]) -> Option<String> {
         } else {
             width.parse().ok()?
         };
+        // The digits after the point; for a string, the most characters of it.
+        let digits = match conversion {
+            's' | 'S' => 0,
+            _ => precision.unwrap_or(0),
+        };
+        (digits <= MAX_DIGITS).then_some(())?;
+        value_fits(out.len().checked_add(width)?.checked_add(digits)?).then_some(())?;
         let arg = match index {
             Some(i) => args.get(i)?,
             None => {
@@ -1489,7 +1509,7 @@ pub fn functions() -> Vec<(NamedNode, Func)> {
         func(|a| {
             let (sep, parts) = a.split_last()?;
             let parts = parts.iter().map(str_of).collect::<Option<Vec<_>>>()?;
-            string_term(parts.join(string(sep)?))
+            string_term(join(&parts, string(sep)?)?)
         }),
     );
 
@@ -1609,7 +1629,7 @@ pub fn functions() -> Vec<(NamedNode, Func)> {
             func(|a| {
                 let (sep, parts) = a.split_first()?;
                 let parts = parts.iter().map(str_of).collect::<Option<Vec<_>>>()?;
-                string_term(parts.join(str_of(sep)?))
+                string_term(join(&parts, str_of(sep)?)?)
             }),
         ),
         ("min", func(|a| (a.len() == 2).then(|| extreme(a, false))?)),

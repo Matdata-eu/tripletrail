@@ -1260,7 +1260,9 @@ New**, for a class you may write) turns the grid into a sheet:
   double-click does the same. **Enter** keeps the value, **Esc** puts the old one back. A cell
   is edited with the form's editor for its key: a number box, a checkbox, a date picker, a
   reference found by its name (type a few letters, or the IRI), and a list of values one per
-  line (**Shift+Enter** for the next line; a list of references shows their IRIs).
+  line (**Shift+Enter** for the next line; a list of references shows their IRIs). A number may
+  have a decimal comma: `22,5` is read and shown as 22.5. Text that is no number, such as
+  `1.234,5`, is refused with a message, here and in the form.
 - A changed cell is marked with ✎ and a dashed outline, and its tooltip says what it was. The
   bar above the grid counts the changes ("3 changes in 3 records"), with **Save…** and
   **Discard**. The changes stay while you page, sort or filter.

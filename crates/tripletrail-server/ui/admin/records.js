@@ -306,7 +306,8 @@ window.TripleTrailRecords = (function () {
     const o = p && opsOf(p.kind).find((x) => x.op === op);
     if (!o) return null;
     if (!o.hint) return { key, op };
-    const v = String(value == null ? "" : value).trim();
+    const pointed = window.TripleTrailKit.pointed;
+    const v = p.kind === "number" ? String(value == null ? "" : value).split("..").map(pointed).join("..") : String(value == null ? "" : value).trim();
     if (!v) return null;
     if ((p.kind === "number" || p.kind === "year") && !(op === "between" ? /^-?\d+(\.\d+)?\s*\.\.\s*-?\d+(\.\d+)?$/ : /^-?\d+(\.\d+)?$/).test(v)) return null;
     if (p.kind === "date" && !/^\d{4}(-\d{2}(-\d{2}([T ][\d:.]+(Z|[+-]\d{2}:?\d{2})?)?)?)?$/.test(v)) return null;
