@@ -3874,7 +3874,6 @@ impl<'a> Transaction<'a> {
     /// Adds quads, as [`Transaction::insert`] does one by one, but with their terms looked up
     /// and their presence checked on every core; returns how many were not there yet.
     pub fn insert_all(&mut self, quads: Vec<Quad>) -> usize {
-        use rayon::prelude::*;
         // A few quads one by one, here: handing them to other threads costs more than their
         // lookups, even cold ones (a single-quad `INSERT DATA` took 25% longer, #757).
         if quads.len() < SMALL_WRITE {
@@ -3883,6 +3882,18 @@ impl<'a> Transaction<'a> {
         let mut ids = Vec::with_capacity(quads.len());
         self.store().intern_into(&quads, &mut ids);
         drop(quads);
+        self.insert_interned(ids)
+    }
+
+    /// The ids of `quads`, added to `ids`, their new terms to the dictionary: for quads to insert
+    /// later ([`Transaction::insert_interned`]).
+    pub(crate) fn intern(&self, quads: &[Quad], ids: &mut Vec<[u64; 4]>) {
+        self.store().intern_into(quads, ids);
+    }
+
+    /// [`Transaction::insert_all`] of quads as ids of [`Transaction::intern`].
+    pub(crate) fn insert_interned(&mut self, ids: Vec<[u64; 4]>) -> usize {
+        use rayon::prelude::*;
         let present: Vec<bool> = self.store().on_lookup_threads(|| {
             ids.par_iter()
                 .with_min_len(LOOKUP_CHUNK)

@@ -620,7 +620,10 @@ impl Checker {
             StoreGraph::of_snapshot(&before, graph),
             StoreGraph::of_snapshot(&after, graph),
         );
-        let (old_ev, new_ev) = (Ev::on(engine, before), Ev::on(engine, after));
+        let (old_ev, new_ev) = (
+            Ev::on(engine, before).count_results(),
+            Ev::on(engine, after).count_results(),
+        );
         let cancelled = || engine.is_cancelled();
         let run = |old: &dyn DataGraph, new: &dyn DataGraph, changed: &[Triple3]| {
             let added = shapes

@@ -161,6 +161,12 @@ version the rest of the workspace uses).
    whatever the expression around it does. A text of 1 KiB or more that a `BIND` computes
    counts against the memory limit until the query ends. The kernels of the id executor give
    up past 1 MiB (their functions return `None` then), and the evaluator computes the rows.
+28. **What a custom aggregate keeps counts against the memory limit** (`src/lib.rs`,
+   `AggregateFunctionAccumulator::held_bytes`; `src/eval.rs`, `CustomAccumulator`): an
+   accumulator says how much it holds, 0 unless it is written to, and the growth after each
+   value counts as the values of the built-in aggregates do. The triples a `CONSTRUCT`
+   remembers to leave out repeated ones take a quarter of the limit at most
+   (`ConstructIterator::emitted_bytes`).
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

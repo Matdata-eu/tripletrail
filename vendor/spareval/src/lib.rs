@@ -921,6 +921,12 @@ pub(crate) type CustomAggregateFunctionRegistry = HashMap<
 pub trait AggregateFunctionAccumulator {
     fn accumulate(&mut self, element: Term);
     fn finish(&mut self) -> Option<Term>;
+
+    /// tripletrail: about the bytes the accumulator holds now, asked after each value and counted
+    /// against the query's memory limit. One that keeps its values tells them here.
+    fn held_bytes(&self) -> usize {
+        0
+    }
 }
 
 /// An extended SPARQL query [dataset specification](https://www.w3.org/TR/sparql11-query/#specifyingDataset).
