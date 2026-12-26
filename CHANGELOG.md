@@ -54,6 +54,8 @@ version by name. No change to the store format is planned between this candidate
   - A routing parameter that takes one value answers `400` when it gets a second, different one
     (#1717), and a true-or-false one, such as `pgr:directed`, for anything but `true`, `false`, `1`
     and `0` (#1718). Such calls answered before, with a value ignored or taken as false.
+  - A routing function answers `400` for a `tt:` parameter that it would ignore, such as
+    `tt:constraint` on `pgr_breadthFirstSearch` or `tt:departure` on `tt:route` (#2477).
   - Validating, or inferring from, a graph that does not exist answers `404`, where it answered
     that the data conforms (#1709).
   - A property that holds both dates and dates with a time is a date in the REST and GraphQL APIs,
@@ -615,6 +617,10 @@ version by name. No change to the store format is planned between this candidate
 - `pgr:directed` and the other true-or-false routing parameters answer 400 for any value but `true`,
   `false`, `1` and `0`. Before, `"yes"` or `"True"` meant false, so a route could go against a
   one-way street (#1718).
+- The searches and spanning trees from a root (`pgr_breadthFirstSearch`, `pgr_depthFirstSearch`,
+  the `pgr_kruskal` and `pgr_prim` functions, `pgr_lengauerTarjanDominatorTree`) answer `400` for
+  `tt:constraint`, `tt:shapes` and `tt:vehicle`, which they ignored without an error. So does any
+  function for a parameter of another one, such as `tt:departure` on `tt:route` (#2477).
 - A load into Oxigraph's store (`--store oxigraph`), and `read_target` of the RML crate, name a
   JSON-LD file's remote context and what to do about it, as the other loads do (#1896).
 - The `pgr`, `path`, `st` and `window` services read the graphs that the query names with `FROM`,

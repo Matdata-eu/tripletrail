@@ -443,6 +443,14 @@ then a long query takes 1.2 ms on the hierarchy against 75 ms for Dijkstra: the 
 off from a few queries with the same constraint, so it is used only when `tt:engine "ch"` asks
 for it.
 
+The searches and spanning trees from a root read the whole network, so they refuse
+`tt:constraint`, `tt:shapes` and `tt:vehicle` with 400 (#2477): `pgr_breadthFirstSearch`,
+`pgr_depthFirstSearch`, the `pgr_kruskal` and `pgr_prim` functions and
+`pgr_lengauerTarjanDominatorTree`. Leave the edges out in their edge sub-select with a `FILTER`.
+A parameter that belongs to one function is refused on the others too: `tt:departure` and
+`tt:wait` (`tt:routeAt`), `tt:concavity` (`tt:isochrone`), `tt:max_paths` (`tt:paretoRoutes`),
+`tt:fine_start_vid` and `tt:fine_end_vid` (`tt:routeHierarchical`).
+
 ### Compatibility (SHACL)
 
 Which edges a vehicle may use can also be said with SHACL, read

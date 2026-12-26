@@ -138,3 +138,85 @@ fn a_number_that_would_be_cut_is_refused() {
     // A whole number may be written as a decimal.
     road(&format!("{ksp} ; pgr:K 2.0")).unwrap();
 }
+
+/// The searches from a root, with what else each needs.
+const FROM_A_ROOT: [&str; 9] = [
+    "pgr:pgr_breadthFirstSearch",
+    "pgr:pgr_depthFirstSearch",
+    "pgr:pgr_kruskalBFS",
+    "pgr:pgr_kruskalDFS",
+    "pgr:pgr_kruskalDD ; pgr:distance 9",
+    "pgr:pgr_primBFS",
+    "pgr:pgr_primDFS",
+    "pgr:pgr_primDD ; pgr:distance 9",
+    "pgr:pgr_lengauerTarjanDominatorTree",
+];
+
+/// The error of a call, or "answered".
+fn refusal(call: &str) -> String {
+    let e = Engine::new_tripletrail();
+    e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+    let q = format!(
+        "PREFIX ex: <http://example.org/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX tt: <http://w3id.org/tripletrail/fn#>
+        SELECT * WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+          [] pgr:seq ?seq ; {call} .
+          {{ SELECT ?id ?source ?target ?cost ?c_h WHERE {{
+            ?id ex:from ?source ; ex:to ?target ; ex:cost ?cost ; ex:height ?c_h }} }} }} }}"
+    );
+    let QueryResults::Solutions(rows) = (match e.query(&q) {
+        Ok(rows) => rows,
+        Err(e) => return e.to_string(),
+    }) else {
+        panic!("not a SELECT");
+    };
+    for row in rows {
+        if let Err(e) = row {
+            return e.to_string();
+        }
+    }
+    "answered".into()
+}
+
+/// A filter that would be ignored is refused, naming it and the functions that take it (#2477).
+#[test]
+fn a_search_from_a_root_refuses_a_filter() {
+    for function in FROM_A_ROOT {
+        let call = format!("tt:function {function} ; pgr:start_vid ex:A");
+        assert_eq!(refusal(&call), "answered", "{function}");
+        for (parameter, value) in [
+            ("tt:constraint", "\"?c_h >= 4\""),
+            ("tt:shapes", "ex:shapes"),
+            ("tt:vehicle", "ex:truck ; tt:rules ex:rules"),
+        ] {
+            let message = refusal(&format!("{call} ; {parameter} {value}"));
+            assert!(
+                message.contains(&format!("do not take {parameter}:"))
+                    && message.contains("tt:reachable"),
+                "{function}: {message}"
+            );
+        }
+    }
+    let both = refusal(
+        "tt:function pgr:pgr_primBFS ; pgr:start_vid ex:A ; tt:constraint \"?c_h >= 4\" ; tt:shapes ex:s",
+    );
+    assert!(both.contains("tt:constraint or tt:shapes"), "{both}");
+}
+
+/// So is a parameter of one function on another: a departure would not change the route.
+#[test]
+fn a_parameter_of_another_function_is_refused() {
+    for (parameter, value, function) in [
+        ("tt:departure", "100", "tt:routeAt"),
+        ("tt:wait", "false", "tt:routeAt"),
+        ("tt:concavity", "3", "tt:isochrone"),
+        ("tt:max_paths", "2", "tt:paretoRoutes"),
+        ("tt:fine_start_vid", "ex:A", "tt:routeHierarchical"),
+        ("tt:fine_end_vid", "ex:B", "tt:routeHierarchical"),
+    ] {
+        let message = refusal(&format!("{FORTH} ; {parameter} {value}"));
+        assert!(
+            message.contains(&format!("{parameter} is only for {function}")),
+            "{message}"
+        );
+    }
+}
