@@ -1447,6 +1447,8 @@ impl Run<'_> {
                 quiet: true,
                 // A pipeline reruns its steps: its mappings' targets are its own to replace.
                 overwrite_targets: true,
+                // The updates of `then` may leave fewer.
+                max_triples: self.options.max_quads.filter(|_| then.is_empty()),
                 remote: self.options.remote.clone(),
                 #[cfg(feature = "postgres")]
                 database: std::env::var("TRIPLETRAIL_DATABASE").ok(),
@@ -1477,7 +1479,8 @@ impl Run<'_> {
             return load(self.engine, &temp.0, target);
         }
         // The updates see only what this lift gave, in the default graph of a store of its own.
-        let lifted = Engine::new_tripletrail();
+        let (_, token) = self.engine.with_child_cancellation();
+        let lifted = Engine::new_tripletrail().with_cancellation_token(token);
         load(&lifted, &temp.0, &GraphName::DefaultGraph)?;
         for file in self.files(then, &["ru"])? {
             let name = self.show(&file);

@@ -9,6 +9,8 @@ license.workspace = true
 
 [dependencies]
 tripletrail-fx.workspace = true
+# The cancellation of the query or lift a mapping runs for.
+tripletrail-geo.workspace = true
 oxigraph.workspace = true
 oxiri.workspace = true
 # The case of language tags in what is written.

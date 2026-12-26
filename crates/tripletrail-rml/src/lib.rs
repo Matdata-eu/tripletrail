@@ -121,4 +121,52 @@ pub enum RmlError {
     /// An iterator or reference that is not valid JSONPath, or uses a part not supported.
     #[error("RML: JSONPath {path}: {message}")]
     Path { path: String, message: String },
+    /// The scope the mapping runs in ([`tripletrail_geo::cancel`]) said to stop: its time is
+    /// over, or what it holds takes more than its budget.
+    #[error("the mapping has been cancelled")]
+    Stopped,
+}
+
+/// An error once the mapping should stop, for its inner loops.
+fn go_on() -> Result<(), RmlError> {
+    if tripletrail_geo::cancel::stopped() {
+        return Err(RmlError::Stopped);
+    }
+    Ok(())
+}
+
+/// Counts what a mapping holds against its budget, while it is made.
+#[derive(Default)]
+struct Held(usize);
+
+impl Held {
+    /// Counts `bytes` more: an error when they are too many, or the mapping should stop.
+    fn add(&mut self, bytes: usize) -> Result<(), RmlError> {
+        self.0 = self.0.saturating_add(bytes);
+        if !tripletrail_geo::cancel::fits(self.0) {
+            return Err(RmlError::Stopped);
+        }
+        go_on()
+    }
+
+    /// What was counted stays until the mapping is done.
+    fn keep(self) -> Result<(), RmlError> {
+        if !tripletrail_geo::cancel::hold(self.0) {
+            return Err(RmlError::Stopped);
+        }
+        Ok(())
+    }
+}
+
+/// About the bytes a term takes.
+fn term_bytes(term: &oxigraph::model::Term) -> usize {
+    use oxigraph::model::Term;
+    size_of::<Term>()
+        + match term {
+            Term::NamedNode(n) => n.as_str().len(),
+            Term::BlankNode(b) => b.as_str().len(),
+            Term::Literal(l) => l.value().len(),
+            // Of its parts, only that they are there.
+            Term::Triple(_) => 3 * size_of::<Term>(),
+        }
 }
