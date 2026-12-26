@@ -6,7 +6,8 @@ use tripletrail::oxigraph::sparql::QueryResults;
 
 const PREFIXES: &str = "PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
     PREFIX geo: <http://www.opengis.net/ont/geosparql#>
-    PREFIX uom: <http://www.opengis.net/def/uom/OGC/1.0/>";
+    PREFIX uom: <http://www.opengis.net/def/uom/OGC/1.0/>
+    PREFIX st: <http://w3id.org/tripletrail/st#>";
 
 fn number(e: &Engine, expression: &str) -> f64 {
     let query = format!("{PREFIXES} SELECT ({expression} AS ?v) {{}}");
@@ -237,4 +238,93 @@ fn filters_look_over_the_meridian_in_mercator() {
         panic!()
     };
     assert_eq!(rows.count(), 1);
+}
+
+/// A geometry wider than half the world is a narrow one across the meridian for a distance:
+/// the index, whose boxes are as drawn, finds it from both sides.
+#[test]
+fn wide_boxes_are_found_by_their_short_side() {
+    let e = Engine::new().unwrap();
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{
+            <urn:strip> geo:asWKT {} . <urn:point> geo:asWKT {} . <urn:far> geo:asWKT {} }}",
+        wkt("POLYGON((170 9,-170 9,-170 11,170 11,170 9))"),
+        wkt("POINT(175 10)"),
+        wkt("POINT(12 10)"),
+    ))
+    .unwrap();
+    let found = |query: &str| -> Vec<String> {
+        let QueryResults::Solutions(rows) = e.query(&format!("{PREFIXES} {query}")).unwrap() else {
+            panic!()
+        };
+        rows.map(|r| r.unwrap().get("s").unwrap().to_string())
+            .collect()
+    };
+    let near = |g: &str| {
+        found(&format!(
+            "SELECT ?s {{ ?s geo:asWKT ?g
+             FILTER(geof:distance(?g, {}, uom:metre) < 1000) }} ORDER BY ?s",
+            wkt(g)
+        ))
+    };
+    let both = ["<urn:point>", "<urn:strip>"];
+    assert_eq!(near("POINT(175 10)"), both);
+    assert_eq!(near("POLYGON((170 9,-170 9,-170 11,170 11,170 9))"), both);
+    assert_eq!(near("POINT(12 10)"), ["<urn:far>"]);
+    assert_eq!(
+        found(
+            "SELECT ?s { ?s geo:asWKT ?g . ?t geo:asWKT ?h
+             FILTER(?s != ?t && geof:distance(?g, ?h, uom:metre) < 1000) } ORDER BY ?s"
+        ),
+        both
+    );
+}
+
+/// Relations and planar measures take a box as it is drawn, however wide.
+#[test]
+fn relations_take_wide_boxes_as_drawn() {
+    let e = Engine::new().unwrap();
+    e.update(&format!(
+        "{PREFIXES} INSERT DATA {{
+            <urn:west> geo:asWKT {} . <urn:middle> geo:asWKT {} . <urn:east> geo:asWKT {} }}",
+        wkt("POINT(-175 10)"),
+        wkt("LINESTRING(4 50,5 51)"),
+        wkt("POINT(175 10)"),
+    ))
+    .unwrap();
+    let boxed = |west: i32, east: i32| {
+        wkt(&format!(
+            "POLYGON(({west} -80,{east} -80,{east} 80,{west} 80,{west} -80))"
+        ))
+    };
+    for (area, expected) in [
+        (boxed(-170, 170), vec!["<urn:middle>"]),
+        (
+            boxed(-180, 180),
+            vec!["<urn:east>", "<urn:middle>", "<urn:west>"],
+        ),
+    ] {
+        for test in [
+            "geof:sfWithin(?g, AREA)",
+            "geof:sfIntersects(?g, AREA)",
+            "geof:sfContains(AREA, ?g)",
+            "!geof:sfDisjoint(?g, AREA)",
+            "st:ST_Within(?g, AREA)",
+            "st:ST_Intersects(AREA, ?g)",
+        ] {
+            let query = format!(
+                "{PREFIXES} SELECT ?s {{ ?s geo:asWKT ?g FILTER({}) }} ORDER BY ?s",
+                test.replace("AREA", &area)
+            );
+            let QueryResults::Solutions(rows) = e.query(&query).unwrap() else {
+                panic!()
+            };
+            let found: Vec<String> = rows
+                .map(|r| r.unwrap().get("s").unwrap().to_string())
+                .collect();
+            assert_eq!(found, expected, "{test}");
+        }
+    }
+    let planar = format!("st:ST_Area({})", boxed(-170, 170));
+    assert_eq!(number(&e, &planar), 340.0 * 160.0);
 }

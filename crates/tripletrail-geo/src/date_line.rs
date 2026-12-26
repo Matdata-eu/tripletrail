@@ -5,7 +5,9 @@
 //! around the world is written.
 
 use geo::{BoundingRect, Coord, GeodesicArea, Geometry, GeometryCollection};
-use geo::{LineString, MapCoords, Orient, Polygon, orient::Direction};
+use geo::{
+    LineString, MapCoords, MultiLineString, MultiPolygon, Orient, Polygon, orient::Direction,
+};
 use std::borrow::Cow;
 
 /// The surface of the WGS 84 ellipsoid in m².
@@ -97,6 +99,39 @@ fn moved<G: MapCoords<f64, f64, Output = G>>(g: &G, by: f64) -> G {
         x: c.x + by,
         y: c.y,
     })
+}
+
+/// `g` with a point halfway each edge that would go the short way round over the 180 degree
+/// meridian: for a measure too, the edge is then the one that is drawn on a map.
+pub fn as_drawn(g: Geometry<f64>) -> Geometry<f64> {
+    let line = |l: LineString<f64>| {
+        if !is_crossed(&l) {
+            return l;
+        }
+        let mut points: Vec<Coord<f64>> = l.0.first().copied().into_iter().collect();
+        for edge in l.lines() {
+            let width = edge.dx().abs();
+            if width > 180.0 && width < 360.0 {
+                points.push((edge.start + edge.end) / 2.0);
+            }
+            points.push(edge.end);
+        }
+        LineString(points)
+    };
+    let polygon = |p: Polygon<f64>| {
+        let (shell, holes) = p.into_inner();
+        Polygon::new(line(shell), holes.into_iter().map(line).collect())
+    };
+    match g {
+        Geometry::LineString(l) => line(l).into(),
+        Geometry::MultiLineString(m) => MultiLineString(m.into_iter().map(line).collect()).into(),
+        Geometry::Polygon(p) => polygon(p).into(),
+        Geometry::MultiPolygon(m) => MultiPolygon(m.into_iter().map(polygon).collect()).into(),
+        Geometry::GeometryCollection(c) => {
+            Geometry::GeometryCollection(c.into_iter().map(as_drawn).collect())
+        }
+        g => g,
+    }
 }
 
 type Pair<'a> = (Cow<'a, Geometry<f64>>, Cow<'a, Geometry<f64>>);

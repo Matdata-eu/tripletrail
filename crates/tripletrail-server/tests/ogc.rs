@@ -4230,6 +4230,66 @@ fn facets_tiles_and_items_by_a_spatial_relation_to_an_area() {
     assert_eq!(page["numberReturned"], 4);
 }
 
+/// A box over most of the world, as a zoomed-out map draws it, holds everything in it, also for
+/// a distance to it, where the same polygon in a query goes the short way round (#2348).
+#[test]
+fn boxes_over_most_of_the_world_are_as_drawn() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for (i, lon) in [-175, -60, 4, 100, 175].iter().enumerate() {
+        ttl.push_str(&format!(
+            "ex:s{i} a ex:Station ; \
+             geo:hasGeometry [ geo:asWKT \"POINT({lon} 50.8)\"^^geo:wktLiteral ] .\n"
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine);
+    for (west, east, inside) in [(-170, 170, 3), (-180, 180, 5)] {
+        let bbox = format!("bbox={west},-85,{east},85");
+        let area = format!(
+            "area=POLYGON(({west}%20-85,{east}%20-85,{east}%2085,{west}%2085,{west}%20-85))"
+        );
+        for (query, expected) in [
+            (bbox, inside),
+            (area.clone(), inside),
+            (format!("{area}&rel=within"), inside),
+            (format!("{area}&rel=disjoint"), 5 - inside),
+            (format!("{area}&rel=dwithin&dist=0"), inside),
+            (format!("{area}&rel=dwithin&dist=1000"), inside),
+        ] {
+            let (code, _, out) = get(&format!("{base}/kg/tiles/facets/Station?{query}"));
+            assert_eq!(code, 200, "{query}: {out}");
+            assert_eq!(out["features"], expected, "facets, {query}");
+            let (code, _, out) = get(&format!("{base}/kg/ogc/collections/Station/items?{query}"));
+            assert_eq!(code, 200, "{query}: {out}");
+            assert_eq!(out["numberReturned"], expected, "items, {query}");
+            let (code, all) = tile(&format!("{base}/kg/tiles/Station/0/0/0.mvt?{query}"));
+            assert_eq!(code, 200, "{query}");
+            if !query.starts_with("bbox") {
+                let drawn = (0..5).filter(|i| holds(&all, &format!("http://example.com/s{i}")));
+                assert_eq!(drawn.count(), expected, "tile, {query}");
+            }
+        }
+        for rel in ["within", "intersects"] {
+            let model = serde_json::json!({
+                "class": "Station",
+                "area": { "geometry": [west, -85, east, 85], "rel": rel },
+            });
+            let model: String = model
+                .to_string()
+                .bytes()
+                .map(|b| format!("%{b:02X}"))
+                .collect();
+            let (code, _, out) = get(&format!("{base}/kg/search/results?m={model}"));
+            assert_eq!(code, 200, "{out}");
+            assert_eq!(out["count"], inside, "search, {rel}: {out}");
+        }
+    }
+}
+
 /// Select by location (#33): `area=layer:{id}`, the features of another collection, with that
 /// collection's own filters, as the area.
 #[test]

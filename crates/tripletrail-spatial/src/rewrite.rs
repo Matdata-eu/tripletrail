@@ -466,6 +466,14 @@ enum Margin {
 }
 
 impl Margin {
+    /// The margin for the side of a join that is not grown.
+    fn other_side(self) -> Self {
+        match self {
+            Margin::Metres(_) => Margin::Metres(0.0),
+            _ => Margin::None,
+        }
+    }
+
     fn envelope(self, geom: &Geom) -> Option<AABB<[f64; 2]>> {
         let rect = geom.geometry.bounding_rect()?;
         Some(self.around(
@@ -510,7 +518,8 @@ impl Margin {
                 (d, d)
             }
         };
-        // What is near over the 180 degree meridian is at the other end of the world (#2348).
+        // What is near over the 180 degree meridian is at the other end of the world, and what
+        // is wider than half of it may be a narrow one across the meridian (#2348).
         let round = match self {
             Margin::Metres(_) if crs.is_geographic() => 180.0,
             Margin::Metres(_) if tripletrail_geo::is_measured_on_the_ground(crs) => {
@@ -518,7 +527,7 @@ impl Margin {
             }
             _ => f64::INFINITY,
         };
-        if x0 - dx < -round || x1 + dx > round {
+        if x0 - dx < -round || x1 + dx > round || x1 - x0 > round {
             return AABB::from_corners([-1e30, y0 - dy], [1e30, y1 + dy]);
         }
         AABB::from_corners([x0 - dx, y0 - dy], [x1 + dx, y1 + dy])
@@ -779,6 +788,7 @@ fn searches(
     only: Option<&Crs>,
 ) -> Vec<Search> {
     let mut out = Vec::new();
+    let wide = matches!(plan.margin, Margin::Metres(_));
     let reached = |target: &Crs| same_space(target, crs) || plan.crosses_crs();
     if only.is_none() && plan.frame_per_crs() {
         // A distance across CRSs: each CRS of the frame with its own box.
@@ -787,6 +797,7 @@ fn searches(
                 out.push(Search::Frame {
                     only: Some(target),
                     envelope,
+                    wide,
                 });
             }
         }
@@ -798,7 +809,11 @@ fn searches(
             None if plan.crosses_crs() => None,
             None => Some(crs.clone()),
         };
-        out.push(Search::Frame { only, envelope });
+        out.push(Search::Frame {
+            only,
+            envelope,
+            wide,
+        });
     }
     for iri in index.own_trees() {
         let target = Crs::Other(iri.to_owned());
@@ -2192,7 +2207,10 @@ fn sweep_lazy(
         let (own, in_frame) = home(g);
         for (key, (_, side)) in spaces.iter_mut() {
             let bbox = if *key == own {
-                Some(Margin::None.around(&Crs::Crs84, in_frame.unwrap_or(g.bbox)))
+                Some(match in_frame {
+                    Some(f) => Margin::None.around(&Crs::Crs84, f),
+                    None => margin.other_side().around(&g.crs, g.bbox),
+                })
             } else if crosses_crs {
                 let to = key
                     .as_ref()
@@ -2507,12 +2525,14 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
                 Some((envelope.lower(), envelope.upper()))
             };
             for (l, g) in items {
-                let Some(bbox) = boxed(g, Margin::None) else {
+                let (Some(bbox), Some(own)) =
+                    (boxed(g, Margin::None), boxed(g, margin.other_side()))
+                else {
                     continue;
                 };
                 for (crs, _, side) in spaces.values_mut() {
                     let bbox = if same_space(&g.crs, crs) {
-                        Some(bbox)
+                        Some(own)
                     } else {
                         across(&g.crs, bbox, crs)
                     };
@@ -2599,7 +2619,15 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
                         continue;
                     };
                     side.0.push((key, index.geom(e)));
-                    side.1.push(e.bbox());
+                    let (lo, hi) = e.bbox();
+                    side.1.push(match place {
+                        Place::Own(_) => (lo, hi),
+                        _ => corners(
+                            margin
+                                .other_side()
+                                .around(&Crs::Crs84, [lo[0], lo[1], hi[0], hi[1]]),
+                        ),
+                    });
                 }
             }
         }
