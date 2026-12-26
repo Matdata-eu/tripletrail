@@ -1,19 +1,20 @@
 //! Every function, aggregate and service function keeps to the limits of the query that calls
 //! it, whoever adds it: the names come from the library's own lists, and one without an input here
-//! that makes it work fails the test.
+//! that makes it work fails the test. The same for the server's endpoints and formats. Only
+//! SPARQL's own seven aggregates are written out here.
 //!
 //! Servers of their own process, with `--query-memory` and `--timeout`, are sent an input that is
 //! large for each function. For each request:
 //!
 //! - an answer comes within the timeout and [`struct@GRACE`];
-//! - the process grows by at most about twice the query memory;
+//! - the process grows by at most [`MOST_MB`];
 //! - afterwards it does nothing more, and it still runs;
 //! - and when the timeout or the memory stopped it: asked again by a client that leaves, the
 //!   server stops working on it soon, and answers another caller at once.
 //!
 //! `cargo test --release -p tripletrail-server --test heavy_inputs -- --ignored --nocapture` asks
-//! everything (every night, `.github/workflows/limits.yml`). Without `--ignored`,
-//! a few of each kind are asked.
+//! everything, in about half an hour. Without `--ignored`, a few of each kind are asked; that a
+//! plain function has an input that makes it work shows only when everything is.
 //!
 //! - `HEAVY_ONLY=text` asks only what has `text` in its name (several, with commas between).
 //! - `HEAVY_SERVERS=n` runs `n` servers side by side (half the processors otherwise).
@@ -43,7 +44,10 @@ static GRACE: LazyLock<Duration> = LazyLock::new(|| {
     Duration::from_secs(if debug { 8 } else { 2 })
 });
 const MEMORY_MB: u64 = 200;
-/// Twice the query memory, and the request and its answer.
+/// How much the process may grow. More than the query memory, which counts what a query keeps, at
+/// its size: the process also has the request, the answer on its way out, collections that
+/// were just copied to twice their size, and freed memory that the allocator hasn't given back.
+/// What isn't counted at all grows far past this with the inputs here.
 const MOST_MB: u64 = 4 * MEMORY_MB + 100;
 /// Past this the server is killed, before the machine runs out.
 const KILL_MB: u64 = 3000;
@@ -1060,7 +1064,8 @@ const NO_ARGUMENTS: [&str; 7] = [
 ];
 const PERIOD: &str = "tt:period('2020-02-03T00:00:00Z'^^xsd:dateTime, NOW())";
 
-/// The numbers of arguments of the lines of `argument_counts.txt`, by name.
+/// The numbers of arguments of the lines of `argument_counts.txt`, by name. Up to three of a
+/// function that takes any number.
 fn counts() -> BTreeMap<String, Vec<usize>> {
     let mut counts = BTreeMap::new();
     let mut takes = Vec::new();
@@ -1891,7 +1896,7 @@ const BODIES: [(&str, &str); 6] = [
 ];
 
 /// Bodies for each format of RDF: nested, and long.
-const RDF: [(&str, &str, &str); 8] = [
+const RDF: [(&str, &str, &str); 9] = [
     ("text/turtle", "nested turtle", "long turtle"),
     ("application/trig", "nested turtle", "long turtle"),
     ("text/n3", "nested turtle", "long turtle"),
@@ -1900,6 +1905,7 @@ const RDF: [(&str, &str, &str); 8] = [
     ("application/ld+json", "nested jsonld", "long jsonld"),
     ("application/rdf+xml", "nested xml", "long xml"),
     ("application/trix", "nested trix", "long trix"),
+    ("application/rdf+json", "nested rdf/json", "long rdf/json"),
 ];
 const RESULT_FORMATS: [&str; 16] = [
     "json", "xml", "csv", "tsv", "text", "thrift", "protobuf", "parquet", "turtle", "trig", "nt",
@@ -1930,6 +1936,28 @@ fn bodies() -> BTreeMap<&'static str, String> {
             format!(
                 "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:e=\"urn:e:\">{}</rdf:RDF>",
                 nested("<e:A><e:p>", "", "</e:p></e:A>", 200_000)
+            ),
+        ),
+        (
+            "nested rdf/json",
+            format!(
+                "{{\"urn:a\":{{\"urn:p\":[{}]}}}}",
+                nested(
+                    "{\"type\":\"triple\",\"value\":{\"subject\":{\"type\":\"uri\",\"value\":\"urn:a\"},\
+                     \"predicate\":{\"type\":\"uri\",\"value\":\"urn:p\"},\"object\":",
+                    "{\"type\":\"uri\",\"value\":\"urn:o\"}",
+                    "}}",
+                    50_000
+                )
+            ),
+        ),
+        (
+            "long rdf/json",
+            format!(
+                "{{{}\"urn:a\":{{}}}}",
+                many(200_000, &|i| format!(
+                    "\"urn:n{i}\":{{\"urn:p\":[{{\"type\":\"literal\",\"value\":\"{i}\"}}]}},"
+                ))
             ),
         ),
         ("nested trix", nested("<a>", "", "</a>", 1_000_000)),
@@ -2113,7 +2141,7 @@ fn all_probes() -> Vec<Probe> {
 }
 
 #[test]
-#[ignore = "takes long: every night, .github/workflows/limits.yml"]
+#[ignore = "takes half an hour, with a release build"]
 fn everything_keeps_to_the_limits() {
     run(all_probes(), true);
 }
@@ -2149,6 +2177,77 @@ fn a_few_of_each_kind_keep_to_the_limits() {
             .collect(),
         true,
     );
+}
+
+/// The server's formats of RDF and of results are in [`RDF`] and [`RESULT_FORMATS`]: those that
+/// its service description names, and its own.
+#[test]
+fn every_format_of_the_server_is_asked() {
+    use tripletrail_server::rdf_formats::Format;
+    // By their name in http://www.w3.org/ns/formats/: the `Content-Type` and the `?format=`.
+    let named = [
+        ("SPARQL_Results_JSON", None, "json"),
+        ("SPARQL_Results_XML", None, "xml"),
+        ("SPARQL_Results_CSV", None, "csv"),
+        ("SPARQL_Results_TSV", None, "tsv"),
+        ("Turtle", Some("text/turtle"), "turtle"),
+        ("N-Triples", Some("application/n-triples"), "nt"),
+        ("N-Quads", Some("application/n-quads"), "nq"),
+        ("TriG", Some("application/trig"), "trig"),
+        ("RDF_XML", Some("application/rdf+xml"), "rdfxml"),
+        // Written as Turtle.
+        ("N3", Some("text/n3"), "turtle"),
+        ("JSON-LD", Some("application/ld+json"), "jsonld"),
+    ];
+    // One more format here does not compile until it has its line.
+    let own = |format: Format| match format {
+        // In the service description.
+        Format::Rdf(_) => None,
+        Format::RdfJson => Some((Some("application/rdf+json"), "rdfjson")),
+        Format::TriX => Some((Some("application/trix"), "trix")),
+        // Read from bytes, which the bodies here are not.
+        Format::Thrift => Some((None, "thrift")),
+        Format::Protobuf => Some((None, "protobuf")),
+    };
+    let dir = tripletrail_testdir::tempdir("heavy-formats");
+    let data = dir.join("data.nq");
+    std::fs::write(&data, "<urn:a> <urn:p> <urn:b> .\n").unwrap();
+    let server = Heavy::start(&data);
+    let described = ureq::get(&format!("{}/ds", server.started.base()))
+        .set("Accept", "application/n-triples")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    let mut formats: Vec<(Option<&str>, &str)> = [
+        Format::RdfJson,
+        Format::TriX,
+        Format::Thrift,
+        Format::Protobuf,
+    ]
+    .into_iter()
+    .filter_map(own)
+    .collect();
+    let mut found = 0;
+    for line in described.lines().filter(|l| {
+        l.contains("sparql-service-description#resultFormat>")
+            || l.contains("sparql-service-description#inputFormat>")
+    }) {
+        let name = line.rsplit('/').next().unwrap();
+        let name = name.trim_end_matches([' ', '.', '>']);
+        let known = named.iter().find(|n| n.0 == name);
+        let (_, body, results) = known.unwrap_or_else(|| panic!("no input here for {name}"));
+        formats.push((*body, results));
+        found += 1;
+    }
+    assert!(found >= 18, "{described}");
+    for (body, results) in formats {
+        assert!(
+            body.is_none_or(|b| RDF.iter().any(|r| r.0 == b)),
+            "{body:?}"
+        );
+        assert!(RESULT_FORMATS.contains(&results), "{results}");
+    }
 }
 
 /// What a pull request asks: an entry, and how its input starts.
