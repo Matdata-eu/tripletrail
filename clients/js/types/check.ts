@@ -32,6 +32,15 @@ export async function terms(): Promise<Term | undefined> {
   return undefined;
 }
 
+export async function ownWrite(replica: TripleTrail): Promise<boolean> {
+  const changed = await client.update("INSERT DATA { <urn:a> <urn:b> 1 }");
+  const { version, replicas } = await client.graphs.post(null, "<urn:a> <urn:b> 2 .");
+  const held: number = replicas ?? 0;
+  const newest: string | undefined = changed?.version ?? version ?? client.lastVersion;
+  await replica.graphs.get(null, { minVersion: newest });
+  return held > 0 || replica.ask("ASK { <urn:a> <urn:b> 1 }", { minVersion: newest });
+}
+
 export async function bodies(signal: AbortSignal): Promise<Response> {
   await client.graphs.put("urn:g", "<urn:a> <urn:b> 1 .", { signal });
   await client.graphs.put("urn:g", new TextEncoder().encode("<urn:a> <urn:b> 1 ."));

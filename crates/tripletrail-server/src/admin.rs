@@ -733,6 +733,19 @@ pub(crate) fn authorized(state: &State, request: &Request) -> bool {
     }
 }
 
+/// Whether the caller administers the server: `tripletrail:admin` with access control, else
+/// whoever may change it (the holder of the admin token; anyone, without one).
+pub(crate) fn administers(
+    state: &State,
+    request: &Request,
+    caller: Option<&crate::auth::Caller>,
+) -> bool {
+    match &state.auth {
+        Some(_) => caller.is_some_and(crate::auth::Caller::is_admin),
+        None => authorized(state, request),
+    }
+}
+
 /// Whether the request carries `Authorization: Bearer <token>`.
 pub(crate) fn bearer_is(request: &Request, token: &str) -> bool {
     let given = crate::request_header(request, "Authorization")
@@ -952,38 +965,22 @@ pub(crate) fn route(
     let get = matches!(method, Method::Get | Method::Head);
     match rest {
         ["ping"] => Ok(Reply::bytes(200, "text/plain", b"ok\n".to_vec())),
-        ["ready"] => Ok(ready(state, params.has("report"))),
+        ["ready"] => Ok(ready(state, caller, params.has("report"))),
         ["role", name] if get => Ok(role(state, name)),
         ["status"] => Ok(status(state)),
         #[cfg(feature = "replication")]
         ["replication", name, more @ ..] => {
             crate::replication::route(state, request, name, more, params, caller)
         }
-        ["server"] if get => Ok(server_info(state)),
+        ["server"] if get => Ok(server_info(state, administers(state, request, caller))),
         #[cfg(feature = "enterprise")]
         ["license"] if get => {
-            let mut license = state.options.license_status().to_json();
-            let in_use = state
-                .auth
-                .as_ref()
-                .is_some_and(crate::auth::Auth::has_row_rules);
-            license["rowPolicies"] = crate::row_policies::to_json(&state.options, in_use);
-            if state.options.audit_log.is_some() {
-                let licensed = state
-                    .options
-                    .license_status()
-                    .allows(tripletrail_enterprise::features::AUDIT);
-                let mut audit = serde_json::json!({ "running": true, "licensed": licensed });
-                if !licensed {
-                    audit["message"] = crate::AUDIT_UNLICENSED.into();
-                }
-                license["auditLog"] = audit;
-            }
-            Ok(json_reply(200, &license))
+            Ok(json_reply(200, &license_info(state)))
         }
         ["access", more @ ..] => {
             let viewing_as = context.viewer.is_some();
-            crate::access::route(state, request, more, params, caller, viewing_as)
+            let changed = &mut context.access_change;
+            crate::access::route(state, request, more, params, caller, viewing_as, changed)
         }
         ["metrics"] if get => Ok(crate::metrics::render(state)),
         ["limits"] if get => {
@@ -1294,11 +1291,6 @@ fn damaged_file(entry: &Entry) -> Option<String> {
     }
 }
 
-/// `/$/ready`: 200 once the server has started and every dataset's spatial index is built.
-/// A dataset whose files failed their check does not hold readiness back (it answers
-/// queries, and its index may never build): it is listed under `damaged` and reported per
-/// dataset with the file. The check of a large store's files runs in the background and does
-/// not hold readiness back either.
 /// `GET /$/role/{name}` (#217), open like `/$/ready`, for a load balancer to send writes to
 /// the server that takes them: 200 `leader` when this server takes writes to the dataset
 /// (and serves its log to replicas, when on disk), 503 `follower` for a read replica,
@@ -1329,10 +1321,18 @@ fn role(state: &State, name: &str) -> Reply {
     Reply::bytes(status, "text/plain", role.to_vec())
 }
 
-/// `/$/ready`: 200 when every dataset is open and indexed, 503 before. With `report` it answers
-/// 200 either way, with the same body, for a page that shows the state: a browser logs a 503
-/// as a failed request (#420).
-fn ready(state: &State, report: bool) -> Reply {
+/// `/$/ready`: 200 once the server has started and every dataset is open and indexed, 503
+/// before. With `report` it answers 200 either way, with the same body, for a page that shows
+/// the state: a browser logs a 503 as a failed request (#420).
+///
+/// A dataset whose files failed their check does not hold readiness back (it answers
+/// queries, and its index may never build): it is listed under `damaged` and reported per
+/// dataset with the file. The check of a large store's files runs in the background and does
+/// not hold readiness back either.
+///
+/// Anyone may ask, and the status says the same to all. The datasets are named only to who sees
+/// them in `/$/datasets` or `/$/stats` (enterprise #256); `hidden` counts the others.
+fn ready(state: &State, caller: Option<&crate::auth::Caller>, report: bool) -> Reply {
     let registry = state.registry.read_unpoisoned();
     let starting = state.starting.load(Ordering::Relaxed);
     let stopping = state.stopping.load(Ordering::Relaxed);
@@ -1370,14 +1370,32 @@ fn ready(state: &State, report: bool) -> Reply {
         .filter(|(.., d)| d.is_some())
         .map(|(k, ..)| *k)
         .collect();
-    let body = json!({
+    // Without `--auth-config`, everyone may read every dataset.
+    let named = |name: &str| {
+        state.auth.is_none()
+            || (caller.is_some()
+                && (sees_figures(state, caller, &registry, name)
+                    || listed(state, caller, &registry, name).is_some()))
+    };
+    let hidden = json!({
+        "datasets": datasets.iter().filter(|(k, ..)| !named(k)).count(),
+        "copying": copying.iter().filter(|k| !named(k)).count(),
+        "damaged": damaged.iter().filter(|k| !named(k)).count(),
+    });
+    let any_hidden = datasets
+        .iter()
+        .map(|(k, ..)| *k)
+        .chain(&copying)
+        .any(|k| !named(k));
+    let mut body = json!({
         "ready": ready,
         "starting": starting,
         "stopping": stopping,
-        "damaged": damaged,
-        "copying": copying,
+        "damaged": damaged.iter().filter(|k| named(k)).collect::<Vec<_>>(),
+        "copying": copying.iter().filter(|k| named(k)).collect::<Vec<_>>(),
         "datasets": datasets
             .iter()
+            .filter(|(k, ..)| named(k))
             .map(|(k, index, check, damaged)| {
                 let mut v = json!({"spatial_index": index});
                 if let Some(check) = check {
@@ -1390,6 +1408,9 @@ fn ready(state: &State, report: bool) -> Reply {
             })
             .collect::<serde_json::Map<_, _>>(),
     });
+    if any_hidden {
+        body["hidden"] = hidden;
+    }
     json_reply(if ready || report { 200 } else { 503 }, &body)
 }
 
@@ -1426,7 +1447,8 @@ fn status(state: &State) -> Reply {
     Reply::bytes(200, "application/json", json.into_bytes())
 }
 
-fn server_info(state: &State) -> Reply {
+#[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
+fn server_info(state: &State, admin: bool) -> Reply {
     let registry = state.registry.read_unpoisoned();
     let datasets: Vec<Value> = registry
         .datasets
@@ -1467,7 +1489,34 @@ fn server_info(state: &State) -> Reply {
     if let Some(log) = &state.audit {
         info["auditLog"] = audit_log_info(state, log);
     }
+    // For the Server page (enterprise #263): who holds the licence is for admins, not monitors.
+    #[cfg(feature = "enterprise")]
+    if admin {
+        info["license"] = license_info(state);
+    }
     json_reply(200, &info)
+}
+
+/// The enterprise licence as `GET /$/license` answers it: its standing, what it covers, and
+/// what goes on without it (row-level policies, a running audit log).
+#[cfg(feature = "enterprise")]
+fn license_info(state: &State) -> Value {
+    let status = state.options.license_status();
+    let mut license = status.to_json();
+    let in_use = state
+        .auth
+        .as_ref()
+        .is_some_and(crate::auth::Auth::has_row_rules);
+    license["rowPolicies"] = crate::row_policies::to_json(&state.options, in_use);
+    if state.options.audit_log.is_some() {
+        let licensed = status.allows(tripletrail_enterprise::features::AUDIT);
+        let mut audit = json!({ "running": true, "licensed": licensed });
+        if !licensed {
+            audit["message"] = crate::AUDIT_UNLICENSED.into();
+        }
+        license["auditLog"] = audit;
+    }
+    license
 }
 
 /// How the audit log is doing: `required` (`--audit-required`), whether it can be written now,

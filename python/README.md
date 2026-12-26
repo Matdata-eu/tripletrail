@@ -198,6 +198,21 @@ ds.update("INSERT …"); ds.load(path="extra.nt", to_graph=tripletrail.NamedNode
 ds.validate(tripletrail.NamedNode("http://…/shapes"))
 ```
 
+A read replica may lag its leader by a moment. After a write to a dataset on disk, `last_version` is
+the write's version; a replica that gets it as `min_version` (in `query` and `dump`) answers once it
+holds that write. If it doesn't within 10 seconds, or follows another leader by now, that is a
+`RemoteError` with status 503:
+
+```python
+leader = tripletrail.connect("http://leader:7878", dataset="rail", token="…")
+replica = tripletrail.connect("http://replica:7878", dataset="rail")
+leader.update("INSERT DATA { … }")
+replica.query("SELECT …", min_version=leader.last_version)
+```
+
+`last_replicas` is how many replicas held the write when it was answered, on a server with
+`--sync-replicas`.
+
 A report of a server has the texts of `sh:message` without their languages.
 
 - `connect(url, workspace=None, *, dataset=None, token=None, create=False, timeout=None)`:

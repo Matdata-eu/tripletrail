@@ -401,9 +401,11 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (`TRIPLETRAIL_NO_WARM_UP`) leaves all of them to the first query or map request that needs them. A dataset that is not on
   TripleTrail's store keeps no such caches and is skipped.
 - `--cors <origin>` (repeatable) allows cross-origin requests from those origins, `--cors`
-  alone from every origin. Pages may send `Authorization`, `Content-Type`, `Accept` and `X-API-Key`, and
+  alone from every origin. Pages may send `Authorization`, `Content-Type`, `Accept`, `X-API-Key` and
+  `TripleTrail-Min-Version`, and
   read `X-Result-Incomplete`, `X-Cache`, `X-Truncated`, `Server`, `TripleTrail-Violations`,
-  `TripleTrail-Warning` and `TripleTrail-Tile-Version` from answers. Every answer
+  `TripleTrail-Warning`, `TripleTrail-Version`, `TripleTrail-Replicas` and
+  `TripleTrail-Tile-Version` from answers. Every answer
   carries `Server: TripleTrail/<version>`, which names the engine so that query tools can
   recognise it: MatGUI's Explain view (from 6.15.0) and YASGUI's explain plugin (from 1.1.0)
   then ask `/{ds}/explain` for the plan.
@@ -850,9 +852,9 @@ admin token is accepted there too. Queries need no token.
 |---|---|
 | `GET /$/ping` | `ok`: the process answers |
 | `GET /$/role/{name}` | 200 `leader` when the server takes writes to the dataset; 503 `follower` (a read replica), `read-only` or `lease-expired` (a leader past its lease's deadline); open without a token, for load balancers ([promotion](#read-replicas)) |
-| `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. While the datasets open, a request for one that isn't open yet answers 503 with `Retry-After`, not 404. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
+| `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. While the datasets open, a request for one that isn't open yet answers 503 with `Retry-After`, not 404. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. With `--auth-config`, a dataset is named only to a caller who may see it (without a key when `anonymous` allows it, else with a key that reads it, or one of the monitor or admin group); the answer to others has `hidden` instead, how many datasets it leaves out, and how many of those are being copied or are damaged. The status is the same for everyone, and credentials that are not accepted are no error here. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
 | `GET /$/status` | readiness per dataset |
-| `GET /$/server` | version, uptime, settings, datasets, who may change datasets (`changes`: `auth-config`, the callers its configuration lets, `admin-token`, or `open`, anyone), and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live); with an audit log (Enterprise), `auditLog`: whether it is `required`, whether it is `writable` now, and the entries `lost` since the start |
+| `GET /$/server` | version, uptime, settings, datasets, who may change datasets (`changes`: `auth-config`, the callers its configuration lets, `admin-token`, or `open`, anyone), and figures the server keeps anyway: `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes` (the process's resident memory, Linux), `memoryLimit` (`--memory-limit`), `freeDiskBytes` (free space where the datasets live); with an audit log (Enterprise), `auditLog`: whether it is `required`, whether it is `writable` now, and the entries `lost` since the start; for an administrator (Enterprise), `license`: what `GET /$/license` answers |
 | `GET /$/datasets` | datasets and aliases, with Fuseki's `ds.name`, `ds.state`, `ds.services` and ours (mode, location, aliases...), and the `title` and `description` the `--catalog` file gives them (on the name, or the alias that names it), which the Datasets page shows |
 | `GET /$/datasets/{name}` | one of them, with triple and graph counts |
 | `GET /$/datasets/{name}/profile` | what the dataset contains, for generated shapes and the map: see [Dataset profile](#dataset-profile) |
@@ -2432,7 +2434,9 @@ until it has applied the leader's log that far, for up to 10 s, then answers `50
 counts under the dataset's `maxConcurrent`, and at most half of the server's `--threads` wait
 at once (over all its replicas): past that, and for a version of another timeline (the leader's dataset was
 replaced), the replica answers `503` at once. Datasets that are not replicas ignore the
-header.
+header. The [JavaScript client](library.md#javascript-client) (`minVersion`) and the
+[Python package](../python/README.md#a-server-workspaces-and-datasets) (`min_version`) send it for
+you (#2099), and with `--cors` a page may read and send both headers.
 
 **Synchronous replicas.** With `--sync-replicas N` (`TRIPLETRAIL_SYNC_REPLICAS`, default 0) on the
 leader, a write to an on-disk dataset answers only once N replicas hold it, so losing the leader
@@ -2786,7 +2790,8 @@ Without policies, the groups decide what a caller may do: every identified calle
 included, when allowed) may read, the groups `tripletrail:writer` and `tripletrail:admin` may write,
 and `tripletrail:admin` may change things under `/$/`. A request with no identity is 401 (with
 `WWW-Authenticate: Bearer`, and `Basic` when there are users), an identity that is not enough is 403. `/$/ping`, `/$/role/{name}` and `/$/ready`
-stay open for health checks. The web UI's own pages and files (`/$/ui/`, and `/~/` with the tools
+stay open for health checks; [security](security.md#a-caller-on-the-network-without-credentials)
+lists what they tell. The web UI's own pages and files (`/$/ui/`, and `/~/` with the tools
 app) hold no data and answer without credentials too, so that a browser can open them and give its
 key; `/` leads a browser there. `--update-token` and `--admin-token` keep working as two built-in
 keys (agent `urn:tripletrail:admin`, groups `tripletrail:writer` and `tripletrail:admin`).
@@ -3650,7 +3655,8 @@ version.
   file or a backup) and a write to another store are not counted: the line has
   `"uncounted": true` instead. A line with neither wrote no quads (an update that changed
   nothing; an admin call that holds no data, or removes a whole dataset, which its `path`
-  says).
+  says). A change of access under `/$/access` has `change`: which key, policy, row rule or
+  version, and what it gives (see [TripleTrail Enterprise](enterprise.md#audit-log)).
 
   `hash` is the SHA-256 (hex) of the previous line's `hash` (64 zeros before the first), a
   newline, and the line without `hash` as canonical JSON (keys sorted, no spaces), so a line
@@ -4313,7 +4319,9 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
 - **Tasks & backups**: background tasks, and backups with restore.
 - **Server**: version, uptime, memory in use against `--memory-limit`, free disk, requests now
   and per minute, result cache hits, a row per dataset (triples, size on disk and in memory,
-  requests per minute, cache hits, spatial index, last write, last backup) and the settings. It
+  requests per minute, cache hits, spatial index, last write, last backup) and the settings; for
+  an administrator of an Enterprise server also the licence (see
+  [the licence](enterprise.md#checking-a-licence)). It
   refreshes every 10 seconds while shown, from `GET /$/server`, `GET /$/stats` and
   `GET /$/backups-list`.
 
@@ -4646,7 +4654,7 @@ dataset answers 405.
 - `GET /{ds}/import`: `{"maxBytes", "kept", "schemaTools"}`, the largest file it takes
   (`--max-body`, at most 256 MiB), how many files it keeps, and whether the server runs the
   schema tools (`--schema-tools`).
-- `POST /{ds}/import?name=NAME[&file=ENTRY][&options=…][&geometry=guess][&namespace=IRI]`: the file as the body. `NAME`
+- `POST /{ds}/import?name=NAME[&file=ENTRY][&options=…][&geometry=guess][&decimal=comma|point][&namespace=IRI]`: the file as the body. `NAME`
   (ASCII letters, digits, `.`, `-`, `_`; other names are refused) chooses the format as a file name does; `options` are
   Facade-X options (by default `csv.headers=true` for `.csv` and `.tsv`, with the separator the
   first row has most of outside quotes when it isn't the usual one: `csv.delimiter=;`, `%09` for
@@ -4661,6 +4669,11 @@ dataset answers 405.
   columns named `lat` and `lon`, `wkt` or `geometry`, or `x` and `y` (and the like, also in Dutch
   and German), when all values in the first 200 rows are numbers in degrees, or WKT. With
   `options`, `geometry=guess` does the same if they name no `geo.` option.
+  `decimal` is the decimal sign of a CSV file's numbers (#2100). Without it, that is the comma when
+  the cells are separated by `;` or tabs and a column has numbers such as `23,689` and no other
+  text; between commas `1,234` may be a thousand, so the comma has to be asked for. The drafted
+  lift then casts such columns to numbers (`xsd:decimal(REPLACE(STR(…), ",", "."))`), except a
+  column that also has numbers with a point, which stays text.
   Of an archive, `file` names the file in it to read. Without it, a zip or tar with Shapefiles
   is read as its first `.shp`, and another archive gives the names of its files (as one with
   Shapefiles does with the option `archive.matches`, `media-type` or `triplifier`). A `.shp`,
@@ -4670,8 +4683,9 @@ dataset answers 405.
   first records, about 300 triples as N-Triples), `triples`, `truncated`, `namespace`, `whole`,
   `kinds`, `warnings` (sentences on what to know about the file though it was read, such as a
   coordinate system that is [not known](facade-x.md#coordinate-systems), the columns of a CSV
-  file with `;` or tabs whose numbers have a decimal comma: they stay text, #2014, and what the
-  drafted lift does not keep), `coordinates` (the
+  file whose numbers have a decimal comma, and whether they are read as numbers or stay text, and
+  what the drafted lift does not keep), `decimal` (`comma` or `point` for a CSV file, else `null`),
+  `coordinates` (the
   coordinates found in a CSV file, else `null`: `{"options", "columns", "needsCrs"}`, the options
   that read them, and whether they are no degrees and need `geo.crs` with those), `schema`, `schemaTool` (`xsd`, `jsonschema`, `openapi` or `asn1` when the file is itself a schema the
   [schema tools](rml.md#schema-files) read, else `null`) and `query`, the drafted lift (below). A file that cannot be read is answered 422.
@@ -5819,9 +5833,12 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   filter, nor a facet's bare `{key}=value`: a tile asked with it has the bytes of one asked
   without; it is part of the tag. A client that builds its own tile URLs takes the token from
   the style or the endpoint below, and adds its filters after it with `&`.
-  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …}` (`dataVersion` as
-  in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a page that checks
-  it gets `304` until the data changes. It reads the data version only, not the collections, so
+  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …, "tilesBehind": …}`
+  (`dataVersion` as in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a
+  page that checks it gets `304` until the data changes. `tilesBehind` is `true` while a tile may
+  still be drawn from the data before the last write, until the map's indexes are brought up to
+  date (under a second after a small write): a page that asked its tiles meanwhile asks them once
+  more when it is `false` (the `ETag` ends in `-behind` until then). It reads the data version only, not the collections, so
   it stays quick while they are made again after a write. The style's, facets' (`/tiles/facets`
   and `/tiles/facets/{collection}`) and search's answers carry the token in the header
   `TripleTrail-Tile-Version` too (exposed to other origins by CORS). Both are `null` or left out
@@ -5845,7 +5862,7 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   tightening access, or run with `--tile-max-age 0` where that window matters.
 - The web UI's Map page asks `/{ds}/tiles/version` every 30 seconds while it is visible and
   when it shows again, takes the `TripleTrail-Tile-Version` of its style, facets and search
-  answers, and on a new version moves its tiles to it (#869).
+  answers, and on a new version moves its tiles to it (#869), once more when `tilesBehind` ends.
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
@@ -6322,8 +6339,12 @@ curl http://localhost:7878/kg/api/openapi.json
     answer reports `columns` (each column's key), `created`, `updated`, `rejected`, `flagged`
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
     id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
-    `warnings` names the columns of a `;` separated file whose numbers have a decimal comma
-    (`23,689`): a key of numbers refuses them, a key of text keeps them as text (#2014).
+    `"decimal": "comma"` or `"point"` in the body is the decimal sign of the numbers (#2100).
+    Without it, that is the comma when the cells are separated by `;` and a column of a key of
+    numbers has values such as `23,689` and no other text. A key of numbers then takes `23,689`
+    as 23.689, unless its column also has numbers with a point; a key of text keeps the text. The
+    answer's `decimal` is the sign that was used, the columns read so have `"decimal": "comma"`,
+    and `warnings` names them, and those whose decimal commas are refused or stay text (#2014).
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
     A column of a link (a key whose values are records of another dataset) takes their IRIs,
     or (#1495) `{"key": "from", "match": "code"}`: each value (each of several, separated by

@@ -3426,10 +3426,10 @@ fn a_reader_shape_of_several_classes_lists_each() {
     }
 }
 
-/// Numbers with a decimal comma (#2014): the import's answer names the columns, and says whether
-/// they are refused or stay text.
+/// Numbers with a decimal comma (#2014, #2100): read as numbers for a key of numbers, and the
+/// answer names their columns; refused when the request says that the point is the decimal sign.
 #[test]
-fn a_csv_import_warns_about_decimal_commas() {
+fn a_csv_import_reads_decimal_commas() {
     let engine = Engine::new_tripletrail();
     engine
         .load(
@@ -3441,20 +3441,52 @@ fn a_csv_import_warns_about_decimal_commas() {
         .unwrap();
     let base = start(engine);
     let import = format!("{base}/kg/api/import?dry=true");
-    let csv = "code;km;height;note\nB2;23,689;4,0;0,5\nB3;7;;1\n";
-    let (status, _, report) = write("POST", &import, &json!({ "dataset": "Bridge", "csv": csv }));
-    assert_eq!(status, 422, "{report}");
-    assert_eq!(report["rejected"], 1, "{report}");
+    let csv = "code;km;height;note\nB2;23,689;4,0|4,5;0,5\nB3;7;;1\n";
+    let send = |url: &str, csv: &str, decimal: &str| {
+        let mut body = json!({ "dataset": "Bridge", "csv": csv });
+        if !decimal.is_empty() {
+            body["decimal"] = decimal.into();
+        }
+        let (status, _, report) = write("POST", url, &body);
+        (status, report)
+    };
+    let (status, report) = send(&import, csv, "");
+    assert_eq!((status, &report["rejected"]), (200, &json!(0)), "{report}");
+    assert_eq!(report["decimal"], "comma", "{report}");
+    let read: Vec<_> = report["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.get("decimal").is_some())
+        .collect();
+    assert_eq!(read, [false, true, true, false], "{report}");
     assert_eq!(
         report["warnings"],
         json!([
-            "Numbers with a decimal comma in km and height: they are refused. Write them with a \
-             point in the file (23.689 for 23,689).",
+            "Numbers with a decimal comma in km and height: they are read as numbers, 23,689 as \
+             23.689.",
             "Numbers with a decimal comma in note: they stay text. Write them with a point in the \
-             file (23.689 for 23,689)."
+             file (0.5 for 0,5)."
         ]),
         "{report}"
     );
+    let (status, report) = send(&import, csv, "point");
+    assert_eq!((status, &report["rejected"]), (422, &json!(1)), "{report}");
+    assert!(
+        report["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("in km: they are refused"),
+        "{report}"
+    );
+    // Between commas only when asked; never in a column with points too.
+    let commas = "code,km\nB4,\"1,234\"\n";
+    assert_eq!(send(&import, commas, "").0, 422);
+    assert_eq!(send(&import, commas, "comma").0, 200);
+    assert_eq!(send(&import, "code;km\nB5;1,5\nB6;1.234\n", "comma").0, 422);
+    assert_eq!(send(&import, commas, "dot").0, 400);
+    let (status, report) = send(&import.replace("?dry=true", ""), csv, "");
+    assert_eq!(status, 200, "{report}");
     let csv = csv.replace(',', ".");
     let (_, _, report) = write("POST", &import, &json!({ "dataset": "Bridge", "csv": csv }));
     assert_eq!(

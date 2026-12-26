@@ -714,6 +714,60 @@ HarbourMarket,fail,https://example.org/rail#Always
 MillQuarry,unknown,https://example.org/rail#AtNight
 ```
 
+Both rules can live in one graph, and a call can check only some of them. Put them together, and say
+of each what kind of rule it is, in a property of your own:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/era/update --data-urlencode 'update=
+  PREFIX ex: <https://example.org/rail#>
+  INSERT { GRAPH ex:allRules { ?s ?p ?o } }
+  WHERE { GRAPH ?g { ?s ?p ?o } FILTER(?g IN (ex:rinf, ex:noise)) } ;
+  INSERT DATA { GRAPH ex:allRules {
+    <http://w3id.org/tripletrail/compat/rinf#wheelSetGauge> ex:kind ex:Technical .
+    ex:quietRule ex:kind ex:Operating .
+  } }'
+```
+
+A sub-select that projects `?rule` chooses. Here only the operating rules count, for a loud train of
+standard gauge:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX era:  <http://data.europa.eu/949/>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?section ?result ?broken WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:compatibilityReport ;
+       tt:rules ex:allRules ; tt:focus "c_track" ;
+       pgr:edge ?edge ; tt:result ?result ; tt:rule ?broken .
+    VALUES (?v_property ?v_value) {
+      (ex:noise ex:Loud)
+      (era:wheelSetGauge <http://data.europa.eu/949/concepts/nominal-track-gauges/1435>)
+    }
+    { SELECT ?rule WHERE { GRAPH ex:allRules { ?rule ex:kind ex:Operating } } }
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+ORDER BY ?section
+```
+
+<!-- test: output -->
+```text
+section,result,broken
+HarbourMarket,fail,https://example.org/rail#quietRule
+MillQuarry,unknown,https://example.org/rail#quietRule
+```
+
+Without the sub-select, the gauge of the section from Harbour to Market is in the report as well.
+
 A rule with its own `sh:message` gives that instead. See [compatibility](../routing.md#compatibility-shacl) for
 how rules are written and what the profile covers.
 

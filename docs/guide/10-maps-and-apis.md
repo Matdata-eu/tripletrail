@@ -1194,7 +1194,10 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     value as old → new, and the geometry as the point's latitude and longitude. A cell that cannot
     be written is outlined, with the reason under the row ("maxSpeed: “fast” is not a whole
     number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). Columns of numbers with a decimal comma (`23,689`)
-    are named above the rows: only the geometry reads them, so write the others with a point. A row that breaks a
+    are named above the rows. In a file with `;` between the cells they are read as numbers for a
+    key of numbers, and the rows show them as they will be written (23.689). **Decimal sign of its
+    numbers**, under the file in the first step, changes that; choose *comma* for a file with
+    commas between the cells, where `"1,234"` may also be a thousand. A row that breaks a
     shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **Needs
     a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
     that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves
@@ -1843,6 +1846,21 @@ curl -s http://localhost:7878/ds/tiles/style.json | grep -oF "/ds/tiles/all/{z}/
 `v` is not a filter: a tile with it has the same bytes as one without, and an application that
 builds its own tile URLs adds its filters after it with `&`. The map's style, facets and
 search answers carry the token in a `TripleTrail-Tile-Version` header too.
+
+Right after a write, a tile may still be drawn from the data before it, for a moment and also
+under the new token. `/ds/tiles/version` says so with `"tilesBehind":true`. A page that asked for
+tiles meanwhile looks again until it is `false`, and then asks for its tiles once more. The Map
+page does this by itself. Without a write under way it is `false`:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/tiles/version | grep -o '"tilesBehind":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"tilesBehind":false
+```
 
 A tile asked with the current token may be kept for an hour without asking again
 (`--tile-max-age`, see the production chapter): an anonymous caller's tile says so to a CDN or

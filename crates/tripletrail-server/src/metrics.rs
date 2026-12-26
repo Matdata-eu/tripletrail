@@ -558,6 +558,24 @@ pub(crate) fn render(state: &State) -> Reply {
     }
 
     #[cfg(feature = "enterprise")]
+    if let Some(license) = state.options.license_status().license {
+        use tripletrail_enterprise::license::Date;
+        out.family(
+            "tripletrail_license_expiry_timestamp_seconds",
+            "gauge",
+            "When the TripleTrail Enterprise licence ends, in seconds since 1970: the end (UTC) \
+             of its last day. The enterprise features go on for 30 days more. Absent without a \
+             licence that this server accepts.",
+        );
+        let days = Date::new(1970, 1, 1).map_or(0, |d| d.days_until(license.expires) + 1);
+        out.sample(
+            "tripletrail_license_expiry_timestamp_seconds",
+            &[],
+            days * 86_400,
+        );
+    }
+
+    #[cfg(feature = "enterprise")]
     if let Some(log) = &state.audit {
         out.family(
             "tripletrail_audit_log_failures_total",

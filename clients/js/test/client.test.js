@@ -3,7 +3,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -368,5 +368,78 @@ test("the guide's examples print what the guide says", async () => {
     }
   } finally {
     child.kill();
+  }
+});
+
+test("a read from a replica that lags sees the write whose version it gives (#2099)", async () => {
+  const at = mkdtempSync(join(tmpdir(), "tripletrail-js-replica-"));
+  const children = [];
+  // Between the replica and its leader: holds the leader's answers while `paused` is a promise.
+  let paused = null;
+  let leaderUrl;
+  const between = createServer((req, res) => {
+    const { hostname, port } = new URL(leaderUrl);
+    const headers = { ...req.headers, connection: "close" };
+    const ask = httpRequest({ hostname, port, path: req.url, method: req.method, headers }, async (answer) => {
+      await paused;
+      res.writeHead(answer.statusCode, answer.headers);
+      answer.pipe(res);
+    });
+    ask.on("error", () => res.destroy());
+    req.pipe(ask);
+  });
+  try {
+    let started = await start(["--location", join(at, "leader"), "--dataset", "rail", "--admin-token", ADMIN, "--update-token", WRITER]);
+    children.push(started.child);
+    leaderUrl = started.address;
+    const leader = new TripleTrail(leaderUrl, { dataset: "rail", token: WRITER });
+    const first = await leader.update("INSERT DATA { <urn:a> <urn:b> 1 }");
+    assert.deepEqual([first.added, first.removed], [1, 0]);
+    assert.match(first.version, /^[^:]+:\d+:\d+$/);
+    assert.equal(leader.lastVersion, first.version);
+
+    await new Promise((r) => between.listen(0, "127.0.0.1", r));
+    const follow = `rail=http://127.0.0.1:${between.address().port}/rail`;
+    started = await start(["--location", join(at, "replica"), "--follow", follow, "--follow-token", ADMIN]);
+    children.push(started.child);
+    const replica = new TripleTrail(started.address, { dataset: "rail" });
+    assert.equal(await replica.ask("ASK { <urn:a> <urn:b> 1 }", { minVersion: first.version }), true);
+
+    let go;
+    paused = new Promise((r) => (go = r));
+    const { version } = await leader.graphs.post(null, "<urn:a> <urn:b> 2 .");
+    assert.notEqual(version, first.version);
+    const ask = "ASK { <urn:a> <urn:b> 2 }";
+    assert.equal(await replica.ask(ask), false);
+    let answered = false;
+    const reads = Promise.all([
+      replica.ask(ask, { minVersion: version }).finally(() => (answered = true)),
+      replica.graphs.get(null, { minVersion: version }),
+    ]);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(answered, false);
+    go();
+    const [seen, graph] = await reads;
+    assert.equal(seen, true);
+    assert.match(graph, /"2"/);
+
+    // The version of another leader is an error, not an old answer.
+    const other = version.replace(/^[^:]+/, "00");
+    await assert.rejects(replica.ask(ask, { minVersion: other }), (e) => {
+      assert.ok(e instanceof TripleTrailError);
+      assert.deepEqual([e.status, e.timedOut], [503, false]);
+      assert.match(e.message, /timeline/);
+      return true;
+    });
+    assert.equal(leader.lastVersion, version);
+  } finally {
+    between.closeAllConnections();
+    between.close();
+    for (const child of children) {
+      const gone = new Promise((r) => child.on("exit", r));
+      child.kill();
+      await gone;
+    }
+    rmSync(at, { recursive: true, force: true });
   }
 });

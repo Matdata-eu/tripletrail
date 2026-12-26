@@ -273,6 +273,9 @@ curl -H "TripleTrail-Min-Version: $version" --data-urlencode 'query=ASK { <x:a> 
   http://replica:7878/rail/query
 ```
 
+The JavaScript client and the Python package have this built in: see
+[reading your own writes](14-high-availability.md#stale-reads-and-reading-your-own-writes).
+
 To lose no answered write when the leader's machine dies, start the leader with
 `--sync-replicas 1`: each write then answers only once a replica holds it too (a millisecond or
 two more per write), and its `TripleTrail-Replicas` header says how many do. If no replica answers
@@ -504,7 +507,9 @@ below instead.
   builds the spatial index again by itself, so `/$/ready` turns `200` without a spatial query
   asking for it. A script or dashboard that shows
   the state rather than routing traffic asks `/$/ready?report`, which answers `200` either
-  way, with `ready` in its body. The Docker image's health check calls `tripletrail health`.
+  way, with `ready` in its body. The body names the datasets to callers who may see them; a closed
+  server tells a probe without a key only how many there are. The Docker image's health check calls
+  `tripletrail health`.
 
 <!-- test: run -->
 ```sh
@@ -599,6 +604,27 @@ curl -s 'http://localhost:7878/$/metrics' | grep '^tripletrail_budget_trips_tota
 tripletrail_budget_trips_total{dataset="rail_v1",budget="memory"} 1
 tripletrail_budget_trips_total{dataset="rail_v1",budget="rows"} 1
 tripletrail_budget_trips_total{dataset="rail_v1",budget="partial"} 0
+```
+
+- On an Enterprise server, `tripletrail_license_expiry_timestamp_seconds` is when the licence
+  ends. Administrators see the same on the Server page, and a warning over every page from 30 days
+  before. This Prometheus rule tells you two months ahead, and when the server has no licence that
+  it accepts (`job="tripletrail"` is the name of your scrape job):
+
+```yaml
+groups:
+  - name: tripletrail-licence
+    rules:
+      - alert: TripleTrailLicenceEnds
+        expr: tripletrail_license_expiry_timestamp_seconds - time() < 60 * 86400
+        for: 1h
+        annotations:
+          summary: "The TripleTrail licence of {{ $labels.instance }} ends in {{ $value | humanizeDuration }}"
+      - alert: TripleTrailLicenceMissing
+        expr: up{job="tripletrail"} == 1 unless on (instance) tripletrail_license_expiry_timestamp_seconds
+        for: 1h
+        annotations:
+          summary: "{{ $labels.instance }} has no TripleTrail licence that it accepts"
 ```
 
 - For Grafana, import [`deploy/grafana/tripletrail.json`](../../deploy/grafana/tripletrail.json)
@@ -1265,7 +1291,9 @@ tail -n 1 audit.jsonl
 ```
 
 `graphs` says how many quads the update added to and removed from each graph (`null` is the
-default graph).
+default graph). The line of an access change has a `change` instead: the id, groups and datasets
+of a key that was made or revoked, or the hash of a dataset's policies before and after. The key
+itself is never in the log.
 
 Each line carries the hash of the line before it, so a line that is removed, changed or moved
 breaks the chain, and `tripletrail audit verify` finds it:

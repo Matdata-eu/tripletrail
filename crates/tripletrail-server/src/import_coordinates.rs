@@ -79,31 +79,34 @@ fn first_rows(bytes: &[u8], delimiter: u8) -> Option<(Vec<String>, Vec<csv::Byte
     Some((headers, rows))
 }
 
-/// What to say of the columns of a CSV file whose numbers have a decimal comma (#2014).
-pub(crate) fn decimal_commas(bytes: &[u8], delimiter: u8) -> Option<String> {
+/// The columns of a CSV file whose numbers have a decimal comma (#2014), and the first of those.
+pub(crate) fn decimal_commas(bytes: &[u8], delimiter: u8) -> Option<(Vec<String>, String)> {
     let (headers, rows) = first_rows(bytes, delimiter)?;
-    let found: Vec<(&str, &str)> = headers
-        .iter()
+    let mut first = None;
+    let names: Vec<String> = headers
+        .into_iter()
         .enumerate()
         .filter_map(|(c, name)| {
             let cells = rows
                 .iter()
                 .map(|r| std::str::from_utf8(r.get(c).unwrap_or_default()).unwrap_or("?"));
-            Some((
-                name.as_str(),
-                crate::decimal_comma::example(delimiter, cells)?,
-            ))
+            let example = crate::decimal_comma::example(delimiter, cells)?;
+            first.get_or_insert_with(|| example.to_owned());
+            Some(name)
         })
         .collect();
-    let (_, example) = found.first()?;
-    let names: Vec<&str> = found.iter().map(|(name, _)| *name).collect();
-    Some(format!(
+    Some((names, first?))
+}
+
+/// What to say of those columns when they are not read as numbers.
+pub(crate) fn stay_text((names, example): &(Vec<String>, String)) -> String {
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    format!(
         "Numbers with a decimal comma in {}: they stay text, so they cannot be compared or added \
-         up. Write them with a point in the file ({} for {example}), or convert them in the query, \
-         such as with xsd:decimal(REPLACE(STR(?value), \",\", \".\")).",
+         up. Choose the comma as the decimal sign to read {example} as {}.",
         crate::decimal_comma::listed(&names),
         example.replace(',', "."),
-    ))
+    )
 }
 
 /// The coordinates in a CSV file whose first row names its columns, separated by `delimiter`.

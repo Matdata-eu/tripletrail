@@ -105,13 +105,26 @@ export interface QueryOptions {
   maxRows?: number;
   /** Answer the first rows of a larger result instead of refusing it (413). */
   partial?: boolean;
+  /**
+   * The `version` of a write: a replica answers once it holds that write, or refuses with a 503
+   * when it doesn't in time.
+   */
+  minVersion?: string;
   /** The format of the answer, for `query` and `construct`. */
   accept?: string;
   signal?: AbortSignal;
 }
 
+/** Where a write stands, as far as the server tells. */
+export interface WriteResult {
+  /** For the `minVersion` of a read from a replica; for a dataset on disk. */
+  version?: string;
+  /** How many replicas hold the write already, on a server with `--sync-replicas`. */
+  replicas?: number;
+}
+
 /** The quads an update added and removed, net, over the whole request. */
-export interface UpdateCounts {
+export interface UpdateCounts extends WriteResult {
   added: number;
   removed: number;
 }
@@ -149,6 +162,8 @@ export class TripleTrail {
   readonly datasetName: string;
   readonly graphs: GraphStore;
   readonly admin: Admin;
+  /** The version of the newest write made with this object, once the server gave one. */
+  readonly lastVersion: string | undefined;
   dataset(name: string): TripleTrail;
   request(method: string, path: string, options?: RequestOptions): Promise<Response>;
   query(query: string, options?: QueryOptions): Promise<Response>;
@@ -160,10 +175,13 @@ export class TripleTrail {
 }
 
 export class GraphStore {
-  get(graph: GraphName, options?: { accept?: string; signal?: AbortSignal }): Promise<string>;
-  put(graph: GraphName, data: Body, options?: { contentType?: string; signal?: AbortSignal }): Promise<void>;
-  post(graph: GraphName, data: Body, options?: { contentType?: string; signal?: AbortSignal }): Promise<void>;
-  delete(graph: GraphName, options?: { signal?: AbortSignal }): Promise<void>;
+  get(
+    graph: GraphName,
+    options?: { accept?: string; minVersion?: string; signal?: AbortSignal },
+  ): Promise<string>;
+  put(graph: GraphName, data: Body, options?: { contentType?: string; signal?: AbortSignal }): Promise<WriteResult>;
+  post(graph: GraphName, data: Body, options?: { contentType?: string; signal?: AbortSignal }): Promise<WriteResult>;
+  delete(graph: GraphName, options?: { signal?: AbortSignal }): Promise<WriteResult>;
 }
 
 export interface CreateDatasetOptions {
