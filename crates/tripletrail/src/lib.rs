@@ -1890,6 +1890,12 @@ impl Engine {
         &self.networks
     }
 
+    /// Counts what a result keeps besides the query's own rows, against the limit of this
+    /// engine's queries.
+    pub fn held_rows(&self) -> pgr::held::HeldRows {
+        pgr::held::HeldRows::new(self.cancellation.as_ref())
+    }
+
     /// Timings of the most recent routing call.
     pub fn last_routing_stats(&self) -> tripletrail_pgr::QueryStats {
         self.pgr.last_stats()

@@ -36,6 +36,30 @@ pub trait Evaluator: Sync {
         false
     }
 
+    /// Counts one more solution that the run keeps for its results, or says why it may not keep
+    /// more. Asked for each solution of a validator's queries, but not for those that
+    /// [`Evaluator::select_constraint`] gives, which it counts itself.
+    fn hold(&self, _row: &QuerySolution) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Counts one more triple that a rule made, or says why the rules may not keep more.
+    fn hold_triple(&self, _triple: &Triple) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Counts a triple of [`Evaluator::hold_triple`] no longer: it was there already.
+    fn release_triple(&self, _triple: &Triple) {}
+
+    /// As [`Evaluator::hold_triple`], for a solution kept to say where a triple came from.
+    /// Those of [`Evaluator::select_native`] are counted there.
+    fn hold_origin(&self, _row: &QuerySolution) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Counts a solution of [`Evaluator::hold_origin`] no longer.
+    fn release_origin(&self, _row: &QuerySolution) {}
+
     /// Rewrites a query (with its focus nodes injected) before it is evaluated: the tripletrail
     /// engine plans it as its own queries. As it is by default.
     fn prepare(&self, query: Query) -> Query {
@@ -1063,9 +1087,15 @@ impl Runner<'_> {
         bindings: Bindings,
     ) -> Result<Vec<QuerySolution>, ShaclError> {
         match self.results(q, bindings)? {
-            QueryResults::Solutions(s) => s
-                .collect::<Result<_, _>>()
-                .map_err(|e| ShaclError::Query(e.to_string())),
+            QueryResults::Solutions(solutions) => {
+                let mut kept = Vec::new();
+                for s in solutions {
+                    let s = s.map_err(|e| ShaclError::Query(e.to_string()))?;
+                    self.evaluator.hold(&s).map_err(ShaclError::Query)?;
+                    kept.push(s);
+                }
+                Ok(kept)
+            }
             _ => Err(ShaclError::Shape("expected a SELECT query".into())),
         }
     }
@@ -1111,9 +1141,13 @@ impl Runner<'_> {
                 let QueryResults::Solutions(solutions) = self.on_data(select)? else {
                     return Err(ShaclError::Shape("expected solutions".into()));
                 };
-                solutions
-                    .collect::<Result<_, _>>()
-                    .map_err(|e| ShaclError::Query(e.to_string()))?
+                let mut kept = Vec::new();
+                for s in solutions {
+                    let s = s.map_err(|e| ShaclError::Query(e.to_string()))?;
+                    self.evaluator.hold_origin(&s).map_err(ShaclError::Query)?;
+                    kept.push(s);
+                }
+                kept
             }
         };
         let mut out = Vec::new();
@@ -1156,10 +1190,14 @@ impl Runner<'_> {
                 let Some(object) = term(&t.object) else {
                     continue;
                 };
-                out.push((
-                    Triple::new(subject, predicate, object),
-                    Arc::clone(&solution),
-                ));
+                let triple = Triple::new(subject, predicate, object);
+                self.evaluator
+                    .hold_triple(&triple)
+                    .map_err(ShaclError::Query)?;
+                out.push((triple, Arc::clone(&solution)));
+            }
+            if let Some(unused) = Arc::into_inner(solution) {
+                self.evaluator.release_origin(&unused);
             }
         }
         Ok(out)
@@ -1168,9 +1206,15 @@ impl Runner<'_> {
     /// The triples a CONSTRUCT query makes.
     pub fn construct(&self, q: &ShapeQuery, bindings: Bindings) -> Result<Vec<Triple>, ShaclError> {
         match self.results(q, bindings)? {
-            QueryResults::Graph(t) => t
-                .collect::<Result<_, _>>()
-                .map_err(|e| ShaclError::Query(e.to_string())),
+            QueryResults::Graph(triples) => {
+                let mut kept = Vec::new();
+                for t in triples {
+                    let t = t.map_err(|e| ShaclError::Query(e.to_string()))?;
+                    self.evaluator.hold_triple(&t).map_err(ShaclError::Query)?;
+                    kept.push(t);
+                }
+                Ok(kept)
+            }
             _ => Err(ShaclError::Shape("expected a CONSTRUCT query".into())),
         }
     }

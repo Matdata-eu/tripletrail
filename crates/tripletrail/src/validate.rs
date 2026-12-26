@@ -3,7 +3,8 @@
 
 use crate::{Engine, Error};
 use oxigraph::model::{GraphNameRef, NamedNode, Triple};
-use oxigraph::sparql::{QueryDataset, SparqlEvaluator};
+use oxigraph::sparql::{QueryDataset, QueryEvaluationError, QuerySolution, SparqlEvaluator};
+use tripletrail_pgr::held::{HeldRows, row_bytes, triple_bytes};
 use tripletrail_shacl::{
     Checked, DataGraph, FailingFocusNodes, Inference, Inferred, ReportWriter, ShapeCount, Shapes,
     StoreGraph, Union, ValidationResult, Validator,
@@ -21,6 +22,22 @@ struct Ev<'a> {
     /// Built-in checks run on the store itself ([`tripletrail_shacl::Evaluator::select_check`],
     /// #1032): the data graph is its default graph, with nothing inferred or looked up.
     checks: bool,
+    /// What the rules and the results of a validation keep, against the query memory.
+    held: HeldRows,
+    /// The solutions of constraints count too ([`Ev::count_results`]).
+    results: bool,
+}
+
+/// About the bytes that a solution of a constraint takes besides its values: what is kept of it
+/// for the report, and its result there.
+const RESULT_BYTES: usize = 512;
+
+fn origin_bytes(row: &QuerySolution) -> usize {
+    size_of::<QuerySolution>() + row_bytes(row.values().iter().map(Option::as_ref))
+}
+
+fn result_bytes(row: &QuerySolution) -> usize {
+    RESULT_BYTES + row_bytes(row.values().iter().map(Option::as_ref))
 }
 
 impl<'a> Ev<'a> {
@@ -29,13 +46,51 @@ impl<'a> Ev<'a> {
             engine,
             in_store: None,
             checks: false,
+            held: HeldRows::new(engine.cancellation.as_ref()),
+            results: false,
         }
+    }
+
+    /// Counts the solutions kept from now on, for the results of one validation. Not those of
+    /// the rules before it: they run their queries again in each pass, and keep the triples.
+    fn count_results(mut self) -> Self {
+        self.results = true;
+        self
+    }
+
+    fn hold_bytes(&self, bytes: usize) -> Result<(), String> {
+        self.held
+            .add_bytes(bytes)
+            .map_err(|_| QueryEvaluationError::MemoryLimit(self.held.limit()).to_string())
     }
 }
 
 impl tripletrail_shacl::Evaluator for Ev<'_> {
     fn is_cancelled(&self) -> bool {
         self.engine.is_cancelled()
+    }
+
+    fn hold(&self, row: &QuerySolution) -> Result<(), String> {
+        if !self.results {
+            return Ok(());
+        }
+        self.hold_bytes(result_bytes(row))
+    }
+
+    fn hold_triple(&self, triple: &Triple) -> Result<(), String> {
+        self.hold_bytes(triple_bytes(triple))
+    }
+
+    fn release_triple(&self, triple: &Triple) {
+        self.held.release(triple_bytes(triple));
+    }
+
+    fn hold_origin(&self, row: &QuerySolution) -> Result<(), String> {
+        self.hold_bytes(origin_bytes(row))
+    }
+
+    fn release_origin(&self, row: &QuerySolution) {
+        self.held.release(origin_bytes(row));
     }
 
     fn evaluator(&self) -> SparqlEvaluator {
@@ -75,8 +130,11 @@ impl tripletrail_shacl::Evaluator for Ev<'_> {
         Some(self.native(query, inferred)?.and_then(|r| {
             match r {
                 oxigraph::sparql::QueryResults::Graph(triples) => triples
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| e.to_string()),
+                    .map(|t| {
+                        let t = t.map_err(|e| e.to_string())?;
+                        self.hold_triple(&t).map(|()| t)
+                    })
+                    .collect(),
                 _ => Err("expected a CONSTRUCT query".into()),
             }
         }))
@@ -90,8 +148,11 @@ impl tripletrail_shacl::Evaluator for Ev<'_> {
         Some(self.native(query, inferred)?.and_then(|r| {
             match r {
                 oxigraph::sparql::QueryResults::Solutions(solutions) => solutions
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| e.to_string()),
+                    .map(|s| {
+                        let s = s.map_err(|e| e.to_string())?;
+                        self.hold_origin(&s).map(|()| s)
+                    })
+                    .collect(),
                 _ => Err("expected a SELECT query".into()),
             }
         }))
@@ -232,7 +293,7 @@ impl Engine {
     /// For a [`Validator`] of one's own: its SPARQL runs with this engine's functions, and it
     /// stops with this engine ([`Engine::with_cancellation_token`]).
     pub fn shape_evaluator(&self) -> impl tripletrail_shacl::Evaluator + '_ {
-        Ev::new(self)
+        Ev::new(self).count_results()
     }
 
     /// This engine for the queries of shapes on graph `data`: the built-in services they call
@@ -420,6 +481,7 @@ impl Engine {
             && !store.union_default_graph()
             && lookups.is_empty()
             && inferred.is_empty();
+        let ev = ev.count_results();
         let with_inferred = Union(vec![g, &inferred]);
         let g: &dyn DataGraph = if inferred.is_empty() {
             g
@@ -557,6 +619,7 @@ impl Engine {
             ev.checks = data_name.is_default_graph()
                 && inferred.is_empty()
                 && !engine.union_default_graph();
+            let ev = ev.count_results();
             let with_inferred = Union(vec![g, &inferred]);
             let g: &dyn DataGraph = if inferred.is_empty() {
                 g
