@@ -418,7 +418,9 @@ fn joins_match_full_scan() {
     assert_eq!(check(&e, tangled, false), 9);
     // Nor these, with a row for every two features of a class: from all indexed pairs.
     let same_class = "SELECT ?a ?b WHERE { ?a a ?t ; geo:hasGeometry/geo:asWKT ?w1 . ?b a ?t ; geo:hasGeometry/geo:asWKT ?w2 FILTER(geof:sfEquals(?w1, ?w2)) }";
-    assert!(check(&e, same_class, true) > 9);
+    // Oxigraph's store has no estimate that follows a join, so it takes these for few rows too.
+    let follows_joins = std::env::var("TRIPLETRAIL_STORE").as_deref() != Ok("oxigraph");
+    assert!(check(&e, same_class, follows_joins) > 9);
 }
 
 /// Counts over a spatial join's result table (read whole, or counted without reading the
