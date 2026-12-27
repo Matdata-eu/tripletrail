@@ -92,5 +92,7 @@ workspace uses).
     `a + b * c`), and a chain (`a || b || c`, `UNION`, a path) has one pair, not one for each
     member, which the limit of 14 refused.
 
+18. **`unescape_unicode_codepoints` is public**, for who looks for a name in the text of a query.
+
 To move to a newer spargebra: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test select_star --test sparql_syntax`.

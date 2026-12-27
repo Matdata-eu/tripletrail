@@ -1466,7 +1466,7 @@ pub fn check(graph: &Graph) -> Vec<String> {
     for t in graph.triples_for_predicate(&tts("labelStrip")) {
         match t.object {
             TermRef::Literal(l) => {
-                if let Err(e) = regex::Regex::new(l.value()) {
+                if let Err(e) = spareval::compile_own_pattern(l.value()) {
                     errors.push(format!(
                         "{}: tts:labelStrip is not a regular expression: {e}",
                         name(t.subject)

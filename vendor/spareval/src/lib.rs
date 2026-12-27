@@ -35,7 +35,7 @@ use crate::expression::{
 };
 pub use crate::kernel::{bound_kernel, condition_kernel, expression_kernel, internal_kernel};
 // tripletrail: XPath's patterns, also for `sh:pattern` and the id executor (#2567).
-pub use crate::pattern::{compile_kept_pattern, compile_pattern, compile_pattern_within, compile_quick_pattern, is_quick_pattern};
+pub use crate::pattern::{compile_kept_pattern, compile_own_pattern, compile_pattern, compile_pattern_within, compile_quick_pattern, is_quick_pattern};
 pub use crate::model::{QueryResults, QuerySolution, QuerySolutionIter, QueryTripleIter};
 use crate::service::ServiceHandlerRegistry;
 pub use crate::service::{DefaultServiceHandler, ServiceHandler};

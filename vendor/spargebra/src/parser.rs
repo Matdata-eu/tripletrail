@@ -257,7 +257,8 @@ enum SparqlSyntaxErrorKind {
 }
 
 #[cfg(feature = "standard-unicode-escaping")]
-fn unescape_unicode_codepoints(input: &str) -> Cow<'_, str> {
+/// The text with its `\uXXXX` and `\UXXXXXXXX` read, as the parser sees it.
+pub fn unescape_unicode_codepoints(input: &str) -> Cow<'_, str> {
     if needs_unescape_unicode_codepoints(input) {
         UnescapeUnicodeCharIterator::new(input).collect()
     } else {

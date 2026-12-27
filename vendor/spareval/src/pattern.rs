@@ -46,6 +46,22 @@ const NAME_START: &str = r":A-Z_a-z\u{C0}-\u{D6}\u{D8}-\u{F6}\u{F8}-\u{2FF}\u{37
 /// What `\c` stands for besides: the other characters of a name.
 const NAME_REST: &str = r"\-.0-9\u{B7}\u{300}-\u{36F}\u{203F}-\u{2040}";
 
+/// The most bytes that the classes of one pattern may take while the library reads it, before any
+/// limit of its own: it writes each out as its ranges. All else of a pattern of
+/// [`LONGEST_PATTERN`] takes 90 MB at most.
+const MOST_CLASSES: usize = 100 << 20;
+
+/// What the class `\name` takes written out, as measured, and more: 760 ranges for `\w`, and
+/// several copies of them for one that is negated or within brackets.
+fn class_bytes(name: Option<char>, within: bool) -> usize {
+    match name {
+        Some('w') if !within => 8 << 10,
+        Some('d' | 'D' | 's' | 'S') => 4 << 10,
+        Some('w' | 'W' | 'p' | 'P') => 32 << 10,
+        _ => 0,
+    }
+}
+
 fn too_long() -> String {
     format!(
         "the pattern is too long: it may have {LONGEST_PATTERN} bytes, with \\i and \\c written out"
@@ -55,16 +71,16 @@ fn too_long() -> String {
 /// `pattern` with what XPath writes otherwise than Rust: `\i` and `\c`, the characters of XML
 /// names; `[a-z-[aeiou]]`, which leaves out; `&&` and `~~`, which are no operators; and with the
 /// flag `x` (`spaced`), `#`, which starts no comment, and spaces in brackets, which count. Not
-/// one that is too long.
-fn rust_pattern(pattern: &str, spaced: bool) -> Result<Cow<'_, str>, String> {
+/// one that is too long. Also what its classes take ([`MOST_CLASSES`]).
+fn rust_pattern(pattern: &str, spaced: bool) -> Result<(Cow<'_, str>, usize), String> {
     if pattern.len() > LONGEST_PATTERN {
         return Err(too_long());
     }
     if !pattern.contains(['\\', '[']) && !(spaced && pattern.contains('#')) {
-        return Ok(pattern.into());
+        return Ok((pattern.into(), 0));
     }
     let mut out = String::with_capacity(pattern.len());
-    let mut brackets = 0_usize;
+    let (mut brackets, mut classes) = (0_usize, 0);
     let mut chars = pattern.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
@@ -87,6 +103,10 @@ fn rust_pattern(pattern: &str, spaced: bool) -> Result<Cow<'_, str>, String> {
                 next => {
                     out.push(c);
                     out.extend(next);
+                    classes += class_bytes(next, brackets > 0);
+                    if classes > MOST_CLASSES {
+                        return Err("the pattern has too many large classes".to_owned());
+                    }
                 }
             },
             '[' => {
@@ -110,7 +130,7 @@ fn rust_pattern(pattern: &str, spaced: bool) -> Result<Cow<'_, str>, String> {
             return Err(too_long());
         }
     }
-    Ok(out.into())
+    Ok((out.into(), classes))
 }
 
 /// The characters that the library goes through to ignore the case of `pattern`, a Rust one, with
@@ -286,6 +306,11 @@ pub fn compile_quick_pattern(pattern: &str, flags: Option<&str>) -> Result<Regex
     }
 }
 
+/// The regular expression `pattern` of a shapes graph or an option, with the flags in it.
+pub fn compile_own_pattern(pattern: &str) -> Result<Regex, String> {
+    compile_pattern_within(pattern, None, 10 << 20)
+}
+
 /// [`compile_pattern`] that takes at most `limit` bytes when compiled.
 pub fn compile_pattern_within(
     pattern: &str,
@@ -340,9 +365,9 @@ fn builder(pattern: &str, flags: Option<&str>) -> Result<(RegexBuilder, usize), 
         }
         (regex::escape(pattern).into(), 0)
     } else {
-        let pattern = rust_pattern(pattern, spaced)?;
+        let (pattern, classes) = rust_pattern(pattern, spaced)?;
         let folded = folded(&pattern, flags.contains('i'), spaced)?;
-        (pattern, folded)
+        (pattern, folded + classes)
     };
     // A class of all characters counts as 1 MB, for the 6 ms it takes: so the limit of what is kept
     // bounds the time of many patterns too.
@@ -424,6 +449,12 @@ mod tests {
                     "{part} {flags}: {refused}"
                 );
                 assert!(compile_kept_pattern(&pattern, Some(flags), 10 << 20).is_err());
+            }
+        }
+        for part in [r"\W", r"\w", r"\D", r"\PL", r"\p{L}", r"[^\w]", r"[\W]"] {
+            for flags in ["", "i"] {
+                let refused = timed(&part.repeat(240_000 / part.len()), flags);
+                assert!(refused.contains("large classes"), "{part}: {refused}");
             }
         }
         let nested = format!("{}a-\u{10FFFF}{}", "[b".repeat(100), "]".repeat(100));

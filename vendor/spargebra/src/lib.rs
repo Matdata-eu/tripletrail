@@ -12,7 +12,7 @@ mod query;
 pub mod term;
 mod update;
 
-pub use parser::{SparqlParser, SparqlSyntaxError};
+pub use parser::{SparqlParser, SparqlSyntaxError, unescape_unicode_codepoints};
 pub use query::*;
 pub use update::*;
 

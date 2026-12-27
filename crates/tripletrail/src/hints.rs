@@ -47,8 +47,10 @@ pub const BLAZEGRAPH: &str = "http://www.bigdata.com/queryHints#";
 /// limit of the query does not count; the evaluator compiles each once and counts it.
 const MOST_PATTERNS: usize = 30;
 
-/// How many `REGEX` and `REPLACE` are in `text`, those in comments and texts too.
+/// How many `REGEX` and `REPLACE` are in `text`, by the names of `fn:` too, and those in comments
+/// and texts.
 fn pattern_calls(text: &str) -> usize {
+    let text = spargebra::unescape_unicode_codepoints(text);
     let bytes = text.as_bytes();
     let starts = |i: usize, name: &[u8]| {
         bytes
@@ -56,8 +58,10 @@ fn pattern_calls(text: &str) -> usize {
             .is_some_and(|b| b.eq_ignore_ascii_case(name))
     };
     (0..bytes.len())
-        .filter(|&i| {
-            matches!(bytes[i], b'r' | b'R') && (starts(i, b"regex") || starts(i, b"replace"))
+        .filter(|&i| match bytes[i] {
+            b'r' | b'R' => starts(i, b"regex") || starts(i, b"replace"),
+            b'm' => starts(i, b"matches"),
+            _ => false,
         })
         .count()
 }
@@ -583,9 +587,12 @@ mod tests {
                 .optimizer_off
         );
         assert!(Hints::parse("SELECT * { ?s ?p ?o }").unwrap().is_empty());
-        let many = |n: usize| Hints::parse(&"FILTER(regex(?a, 'b'))".repeat(n)).unwrap();
-        assert!(many(30).is_empty());
-        assert!(many(31).id_rewrites_off);
+        for call in ["regex", "fn:matches", "fn:replace", r"REG\u0045X"] {
+            let many =
+                |n: usize| Hints::parse(&format!("FILTER({call}(?a, 'b'))").repeat(n)).unwrap();
+            assert!(many(30).is_empty(), "{call}");
+            assert!(many(31).id_rewrites_off, "{call}");
+        }
         assert!(Hints::parse("#pragma tt.nope off").is_err());
         assert!(Hints::parse("#pragma tt.optimizer maybe").is_err());
         assert!(Hints::parse("#pragma tt.timeout soon").is_err());
