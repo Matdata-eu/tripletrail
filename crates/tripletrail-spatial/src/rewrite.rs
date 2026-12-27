@@ -3804,8 +3804,11 @@ impl<'a> Rewriter<'a> {
             .is_some_and(|rows| rows <= MAX_COMPUTED_ROWS);
         // Read by something else, a geometry is computed again for each row of the join: many
         // times, where few of them meet many.
-        let read = |s: &Self, v: &Variable| s.mentions.get(v.as_str()) != Some(&2);
-        if (!few || !read(self, computed) || !stored)
+        let read = self.read_elsewhere(computed)
+            || self
+                .computed_last(&pattern, computed)
+                .is_some_and(|(_, also_read)| !also_read.is_empty());
+        if (!few || !read || !stored)
             && let Some(found) = self.join_computed_ids(
                 plan,
                 (computed, other),
@@ -3816,13 +3819,18 @@ impl<'a> Rewriter<'a> {
         {
             let (mut block, sides) = found?;
             for v in [computed, other] {
-                if let Some(GraphPattern::Extend { expression, .. }) =
+                let Some((GraphPattern::Extend { expression, .. }, mut binds)) =
                     sides.iter().find_map(|s| self.computed_last(s, v))
-                    && read(self, v)
-                {
+                else {
+                    continue;
+                };
+                if self.read_elsewhere(v) {
+                    binds.push((v.clone(), expression));
+                }
+                for (variable, expression) in binds {
                     block = GraphPattern::Extend {
                         inner: Box::new(block),
-                        variable: v.clone(),
+                        variable,
                         expression,
                     };
                 }
@@ -3920,9 +3928,14 @@ impl<'a> Rewriter<'a> {
             .then(|| (block, sides, inner.clone()))
     }
 
-    /// [`bound_last`], with the `BIND`s of geometry functions that only its call reads written
-    /// in the call: `BIND(st:ST_Transform(?g, 31370) AS ?t) BIND(st:ST_Buffer(?t, 50) AS ?b)`.
-    fn computed_last(&self, p: &GraphPattern, var: &Variable) -> Option<GraphPattern> {
+    /// [`bound_last`], with the `BIND`s of geometry functions that its call reads written in the
+    /// call: `BIND(st:ST_Transform(?g, 31370) AS ?t) BIND(st:ST_Buffer(?t, 50) AS ?b)`. Those that
+    /// something else reads too come with it, each on what the side itself binds.
+    fn computed_last(
+        &self,
+        p: &GraphPattern,
+        var: &Variable,
+    ) -> Option<(GraphPattern, Vec<(Variable, Expression)>)> {
         let GraphPattern::Extend {
             mut inner,
             variable,
@@ -3931,34 +3944,46 @@ impl<'a> Rewriter<'a> {
         else {
             return None;
         };
+        let mut also_read: Vec<(Variable, Expression)> = Vec::new();
         loop {
             let mut read = HashSet::new();
             expression_variables(&expression, &mut read);
-            let Some(v) = read
-                .into_iter()
-                .find(|v| self.mentions.get(v.as_str()) == Some(&2) && is_computed(&inner, v))
-            else {
-                break;
-            };
-            let Some(GraphPattern::Extend {
-                inner: below,
-                expression: call,
-                ..
-            }) = bound_last(&inner, &v)
-            else {
+            let Some((v, below, call)) = read.into_iter().find_map(|v| {
+                if !is_computed(&inner, &v) {
+                    return None;
+                }
+                match bound_last(&inner, &v)? {
+                    GraphPattern::Extend {
+                        inner, expression, ..
+                    } => Some((v, inner, expression)),
+                    _ => None,
+                }
+            }) else {
                 break;
             };
             let calls = Fixed {
-                constants: HashMap::from([(v, call)]),
+                constants: HashMap::from([(v.clone(), call.clone())]),
                 ..Fixed::default()
             };
             (inner, expression) = (below, calls.substitute(&expression));
+            for (_, e) in &mut also_read {
+                *e = calls.substitute(e);
+            }
+            if self.read_elsewhere(&v) {
+                also_read.push((v, call));
+            }
         }
-        Some(GraphPattern::Extend {
+        let last = GraphPattern::Extend {
             inner,
             variable,
             expression,
-        })
+        };
+        Some((last, also_read))
+    }
+
+    /// Whether more than its `BIND` and one place that reads it mention `v`.
+    fn read_elsewhere(&self, v: &Variable) -> bool {
+        self.mentions.get(v.as_str()) != Some(&2)
     }
 
     /// The join on term ids of a side of `group` whose geometry a `BIND` computes with the other
@@ -3974,11 +3999,11 @@ impl<'a> Rewriter<'a> {
         conjuncts: &[Expression],
     ) -> Option<Option<(GraphPattern, Vec<GraphPattern>)>> {
         let side_of_other = side(group, other, computed)?;
-        let first = self.computed_last(side_of_computed, computed)?;
+        let (first, _) = self.computed_last(side_of_computed, computed)?;
         let second = if stored {
             side_of_other.clone()
         } else {
-            self.computed_last(&side_of_other, other)?
+            self.computed_last(&side_of_other, other)?.0
         };
         let found = self.join_on_ids(
             plan,
