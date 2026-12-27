@@ -4,6 +4,7 @@
 //! in floating point: nothing is rounded to a grid.
 
 use crate::fast::{Position, Prepared};
+use crate::ordinates::Ordinates;
 use crate::ticking::{fits, grows, tick, tick_over};
 use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::line_intersection::{LineIntersection, line_intersection};
@@ -701,18 +702,16 @@ pub(crate) fn exact_crossings<'a>(
     rounded.dedup();
     let mut exact: Vec<Option<Coord<f64>>> = vec![None; rounded.len()];
     let mut close: Vec<Vec<Line<f64>>> = vec![Vec::new(); rounded.len()];
+    let numbered = rounded.iter().copied().enumerate().collect();
+    let places = Ordinates::new(numbered, |(_, c): &(usize, Coord<f64>)| c.x, true);
     for edge in rings.flat_map(LineString::lines) {
         let r = edge.bounding_rect();
-        let from = rounded.partition_point(|c| c.x < r.min().x - tolerance);
-        for (i, c) in rounded.iter().enumerate().skip(from) {
-            if c.x > r.max().x + tolerance {
-                break;
-            }
+        for &(i, c) in places.between(r.min().x - tolerance, r.max().x + tolerance) {
             tick();
             if exact[i].is_some()
                 || c.y < r.min().y - tolerance
                 || c.y > r.max().y + tolerance
-                || Euclidean.distance(&edge, &Point(*c)) > tolerance
+                || Euclidean.distance(&edge, &Point(c)) > tolerance
             {
                 continue;
             }
@@ -721,7 +720,7 @@ pub(crate) fn exact_crossings<'a>(
                     LineIntersection::SinglePoint { intersection, .. } => Some(intersection),
                     LineIntersection::Collinear { .. } => None,
                 }
-                .filter(|at| Euclidean.distance(&Point(*at), &Point(*c)) <= tolerance)
+                .filter(|at| Euclidean.distance(&Point(*at), &Point(c)) <= tolerance)
             });
             close[i].push(edge);
         }

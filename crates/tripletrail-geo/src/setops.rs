@@ -11,6 +11,7 @@
 
 use crate::fast::{Position, Prepared, position_on_line};
 use crate::literal::Geom;
+use crate::ordinates::{Ordinates, in_steps};
 use crate::overlay::{Overlay, few_in_runs, overlay};
 use crate::segments::{self, Segments, clip, is_beside, key};
 use crate::valid::turns_before;
@@ -238,83 +239,6 @@ impl Out {
     }
 }
 
-/// Ordinates in order, which are found from where they lie between the first and the last: for
-/// many, that is far quicker than halving the list again and again.
-struct Ordinates<T> {
-    all: Vec<T>,
-    of: fn(&T) -> f64,
-    /// Where the ordinates of each of as many steps begin. Empty when `all` is not in order.
-    steps: Vec<u32>,
-    first: f64,
-    per_unit: f64,
-}
-
-impl<T> Ordinates<T> {
-    fn new(mut all: Vec<T>, of: fn(&T) -> f64, sorted: bool) -> Self {
-        let (mut steps, mut first, mut per_unit) = (Vec::new(), 0.0, 0.0);
-        if sorted && let Ok(n) = u32::try_from(all.len()) {
-            all.sort_unstable_by(|a, b| of(a).total_cmp(&of(b)));
-            first = all.first().map_or(0.0, of);
-            per_unit = f64::from(n) / (all.last().map_or(0.0, of) - first);
-            steps = Vec::with_capacity(all.len() + 2);
-            for (i, v) in (0..n).zip(&all) {
-                let step = step(of(v), first, per_unit, all.len());
-                steps.resize(steps.len().max(step + 1), i);
-            }
-            steps.resize(all.len() + 2, n);
-        }
-        Self {
-            all,
-            of,
-            steps,
-            first,
-            per_unit,
-        }
-    }
-
-    /// How many are less than `v`, when they are in order.
-    fn below(&self, v: f64) -> usize {
-        let step = step(v, self.first, self.per_unit, self.all.len());
-        let (from, to) = (self.steps[step] as usize, self.steps[step + 1] as usize);
-        from + self.all[from..to].partition_point(|x| (self.of)(x) < v)
-    }
-
-    /// `v`, or the nearest ordinate when that is within `tolerance`.
-    fn snapped(&self, v: f64, tolerance: f64) -> f64 {
-        let nearer = |best: (f64, f64), i: &T| {
-            let i = (self.of)(i);
-            let d = (i - v).abs();
-            if d < best.0 { (d, i) } else { best }
-        };
-        let around = if self.steps.is_empty() {
-            &self.all[..]
-        } else {
-            let i = self.below(v);
-            &self.all[i.saturating_sub(1)..(i + 1).min(self.all.len())]
-        };
-        let nearest = around.iter().fold((f64::INFINITY, v), nearer);
-        if nearest.0 <= tolerance { nearest.1 } else { v }
-    }
-
-    /// Those that may be at `v`.
-    fn at(&self, v: f64) -> impl Iterator<Item = &T> {
-        let from = if self.steps.is_empty() {
-            0
-        } else {
-            self.below(v)
-        };
-        let sorted = !self.steps.is_empty();
-        self.all[from..]
-            .iter()
-            .take_while(move |x| !sorted || (self.of)(x) <= v)
-    }
-}
-
-/// The step that `v` lies in, of `n`: never less for a larger `v`.
-fn step(v: f64, first: f64, per_unit: f64, n: usize) -> usize {
-    (((v - first) * per_unit) as usize).min(n)
-}
-
 /// Twice the signed area (shoelace) of a closed ring: positive for counter-clockwise.
 fn area_two(ring: &[Coord<f64>]) -> f64 {
     // From its first point: the products of map coordinates in metres would leave few digits.
@@ -386,8 +310,12 @@ fn corners_on_edges(m: &mut MultiPolygon<f64>, tolerance: f64) {
     if few_in_runs(&boxes, 0, &mut look).is_none() {
         found.clear();
         let all = Segments::new(rings(m));
-        for (j, corner) in edges.iter().enumerate() {
-            all.beside(corner.end, tolerance, |i| found.push((i, j)));
+        let mut corners: Vec<usize> = (0..edges.len()).collect();
+        corners.sort_unstable_by_key(|j| (key(edges[*j].end), *j));
+        // Many corners may be one place, as of areas around it.
+        corners.dedup_by_key(|j| key(edges[*j].end));
+        for j in corners {
+            all.beside(edges[j].end, tolerance, |i| found.push((i, j)));
         }
     }
     if found.is_empty() {
@@ -446,18 +374,19 @@ fn loops(ring: Vec<Coord<f64>>) -> Vec<LineString<f64>> {
 /// twice (#2435). `geo` keeps areas that touch, or nearly do, a grid step or two apart or
 /// together, which is no width once their vertices are put back.
 fn joined_and_cut(m: MultiPolygon<f64>) -> MultiPolygon<f64> {
-    let mut places: Vec<([u64; 2], usize)> = Vec::new();
+    let mut places: Vec<(Coord<f64>, usize)> = Vec::new();
     let mut count = 0;
     for r in rings(&m) {
         let corners = r.0.get(1..).unwrap_or_default();
-        places.extend(corners.iter().map(|c| (key(*c), count)));
+        places.extend(corners.iter().map(|c| (*c, count)));
         count += 1;
     }
-    places.sort_unstable();
+    let place = |(c, _): &(Coord<f64>, usize)| key(*c);
+    in_steps(&mut places, |(c, _)| c.x, |a, b| place(a).cmp(&place(b)));
     // Whether a ring passes a place twice, or one of another ring. The others stay as they are.
     let mut meets = vec![false; count];
     for two in places.windows(2) {
-        if two[0].0 == two[1].0 {
+        if place(&two[0]) == place(&two[1]) {
             meets[two[0].1] = true;
             meets[two[1].1] = true;
         }
@@ -478,11 +407,12 @@ fn joined_and_cut(m: MultiPolygon<f64>) -> MultiPolygon<f64> {
             if !forward {
                 r.0.reverse();
             }
-            if area_two(&r.0) == 0.0 {
+            let area = area_two(&r.0);
+            if area == 0.0 {
                 return;
             }
             if ccw {
-                shells.push(Polygon::new(r, Vec::new()));
+                shells.push((area, Polygon::new(r, Vec::new())));
             } else {
                 holes.push(r);
             }
@@ -542,7 +472,7 @@ fn joined_and_cut(m: MultiPolygon<f64>) -> MultiPolygon<f64> {
             for l in loops(ring) {
                 let area = area_two(&l.0);
                 if area > 0.0 {
-                    shells.push(Polygon::new(l, Vec::new()));
+                    shells.push((area, Polygon::new(l, Vec::new())));
                 } else if area < 0.0 {
                     holes.push(l);
                 }
@@ -550,10 +480,8 @@ fn joined_and_cut(m: MultiPolygon<f64>) -> MultiPolygon<f64> {
         }
     }
     // The smallest first, so that a hole goes to the innermost shell around it.
-    shells.sort_by(|a, b| {
-        let area = |p: &Polygon<f64>| area_two(&p.exterior().0);
-        area(a).total_cmp(&area(b))
-    });
+    shells.sort_by(|(a, _), (b, _)| f64::total_cmp(a, b));
+    let mut shells: Vec<Polygon<f64>> = shells.into_iter().map(|(_, p)| p).collect();
     let boxes: Vec<_> = shells.iter().map(|p| p.bounding_rect()).collect();
     for hole in holes {
         let near = hole.bounding_rect();
@@ -623,7 +551,7 @@ fn tidy_areas(
     let ys = Ordinates::new(ys, |y: &f64| *y, sorted);
     let snap_x = |v: &mut f64| *v = by_x.snapped(*v, tolerance);
     let snap_y = |v: &mut f64| *v = ys.snapped(*v, tolerance);
-    let is_input = |c: Coord<f64>| by_x.at(c.x).any(|d| *d == c);
+    let is_input = |c: Coord<f64>| by_x.between(c.x, c.x).any(|d| *d == c);
     m.map_coords_in_place(|mut c| {
         snap_x(&mut c.x);
         snap_y(&mut c.y);
