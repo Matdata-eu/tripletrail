@@ -4746,6 +4746,15 @@ impl Engine {
         &self,
         changes: impl IntoIterator<Item = (bool, Quad)>,
     ) -> Result<(), Error> {
+        self.try_change_quads(changes.into_iter().map(Ok))
+    }
+
+    /// [`Engine::change_quads`] for changes that are made as they are written, such as the
+    /// triples of a query's results: an error among them writes nothing, and is the answer.
+    pub fn try_change_quads(
+        &self,
+        changes: impl IntoIterator<Item = Result<(bool, Quad), Error>>,
+    ) -> Result<(), Error> {
         let Dataset::TripleTrail(store) = &self.store else {
             return Err(Error::Request(
                 "Changing quads one by one needs the tripletrail store".to_owned(),
@@ -4753,12 +4762,25 @@ impl Engine {
         };
         let _limit = self.limit_check();
         let mut _reading = None;
-        let ((), applied) = store
-            .transaction_with_changes(|t| {
-                _reading = self.reading();
-                apply_changes(t, changes.into_iter().map(Ok))
-            })
-            .map_err(DatasetError::from)?;
+        let mut failed = None;
+        let written = store.transaction_with_changes(|t| {
+            _reading = self.reading();
+            apply_changes(
+                t,
+                changes.into_iter().map(|c| {
+                    c.map_err(|e| {
+                        failed = Some(e);
+                        tripletrail_store::StoreError::Unsupported(
+                            "the changes could not be read".to_owned(),
+                        )
+                    })
+                }),
+            )
+        });
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        let ((), applied) = written.map_err(DatasetError::from)?;
         self.refresh_changes(&applied);
         Ok(())
     }

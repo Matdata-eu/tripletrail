@@ -336,6 +336,18 @@ Edit the query, **Preview** the triples it makes, and choose where they go (**In
   say so, with the graph's name. The update `ADD <urn:import:stations> TO DEFAULT` adds them to the
   default graph; a server started with `--union-default-graph rail` reads all graphs as one.
 
+When you import a new version of a file, its records are often in the dataset already. The page
+compares them before it writes. When values differ, it says how many, for example *2 records of the
+file are in the dataset already. 2 values differ from what is there.* Then you choose:
+
+- **Add** keeps the old values and puts the new ones beside them, so a changed property has two
+  values.
+- **Replace the values** removes the old ones first, for the records and properties in the file.
+  Records that the new file no longer has, and cells it leaves empty, stay as they are.
+
+Of a long file (more than 4 MB of CSV, or more than 10 seconds of reading), only the first part is
+compared. The page says so and asks each time.
+
 A GeoJSON file gives a class named after the file, with a record for each feature: its
 `properties` are properties of the record, and its geometry is `geo:hasGeometry` with
 `geo:asWKT`, so the features are on the **Map** page as soon as they are added. A CSV file with
@@ -418,6 +430,38 @@ curl -s -X POST "http://localhost:7878/rail/import/$id/run?graph=urn:import:stat
 ```
 
 With `graph=default` instead, the triples go into the default graph.
+
+A new version of the file goes the same way. `compare` in place of `run` says what is there
+already. Here Kortrijk has one more platform in the file:
+
+<!-- test: run -->
+```sh
+sed "s/50.8243,7/50.8243,8/" stations.csv > new.csv
+curl -s -X POST 'http://localhost:7878/rail/import?name=stations.csv' --data-binary @new.csv > new.json
+new=$(sed -n 's/.*"id":"\([0-9a-f]*\)".*/\1/p' new.json)
+curl -s -X POST "http://localhost:7878/rail/import/$new/compare?graph=urn:import:stations" \
+  -H 'Content-Type: application/sparql-query' --data-binary @lift/stations.rq
+```
+
+<!-- test: output -->
+```text
+{"complete":true,"differing":1,"existing":3,"graph":"urn:import:stations","replaces":true,"unnamed":0}
+```
+
+`run` would now leave Kortrijk with two numbers of platforms. With `&replace=true` the new one takes the place of the
+old one:
+
+<!-- test: run -->
+```sh
+new=$(sed -n 's/.*"id":"\([0-9a-f]*\)".*/\1/p' new.json)
+curl -s -X POST "http://localhost:7878/rail/import/$new/run?graph=urn:import:stations&replace=true" \
+  -H 'Content-Type: application/sparql-query' --data-binary @lift/stations.rq
+```
+
+<!-- test: output -->
+```text
+{"after":18,"before":18,"graph":"urn:import:stations"}
+```
 
 The upload's answer also has the drafted lift: its `namespace`, the `kinds` of records with
 the class and key column of each, and the `query`:

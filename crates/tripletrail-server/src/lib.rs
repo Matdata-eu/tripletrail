@@ -64,6 +64,7 @@ pub mod fuseki_config;
 mod geometry_ways;
 mod id_results;
 mod import;
+mod import_again;
 mod import_coordinates;
 mod import_draft;
 #[doc(hidden)]

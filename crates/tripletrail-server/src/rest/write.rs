@@ -1504,7 +1504,7 @@ const MAX_BELOW: usize = 100_000;
 /// to, in any graph, once those links and the quads of the other unlinked blank nodes are
 /// gone (so a cycle among them goes too). A blank node with a quad in a graph where `may`
 /// says no stays, with the blank nodes it links to. Beside the quads, how many of `blanks` stay.
-fn orphans(
+pub(crate) fn orphans(
     store: &tripletrail::store::Dataset,
     record: &NamedNode,
     links: &[(GraphName, Triple)],
