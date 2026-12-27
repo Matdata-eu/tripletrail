@@ -77,8 +77,7 @@ fn a_type_container_may_be_a_set() {
             r#"{{"@context":{{"t":{{"@id":"http://e/t","@container":{container}}}}},
                 "@id":"http://e/s","t":{{"http://e/C":[{{"@id":"http://e/a"}}]}}}}"#
         );
-        // Without the streaming profile, which wants the type before the id.
-        for quads in read_in_all_modes(&document).into_iter().take(2) {
+        for quads in read_in_all_modes(&document) {
             let mut quads: Vec<_> = quads
                 .unwrap_or_else(|e| panic!("{container}: {e}"))
                 .iter()
