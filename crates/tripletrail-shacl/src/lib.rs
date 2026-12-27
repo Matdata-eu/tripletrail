@@ -66,7 +66,7 @@ pub use report::{
 pub use rules::{
     Inference, Origin, PLAN_EDGES, Plan, PlanEdge, PlanGroup, PlanRule, PlanSink, RuleRun,
 };
-pub use shapes::{Shape, ShapeId, Shapes};
+pub use shapes::{Shape, ShapeId, Shapes, compile_pattern};
 pub use sparql::{Evaluator, RunSelect, prebind};
 pub use validate::Validator;
 pub use value::{compare, has_datatype, number};

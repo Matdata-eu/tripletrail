@@ -12,7 +12,8 @@ use oxrdf::{BlankNode, Literal, NamedNode, NamedNodeRef, Term, Variable};
 use oxsdatatypes::{Date, DayTimeDuration, Duration, Time, TimezoneOffset, YearMonthDuration};
 use oxsdatatypes::{DateTime, Decimal, Double, Float, Integer};
 use rand::random;
-use regex::{Regex, RegexBuilder};
+use crate::pattern::compile_pattern;
+use regex::Regex;
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
 use spargebra::algebra::Function;
@@ -28,7 +29,6 @@ use thiserror::Error;
 pub type CustomFunctionRegistry =
     HashMap<NamedNode, Arc<dyn (Fn(&[Term]) -> Option<Term>) + Send + Sync>>;
 
-const REGEX_SIZE_LIMIT: usize = 1_000_000;
 
 pub trait ExpressionEvaluatorContext<'a> {
     type Term: Clone + Eq + 'a;
@@ -908,7 +908,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         } else {
                             None
                         };
-                        let regex = compile_pattern(&pattern, options.as_deref())?;
+                        let regex = compile_pattern(&pattern, options.as_deref()).ok()?;
                         let (text, language) = to_string_and_language(arg(tuple)?)?;
                         let ExpressionTerm::StringLiteral(replacement) = replacement(tuple)? else {
                             return None;
@@ -1406,7 +1406,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         } else {
                             None
                         };
-                        let regex = compile_pattern(&pattern, options.as_deref())?;
+                        let regex = compile_pattern(&pattern, options.as_deref()).ok()?;
                         let (text, _) = to_string_and_language(text(tuple)?)?;
                         Some(regex.is_match(&text).into())
                     })
@@ -2056,39 +2056,10 @@ fn compile_static_pattern_if_exists(
         Some(None)
     };
     if let (Some(static_pattern), Some(static_options)) = (static_pattern, static_options) {
-        compile_pattern(static_pattern, static_options)
+        compile_pattern(static_pattern, static_options).ok()
     } else {
         None
     }
-}
-
-fn compile_pattern(pattern: &str, flags: Option<&str>) -> Option<Regex> {
-    let mut pattern = Cow::Borrowed(pattern);
-    let flags = flags.unwrap_or_default();
-    if flags.contains('q') {
-        pattern = regex::escape(&pattern).into();
-    }
-    let mut regex_builder = RegexBuilder::new(&pattern);
-    regex_builder.size_limit(REGEX_SIZE_LIMIT);
-    for flag in flags.chars() {
-        match flag {
-            's' => {
-                regex_builder.dot_matches_new_line(true);
-            }
-            'm' => {
-                regex_builder.multi_line(true);
-            }
-            'i' => {
-                regex_builder.case_insensitive(true);
-            }
-            'x' => {
-                regex_builder.ignore_whitespace(true);
-            }
-            'q' => (),        // Already supported
-            _ => return None, // invalid option
-        }
-    }
-    regex_builder.build().ok()
 }
 
 /// Equality operator (=)

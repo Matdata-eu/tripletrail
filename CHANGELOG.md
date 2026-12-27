@@ -117,6 +117,11 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   valid: XSD writes `INF` and `NaN` (#2562).
 - `sh:pattern` takes `\i` and `\c`, the characters of XML names, and `[a-z-[aeiou]]` leaves the
   vowels out; it kept them in (#2562).
+- `REGEX` and `REPLACE` read their patterns as XPath does, as `sh:pattern` does (#2567).
+  `REGEX("b", "^[a-z-[b]]$")` is false now, since `-[b]` leaves the b out; `\i` and `\c` are the
+  characters of XML names; and `&&` within brackets is two times the character. With the flag `x`,
+  `#` is a character and starts no comment, and spaces within brackets count.
+- The form that edits a shape takes these patterns too; it refused `\i` and `\c` (#2567).
 
 ## 1.0.0-rc.1 - 2026-12-27
 
