@@ -268,16 +268,22 @@ fn sort_key(t: &Term) -> (u8, f64, String) {
     (1, 0.0, t.to_string())
 }
 
+fn compare_keys(x: &(u8, f64, String), y: &(u8, f64, String)) -> std::cmp::Ordering {
+    x.0.cmp(&y.0)
+        .then(x.1.total_cmp(&y.1))
+        .then_with(|| x.2.cmp(&y.2))
+}
+
+/// How two ids compare in pgRouting's id order.
+pub(crate) fn id_order(a: &Term, b: &Term) -> std::cmp::Ordering {
+    compare_keys(&sort_key(a), &sort_key(b))
+}
+
 /// The indices of `terms`, sorted in pgRouting's id order.
 pub(crate) fn ranks(terms: &[Term]) -> Vec<u32> {
     let keys: Vec<(u8, f64, String)> = terms.iter().map(sort_key).collect();
     let mut order: Vec<u32> = (0..terms.len() as u32).collect();
-    order.sort_by(|&a, &b| {
-        let (x, y) = (&keys[a as usize], &keys[b as usize]);
-        x.0.cmp(&y.0)
-            .then(x.1.total_cmp(&y.1))
-            .then_with(|| x.2.cmp(&y.2))
-    });
+    order.sort_by(|&a, &b| compare_keys(&keys[a as usize], &keys[b as usize]));
     order
 }
 
