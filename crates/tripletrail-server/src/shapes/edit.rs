@@ -701,7 +701,7 @@ fn iri_template(template: &str, keys: &[String]) -> Result<(), HttpError> {
 }
 
 /// The node shapes of a graph: typed `sh:NodeShape`, or with a target class or property shapes.
-fn node_shapes(graph: &Graph) -> Vec<NamedOrBlankNode> {
+pub(super) fn node_shapes(graph: &Graph) -> Vec<NamedOrBlankNode> {
     let mut out: Vec<NamedOrBlankNode> = Vec::new();
     let typed = graph
         .subjects_for_predicate_object(rdf::TYPE, &sh("NodeShape"))

@@ -144,7 +144,22 @@ struct Column {
     numeric: bool,
     /// The number each value holds, NaN for one that is none, read when first asked for.
     numbers: std::sync::OnceLock<Vec<f64>>,
+    /// Whether a feature has more than one value.
+    several: bool,
+    /// The sets of values its features have, found when first asked for (#2369).
+    sets: std::sync::OnceLock<Sets>,
 }
+
+/// The distinct sets of values of a [`Column`], numbered.
+struct Sets {
+    /// The number of each feature's set; `NO_SET` for a feature without a value.
+    of: Vec<u32>,
+    /// A feature with each set.
+    first: Vec<u32>,
+}
+
+/// A feature without a value has no set in [`Sets`].
+const NO_SET: u32 = u32::MAX;
 
 /// A values facet as the per-facet query answers it: its values with how many of the features
 /// have each, most first (then by their text), the first `up_to` of them.
@@ -598,6 +613,50 @@ impl Index {
         })
     }
 
+    /// The sets of values of the facet `key` that the features at `positions` have (#2369), each
+    /// with how many have it and, with `lengths`, the length in metres of their lines. Features
+    /// without a value are in none. None when the index does not hold the facet.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn sets(
+        &self,
+        key: &str,
+        positions: &[u32],
+        lengths: bool,
+    ) -> Option<Vec<(Vec<&Term>, (u64, f64))>> {
+        let column = self.columns.get(key)?;
+        let sets = column.sets();
+        let mut found: Vec<(u64, f64)> = vec![(0, 0.0); sets.first.len()];
+        for &f in positions {
+            let set = sets.of.get(f as usize).copied().unwrap_or(NO_SET);
+            if let Some(at) = found.get_mut(set as usize) {
+                at.0 += 1;
+                if lengths {
+                    at.1 += self.lengths.get(f as usize).copied().unwrap_or(0.0);
+                }
+            }
+        }
+        Some(
+            found
+                .into_iter()
+                .zip(&sets.first)
+                .filter(|(n, _)| n.0 > 0)
+                .map(|(n, &f)| {
+                    let (from, to) = column.span(f);
+                    let values = column.ids[from..to]
+                        .iter()
+                        .filter_map(|&v| column.values[v as usize].as_ref())
+                        .collect();
+                    (values, n)
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether the index holds the facet `key` and no feature has more than one value of it.
+    pub(crate) fn one_value_each(&self, key: &str) -> bool {
+        self.columns.get(key).is_some_and(|c| !c.several)
+    }
+
     /// Whether the index holds the feature `iri` (bare): one an index of an older data version
     /// lacks was added since (#559).
     pub(crate) fn holds(&self, iri: &str) -> bool {
@@ -697,6 +756,9 @@ impl Index {
                 k.capacity()
                     + 4 * (c.offsets.capacity() + c.ids.capacity())
                     + 8 * c.numbers.get().map_or(0, Vec::capacity)
+                    + c.sets
+                        .get()
+                        .map_or(0, |s| 4 * (s.of.capacity() + s.first.capacity()))
                     + c.values.capacity() * size_of::<Option<Term>>()
                     + c.values
                         .iter()
@@ -781,12 +843,15 @@ impl Column {
             }
         }
         offsets.push(ids.len() as u32);
+        let several = offsets.windows(2).any(|w| w[1] - w[0] > 1);
         Column {
             values,
             offsets,
             ids,
             numeric,
             numbers: std::sync::OnceLock::new(),
+            several,
+            sets: std::sync::OnceLock::new(),
         }
     }
 
@@ -796,6 +861,30 @@ impl Column {
             let number = |v: &Option<Term>| v.as_ref().and_then(crate::tiles::number);
             let numbers = self.values.iter().map(number);
             numbers.map(|n| n.unwrap_or(f64::NAN)).collect()
+        })
+    }
+
+    /// Its [`Sets`], found on the first call.
+    fn sets(&self) -> &Sets {
+        self.sets.get_or_init(|| {
+            let n = self.offsets.len().saturating_sub(1);
+            let mut numbers: HashMap<&[u32], u32> = HashMap::new();
+            let mut out = Sets {
+                of: Vec::with_capacity(n),
+                first: Vec::new(),
+            };
+            for f in 0..n as u32 {
+                let (from, to) = self.span(f);
+                out.of.push(if from == to {
+                    NO_SET
+                } else {
+                    *numbers.entry(&self.ids[from..to]).or_insert_with(|| {
+                        out.first.push(f);
+                        out.first.len() as u32 - 1
+                    })
+                });
+            }
+            out
         })
     }
 

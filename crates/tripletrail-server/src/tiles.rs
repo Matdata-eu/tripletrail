@@ -2333,6 +2333,10 @@ fn label_values(
         .iter()
         .filter_map(|a| a["facets"].as_array())
         .flatten()
+        .flat_map(|f| {
+            let combined = f["combinations"].as_array().into_iter().flatten();
+            std::iter::once(f).chain(combined)
+        })
         .filter_map(|f| f["values"].as_array())
         .flatten()
         .filter_map(|v| v["value"].as_str())
@@ -2344,14 +2348,18 @@ fn label_values(
         let Some(facets) = answer.get_mut("facets").and_then(|f| f.as_array_mut()) else {
             continue;
         };
-        for value in facets
-            .iter_mut()
-            .filter_map(|f| f.get_mut("values").and_then(|v| v.as_array_mut()))
-            .flatten()
-        {
-            if let Some(label) = value["value"].as_str().and_then(|v| labels.get(v)) {
-                value["label"] = label.clone().into();
+        let label = |of: &mut serde_json::Value| {
+            let values = of.get_mut("values").and_then(|v| v.as_array_mut());
+            for value in values.into_iter().flatten() {
+                if let Some(label) = value["value"].as_str().and_then(|v| labels.get(v)) {
+                    value["label"] = label.clone().into();
+                }
             }
+        };
+        for facet in facets {
+            label(facet);
+            let combined = facet.get_mut("combinations").and_then(|c| c.as_array_mut());
+            combined.into_iter().flatten().for_each(label);
         }
     }
     Ok(())
@@ -2465,6 +2473,75 @@ pub(crate) fn labels_of(
     Ok(labels)
 }
 
+/// What a tile carries of a feature's values of a facet.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Carries {
+    /// A range facet: the highest number, which the map puts in a class.
+    Highest,
+    /// A values facet: the one value as text, or [`MIXED`] when the feature has several.
+    One,
+    /// A values facet with `combinations=true` (#2369): all of them, as [`combination`] writes
+    /// them.
+    Combination,
+}
+
+impl Carries {
+    fn of(facet: &Facet, combinations: bool) -> Self {
+        match (facet.range, combinations) {
+            (true, _) => Self::Highest,
+            (false, true) => Self::Combination,
+            (false, false) => Self::One,
+        }
+    }
+}
+
+/// Before, between and after the values of a [`combination`]: U+001F, the unit separator. An IRI
+/// cannot hold it.
+const BETWEEN: char = '\u{1f}';
+/// The bytes a [`combination`] takes at most.
+const MAX_COMBINATION: usize = 2048;
+
+/// The distinct values of a feature as one text (#2369): sorted, with [`BETWEEN`] before the first,
+/// between two and after the last, so that a client finds one value with a substring test.
+/// [`MIXED`] when that is over [`MAX_COMBINATION`] or a value holds the separator itself; None
+/// without a value.
+fn combination<'a>(values: impl IntoIterator<Item = &'a Term>) -> Option<String> {
+    let mut texts: Vec<_> = values
+        .into_iter()
+        .filter_map(crate::numbers::value_text)
+        .collect();
+    texts.sort_unstable();
+    texts.dedup();
+    together(&texts)
+}
+
+/// The [`combination`] of `texts`, sorted and each once.
+fn together(texts: &[std::borrow::Cow<'_, str>]) -> Option<String> {
+    if texts.is_empty() {
+        return None;
+    }
+    let mut out = String::from(BETWEEN);
+    for text in texts {
+        if text.contains(BETWEEN) || out.len() + text.len() + 1 > MAX_COMBINATION {
+            return Some(MIXED.to_owned());
+        }
+        out.push_str(text);
+        out.push(BETWEEN);
+    }
+    Some(out)
+}
+
+/// Whether `combinations=true` asks for the combinations of values (#2369).
+fn combinations_of(params: &Params) -> Result<bool, HttpError> {
+    match params.get("combinations") {
+        None => Ok(false),
+        Some("true") => Ok(true),
+        Some(other) => Err(HttpError::bad_request(format!(
+            "combinations: {other} is not true"
+        ))),
+    }
+}
+
 /// A collection's facet filters, as SPARQL over `?f`, and a signature of them for the cache.
 #[derive(Default)]
 struct Filter {
@@ -2472,15 +2549,14 @@ struct Filter {
     signature: String,
     /// The pattern that binds `?v` to the values of `?f` of the facet whose value each
     /// feature carries as `value` (`color.{id}={key}`, or `color={key}` when bare), for a map
-    /// coloured by it, and whether it is a range facet (its features' highest number, not
-    /// their least value).
-    color: Option<(String, bool)>,
+    /// coloured by it, and what a feature carries of them.
+    color: Option<(String, Carries)>,
     /// The key of the facet the map is coloured by, when it is one.
     color_key: Option<String>,
     /// The facets whose value each feature also carries as a property named after the facet's
     /// key (`prop.{id}={key}`, repeatable, or `prop={key}` when bare, #589): the key, the
-    /// pattern that binds `?v`, and whether it is a range facet. In key order, each once.
-    props: Vec<(String, String, bool)>,
+    /// pattern that binds `?v`, and what a feature carries. In key order, each once.
+    props: Vec<(String, String, Carries)>,
     /// Whether a computed facet (`tts:select`) is among the filters or is the colour: queries
     /// that read it get at most [`COMPUTED_TIMEOUT`], as the facet's own counts do.
     computed: bool,
@@ -2935,6 +3011,7 @@ fn facet_filter(
         .flatten();
     out.tests = tests;
     if except.is_none() {
+        let combinations = combinations_of(params)?;
         let dotted = format!("color.{}", collection.id);
         let key = params
             .0
@@ -2950,7 +3027,7 @@ fn facet_filter(
                 out.signature.push('&');
             }
             out.signature.push_str(&format!("color={key}"));
-            out.color = Some((facet.bind("?f", "?v"), facet.range));
+            out.color = Some((facet.bind("?f", "?v"), Carries::of(facet, combinations)));
             out.color_key = Some(key.clone());
             out.computed |= facet.select.is_some();
         }
@@ -2969,8 +3046,11 @@ fn facet_filter(
             let Some(facet) = collection.facets.iter().find(|f| f.key == key && !f.text) else {
                 continue;
             };
-            out.props
-                .push((facet.key.clone(), facet.bind("?f", "?v"), facet.range));
+            out.props.push((
+                facet.key.clone(),
+                facet.bind("?f", "?v"),
+                Carries::of(facet, combinations),
+            ));
             out.computed |= facet.select.is_some();
         }
         if !out.props.is_empty() {
@@ -2979,6 +3059,14 @@ fn facet_filter(
             }
             let keys: Vec<&str> = out.props.iter().map(|(k, _, _)| k.as_str()).collect();
             out.signature.push_str(&format!("prop={}", keys.join(",")));
+        }
+        // Else a tile with and one without them would be kept as one.
+        let carried = out.color.iter().map(|(_, c)| c);
+        if carried
+            .chain(out.props.iter().map(|(_, _, c)| c))
+            .any(|c| *c == Carries::Combination)
+        {
+            out.signature.push_str("&combinations");
         }
     }
     Ok(out)
@@ -2989,13 +3077,12 @@ fn facet_filter(
 pub(crate) const MIXED: &str = "__mixed__";
 
 /// The value of each of `features` of the facet whose pattern `bind` binds `?v`, as a tile
-/// carries it: a range facet's highest number, which the map puts in a class; a values facet's
-/// one value as text, or [`MIXED`] when the feature has several.
+/// carries it ([`Carries`]).
 fn feature_values(
     entry: &Entry,
     features: &[&NamedNode],
     bind: &str,
-    range: bool,
+    carries: Carries,
     timeout: Option<Duration>,
     view: &View,
 ) -> Result<HashMap<NamedNode, String>, HttpError> {
@@ -3004,30 +3091,33 @@ fn feature_values(
         return Ok(out);
     }
     let iris: Vec<String> = features.iter().map(|f| f.to_string()).collect();
-    let query = if range {
-        format!(
-            "SELECT ?f (MAX(?v) AS ?value) WHERE {{ VALUES ?f {{ {} }}{bind} FILTER({IS_NUMBER}) }} GROUP BY ?f",
+    if carries != Carries::Highest {
+        // Put together as the facet index's are, so that both draw the same tile.
+        let query = format!(
+            "SELECT DISTINCT ?f ?v WHERE {{ VALUES ?f {{ {} }}{bind} FILTER(BOUND(?v)) }}",
             iris.join(" ")
-        )
-    } else {
-        format!(
-            "SELECT ?f (MIN(?v) AS ?value) (COUNT(DISTINCT STR(?v)) AS ?n) (MAX(?v) AS ?last) WHERE {{ VALUES ?f {{ {} }}{bind} }} GROUP BY ?f",
-            iris.join(" ")
-        )
-    };
+        );
+        let mut values: HashMap<NamedNode, Vec<Term>> = HashMap::new();
+        for row in run(entry, &query, timeout, view)? {
+            if let [Some(Term::NamedNode(f)), Some(v)] = row.as_slice() {
+                values.entry(f.clone()).or_default().push(v.clone());
+            }
+        }
+        out.extend(values.into_iter().filter_map(|(f, values)| {
+            let values: Vec<&Term> = values.iter().collect();
+            Some((f, carried_value(&values, carries)?))
+        }));
+        return Ok(out);
+    }
+    let query = format!(
+        "SELECT ?f (MAX(?v) AS ?value) WHERE {{ VALUES ?f {{ {} }}{bind} FILTER({IS_NUMBER}) }} GROUP BY ?f",
+        iris.join(" ")
+    );
     for row in run(entry, &query, timeout, view)? {
         if let (Some(Term::NamedNode(f)), Some(v)) = (&row[0], &row[1])
             && let Some(value) = crate::numbers::value_text(v)
         {
-            // One number written in two ways is one value (#1751).
-            let one = |last: &Option<Term>| {
-                last.as_ref().and_then(crate::numbers::plain_term) == Some(value.to_string())
-            };
-            let several = !range
-                && matches!(row.get(2), Some(Some(Term::Literal(n))) if n.value() != "1")
-                && !row.get(3).is_some_and(one);
-            let value = if several { MIXED } else { &value };
-            out.insert(f.clone(), value.to_owned());
+            out.insert(f.clone(), value.to_string());
         }
     }
     Ok(out)
@@ -3668,9 +3758,14 @@ fn left_out<'a>(facet: &'a Facet, params: &Params) -> Option<&'a str> {
     (params.get("filtered") != Some("true")).then_some(facet.key.as_str())
 }
 
-/// The index a facets answer was counted in, and the positions of the features its filters
-/// keep (#591).
-type Kept = (Arc<crate::facet_index::Index>, Vec<u32>);
+/// What a facets answer was counted from, for its measures (#591).
+struct Kept {
+    index: Arc<crate::facet_index::Index>,
+    /// The positions of the features its filters keep.
+    all: Vec<u32>,
+    /// Those kept for a facet with filters of its own, by the signature of the others' (#2369).
+    others: Mutex<Vec<(String, Vec<u32>)>>,
+}
 
 /// What `measure=` and `missing=true` add to the facets (#591, decision record 0010).
 #[derive(Clone, Copy, PartialEq)]
@@ -3679,6 +3774,8 @@ struct Measure {
     missing: bool,
     /// `measure=length`: `km` beside every count, the length of the features' lines.
     length: bool,
+    /// `combinations=true`: each values facet's `combinations`, as the tiles carry them (#2369).
+    combinations: bool,
 }
 
 /// The measures `measure=` takes, a comma-separated list of them.
@@ -3689,6 +3786,7 @@ fn measure_of(params: &Params) -> Result<Option<Measure>, HttpError> {
     let mut out = Measure {
         missing: false,
         length: false,
+        combinations: combinations_of(params)?,
     };
     if let Some(list) = params.get("measure") {
         for m in list.split(',').map(str::trim) {
@@ -3717,7 +3815,80 @@ fn measure_of(params: &Params) -> Result<Option<Measure>, HttpError> {
             )));
         }
     }
-    Ok((out.missing || out.length).then_some(out))
+    Ok((out.missing || out.length || out.combinations).then_some(out))
+}
+
+/// The `combinations` of a values facet with the part `out` of the answer (#2369): the
+/// [`FACET_VALUES`] most frequent texts that the tiles carry, each with its values, and whether
+/// there are more. None when `index` does not hold the facet.
+fn combinations(
+    out: &serde_json::Value,
+    index: &crate::facet_index::Index,
+    key: &str,
+    positions: &[u32],
+    lengths: bool,
+    current: bool,
+) -> Option<(Vec<serde_json::Value>, bool)> {
+    use serde_json::json;
+    // With one value each at most, the combinations are the values, which are counted already:
+    // most of RINF's facets, each a pass over the running tracks otherwise.
+    if current && out["more"] == false && index.one_value_each(key) {
+        let of_values: Option<Vec<serde_json::Value>> = out["values"].as_array().and_then(|vs| {
+            vs.iter()
+                .map(|v| {
+                    let value = v["value"].as_str()?;
+                    let text = together(&[value.into()]).filter(|t| t != MIXED)?;
+                    let mut c =
+                        json!({ "value": text, "values": values_in(&text), "count": v["count"] });
+                    if lengths {
+                        c["km"] = v["km"].clone();
+                    }
+                    Some(c)
+                })
+                .collect()
+        });
+        if let Some(found) = of_values {
+            return Some((found, false));
+        }
+    }
+    // By their text: two terms can have one, such as `160` and `"160"`.
+    let mut by_text: HashMap<String, (u64, f64)> = HashMap::new();
+    for (values, (n, metres)) in index.sets(key, positions, lengths)? {
+        if let Some(text) = combination(values) {
+            let at = by_text.entry(text).or_default();
+            at.0 += n;
+            at.1 += metres;
+        }
+    }
+    let mut found: Vec<(String, (u64, f64))> = by_text.into_iter().collect();
+    found.sort_unstable_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+    let more = found.len() > FACET_VALUES;
+    let found = found
+        .into_iter()
+        .take(FACET_VALUES)
+        .map(|(text, (n, metres))| {
+            let mut c = json!({ "value": text, "values": values_in(&text), "count": n });
+            if lengths {
+                c["km"] = km(metres);
+            }
+            c
+        })
+        .collect();
+    Some((found, more))
+}
+
+/// The values of a [`combination`], to be labelled by [`label_values`]; null for [`MIXED`].
+fn values_in(text: &str) -> serde_json::Value {
+    let Some(inner) = text
+        .strip_prefix(BETWEEN)
+        .and_then(|t| t.strip_suffix(BETWEEN))
+    else {
+        return serde_json::Value::Null;
+    };
+    inner
+        .split(BETWEEN)
+        .map(|value| serde_json::json!({ "value": value, "label": null }))
+        .collect()
 }
 
 /// Kilometres from metres, to the metre.
@@ -3809,7 +3980,9 @@ fn measure_facets(
                     "{}\n{}\n{}",
                     collection.id,
                     scope.signature,
-                    u8::from(measure.missing) + 2 * u8::from(measure.length)
+                    u8::from(measure.missing)
+                        + 2 * u8::from(measure.length)
+                        + 4 * u8::from(measure.combinations)
                 ),
             )
         });
@@ -3946,6 +4119,9 @@ fn measure_answer(
             if out.get("error").is_some() {
                 continue;
             }
+            if measure.combinations && !facet.range {
+                out["combinations"] = serde_json::Value::Null;
+            }
             if measure.missing {
                 out["missing"] = json!({ "count": n });
             }
@@ -3965,10 +4141,28 @@ fn measure_answer(
         }
         return Ok(());
     };
+    // Not on an index of the data before a write: the filters are tested on the data as it is.
+    let current = version
+        .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
+        .is_some_and(|i| Arc::ptr_eq(&i, &index));
     // The drawn features a filter keeps, by position in the index.
     let kept = |filter: &Filter| -> Result<Vec<u32>, HttpError> {
         if filter.sparql.is_empty() {
             return Ok(index.drawn_positions());
+        }
+        // Tested in the index where it can, as the counts are (#1544): a query of each facet with
+        // filters of its own took twice as long as all the counts (#2369).
+        if current && filter.search.is_none() {
+            let base = match &scope.window {
+                Some((window, _)) => index.in_window(window).map(|mut met| {
+                    met.retain(|&i| index.is_drawn(i));
+                    met
+                }),
+                None => Some(index.drawn_positions()),
+            };
+            if let Some(kept) = base.and_then(|base| kept_in_index(&index, &base, None, filter)) {
+                return Ok(kept);
+            }
         }
         let mut only = String::new();
         let mut sparql = filter.sparql.as_str();
@@ -4008,17 +4202,29 @@ fn measure_answer(
         Ok(out)
     };
     // Those `counted_facets` found already, in the same index, are not looked up again.
-    let kept_all = match used {
-        Some((from, mut positions)) if Arc::ptr_eq(&from, &index) => {
-            positions.retain(|&i| index.is_drawn(i));
-            positions
-        }
-        _ => kept(all)?,
+    let used = used.filter(|used| Arc::ptr_eq(&used.index, &index));
+    let drawn = |mut positions: Vec<u32>| {
+        positions.retain(|&i| index.is_drawn(i));
+        positions
+    };
+    let (kept_all, mut others) = match used {
+        Some(used) => (
+            drawn(used.all),
+            used.others.into_inner().unwrap_or_else(|e| e.into_inner()),
+        ),
+        None => (kept(all)?, Vec::new()),
     };
     if lengths {
         answer["km"] = km(index.metres(&kept_all));
     }
+    // The features of the facets with filters of their own, and the facets to combine: each its
+    // place in the answer, its key and which of those features (None for `kept_all`).
+    let mut own: Vec<Vec<u32>> = Vec::new();
+    let mut combined: Vec<(usize, &str, Option<usize>)> = Vec::new();
     for facet in collection.facets.iter().filter(|f| !f.text) {
+        if facet.range && !lengths && !measure.missing {
+            continue;
+        }
         let Some(at) = answer["facets"].as_array().and_then(|fs| {
             fs.iter()
                 .position(|f| f["key"] == facet.key.as_str() && f.get("error").is_none())
@@ -4026,14 +4232,23 @@ fn measure_answer(
             continue;
         };
         let other = facet_filter(collection, params, true, left_out(facet, params), scope)?;
-        let own;
-        let positions = if other.signature == all.signature {
-            &kept_all
-        } else {
-            own = kept(&other)?;
-            &own
-        };
+        let among = (other.signature != all.signature).then_some(own.len());
+        if among.is_some() {
+            own.push(
+                match others.iter().position(|(s, _)| *s == other.signature) {
+                    Some(at) => drawn(others.swap_remove(at).1),
+                    None => kept(&other)?,
+                },
+            );
+        }
+        let positions = among.map_or(&kept_all, |i| &own[i]);
+        if measure.combinations && !facet.range {
+            combined.push((at, &facet.key, among));
+        }
         let out = &mut answer["facets"][at];
+        if !lengths && !measure.missing {
+            continue;
+        }
         let Some(measured) = index.measured(&facet.key, positions) else {
             // A computed facet the index could not read: its own query, and no lengths.
             if lengths && let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
@@ -4094,6 +4309,34 @@ fn measure_answer(
                     v["km"] = km(m.unwrap_or(0.0));
                 }
             }
+        }
+    }
+    // Once the values have their lengths, on a few threads as the counts: they are a pass over
+    // the features for each facet with several values.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = Mutex::new(Vec::new());
+    std::thread::scope(|threads| {
+        for _ in 0..combined.len().min(PARALLEL) {
+            threads.spawn(|| {
+                while let Some(&(at, key, among)) =
+                    combined.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let positions = among.map_or(&kept_all, |i| &own[i]);
+                    let out = &answer["facets"][at];
+                    let of = combinations(out, &index, key, positions, lengths, current);
+                    lock(&found).push((at, of));
+                }
+            });
+        }
+    });
+    for (at, of) in found.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        let out = &mut answer["facets"][at];
+        match of {
+            Some((of, more)) => {
+                out["combinations"] = of.into();
+                out["moreCombinations"] = more.into();
+            }
+            None => out["combinations"] = serde_json::Value::Null,
         }
     }
     Ok(())
@@ -4305,7 +4548,11 @@ fn counted_facets(
         }
         if all_counted {
             if let Some(positions) = positions {
-                *used = Some((Arc::clone(&index), positions));
+                *used = Some(Kept {
+                    index: Arc::clone(&index),
+                    all: positions,
+                    others: Mutex::default(),
+                });
             }
             return Ok(answer);
         }
@@ -4617,7 +4864,11 @@ fn counted_facets(
         });
     // For `measure=` (#591): the features the filters keep, in the index they were found in.
     if let (Some(index), Some(positions)) = (&index, &positions) {
-        *used = Some((Arc::clone(index), positions.clone()));
+        *used = Some(Kept {
+            index: Arc::clone(index),
+            all: positions.clone(),
+            others: Mutex::default(),
+        });
     }
     let features = match &all_kept {
         _ if all.sparql.is_empty() => drawable,
@@ -4757,6 +5008,9 @@ fn counted_facets(
                 view,
             )
         {
+            if let Some(used) = used.as_ref() {
+                lock(&used.others).push((other.signature.clone(), kept));
+            }
             return Some(out);
         }
         None
@@ -5230,6 +5484,52 @@ fn uncounted(collection: &Collection, e: &HttpError) -> serde_json::Value {
     })
 }
 
+/// The `combinations` of one facet of several collections, added up by their text into `out`
+/// (#2369): null when one of them has none counted. As for the values, a count is a lower bound
+/// where a collection has more than it lists.
+fn share_combinations(
+    out: &mut serde_json::Value,
+    facets: &[(&str, &serde_json::Value)],
+    lengths: bool,
+) {
+    use serde_json::{Value, json};
+    let Some(lists) = facets
+        .iter()
+        .map(|(_, f)| f["combinations"].as_array())
+        .collect::<Option<Vec<_>>>()
+    else {
+        out["combinations"] = Value::Null;
+        return;
+    };
+    let mut by_text: HashMap<&str, (u64, Option<f64>, &Value)> = HashMap::new();
+    for c in lists.into_iter().flatten() {
+        let (n, km) = (c["count"].as_u64().unwrap_or(0), c["km"].as_f64());
+        by_text
+            .entry(c["value"].as_str().unwrap_or_default())
+            .and_modify(|at| {
+                at.0 += n;
+                at.1 = at.1.zip(km).map(|(a, b)| a + b);
+            })
+            .or_insert((n, km, &c["values"]));
+    }
+    let mut found: Vec<_> = by_text.into_iter().collect();
+    found.sort_unstable_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(b.0)));
+    out["moreCombinations"] = (found.len() > FACET_VALUES
+        || facets.iter().any(|(_, f)| f["moreCombinations"] == true))
+    .into();
+    out["combinations"] = found
+        .into_iter()
+        .take(FACET_VALUES)
+        .map(|(text, (n, km, values))| {
+            let mut c = json!({ "value": text, "values": values, "count": n });
+            if lengths {
+                c["km"] = km.map(|k| (k * 1000.0).round() / 1000.0).into();
+            }
+            c
+        })
+        .collect();
+}
+
 fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
     use serde_json::{Value, json};
     let total: u64 = each.iter().filter_map(|c| c["features"].as_u64()).sum();
@@ -5371,6 +5671,9 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
                 })
                 .collect();
             out["more"] = more.into();
+            if facets.iter().any(|(_, f)| f.get("combinations").is_some()) {
+                share_combinations(&mut out, facets, measured);
+            }
         } else {
             // Of different kinds in different collections: not summed.
             continue;
@@ -5912,7 +6215,7 @@ fn make_tiles(
                     let own = filters.get(group[0].id.as_str());
                     let filter = own.map_or("", |f| f.sparql.as_str());
                     let color = own.and_then(|f| f.color.as_ref().map(|(p, r)| (p.as_str(), *r)));
-                    let props: Vec<(&str, &str, bool)> = own.map_or_else(Vec::new, |f| {
+                    let props: Vec<(&str, &str, Carries)> = own.map_or_else(Vec::new, |f| {
                         f.props
                             .iter()
                             .map(|(k, p, r)| (k.as_str(), p.as_str(), *r))
@@ -6216,8 +6519,8 @@ fn group_tiles(
     group: &[&Collection],
     only: Option<&[&str]>,
     filter: &str,
-    color: Option<(&str, bool)>,
-    props: &[(&str, &str, bool)],
+    color: Option<(&str, Carries)>,
+    props: &[(&str, &str, Carries)],
     z: u32,
     x: u32,
     y: u32,
@@ -6237,14 +6540,14 @@ fn group_tiles(
         // The colouring facet's value of each feature, then those of the `prop.` facets.
         let names: Vec<&NamedNode> = order.iter().map(|(f, _)| f).collect();
         let colored = match color {
-            Some((bind, range)) => feature_values(entry, &names, bind, range, timeout, view)?,
+            Some((bind, carries)) => feature_values(entry, &names, bind, carries, timeout, view)?,
             None => HashMap::new(),
         };
         let mut propped = Vec::with_capacity(props.len());
-        for (key, bind, range) in props {
+        for (key, bind, carries) in props {
             propped.push((
                 *key,
-                feature_values(entry, &names, bind, *range, timeout, view)?,
+                feature_values(entry, &names, bind, *carries, timeout, view)?,
             ));
         }
         let features = order
@@ -6361,13 +6664,13 @@ fn index_tile(
     let mut features = Vec::with_capacity(positions.len());
     let tests = filter.and_then(|f| f.tests.as_deref()).unwrap_or_default();
     // The facets whose values the features carry: `value` from `color.`, then `prop.`'s.
-    let mut carried: Vec<(&str, &str, bool)> = Vec::new();
+    let mut carried: Vec<(&str, &str, Carries)> = Vec::new();
     if let Some(f) = filter {
-        if let (Some(key), Some((_, range))) = (&f.color_key, &f.color) {
-            carried.push(("value", key.as_str(), *range));
+        if let (Some(key), Some((_, carries))) = (&f.color_key, &f.color) {
+            carried.push(("value", key.as_str(), *carries));
         }
-        for (key, _, range) in &f.props {
-            carried.push((key.as_str(), key.as_str(), *range));
+        for (key, _, carries) in &f.props {
+            carried.push((key.as_str(), key.as_str(), *carries));
         }
     }
     // A `bbox`'s window, tested on the features' boxes and geometries (#868).
@@ -6420,9 +6723,9 @@ fn index_tile(
             Err(()) => return Ok(None),
         };
         let mut extra = Vec::new();
-        for (name, key, range) in &carried {
+        for (name, key, carries) in &carried {
             let values = index.values_at(key, i).unwrap_or_default();
-            if let Some(value) = carried_value(&values, *range) {
+            if let Some(value) = carried_value(&values, *carries) {
                 extra.push((*name, value));
             }
         }
@@ -6443,10 +6746,12 @@ fn index_tile(
 }
 
 /// The value a tile carries of a feature's `values` of a facet, as [`feature_values`] reads
-/// it (#600): a range facet's highest number (its text), a values facet's one text, or
-/// [`MIXED`] when it has several; None without one.
-fn carried_value(values: &[&Term], range: bool) -> Option<String> {
-    if range {
+/// it (#600), by [`Carries`]; None without one.
+fn carried_value(values: &[&Term], carries: Carries) -> Option<String> {
+    if carries == Carries::Combination {
+        return combination(values.iter().copied());
+    }
+    if carries == Carries::Highest {
         // `MAX` orders equal numbers by lexical form, then datatype (Jena's order, #517):
         // of 140 and 140.0 it gives 140.0.
         let mut best: Option<(f64, &str, &str)> = None;
@@ -8239,6 +8544,33 @@ mod tests {
         assert!(crate::facet_index::of(&entry, &limited, version, "track").is_none());
     }
 
+    /// The values of a feature as one text (#2369).
+    #[test]
+    fn values_together_are_one_text() {
+        use super::{MAX_COMBINATION, MIXED, combination, values_in};
+        use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
+        let text = |s: &str| Term::from(Literal::from(s));
+        assert_eq!(combination(&[]), None);
+        assert_eq!(combination(&[text("a")]).unwrap(), "\u{1f}a\u{1f}");
+        let iri = Term::from(NamedNode::new("http://example.com/x").unwrap());
+        let decimal = Term::from(Literal::from(160.0));
+        let all = [text("b|c"), iri, text("160"), decimal, text("b|c")];
+        let together = combination(&all).unwrap();
+        assert_eq!(
+            together,
+            "\u{1f}160\u{1f}b|c\u{1f}http://example.com/x\u{1f}"
+        );
+        assert_eq!(values_in(&together)[1]["value"], "b|c");
+        // The separator in a value, also in the only one.
+        assert_eq!(combination(&[text("a\u{1f}b")]).unwrap(), MIXED);
+        assert!(values_in(MIXED).is_null());
+        // Up to the bound, separators included, and one byte over it.
+        let full = "x".repeat(MAX_COMBINATION - 4);
+        let kept = combination(&[text(&full), text("y")]).unwrap();
+        assert_eq!(kept.len(), MAX_COMBINATION);
+        assert_eq!(combination(&[text(&full), text("yz")]).unwrap(), MIXED);
+    }
+
     /// The queries a map request runs at once share its query memory (#771).
     #[test]
     fn the_queries_of_a_request_share_its_query_memory() {
@@ -8270,16 +8602,23 @@ mod tests {
         };
         // Two gauges and two speeds, one of each, none, a decimal, a gauge as text, a speed
         // that is no number and one its datatype does not parse, and the same speed twice in two
-        // forms.
+        // forms. Codes for the combinations (#2369): a number in two forms, text with a `|`, with
+        // the separator itself, and too long together.
+        let long = |c: &str| c.repeat(1100);
+        let long = format!(
+            "ex:speed 140 , 140.0 ; ex:code \"{}\" , \"{}\"",
+            long("a"),
+            long("b")
+        );
         let tracks = [
             "ex:gauge ex:standard , ex:broad ; ex:speed 80 , 120 ; ex:note \"Old line\" ; \
              <http://www.w3.org/2000/01/rdf-schema#label> \"Old line\"",
-            "ex:gauge ex:standard ; ex:speed 160",
+            "ex:gauge ex:standard ; ex:speed 160 ; ex:code 160 , 160.0 , \"160\" , \"b|c\" , \"a\"",
             "ex:note \"new\" ; <http://www.w3.org/2000/01/rdf-schema#label> \"New line\"",
-            "ex:gauge ex:standard ; ex:speed 95.5",
-            "ex:gauge \"metre\" ; ex:speed 100",
+            "ex:gauge ex:standard ; ex:speed 95.5 ; ex:code \"a\" , \"x\\u001Fy\"",
+            "ex:gauge \"metre\" ; ex:speed 100 ; ex:code \"b|c\"",
             "ex:gauge ex:broad ; ex:speed \"fast\" , \"2e2\"^^<http://www.w3.org/2001/XMLSchema#integer>",
-            "ex:speed 140 , 140.0",
+            long.as_str(),
         ];
         let mut ttl = String::from(
             "@prefix ex: <http://example.com/> .\n\
@@ -8326,6 +8665,7 @@ mod tests {
                tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
                sh:property [ sh:path ex:gauge ; tts:key \"gauge\" ; tts:facet tts:Facet-Values ] ,\n\
                  [ sh:path ex:speed ; tts:key \"speed\" ; tts:facet tts:Facet-Range ] ,\n\
+                 [ sh:path ex:code ; tts:key \"code\" ; tts:facet tts:Facet-Values ] ,\n\
                  [ sh:path ex:note ; tts:key \"note\" ; tts:facet tts:Facet-Text ] .\n";
         let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Track.ttl"))
             .set("Authorization", "Bearer t")
@@ -8344,6 +8684,9 @@ mod tests {
         let tiles = [(0, 0, 0), (10, 524, 343), (14, 8388, 5499)];
         let cases = [
             "color.Track=speed",
+            "color.Track=code&combinations=true",
+            "color.Track=speed&prop.Track=gauge&prop.Track=code&combinations=true",
+            "color.Track=code",
             "color.Track=gauge&prop.Track=speed",
             "prop.Track=gauge&prop.Track=speed",
             "Track.gauge=http://example.com/standard",
@@ -8425,7 +8768,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
                 let color = filter.color.as_ref().map(|(p, r)| (p.as_str(), *r));
-                let props: Vec<(&str, &str, bool)> = filter
+                let props: Vec<(&str, &str, Carries)> = filter
                     .props
                     .iter()
                     .map(|(k, p, r)| (k.as_str(), p.as_str(), *r))

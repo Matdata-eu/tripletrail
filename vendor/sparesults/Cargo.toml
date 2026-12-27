@@ -12,7 +12,8 @@
 [package]
 edition = "2024"
 rust-version = "1.87"
-name = "sparesults"
+# tripletrail: a name of its own, here and in the dependencies on the other copies (#1879).
+name = "tripletrail-sparesults"
 version = "0.3.6"
 authors = ["Tpt <thomas@pellissier-tanon.fr>"]
 build = false
@@ -59,6 +60,7 @@ version = "2.5"
 version = "=0.3.6"
 
 [dependencies.oxttl]
+package = "tripletrail-oxttl"
 version = "=0.2.6"
 path = "../oxttl"
 

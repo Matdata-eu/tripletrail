@@ -181,6 +181,10 @@ is behind. To catch it up, replace the sources with the new release, apply every
 the release does not already have, update the `Base:` line and the list, and run the tests the
 file names. Use one pull request per crate family (decision record 0018).
 
+The Oxigraph crates have names of their own (`tripletrail-spareval`), with the library name
+unchanged, so the code still says `use spareval::…`. A `[patch]` section would not reach the projects
+that depend on `tripletrail`. Name a copy in `Cargo.toml` as a path dependency with `package = …`.
+
 ## Releasing
 
 1. Set the version in `[workspace.package]` of `Cargo.toml` (and run `cargo check` so

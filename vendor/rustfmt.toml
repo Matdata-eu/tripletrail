@@ -1,0 +1,2 @@
+# The sources stay as upstream wrote them: `cargo fmt --all` also reaches path dependencies.
+disable_all_formatting = true

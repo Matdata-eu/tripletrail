@@ -3499,7 +3499,20 @@ the API the access pages use:
   `?class=IRI` also that class's properties, most used first, with a sample value, whether
   values are IRIs or literals (`kind`), and the datatype of the literals when they all have the
   same one (`datatype`, #901), and with `&property=IRI` too the property's `values` on them
-  (`[{value, uses}]`, at most 50, most used first, without text that has a language). `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
+  (`[{value, uses}]`, at most 50, most used first, without text that has a language). Without `class`, each shape also has its
+  `label` and `classes`, and the answer lists the dataset's own shapes (`datasetShapes`,
+  enterprise#330: those of its pack, its data and its own set, not the generated ones), each as
+  `{shape, label, classes, refused}`, where `refused` gives by kind of rule (`visibleIf`,
+  `editableIf`, `hideProperties`) why it cannot have the shape; `datasetShapesError` says why they cannot be
+  read. A rule uses a copy of such a shape: `?copy=IRI&id=IRI` answers the dataset's shape `copy`
+  as the policy shape `id`, `{id, copyOf, turtle, withoutValue}`, to preview and `PUT` as any other. The copy has
+  what the shape refers to written in place, a `prov:wasDerivedFrom` to its source, and no names,
+  messages or display settings; `withoutValue` names the properties that a resource may lack and
+  still conform. It is 404 for no such shape, and 422 for one that cannot be copied (deactivated, without
+  conditions, with `tts:orderedPeriod` or a constraint component of its own, named by the data with `sh:shape`, referring to itself or to a shape that is not there, or over 2,000 triples). The
+  listing gives a copy's `copyOf`, `{shape, state}`: `same`, `changed` (with both versions as Turtle, `was`
+  and `turtle`, and `withoutValue` and `refused` of the new one), `gone`, or `unknown` with the `error`.
+  A change of the source never changes a rule. `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
   Turtle may use the file's prefixes and must describe only that shape and its blank nodes,
   and is written again from its triples (`sh:` and `sg:` prefixes are added when missing).
   `DELETE …/shapes?id=IRI` removes one; a shape a rule still uses cannot be removed (422,
@@ -6232,6 +6245,15 @@ answers the same error at once. Other failures (a memory limit) are tried again 
 - `filtered=true` on `/{ds}/tiles/facets` (#2423; another value is `400`) counts each facet under
   its own filters too: the values, `min` and `max` are then those of the features the filters
   keep, a summary of what the map draws. A feature with several values counts under each.
+- `combinations=true` on `/{ds}/tiles/facets` (#2369; another value is `400`) adds to each values
+  facet `combinations`: the sets of values its features have together, so that each feature with a
+  value counts once. Each has `value` (the text that a tile with `combinations=true` carries),
+  `values` (each with its `value` and `label`, sorted), `count` and, with `measure=length`, `km`;
+  the most frequent 50, and `moreCombinations`. The features whose values can't be one text are
+  counted together, as the `value` `__mixed__` with `values` null. They are counted under the same
+  filters as the facet's values, from the collection's facet index: a collection without one (a
+  geometry outside CRS84, a preview) has `combinations: null`, and so has a facet in `shared` when
+  one of its collections has none.
 - `missing=true` on `/{ds}/tiles/facets` (#591; another value is `400`) adds to each values
   and range facet `missing`: `count`, the features its own filters keep that have no value of
   it (in the facet index: none; in a query: none bound by its pattern). `measure=` takes a
@@ -6304,6 +6326,13 @@ answers the same error at once. Other failures (a memory limit) are tried again 
   `value` (#589), so a map can colour by one facet and draw another, such as a quality halo.
   Unknown keys are left out as for `color`. The facets' `values` count a `__mixed__` feature
   under each of its values.
+- `combinations=true` on a tile (#2369; another value is `400`) makes `color` and `prop` carry
+  *all* values of a values facet as one text instead of `__mixed__`: the distinct values, sorted,
+  with the control character U+001F between them, before the first and after the last
+  (`␟1␟2␟` for the values 1 and 2, `␟1␟` for the value 1 alone). A style can so look for one value
+  (`["in", "␟2␟", ["get", "value"]]`), take the text apart, or match a combination that the facets
+  list. A feature gets `__mixed__` when the text would be over 2,048 bytes or a value holds U+001F
+  itself. A range facet gives its highest number, as without it.
 - Filters are query parameters: a bare `{key}=value` on each collection that has the facet,
   on the facets and on the tiles, `all` tiles too (#733), and `{collection}.{key}=value` on
   that collection only. Values of one key are alternatives (up to

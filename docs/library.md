@@ -8,34 +8,35 @@ going through HTTP. This page covers the Rust API; the Python package has the sa
 
 ### Add it to your project
 
-The crate is not on crates.io: it builds on patched copies of seven Oxigraph crates and of `i_overlay`,
-in `vendor/`. Take it from the Git repository, at the tag of a release, and give your project the
-same eight patches. Cargo ignores the `[patch]` section of a dependency, so without them the build stops with
-errors such as ``unresolved import `sparopt::estimate` ``. In `Cargo.toml`:
+The crate is not on crates.io: take it from the Git repository, at the tag of a release. It builds on
+patched copies of other crates, in `vendor/`. The copies of Oxigraph's crates have names of their
+own, so they come along by themselves. The copy of `i_overlay` still needs one patch line, since
+Cargo ignores the `[patch]` section of a dependency. In `Cargo.toml`:
 
 <!-- library-project: Cargo.toml -->
 ```toml
 [dependencies]
-tripletrail = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+tripletrail = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.1.0" }
 
 [patch.crates-io]
-spargebra = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-sparopt = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-spareval = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-oxrdfxml = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-oxttl = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-sparesults = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-# From 1.0.0-rc.1 on. Leave these two out with a 0.7 release, which does not have them.
-oxjsonld = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
-i_overlay = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v0.7.0" }
+i_overlay = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.1.0" }
 ```
 
-- Give all lines the same tag. To move to another release, change them all. `oxjsonld` and
-  `i_overlay` are patched from 1.0.0-rc.1 on: with a 0.7 release, Cargo finds no such package at
-  the tag, so leave those two lines out.
-- The `[patch]` section belongs in the `Cargo.toml` at the root of your workspace. It replaces
-  these crates for your whole build, also where you use them, or `oxigraph`, yourself. Use the
-  engine's own `tripletrail::oxigraph` rather than a second `oxigraph` dependency.
+- Give both lines the same tag. The `[patch]` section belongs in the `Cargo.toml` at the root of your
+  workspace.
+- This is for release 1.1.0 and later. An earlier release needs a patch line for each of Oxigraph's
+  crates too: follow this page as it is at the tag of that release.
+- Your project can have an `oxigraph` of its own, which stays as published. The terms are the same
+  types in both: a `NamedNode` of your `oxigraph::model` goes into the engine as it is. Other types,
+  such as the query results or `RdfFormat`, are not the same: use those of `tripletrail::oxigraph`.
+  Give your `oxigraph` the feature `rdf-12`, which the engine turns on in the crate of the terms:
+
+  ```toml
+  oxigraph = { version = "0.5.14", default-features = false, features = ["rdf-12"] }
+  ```
+
+  Without it, or with another version of Oxigraph that asks for another version of `oxrdf`, the build
+  stops.
 - It needs Rust 1.95 or later. Optional features of the crate: `geoparquet` (GeoParquet import and
   export) and `remote-service` (`SERVICE` to remote endpoints).
 

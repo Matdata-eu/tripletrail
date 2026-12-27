@@ -3176,29 +3176,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxigraph"
-version = "0.5.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b505081fd0e3308e8039558559ca5b1b7f4c4e295ca1fcb7e02de95db2a306cb"
-dependencies = [
- "dashmap",
- "getrandom 0.4.4",
- "libc",
- "oxiri",
- "oxrdf",
- "oxrdfio",
- "oxrocksdb-sys",
- "oxsdatatypes",
- "rand",
- "rustc-hash",
- "siphasher",
- "sparesults",
- "spareval",
- "spargebra",
- "thiserror 1.0.69",
-]
-
-[[package]]
 name = "oxilangtag"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3214,18 +3191,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54b4ed3a7192fa19f5f48f99871f2755047fabefd7f222f12a1df1773796a102"
 
 [[package]]
-name = "oxjsonld"
-version = "0.2.8"
-dependencies = [
- "json-event-parser",
- "oxiri",
- "oxrdf",
- "oxttl",
- "ryu-js",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "oxrdf"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3238,31 +3203,6 @@ dependencies = [
  "rand",
  "sha2",
  "thiserror 1.0.69",
-]
-
-[[package]]
-name = "oxrdfio"
-version = "0.2.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "608e8a1cb7816c5724a04f12a253600c2207ebf15d99150611e8dadae52a2e90"
-dependencies = [
- "oxjsonld",
- "oxrdf",
- "oxrdfxml",
- "oxttl",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "oxrdfxml"
-version = "0.2.6"
-dependencies = [
- "oxilangtag",
- "oxiri",
- "oxrdf",
- "oxttl",
- "quick-xml",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3282,17 +3222,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1be10653cd3233084af84f5c13956751749187bcc23893fb6a6648450b31700"
 dependencies = [
  "thiserror 1.0.69",
-]
-
-[[package]]
-name = "oxttl"
-version = "0.2.6"
-dependencies = [
- "memchr",
- "oxilangtag",
- "oxiri",
- "oxrdf",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4208,63 +4137,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sparesults"
-version = "0.3.6"
-dependencies = [
- "json-event-parser",
- "memchr",
- "oxrdf",
- "oxttl",
- "quick-xml",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "spareval"
-version = "0.2.10"
-dependencies = [
- "chrono",
- "hex",
- "json-event-parser",
- "md-5",
- "oxiri",
- "oxrdf",
- "oxsdatatypes",
- "oxttl",
- "rand",
- "regex",
- "rustc-hash",
- "sha1",
- "sha2",
- "sparesults",
- "spargebra",
- "sparopt",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "spargebra"
-version = "0.4.9"
-dependencies = [
- "oxilangtag",
- "oxiri",
- "oxrdf",
- "oxttl",
- "peg",
- "rand",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sparopt"
-version = "0.3.10"
-dependencies = [
- "oxrdf",
- "rand",
- "spargebra",
-]
-
-[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4675,11 +4547,8 @@ dependencies = [
  "geo",
  "geozero",
  "md-5",
- "oxigraph",
  "oxiri",
- "oxrdfxml",
  "oxsdatatypes",
- "oxttl",
  "parquet",
  "rayon",
  "regex",
@@ -4687,13 +4556,16 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
- "spareval",
- "spargebra",
  "thiserror 2.0.21",
  "tripletrail-fx",
  "tripletrail-geo",
+ "tripletrail-oxigraph",
+ "tripletrail-oxrdfxml",
+ "tripletrail-oxttl",
  "tripletrail-pgr",
  "tripletrail-shacl",
+ "tripletrail-spareval",
+ "tripletrail-spargebra",
  "tripletrail-spatial",
  "tripletrail-store",
  "tripletrail-testdir",
@@ -4712,18 +4584,18 @@ dependencies = [
  "flate2",
  "html5ever",
  "markup5ever_rcdom",
- "oxigraph",
  "oxiri",
  "pulldown-cmark",
  "quick-xml",
  "regex",
  "serde_json",
  "shapefile",
- "spareval",
- "spargebra",
  "tar",
  "thiserror 2.0.21",
  "tripletrail-geo",
+ "tripletrail-oxigraph",
+ "tripletrail-spareval",
+ "tripletrail-spargebra",
  "tripletrail-testdir",
  "ureq 3.5.2",
  "yaml-rust2",
@@ -4742,16 +4614,83 @@ dependencies = [
  "h3o",
  "i_overlay",
  "num-traits",
- "oxigraph",
  "proj4rs",
  "quick-xml",
  "robust",
  "rstar 0.14.0",
  "serde_json",
- "spareval",
+ "tripletrail-oxigraph",
  "tripletrail-routing",
+ "tripletrail-spareval",
  "wkt 0.15.0",
  "zmij",
+]
+
+[[package]]
+name = "tripletrail-oxigraph"
+version = "0.5.14"
+dependencies = [
+ "dashmap",
+ "getrandom 0.3.4",
+ "libc",
+ "oxiri",
+ "oxrdf",
+ "oxrocksdb-sys",
+ "oxsdatatypes",
+ "rand",
+ "rustc-hash",
+ "siphasher",
+ "thiserror 1.0.69",
+ "tripletrail-oxrdfio",
+ "tripletrail-sparesults",
+ "tripletrail-spareval",
+ "tripletrail-spargebra",
+]
+
+[[package]]
+name = "tripletrail-oxjsonld"
+version = "0.2.8"
+dependencies = [
+ "json-event-parser",
+ "oxiri",
+ "oxrdf",
+ "ryu-js",
+ "thiserror 2.0.21",
+ "tripletrail-oxttl",
+]
+
+[[package]]
+name = "tripletrail-oxrdfio"
+version = "0.2.8"
+dependencies = [
+ "oxrdf",
+ "thiserror 1.0.69",
+ "tripletrail-oxjsonld",
+ "tripletrail-oxrdfxml",
+ "tripletrail-oxttl",
+]
+
+[[package]]
+name = "tripletrail-oxrdfxml"
+version = "0.2.6"
+dependencies = [
+ "oxilangtag",
+ "oxiri",
+ "oxrdf",
+ "quick-xml",
+ "thiserror 2.0.21",
+ "tripletrail-oxttl",
+]
+
+[[package]]
+name = "tripletrail-oxttl"
+version = "0.2.6"
+dependencies = [
+ "memchr",
+ "oxilangtag",
+ "oxiri",
+ "oxrdf",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4759,15 +4698,15 @@ name = "tripletrail-pgr"
 version = "1.1.0-dev"
 dependencies = [
  "geo",
- "oxigraph",
  "oxiri",
  "rayon",
  "rstar 0.14.0",
- "spargebra",
  "thiserror 2.0.21",
  "tripletrail-geo",
+ "tripletrail-oxigraph",
  "tripletrail-routing",
  "tripletrail-shacl",
+ "tripletrail-spargebra",
  "tripletrail-store",
 ]
 
@@ -4777,9 +4716,7 @@ version = "1.1.0-dev"
 dependencies = [
  "flate2",
  "lzma-rs",
- "oxigraph",
  "oxiri",
- "oxttl",
  "postgres",
  "rustls",
  "serde_json",
@@ -4789,6 +4726,8 @@ dependencies = [
  "tokio-postgres-rustls",
  "tripletrail-fx",
  "tripletrail-geo",
+ "tripletrail-oxigraph",
+ "tripletrail-oxttl",
  "tripletrail-testdir",
  "webpki-roots 1.0.12",
  "yaml-rust2",
@@ -4816,10 +4755,7 @@ dependencies = [
  "libc",
  "libmimalloc-sys",
  "mimalloc",
- "oxigraph",
- "oxjsonld",
  "oxsdatatypes",
- "oxttl",
  "pollster",
  "postgres",
  "quick-xml",
@@ -4829,12 +4765,15 @@ dependencies = [
  "rustls-native-certs",
  "serde_json",
  "sha2",
- "spargebra",
  "tar",
  "tiny_http",
  "tripletrail",
  "tripletrail-fx",
+ "tripletrail-oxigraph",
+ "tripletrail-oxjsonld",
+ "tripletrail-oxttl",
  "tripletrail-rml",
+ "tripletrail-spargebra",
  "tripletrail-testdir",
  "ureq 2.12.1",
  "ureq 3.5.2",
@@ -4847,14 +4786,71 @@ dependencies = [
 name = "tripletrail-shacl"
 version = "1.1.0-dev"
 dependencies = [
- "oxigraph",
  "oxsdatatypes",
  "regex",
  "rustc-hash",
- "spareval",
- "spargebra",
  "thiserror 2.0.21",
+ "tripletrail-oxigraph",
+ "tripletrail-spareval",
+ "tripletrail-spargebra",
  "tripletrail-store",
+]
+
+[[package]]
+name = "tripletrail-sparesults"
+version = "0.3.6"
+dependencies = [
+ "json-event-parser",
+ "memchr",
+ "oxrdf",
+ "quick-xml",
+ "thiserror 2.0.21",
+ "tripletrail-oxttl",
+]
+
+[[package]]
+name = "tripletrail-spareval"
+version = "0.2.10"
+dependencies = [
+ "chrono",
+ "hex",
+ "json-event-parser",
+ "md-5",
+ "oxiri",
+ "oxrdf",
+ "oxsdatatypes",
+ "rand",
+ "regex",
+ "rustc-hash",
+ "sha1",
+ "sha2",
+ "thiserror 2.0.21",
+ "tripletrail-oxttl",
+ "tripletrail-sparesults",
+ "tripletrail-spargebra",
+ "tripletrail-sparopt",
+]
+
+[[package]]
+name = "tripletrail-spargebra"
+version = "0.4.9"
+dependencies = [
+ "oxilangtag",
+ "oxiri",
+ "oxrdf",
+ "peg",
+ "rand",
+ "thiserror 2.0.21",
+ "tripletrail-oxttl",
+]
+
+[[package]]
+name = "tripletrail-sparopt"
+version = "0.3.10"
+dependencies = [
+ "oxrdf",
+ "rand",
+ "tripletrail-spargebra",
 ]
 
 [[package]]
@@ -4864,10 +4860,10 @@ dependencies = [
  "crc32fast",
  "geo",
  "memmap2",
- "oxigraph",
  "rstar 0.14.0",
- "spargebra",
  "tripletrail-geo",
+ "tripletrail-oxigraph",
+ "tripletrail-spargebra",
  "tripletrail-store",
 ]
 
@@ -4882,15 +4878,15 @@ dependencies = [
  "imbl",
  "libc",
  "memmap2",
- "oxigraph",
  "oxsdatatypes",
  "rayon",
  "rustc-hash",
- "spareval",
- "spargebra",
- "sparopt",
  "thiserror 2.0.21",
  "tripletrail-geo",
+ "tripletrail-oxigraph",
+ "tripletrail-spareval",
+ "tripletrail-spargebra",
+ "tripletrail-sparopt",
  "tripletrail-testdir",
 ]
 
@@ -4906,10 +4902,10 @@ name = "tripletrail-testsuite"
 version = "1.1.0-dev"
 dependencies = [
  "clap",
- "oxigraph",
  "oxsdatatypes",
- "spargebra",
  "tripletrail",
+ "tripletrail-oxigraph",
+ "tripletrail-spargebra",
  "tripletrail-testdir",
 ]
 

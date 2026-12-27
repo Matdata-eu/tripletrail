@@ -256,6 +256,90 @@ fn the_shapes_answer_suggests_the_values_of_a_property() {
     assert_eq!(ask("contractor", &own).0, 403);
 }
 
+/// The dataset's own shapes, for a row rule to copy, and what became of a copy's source
+/// (enterprise#330).
+#[test]
+fn the_shapes_answer_offers_the_datasets_shapes_and_follows_their_copies() {
+    let dir = tripletrail_testdir::tempdir("access-copies");
+    let base = start(&dir);
+    let update = |text: &str| {
+        let prefixes = "PREFIX sh: <http://www.w3.org/ns/shacl#> PREFIX ex: <http://e/> \
+            PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>";
+        let sent = as_key(ureq::post(&format!("{base}/assets/update")), "admin")
+            .send_form(&[("update", format!("{prefixes} {text}").as_str())]);
+        assert!(sent.is_ok(), "{sent:?}");
+    };
+    let ask = |more: &[(&str, &str)]| {
+        let mut request = ureq::get(&format!("{base}/$/access/datasets/assets/shapes"));
+        for (k, v) in more {
+            request = request.query(k, v);
+        }
+        call(as_key(request, "admin"), None)
+    };
+    // None yet: an empty list, not the shapes that TripleTrail generates.
+    update("INSERT DATA { ex:a a ex:Section ; ex:line \"25\" }");
+    assert_eq!(ask(&[]).1["datasetShapes"], json!([]));
+
+    update(
+        "INSERT DATA { ex:Open a sh:NodeShape ; rdfs:label \"Open sections\" ; sh:targetClass ex:Section ;
+           sh:property [ sh:path ex:line ; sh:in ( \"25\" ) ] .
+         ex:Off a sh:NodeShape ; sh:targetClass ex:Section ; sh:deactivated true ;
+           sh:property [ sh:path ex:line ; sh:minCount 1 ] }",
+    );
+    let (status, all) = ask(&[]);
+    assert_eq!(status, 200, "{all}");
+    let offered = all["datasetShapes"].as_array().unwrap();
+    assert_eq!(offered.len(), 2, "{all}");
+    assert_eq!(offered[0]["refused"]["visibleIf"], "It is deactivated");
+    assert_eq!(offered[1]["shape"], "http://e/Open");
+    assert_eq!(offered[1]["label"], "Open sections");
+    assert_eq!(offered[1]["classes"], json!(["http://e/Section"]));
+    // Not in the answers about a class, which the page asks for again and again.
+    let of_class = ask(&[("class", "http://e/Section")]).1;
+    assert_eq!(of_class["datasetShapes"], Value::Null);
+
+    let id = "urn:policy:open";
+    let (status, copy) = ask(&[("copy", "http://e/Open"), ("id", id)]);
+    assert_eq!(status, 200, "{copy}");
+    assert_eq!(copy["withoutValue"], json!(["http://e/line"]));
+    assert_eq!(ask(&[("copy", "http://e/Off"), ("id", id)]).0, 422);
+    assert_eq!(ask(&[("copy", "http://e/None"), ("id", id)]).0, 404);
+    assert_eq!(ask(&[("copy", "http://e/Open")]).0, 400);
+
+    // Kept in the policy file, it says what became of its source.
+    let (status, reply) = call(
+        as_key(
+            ureq::put(&format!("{base}/$/access/datasets/assets/shapes")),
+            "admin",
+        ),
+        Some(&json!({ "id": id, "turtle": copy["turtle"] })),
+    );
+    assert_eq!(status, 200, "{reply}");
+    let copy_of = || ask(&[]).1["shapes"][0]["copyOf"].clone();
+    assert_eq!(
+        copy_of(),
+        json!({ "shape": "http://e/Open", "state": "same" })
+    );
+    update("DELETE DATA { ex:Open rdfs:label \"Open sections\" }");
+    assert_eq!(copy_of()["state"], "same", "a name decides nothing");
+    update("INSERT DATA { ex:Open sh:nodeKind sh:IRI }");
+    let changed = copy_of();
+    assert_eq!(changed["state"], "changed", "{changed}");
+    assert_eq!(changed["was"], copy["turtle"]);
+    assert!(
+        changed["turtle"]
+            .as_str()
+            .unwrap()
+            .contains("sh:nodeKind sh:IRI")
+    );
+    // A resource that names the shape is one of its targets, which a copy would miss.
+    update("INSERT DATA { GRAPH ex:g { ex:b sh:shape ex:Open } }");
+    let why = copy_of()["refused"]["visibleIf"].clone();
+    assert!(why.as_str().unwrap().contains("sh:shape"), "{why}");
+    update("DELETE WHERE { ex:Open ?p ?o }");
+    assert_eq!(copy_of()["state"], "gone");
+}
+
 /// Edits keep a 0600 configuration 0600, give a new policy file its mode, and write through a
 /// configuration that is a symbolic link.
 #[cfg(unix)]

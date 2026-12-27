@@ -536,7 +536,8 @@ enum Agg<'a> {
     /// none, without computing the condition.
     NotNumbers,
     /// `GROUP_CONCAT` of a variable's values as text (#11), of the distinct ones if `true`, with this
-    /// separator, in order of their text.
+    /// separator: in the order of the rows when a sub-select orders them ([`Order::Kept`]), else
+    /// in order of their text.
     GroupConcat(&'a Variable, bool, &'a str),
 }
 
@@ -587,6 +588,50 @@ fn id_aggregates(aggregates: &[(Variable, AggregateExpression)]) -> Option<Vec<A
             _ => None,
         })
         .collect()
+}
+
+/// The order that a `GROUP_CONCAT` over a pattern's rows joins their texts in (#2575).
+#[derive(Clone, Copy, PartialEq)]
+enum Order {
+    /// The pattern is a sub-select with `ORDER BY`: the order of its rows, as in Fuseki.
+    Kept,
+    /// A sub-select with `ORDER BY` is only a part of the pattern: what is left of its order is
+    /// up to the plan, so the evaluator joins them.
+    Partly,
+    /// SPARQL leaves the order open.
+    Open,
+}
+
+fn row_order(p: &GraphPattern) -> Order {
+    use GraphPattern as G;
+    match p {
+        G::OrderBy { .. } => Order::Kept,
+        G::Project { inner, .. }
+        | G::Distinct { inner }
+        | G::Reduced { inner }
+        | G::Slice { inner, .. }
+        | G::Filter { inner, .. }
+        | G::Extend { inner, .. } => row_order(inner),
+        G::Graph { inner, .. } | G::Service { inner, .. } => match row_order(inner) {
+            Order::Open => Order::Open,
+            _ => Order::Partly,
+        },
+        G::Join { left, right }
+        | G::LeftJoin { left, right, .. }
+        | G::Lateral { left, right }
+        | G::Union { left, right } => {
+            if row_order(left) == Order::Open && row_order(right) == Order::Open {
+                Order::Open
+            } else {
+                Order::Partly
+            }
+        }
+        G::Minus { left, .. } => match row_order(left) {
+            Order::Open => Order::Open,
+            _ => Order::Partly,
+        },
+        G::Bgp { .. } | G::Path { .. } | G::Values { .. } | G::Group { .. } => Order::Open,
+    }
 }
 
 /// The group's pattern and aggregates with each expression that a `COUNT`, `MIN` or
@@ -1678,6 +1723,14 @@ impl Pass<'_> {
         if distinct_star(aggregates) && has_blank(inner) {
             return None;
         }
+        let order_of_rows = if aggs.iter().any(|a| matches!(a, Agg::GroupConcat(..))) {
+            row_order(inner)
+        } else {
+            Order::Open
+        };
+        if order_of_rows == Order::Partly {
+            return None;
+        }
         let counts_only = aggs.iter().all(|a| matches!(a, Agg::Count(..)));
         let wanted: Vec<(Option<&Variable>, bool)> = aggs
             .iter()
@@ -1865,36 +1918,57 @@ impl Pass<'_> {
                         Value::literal(self.snapshot, value)
                     }
                     // The texts of the group's values (a literal's lexical form, an IRI's
-                    // text, a blank node's label, as in Jena: #1794) in their order, whatever
-                    // the plan (SPARQL leaves the order open): a simple literal. An unbound
-                    // value makes the evaluator's an error: left to it.
+                    // text, a blank node's label, as in Jena: #1794): a simple literal. In the
+                    // order of a sub-select's `ORDER BY`, else in their own, whatever the plan
+                    // (SPARQL leaves the order open). An unbound value makes the evaluator's an
+                    // error: left to it.
                     (Agg::GroupConcat(v, distinct, separator), Some(t)) => {
                         let c = t.col(v)?;
-                        // Each distinct term decoded once, with how often it comes.
-                        let mut ids: Vec<TermId> =
-                            rows.iter().map(|&r| t.row(r as usize)[c]).collect();
-                        ids.sort_unstable();
-                        let mut parts: Vec<(String, usize)> = Vec::new();
-                        for run in ids.chunk_by(|a, b| a == b) {
-                            let text = match self.snapshot.term(run[0]).ok()? {
+                        let text_of = |id| {
+                            Some(match self.snapshot.term(id).ok()? {
                                 Term::Literal(l) => l.destruct().0,
                                 Term::NamedNode(n) => n.into_string(),
                                 Term::BlankNode(b) => b.to_string(),
                                 #[allow(unreachable_patterns)]
                                 _ => return None,
-                            };
-                            parts.push((text, if *distinct { 1 } else { run.len() }));
-                        }
-                        parts.sort_unstable();
+                            })
+                        };
                         let mut text = String::new();
                         let mut first = true;
-                        for (l, n) in &parts {
-                            for _ in 0..*n {
-                                if !first {
-                                    text.push_str(separator);
+                        let mut add = |part: &str| {
+                            if !first {
+                                text.push_str(separator);
+                            }
+                            first = false;
+                            text.push_str(part);
+                        };
+                        if order_of_rows == Order::Kept {
+                            let mut rows = rows.to_vec();
+                            rows.sort_unstable();
+                            let mut seen = std::collections::HashSet::new();
+                            for r in rows {
+                                let id = t.row(r as usize)[c];
+                                if !*distinct || seen.insert(id) {
+                                    add(&text_of(id)?);
                                 }
-                                first = false;
-                                text.push_str(l);
+                            }
+                        } else {
+                            // Each distinct term decoded once, with how often it comes.
+                            let mut ids: Vec<TermId> =
+                                rows.iter().map(|&r| t.row(r as usize)[c]).collect();
+                            ids.sort_unstable();
+                            let mut parts: Vec<(String, usize)> = Vec::new();
+                            for run in ids.chunk_by(|a, b| a == b) {
+                                parts.push((
+                                    text_of(run[0])?,
+                                    if *distinct { 1 } else { run.len() },
+                                ));
+                            }
+                            parts.sort_unstable();
+                            for (l, n) in &parts {
+                                for _ in 0..*n {
+                                    add(l);
+                                }
                             }
                         }
                         // The text counts against the query's memory (#874): past it, the

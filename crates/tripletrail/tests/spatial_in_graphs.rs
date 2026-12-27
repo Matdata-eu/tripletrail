@@ -131,6 +131,66 @@ fn the_same_feature_in_two_graphs_joins_within_each() {
     }
 }
 
+/// Two large classes in `GRAPH ?g`: only their geometries are paired, not every one of the
+/// dataset.
+#[test]
+fn large_classes_in_any_graph_pair_their_own_geometries() {
+    let e = engine();
+    let mut others = String::from("PREFIX ex: <http://example.com/> INSERT DATA {");
+    for (n, graph) in (0..60).flat_map(|n| [(n, "ex:g1"), (n, "ex:g3")]) {
+        others += &format!(
+            " GRAPH {graph} {{ ex:o{n} a ex:Other ; <http://www.opengis.net/ont/geosparql#asWKT> \"POINT({} 50.0)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> }}",
+            4.0 + f64::from(n) * 0.001
+        );
+    }
+    e.update(&(others + " }")).unwrap();
+    let (roads, zones) = (
+        "?r a ex:Road ; geo:hasGeometry/geo:asWKT ?a .",
+        "?z a ex:Zone ; geo:hasGeometry/geo:asWKT ?b .",
+    );
+    for test in TESTS {
+        for (q, planned) in [
+            (
+                format!("GRAPH ?g {{ {roads} {zones} FILTER({test}) }}"),
+                true,
+            ),
+            (
+                format!("GRAPH ?g {{ {roads} {zones} }} FILTER({test})"),
+                true,
+            ),
+            (
+                format!("GRAPH ?g {{ {roads} {zones} FILTER({test}) }} ?r ex:nr 8"),
+                false,
+            ),
+            (
+                format!(
+                    "VALUES ?g {{ ex:g2 ex:g3 }} GRAPH ?g {{ {roads} {zones} FILTER({test}) }}"
+                ),
+                true,
+            ),
+            (
+                format!("GRAPH ?g {{ {roads} }} GRAPH ?g {{ {zones} }} FILTER({test})"),
+                false,
+            ),
+            // The graph is a value of its own triples too.
+            (
+                format!("GRAPH ?g {{ {roads} {zones} ?g a ?r FILTER({test}) }}"),
+                false,
+            ),
+        ] {
+            let rows = check(&e, &format!("SELECT * {{ {q} }}"));
+            let stats = e.last_spatial_stats();
+            // The test of a buffer computed from one side is planned in another way.
+            if planned && !test.contains("buffer") {
+                assert!(!rows.is_empty(), "{q}");
+                assert_eq!((stats.joins, stats.sides_evaluated), (1, 2), "{q}");
+                // The roads that meet a zone in some graph; no pair of two roads or others.
+                assert!(stats.candidates < 100, "{q}: {}", stats.candidates);
+            }
+        }
+    }
+}
+
 #[test]
 fn other_parts_beside_the_join() {
     let e = engine();

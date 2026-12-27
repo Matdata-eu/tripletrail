@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -76,10 +77,12 @@ def linked_packages(meta, root_name):
                 todo.append(dep["pkg"])
     members = set(meta["workspace_members"])
     # Outside the workspace (the Python binding), TripleTrail's own crates are path
-    # dependencies, not members: they are not third-party either.
+    # dependencies, not members: they are not third-party either. The copies in vendor/ are, also
+    # under their names of `tripletrail-…`.
     members |= {
         pid for pid in seen
         if packages[pid]["source"] is None and packages[pid]["name"].startswith("tripletrail")
+        and "vendor" not in pathlib.PurePath(packages[pid]["manifest_path"]).parts
     }
     return sorted(
         (packages[pid] for pid in seen if pid not in members),
