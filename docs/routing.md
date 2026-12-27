@@ -181,7 +181,8 @@ source to 1 at its target. A point's `?pid` can then be used as a `pgr:start_vid
 or `pgr:via`. The edge is split at its points and each part keeps the edge's id and its share of
 the costs. Points can be added to other path functions too (`pgr_aStar`, `pgr_dijkstraNear`, and
 so on). pgRouting's `driving_side` and `details` options are not supported: a point is reached
-along its edge in each direction the edge allows.
+along its edge in each direction the edge allows, and the points on the way are rows of the
+answer, as with `details := true` in pgRouting.
 
 ### Nearest target
 
@@ -202,7 +203,7 @@ along the edge that the one before arrived by, unless there is no other way.
 
 `pgr_connectedComponents` (arcs in either direction) and
 `pgr_strongComponents` (following arc directions) return `pgr:component` and `pgr:node`; a
-component is named by its smallest vertex. `tt:size` gives the number of vertices of the
+component is named by its smallest vertex: numbers by value, IRIs by their text. `tt:size` gives the number of vertices of the
 component; without `pgr:node` there is one row per component. A query that groups the rows by
 `?component` and counts `?node` is answered that way, without one row per vertex. `pgr_articulationPoints` returns the vertices
 (`pgr:node`) and `pgr_bridges` the edges (`pgr:edge`) whose removal disconnects the network,
@@ -336,6 +337,11 @@ has two and every way into it continues to the other.
 These differences are meant:
 
 - The last row of a path has no `pgr:edge`, where pgRouting writes -1 or -2.
+- The points on the way are rows of the answer, in the paths and in `pgr_withPointsDD`; pgRouting
+  leaves them out unless `details` is true. `driving_side` is not taken.
+- A start that is not in the network gives no row. pgRouting's `pgr_drivingDistance`,
+  `pgr_kruskalDD` and `pgr_primDD` give the start itself at distance 0, which hides a misspelt
+  IRI.
 - `pgr_KSP` counts two edges between the same vertices as two paths, such as two parallel tracks.
   pgRouting takes only the cheaper one.
 - An edge is one vertex in the answer of `pgr_lineGraph`, also for its way back, as an edge can be
