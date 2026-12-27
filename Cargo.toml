@@ -23,7 +23,8 @@ spargebra = { package = "tripletrail-spargebra", path = "vendor/spargebra", vers
 sparopt = { package = "tripletrail-sparopt", path = "vendor/sparopt", version = "0.3.10" }
 oxiri = "0.2"
 geo = "0.33.1"
-i_overlay = "4.5.2"
+geo-overlay = { package = "tripletrail-geo-overlay", path = "vendor/geo-overlay", version = "0.33.1" }
+i_overlay = { package = "tripletrail-i_overlay", path = "vendor/i_overlay", version = "4.5.2" }
 wkt = "0.15.0"
 # Numbers as their text: decimals and big integers in and out of the REST API without loss (#2006).
 serde_json = { version = "1", features = ["arbitrary_precision"] }
@@ -71,8 +72,6 @@ codegen-units = 1
 debug = 1
 
 [patch.crates-io]
-# i_overlay 4.5.2, the overlays behind `geo`: see vendor/i_overlay/TRIPLETRAIL.md.
-i_overlay = { path = "vendor/i_overlay" }
 # tiny_http 0.12, closing the connection after a body that failed half way (#549, see
 # vendor/tiny_http/TRIPLETRAIL.md).
 tiny_http = { path = "vendor/tiny_http" }

@@ -181,7 +181,7 @@ is behind. To catch it up, replace the sources with the new release, apply every
 the release does not already have, update the `Base:` line and the list, and run the tests the
 file names. Use one pull request per crate family (decision record 0018).
 
-The Oxigraph crates have names of their own (`tripletrail-spareval`), with the library name
+These crates, all but `tiny_http`, have names of their own (`tripletrail-spareval`), with the library name
 unchanged, so the code still says `use spareval::…`. A `[patch]` section would not reach the projects
 that depend on `tripletrail`. Name a copy in `Cargo.toml` as a path dependency with `package = …`.
 
@@ -272,7 +272,7 @@ the publisher on pypi.org and npmjs.com names `Matdata-eu/tripletrail`, the work
 project exists. npm does not, so the client's first version is published once by hand, by a
 member of the `matdata` npm organisation (`cd clients/js && cp ../../LICENSE ../../NOTICE . &&
 npm publish --access public`), and its trusted publisher is added after that. The Rust crates are not published to crates.io: they
-build on the patched Oxigraph crates in `vendor/`, which a published crate cannot use. A Rust
+build on the copies in `vendor/`, which are not published either. A Rust
 project takes them from Git, as [docs/library.md](docs/library.md#add-it-to-your-project) says;
 `.github/scripts/library-project.py` builds that page's project against the checkout, in CI too.
 

@@ -8,24 +8,18 @@ going through HTTP. This page covers the Rust API; the Python package has the sa
 
 ### Add it to your project
 
-The crate is not on crates.io: take it from the Git repository, at the tag of a release. It builds on
-patched copies of other crates, in `vendor/`. The copies of Oxigraph's crates have names of their
-own, so they come along by themselves. The copy of `i_overlay` still needs one patch line, since
-Cargo ignores the `[patch]` section of a dependency. In `Cargo.toml`:
+The crate is not on crates.io: take it from the Git repository, at the tag of a release. In
+`Cargo.toml`:
 
 <!-- library-project: Cargo.toml -->
 ```toml
 [dependencies]
 tripletrail = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.1.0" }
-
-[patch.crates-io]
-i_overlay = { git = "https://github.com/Matdata-eu/tripletrail", tag = "v1.1.0" }
 ```
 
-- Give both lines the same tag. The `[patch]` section belongs in the `Cargo.toml` at the root of your
-  workspace.
-- This is for release 1.1.0 and later. An earlier release needs a patch line for each of Oxigraph's
-  crates too: follow this page as it is at the tag of that release.
+- This is for release 1.1.0 and later. An earlier release also needs `[patch.crates-io]` lines, for
+  the crates of which TripleTrail has a copy of its own: follow this page as it is at the tag of that
+  release. When you upgrade from one, take those lines out.
 - Your project can have an `oxigraph` of its own, which stays as published. The terms are the same
   types in both: a `NamedNode` of your `oxigraph::model` goes into the engine as it is. Other types,
   such as the query results or `RdfFormat`, are not the same: use those of `tripletrail::oxigraph`.

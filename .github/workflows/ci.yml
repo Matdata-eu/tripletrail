@@ -311,7 +311,10 @@ jobs:
             cargo test --manifest-path "vendor/$crate/Cargo.toml" --all-features --lib
           done
       - name: Tests of the vendored polygon overlays
-        run: cargo test --manifest-path vendor/i_overlay/Cargo.toml --lib
+        run: |
+          for crate in i_overlay geo-overlay; do
+            cargo test --manifest-path "vendor/$crate/Cargo.toml" --lib
+          done
       # The vendored evaluator's own tests (#148: ORDER BY's order is total), built as the
       # workspace builds it (not a member of the workspace: `cargo test --all` leaves it out).
       - name: Tests of the vendored SPARQL evaluator

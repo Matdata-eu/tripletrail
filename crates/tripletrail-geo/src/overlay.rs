@@ -12,9 +12,10 @@ use crate::ticking::{fits, tick, tick_now, within_room};
 use geo::kernels::{Kernel, RobustKernel};
 use geo::orient::{Direction, Orient};
 use geo::{
-    BooleanOps, BoundingRect, Buffer, Coord, Geometry, GeometryCollection, Line, LineString,
-    MultiLineString, MultiPoint, MultiPolygon, Orientation, Polygon, Rect,
+    BoundingRect, Coord, Geometry, GeometryCollection, Line, LineString, MultiLineString,
+    MultiPoint, MultiPolygon, Orientation, Polygon, Rect,
 };
+use geo_overlay::{BooleanOps, Buffer};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
@@ -270,7 +271,7 @@ fn union_of(mut polygons: Vec<Polygon<f64>>) -> MultiPolygon<f64> {
         check(&all);
     }
     if is_few || polygons.len() < 2 {
-        return geo::algorithm::unary_union(&polygons);
+        return geo_overlay::unary_union(&polygons);
     }
     // Two halves, side by side along the longer side of the whole.
     let second = split_off_half(&mut polygons);
@@ -526,6 +527,6 @@ mod tests {
             .map(|i| coast(8_000 + i).into())
             .map(|r| Polygon::new(r, vec![]).orient(Direction::Default))
             .collect();
-        assert_eq!(dissolve(&parts), geo::algorithm::unary_union(&parts));
+        assert_eq!(dissolve(&parts), geo_overlay::unary_union(&parts));
     }
 }

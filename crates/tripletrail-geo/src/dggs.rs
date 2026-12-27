@@ -6,7 +6,7 @@
 
 use crate::functions::{Func, GEOF, ST, func, geom};
 use crate::literal::{Crs, Geom};
-use geo::{Coord, CoordsIter, Geometry, Line, MultiPolygon};
+use geo::{Coord, CoordsIter, Geometry, Line, LineString, MapCoords, MultiPolygon, Polygon, Rect};
 use h3o::geom::{ContainmentMode, PlotterBuilder, SolventBuilder, TilerBuilder};
 use h3o::{CellIndex, LatLng, Resolution};
 use oxigraph::model::{Literal, NamedNodeRef, Term};
@@ -46,6 +46,54 @@ fn estimated_cells(g: &Geometry<f64>, resolution: Resolution) -> f64 {
         }
     }
     shells(g) / 1e6 / resolution.area_km2()
+}
+
+/// Whether a polygon in longitude and latitude crosses the 180° meridian: the tiler's own rule, an
+/// outer ring with an edge of over 180°.
+fn crosses_meridian(p: &Polygon<f64>) -> bool {
+    p.exterior()
+        .lines()
+        .any(|l| (l.start.x - l.end.x).to_radians().abs() > std::f64::consts::PI)
+}
+
+/// The parts of a polygon that crosses the 180° meridian, west and east of it: the same steps as
+/// the tiler's, so the cells are the same.
+fn cut_at_meridian(p: &Polygon<f64>) -> Vec<Polygon<f64>> {
+    // The part with negative longitudes comes after 180°, so that the polygon is in one piece.
+    let whole = MultiPolygon(vec![p.map_coords(|c| Coord {
+        x: if c.x < 0.0 { c.x + 360.0 } else { c.x },
+        y: c.y,
+    })]);
+    let side = |from: f64, shift: f64, meridian: f64| {
+        let half = Rect::new((from, -90.0), (from + 180.0, 90.0)).to_polygon();
+        let half = MultiPolygon(vec![half]);
+        let parts = crate::overlay::overlay(crate::overlay::Overlay::Intersection, &whole, &half);
+        parts.0.into_iter().map(move |part| {
+            let part = part.map_coords(|c| Coord {
+                x: c.x + shift,
+                y: c.y,
+            });
+            let (outer, holes) = part.into_inner();
+            let holes = holes.into_iter().map(|r| on_meridian(r, meridian));
+            Polygon::new(on_meridian(outer, meridian), holes.collect())
+        })
+    };
+    side(180.0, -360.0, -180.0)
+        .chain(side(0.0, 0.0, 180.0))
+        .collect()
+}
+
+/// A ring whose corners beside the meridian are on it. The overlay puts corners on a grid, so they
+/// come out just beside it, and the cells there would be left out.
+fn on_meridian(mut ring: LineString<f64>, meridian: f64) -> LineString<f64> {
+    /// As the tiler has it: 1e-6 radians.
+    const NEAR: f64 = 6e-5;
+    for c in ring.coords_mut() {
+        if (c.x - meridian).abs() <= NEAR {
+            c.x = meridian;
+        }
+    }
+    ring
 }
 
 /// The H3 cells covering a geometry given in longitude, latitude degrees, sorted.
@@ -106,10 +154,21 @@ pub(crate) fn cells(g: &Geometry<f64>, resolution: Resolution) -> Option<Vec<Cel
                         crate::overlay::EDGE_BYTES,
                         CROSSING_BYTES,
                     );
+                    // Cut at the 180° meridian here: the tiler would do that with the overlays of
+                    // `geo`, which don't stop.
                     let mut tiler = TilerBuilder::new(resolution)
                         .containment_mode(ContainmentMode::Covers)
+                        .disable_transmeridian_heuristic()
                         .build();
-                    tiler.add(p).ok()?;
+                    if crosses_meridian(&p) {
+                        // Only to have the tiler say whether it takes the polygon.
+                        tiler.clone().add(p.clone()).ok()?;
+                        for side in cut_at_meridian(&p) {
+                            tiler.add(side).ok()?;
+                        }
+                    } else {
+                        tiler.add(p).ok()?;
+                    }
                     for cell in tiler.into_coverage() {
                         crate::ticking::tick();
                         crate::ticking::grows(out);
@@ -250,6 +309,87 @@ mod tests {
         assert_eq!(within_limits(&areas.into()), Some(together));
 
         assert!(within_limits(&MultiPolygon(squares(4000)).into()).is_some());
+    }
+
+    /// The cells of areas over the 180° meridian are those of the tiler's own way of cutting them.
+    #[test]
+    fn areas_over_the_meridian_have_the_cells_of_the_tiler() {
+        let area = |outer: &[(f64, f64)], holes: &[&[(f64, f64)]]| {
+            let holes = holes.iter().map(|h| LineString::from(h.to_vec()));
+            Polygon::new(LineString::from(outer.to_vec()), holes.collect())
+        };
+        let small = [(179.0, 10.0), (-179.0, 10.3), (-178.8, 12.0), (179.2, 11.9)];
+        let large = [(170.0, -20.0), (-165.0, -22.0), (-168.0, 8.0), (172.0, 9.0)];
+        let areas = [
+            area(&small, &[]),
+            area(
+                &large,
+                &[&[(177.0, -9.0), (-176.0, -9.0), (-176.0, 2.0), (177.0, 2.0)]],
+            ),
+            // Corners on the meridian, written with either sign.
+            area(
+                &[(180.0, 0.0), (-170.0, 5.0), (180.0, 10.0), (170.0, 5.0)],
+                &[],
+            ),
+            area(
+                &[(-180.0, 0.0), (-170.0, 5.0), (-180.0, 10.0), (170.0, 5.0)],
+                &[],
+            ),
+            area(
+                &[(179.0, 60.0), (-179.0, 60.0), (-179.0, 85.0), (179.0, 85.0)],
+                &[],
+            ),
+            Rect::new((-180.0, -90.0), (180.0, 90.0)).to_polygon(),
+        ];
+        for (n, area) in areas.iter().enumerate() {
+            assert!(crosses_meridian(area), "{n}");
+            for resolution in [Resolution::One, Resolution::Three] {
+                let mut tiler = TilerBuilder::new(resolution)
+                    .containment_mode(ContainmentMode::Covers)
+                    .build();
+                tiler.add(area.clone()).unwrap();
+                let mut expected: Vec<_> = tiler.into_coverage().collect();
+                expected.sort_unstable();
+                expected.dedup();
+                // The rectangle around the world has its two sides on the meridian, so it is taken for
+                // an area without a width.
+                assert_eq!(expected.is_empty(), n == areas.len() - 1, "{n}");
+                let found = cells(&Geometry::Polygon(area.clone()), resolution).unwrap();
+                assert_eq!(found.len(), expected.len(), "{n} at {resolution}");
+                assert!(found == expected, "{n} at {resolution}");
+            }
+        }
+    }
+
+    /// A hole beside the meridian stays where it is. The tiler's own way draws it out to the
+    /// meridian, so that the cells between the two are missing.
+    #[test]
+    fn a_hole_beside_the_meridian_is_only_a_hole() {
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            LineString::from(vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)])
+        };
+        let of = |areas: Vec<Polygon<f64>>| {
+            cells(
+                &Geometry::MultiPolygon(MultiPolygon(areas)),
+                Resolution::Three,
+            )
+            .unwrap()
+        };
+        for (x0, x1) in [(172.0, 174.0), (-174.0, -172.0)] {
+            let hole = rect(x0, -9.0, x1, 2.0);
+            let over = Polygon::new(rect(170.0, -20.0, -168.0, 8.0), vec![hole.clone()]);
+            assert!(crosses_meridian(&over));
+            let (east, west) = if x0 > 0.0 {
+                (vec![hole], vec![])
+            } else {
+                (vec![], vec![hole])
+            };
+            let by_hand = vec![
+                Polygon::new(rect(170.0, -20.0, 180.0, 8.0), east),
+                Polygon::new(rect(-180.0, -20.0, -168.0, 8.0), west),
+            ];
+            assert_eq!(of(vec![over]), of(by_hand));
+        }
     }
 
     #[test]
