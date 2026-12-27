@@ -4881,7 +4881,19 @@ fn map_labels_follow_the_language_and_the_label_strip() {
     let both = get(&format!("{base}/kg/tiles/facets?collection=station")).2;
     assert!(both.to_string().contains("\"Germany\""), "{both}");
     // Search shows the labels without RINF's validity period.
-    let found = get(&format!("{base}/kg/tiles/search?q=brussel")).2;
+    // The full-text index follows the write in the background: until it is there, 503.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let found = loop {
+        let (status, _, found) = get(&format!("{base}/kg/tiles/search?q=brussel"));
+        if status != 503 {
+            break found;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "no text index within 30 s: {found}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     assert_eq!(
         found["results"][0]["label"], "Bruxelles-Ouest | Brussel-West",
         "{found}"
