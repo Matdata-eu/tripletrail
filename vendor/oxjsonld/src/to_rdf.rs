@@ -1195,6 +1195,12 @@ impl JsonLdToRdfConverter {
                 JsonLdEvent::Value { .. } | JsonLdEvent::Json(_) => {
                     self.state.push(state);
                 }
+                // tripletrail: the value of a graph container. The nodes of a set or a list are
+                // in the graph, as those of an array; the list itself is the object of nothing.
+                JsonLdEvent::StartList
+                | JsonLdEvent::EndList
+                | JsonLdEvent::StartSet
+                | JsonLdEvent::EndSet => self.state.push(state),
                 JsonLdEvent::EndGraph => (),
                 JsonLdEvent::StartGraph
                 | JsonLdEvent::StartProperty { .. }
@@ -1202,10 +1208,6 @@ impl JsonLdToRdfConverter {
                 | JsonLdEvent::Id(_)
                 | JsonLdEvent::Type(_)
                 | JsonLdEvent::EndObject
-                | JsonLdEvent::StartList
-                | JsonLdEvent::EndList
-                | JsonLdEvent::StartSet
-                | JsonLdEvent::EndSet
                 | JsonLdEvent::StartIncluded
                 | JsonLdEvent::EndIncluded => unreachable!(),
             },
@@ -1221,6 +1223,11 @@ impl JsonLdToRdfConverter {
                     // Illegal but might happen in "lenient" mode
                     self.state.push(JsonLdToRdfState::Included);
                 }
+                // tripletrail: also illegal, and read in "lenient" mode
+                JsonLdEvent::StartList
+                | JsonLdEvent::EndList
+                | JsonLdEvent::StartSet
+                | JsonLdEvent::EndSet => self.state.push(JsonLdToRdfState::Included),
                 JsonLdEvent::EndIncluded => (),
                 JsonLdEvent::StartGraph
                 | JsonLdEvent::EndGraph
@@ -1229,10 +1236,6 @@ impl JsonLdToRdfConverter {
                 | JsonLdEvent::Id(_)
                 | JsonLdEvent::Type(_)
                 | JsonLdEvent::EndObject
-                | JsonLdEvent::StartList
-                | JsonLdEvent::EndList
-                | JsonLdEvent::StartSet
-                | JsonLdEvent::EndSet
                 | JsonLdEvent::StartIncluded => unreachable!(),
             },
         }
