@@ -1004,9 +1004,7 @@ impl JsonLdToRdfConverter {
                             let id = self.convert_named_or_blank_node(id);
                             self.emit_quads_for_new_object(id.as_ref(), results);
                             self.state.push(JsonLdToRdfState::Object(id));
-                            for event in Replay::new(buffer) {
-                                self.convert_event(event, results);
-                            }
+                            self.replay(buffer, results);
                         }
                     }
                     JsonLdEvent::EndObject => {
@@ -1021,9 +1019,7 @@ impl JsonLdToRdfConverter {
                             self.emit_quads_for_new_object(id.as_ref(), results);
                             if !buffer.is_empty() {
                                 self.state.push(JsonLdToRdfState::Object(id));
-                                for event in Replay::new(buffer) {
-                                    self.convert_event(event, results);
-                                }
+                                self.replay(buffer, results);
                                 // We properly end after playing the buffer
                                 self.convert_event(JsonLdEvent::EndObject, results);
                             }
@@ -1239,6 +1235,46 @@ impl JsonLdToRdfConverter {
                 | JsonLdEvent::EndSet
                 | JsonLdEvent::StartIncluded => unreachable!(),
             },
+        }
+    }
+
+    /// tripletrail: converts the events that an object kept until its id was known. The objects in
+    /// it are in these events as a whole, so their ids are looked up first and they are not kept
+    /// again: each event is converted once, however deep it is.
+    fn replay(&mut self, mut buffer: Vec<JsonLdEvent>, results: &mut Vec<Quad>) {
+        // The first id of each object in the order they start; the object itself is `open[0]`.
+        let mut ids = Vec::new();
+        let mut open = vec![None];
+        for event in &mut buffer {
+            match event {
+                JsonLdEvent::StartObject => {
+                    open.push(Some(ids.len()));
+                    ids.push(None);
+                }
+                JsonLdEvent::EndObject => {
+                    open.pop();
+                }
+                JsonLdEvent::Id(id) => {
+                    if let Some(Some(object)) = open.last() {
+                        ids[*object].get_or_insert_with(|| take(id));
+                    }
+                }
+                _ => (),
+            }
+        }
+        let mut ids = ids.into_iter();
+        for event in Replay::new(buffer) {
+            let starts = matches!(event, JsonLdEvent::StartObject);
+            self.convert_event(event, results);
+            if starts && matches!(self.state.last(), Some(JsonLdToRdfState::StartObject { .. })) {
+                self.state.pop();
+                let id = match ids.next().flatten() {
+                    Some(id) => self.convert_named_or_blank_node(id),
+                    None => Some(BlankNode::default().into()),
+                };
+                self.emit_quads_for_new_object(id.as_ref(), results);
+                self.state.push(JsonLdToRdfState::Object(id));
+            }
         }
     }
 

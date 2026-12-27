@@ -3520,7 +3520,10 @@ the API the access pages use:
 - `POST /$/access/keys` with `{"agent": IRI, "label", "groups", "datasets", "expires"}` (all
   but `agent` optional, as in `auth.apiKeys`) creates an API key: a random `mg_…` key that the
   answer (201, `{"id", "key"}`) shows once. Only its SHA-256 hash goes into the configuration's
-  `apiKeys`. An `expires` in the past is a 400. `DELETE /$/access/keys/{id}` revokes the key with
+  `apiKeys`. An `expires` in the past is a 400. A group that no policy, no `admins` or
+  `shapeEditors` list and no part of the server names, and a dataset that is not there, do not
+  stop the key, as they may come later: the answer then has `warnings`, a list with a sentence
+  for each such name (`"No policy names the group planers yet"`). `DELETE /$/access/keys/{id}` revokes the key with
   that id; 409 for a built-in token (`--admin-token`, `--update-token`) or an id that is the start
   of several hashes. Two more are a 409 (#2103): the last key that gives `tripletrail:admin` without a limit to `datasets`, when no
   user with a password and no `--admin-token` gives it either, and the key of the request itself,
@@ -5792,7 +5795,11 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   that IRI gives the coordinates as they are in the data, in the CRS's axis order, and a `PUT` or
   `PATCH` with it in `Content-Crs` stores the numbers given, without a conversion (`422` when they
   lie outside the area of that CRS). A feature with several geometries, or with a 3-D form
-  that GeoJSON can't hold, has no such header.
+  that GeoJSON can't hold, has no such header. A feature without a geometry has the header with
+  the CRS that all the geometries of its class are in (those the caller may read), and an
+  `OPTIONS` on the items gives it for a new feature, to a caller who may add one; a `POST`, `PUT`
+  or `PATCH` with it in `Content-Crs` then stores the numbers given (#2517). There is no header
+  when the class is in CRS84, in several CRSs or without geometries, nor on a CORS preflight.
 - **Extents.** A collection gives `extent.spatial` (the box around its geometries in CRS84, so
   literals in different CRSs add up; a projected geometry's box holds its edges, which are arcs
   in longitude and latitude, and is a little wider, by about 10 cm; empty geometries and ones
@@ -5883,8 +5890,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   cannot hold, or a CRS that TripleTrail cannot convert to, is refused with 422 and the CRS's
   name.
   A geometry the same as the feature's to 1.5e-7 degrees is not written again. `Content-Crs`
-  gives the body's CRS: CRS84 (default), EPSG:4326, EPSG:3857 or, for a feature that is
-  there, the one it is stored in, whose coordinates are then stored as given. A write answers the feature as
+  gives the body's CRS: CRS84 (default), EPSG:4326, EPSG:3857 or the
+  one the feature is stored in (for a new one, or one without a geometry, the one its class is
+  in), whose coordinates are then stored as given. A write answers the feature as
   it is now, in that CRS, with its `ETag`.
 - **`ETag`** (#1087). A feature (`…/items/{id}`) has an `ETag` made from its properties and its
   geometry in CRS84, whatever the representation asked for. `PUT`, `PATCH` and `DELETE` with
@@ -6887,6 +6895,17 @@ Queries and updates are read as RDF4J's server reads them:
   graph they are kept in (`urn:tripletrail:inferred`) is then not read, not even when the
   request names it. `size` counts the asserted statements only, as RDF4J does (#2263), unless
   `context` names that graph; `contexts` lists it.
+- **Direct classes and properties** (#2292). `?x sesame:directType ?class`,
+  `?class sesame:directSubClassOf ?parent` and `?property sesame:directSubPropertyOf ?parent`
+  (`sesame:` = `http://www.openrdf.org/schema/sesame#`) give the nearest ones: a class is left
+  out when another type of `?x`, or another parent of `?class`, is a proper sub-class of it. They
+  work in every query and update, also on `/{ds}/sparql`, and in a dataset without an
+  entailment: the levels are then read along the `rdfs:subClassOf` and `rdfs:subPropertyOf`
+  statements, and `directType` gives the asserted types that have no more specific one beside
+  them. Classes that are sub-classes of each other (equivalent classes, a cycle) are one level, so
+  each of them is given and neither is the other's parent; in RDF4J's own inferencer such types
+  hide each other from `directType`. A `statements` request with
+  one of the three as its `pred` finds only statements that are stored.
 - **Special graphs.** In `FROM` and `default-graph-uri`, GraphDB's
   `http://www.ontotext.com/explicit` and `http://www.ontotext.com/implicit` read only the asserted
   or only the inferred statements: of the other graphs that the query names, or of every graph

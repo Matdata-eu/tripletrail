@@ -1188,7 +1188,7 @@ function table(r, rows, c) {
       far ? sorting({ distance: far }, sort.distance === far, "Distance", true) : null,
       el("th", { scope: "col" }, "Open in"))),
     el("tbody", {}, rows.map((row) => el("tr", {},
-      el("th", { scope: "row", class: "name" }, nameLink(row, "sb-row-first"), ui.copyButton(row.iri)),
+      el("th", { scope: "row", class: "sb-name" }, el("span", { class: "name" }, nameLink(row, "sb-row-first"), ui.copyButton(row.iri))),
       r.columns.map((col) => {
         const v = values(row.values[col.key], row.moreValues && row.moreValues[col.key]);
         const single = !Array.isArray(row.values[col.key]);
@@ -1337,7 +1337,7 @@ async function runMeaning() {
       el("tbody", {}, r.results.map((x) => {
         const row = { iri: x.iri, label: labelOf(x.iri, x.description) || short(x.iri), describe: "/" + encodeURIComponent(ds) + "/describe?iri=" + encodeURIComponent(x.iri) };
         return el("tr", {},
-          el("th", { scope: "row", class: "name" }, nameLink(row, "sb-row-first"), ui.copyButton(x.iri)),
+          el("th", { scope: "row", class: "sb-name" }, el("span", { class: "name" }, nameLink(row, "sb-row-first"), ui.copyButton(x.iri))),
           el("td", { class: "num" }, x.score.toFixed(3)),
           el("td", { class: "sb-open" }, exploreLink(row)));
       }))))

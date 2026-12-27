@@ -224,6 +224,10 @@
   /** `f` without its list of values: the field for a value that is not in it. */
   const unlisted = (f) => ({ ...f, in: null, multiple: false });
 
+  /** Why a search by name gave no suggestions (#2511). The server answers 503 with what to wait
+   *  for, such as the full-text index that is still being built. */
+  const noSuggestions = (e) => (e.status === 503 && e.message && !/^\s*</.test(e.message) ? "Search is not available: " + e.message : "The search for names failed.");
+
   /** The list of the values that the shapes allow for field `f` (#2019), for one value: `ctx`
    *  is a context of forms.js, with `nameOf(iri)`. A resource is given as `{id, label}`. */
   function listed(Forms, f, ctx) {
@@ -303,18 +307,24 @@
     }
     // The geometry as read (CRS84), as edited now (undefined while its text cannot be read) with
     // the CRS it was given in when that is the stored one (`crs`), the feature's ETag and the
-    // text's error; `stored` is the geometry in that CRS, when it is not CRS84 (#2220).
+    // text's error; `stored` is the geometry in that CRS, when it is not CRS84 (#2220). Without a
+    // geometry, `stored.crs` is the one that a new one is stored in (#2517), its value null.
     const geo = geoKey ? { original: null, now: null, crs: null, stored: null, etag: null, error: null } : null;
     if (geo && ctx.iri) {
       const r = await call("GET", items + enc(ctx.iri) + "?f=json");
       if (r.status === 200) {
         geo.original = geo.now = (r.json && r.json.geometry) || null;
         geo.etag = r.etag;
-        if (r.storedCrs) {
+        if (r.storedCrs && !geo.original) geo.stored = { crs: r.storedCrs, value: null };
+        else if (r.storedCrs) {
           const own = await call("GET", items + enc(ctx.iri) + "?f=json&crs=" + enc(r.storedCrs));
           if (own.status === 200 && own.etag === r.etag && own.json) geo.stored = { crs: r.storedCrs, value: Geometry.numbers(own.json.geometry) };
         }
       }
+    }
+    if (geo && !ctx.iri) {
+      const r = await call("OPTIONS", items.slice(0, -1));
+      if (r.storedCrs) geo.stored = { crs: r.storedCrs, value: null };
     }
     const where = ctx.iri ? { graphs: [] } : await graphsFor(ui, ctx.ds, ctx.cls);
     const view = await named;
@@ -371,6 +381,12 @@
     const misread = new Map(); // a number box whose text is no number: its id → [key, message]
     const pending = new Set(); // the lookups of reference boxes just left (#578)
     const redraw = []; // each field's draw
+    /** What the server says of the geometry of a record not made yet, by a dry `POST` of that
+     *  alone; null when it can be stored. What it says of the keys has their names: `errors`. */
+    async function newGeometryRefused() {
+      const g = await call("POST", items.slice(0, -1) + "?dry=true", { type: "Feature", properties: {}, geometry: geo.now }, geoHeaders(null));
+      return g.status === 422 && !(g.json && g.json.errors) && !isRefusal(g.json) ? g.text : null;
+    }
     /** Asks the server whether the record as edited would be written (`?dry=true`). */
     async function check() {
       const body = payload();
@@ -382,8 +398,7 @@
         ? await call("PATCH", api + "/" + enc(ctx.iri) + "?dry=true", body, etag ? { "If-Match": etag } : {})
         : await call("POST", createUrl(true), body);
       if (text !== checkedFor) return;
-      // The geometry: the text's error, or what the OGC API says of it (a record not made yet
-      // has no feature to ask about).
+      // The geometry: the text's error, or what the OGC API says of it.
       let refused = geo && geo.error ? geo.error.message : null;
       let geoFlags = [];
       let geoErrors = null; // of a geometry that the shapes refuse, by key
@@ -393,6 +408,9 @@
         if (g.status === 200 && g.json && g.json.refused) geoErrors = refusedByKey(g.json, ctx.iri).errors;
         else if (g.status === 200) geoFlags = ((g.json && g.json.violations) || []).map((v) => v.message || "Breaks the shapes");
         else if (g.status !== 412) refused = g.text || "Cannot be written: " + g.status;
+      } else if (!refused && geoChanged()) {
+        refused = await newGeometryRefused();
+        if (text !== checkedFor) return;
       }
       const flagged = r.status === 200 ? problemsByKey({ violations: (r.json && r.json.violations) || [] }) : {};
       if (geoFlags.length) flagged[geoKey.key] = [...(flagged[geoKey.key] || []), ...geoFlags];
@@ -472,6 +490,7 @@
       const options = el("datalist", { id: listId });
       const input = el("input", { type: "text", id, list: listId, "aria-label": f.label, value: shown, size: 30, title: iriOf || null,
         placeholder: f.target ? "Find by name" : f.byName ? "Find by name, or an IRI" : "IRI" });
+      const why = el("span", { class: "records-ref-why", role: "status" });
       let found = [];
       let asking = null;
       /** Takes `hit` as the value, or `text` when it is an IRI; otherwise marks the box. */
@@ -502,11 +521,17 @@
           for (const r of found) seen[r.label || r.iri] = (seen[r.label || r.iri] || 0) + 1;
           for (const r of found) r.shown = seen[r.label || r.iri] > 1 ? (r.label || r.iri) + " (" + r.iri + ")" : r.label || r.iri;
           options.replaceChildren(...found.map((r) => el("option", { value: r.shown }, r.iri)));
-        } catch (e) { /* no suggestions */ }
+          why.textContent = "";
+        } catch (e) {
+          if (input.value.trim() !== text) return;
+          found = [];
+          options.replaceChildren();
+          why.textContent = noSuggestions(e);
+        }
       }
       input.addEventListener("input", () => {
         const text = input.value.trim();
-        if (take(text, found.find((r) => r.shown === text))) { clearTimeout(asking); return; }
+        if (take(text, found.find((r) => r.shown === text))) { clearTimeout(asking); why.textContent = ""; return; }
         clearTimeout(asking);
         if (!f.byName || text.length < 2) return;
         asking = setTimeout(() => lookup(text), 250);
@@ -523,7 +548,7 @@
         pending.add(done);
         done.finally(() => pending.delete(done));
       });
-      return el("span", { class: "records-edit-ref" }, input, options);
+      return el("span", { class: "records-edit-ref" }, input, options, why);
     }
 
     /** The key's title of `k`, or the end of an IRI (`<…>`). */
@@ -627,6 +652,9 @@
       save.disabled = true;
       let again = null;
       try {
+        // A new record is not made when its geometry cannot be stored.
+        const refused = !ctx.iri && geometry ? await newGeometryRefused() : null;
+        if (refused) { show({ [geoKey.key]: [refused] }); status.textContent = "Not saved: fix the fields marked below."; return; }
         // The keys through the REST API, then the geometry through the OGC API.
         const keys = !ctx.iri || Object.keys(body).length > 0;
         const r = !keys ? null : ctx.iri
@@ -776,7 +804,7 @@
     ].filter(Boolean).join(" ");
   }
 
-  const api = { open, graphsFor, graphName, graphParam, graphPicker, staysText, recordStays, violations, said, refusedByKey, isRefusal, REFUSED, flagsByKey, withName, term, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField, listed, unlisted, shortName };
+  const api = { open, graphsFor, graphName, graphParam, graphPicker, staysText, recordStays, violations, said, refusedByKey, isRefusal, REFUSED, flagsByKey, withName, term, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField, listed, unlisted, shortName, noSuggestions };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);
