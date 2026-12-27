@@ -32,7 +32,9 @@ take in bounds:
    `@included` when lenient. The nodes in it are read as those of an array.
 
 6. **`["@type", "@set"]` is a container** (`ALLOWED_CONTAINER_MAPPINGS` in `src/context.rs`): its
-   entry was not in the sorted order in which it is looked up, so it was refused.
+   entry was not in the sorted order in which it is looked up, so it was refused. In both forms of
+   a type container an object may have an `@id` (`ObjectStart` in `src/expansion.rs`): the type
+   that the container gives counted as a `@type` written after it.
 
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 

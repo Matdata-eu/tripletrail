@@ -1,1 +1,1 @@
-- A JSON-LD context may give a term the container `["@type", "@set"]`. It was refused as not supported (#2558).
+- A JSON-LD term with the container `@type` reads objects that have an `@id`, and `["@type", "@set"]` is a container too. Both were refused (#2558).
