@@ -224,6 +224,38 @@ fn an_admin_opens_rinf_and_gives_assets_to_a_group() {
     );
 }
 
+/// The values of a property, for the page's row rule templates (enterprise#329).
+#[test]
+fn the_shapes_answer_suggests_the_values_of_a_property() {
+    let dir = tripletrail_testdir::tempdir("access-values");
+    let base = start(&dir);
+    let update = as_key(ureq::post(&format!("{base}/rinf/update")), "admin").send_form(&[(
+        "update",
+        "INSERT DATA { <urn:1> a <urn:C> ; <urn:status> \"open\" . <urn:2> a <urn:C> ; <urn:status> \"open\", <urn:closed> .
+         <urn:3> a <urn:C> ; <urn:status> \"ouvert\"@fr, [] . <urn:4> a <urn:D> ; <urn:status> \"other\" }",
+    )]);
+    assert!(update.is_ok(), "{update:?}");
+    let ask = |key: &str, more: &[(&str, &str)]| {
+        let mut request = ureq::get(&format!("{base}/$/access/datasets/rinf/shapes"));
+        for (k, v) in more {
+            request = request.query(k, v);
+        }
+        call(as_key(request, key), None)
+    };
+    let (status, all) = ask("admin", &[("class", "urn:C"), ("property", "urn:status")]);
+    assert_eq!(status, 200, "{all}");
+    assert_eq!(
+        all["values"],
+        json!([{ "value": "open", "uses": 2 }, { "value": "urn:closed", "uses": 1 }])
+    );
+    // Only when asked for, only a real IRI, and only for admins.
+    assert_eq!(ask("admin", &[("class", "urn:C")]).1["values"], Value::Null);
+    let odd = [("class", "urn:C"), ("property", "urn:x> ?y . ?a <urn:b")];
+    assert_eq!(ask("admin", &odd).0, 400);
+    let own = [("class", "urn:C"), ("property", "urn:status")];
+    assert_eq!(ask("contractor", &own).0, 403);
+}
+
 /// Edits keep a 0600 configuration 0600, give a new policy file its mode, and write through a
 /// configuration that is a symbolic link.
 #[cfg(unix)]

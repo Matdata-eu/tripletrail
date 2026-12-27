@@ -746,6 +746,10 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .access-native p { margin: 4px 0 0; max-width: 70ch; }
 .access-group { border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; padding: 4px 10px; }
 .access-group legend { font-weight: 600; font-size: 13px; }
+.access-ticks { display: flex; flex-wrap: wrap; gap: 4px 16px; max-height: 220px; overflow-y: auto; }
+.access-ticks label { white-space: nowrap; }
+.access-about { max-width: 70ch; margin: 0; }
+.access-other { display: grid; gap: 4px; max-width: 640px; }
 .access-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
 .access-num { text-align: right; font-variant-numeric: tabular-nums; }
 #page-access table.grid { margin: 16px 0; }

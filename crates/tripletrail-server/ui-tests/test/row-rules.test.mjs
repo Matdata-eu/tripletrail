@@ -28,6 +28,7 @@ const { examples } = JSON.parse(readFileSync(join(ui, "test", "policy-examples.j
 const { describe } = require(join(ui, "test", "turtle-graph.js"));
 const north = examples.find((e) => e.name === "NorthStaffOrMyself");
 
+const RAIL = "https://example.org/rail#";
 const dir = mkdtempSync(join(tmpdir(), "tt-row-rules-"));
 const policies = join(dir, "policies.ttl");
 let server;
@@ -171,6 +172,79 @@ test("terms only TripleTrail enforces are marked, and read-only rules are not", 
   await rows.getByLabel("Shape", { exact: true }).selectOption("https://example.org/rail/policy/InNorth");
   await rows.locator("pre", { hasText: "sh:zeroOrMorePath" }).waitFor();
   assert.equal(await marks.count(), 0);
+});
+
+test("a template asks for the class and the values, and makes an ordinary rule (enterprise#329)", async (t) => {
+  const page = await open(t);
+  // The open build refuses row rules: what the page would save is kept here instead.
+  const sent = [];
+  await page.route("**/$/access/datasets/ds/{shapes,policies}", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    sent.push([new URL(route.request().url()).pathname.split("/").pop(), route.request().postDataJSON()]);
+    return route.fulfill({ json: {} });
+  });
+  await page.goto(base + "/$/ui/access/ds");
+  const rows = page.locator(".access-rows");
+
+  // From the row that adds a policy.
+  await page.getByLabel("Who the new column is for").fill("contractors");
+  await page.getByLabel("Row rule to start with").selectOption("status");
+  await page.getByRole("button", { name: "Add column" }).click();
+  await rows.getByText("Callers see the resources with one of the statuses that you choose.").waitFor();
+  assert.equal(await rows.getByLabel("Policy", { exact: true }).locator("option:checked").innerText(), "group contractors");
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Class");
+
+  // Nothing is made until the questions have an answer.
+  await rows.getByRole("button", { name: "Fill in the rule" }).click();
+  await rows.getByRole("alert").getByText("Choose the class the rule is about.").waitFor();
+
+  // The class, a property of the data, and values of the data to tick.
+  await rows.getByLabel("Class", { exact: true }).selectOption(RAIL + "Section");
+  await rows.locator(`#access-row-props option[value="${RAIL}line"]`).waitFor({ state: "attached" });
+  const property = rows.getByLabel("Property with the status");
+  await property.fill(RAIL + "line");
+  await property.press("Tab");
+  const values = rows.getByRole("group", { name: "Values in the data" });
+  await values.getByRole("checkbox", { name: /^25 \(/ }).check();
+  await values.getByRole("checkbox", { name: /^36 \(/ }).focus();
+  await page.keyboard.press("Space");
+  await rows.getByRole("button", { name: "Fill in the rule" }).click();
+
+  // The ordinary builder, filled in, with the shape's Turtle.
+  await rows.getByText('Filled in from "By status".').waitFor();
+  await rows.getByText("The policy reads no graph yet").waitFor();
+  assert.equal(await rows.getByLabel("Rule", { exact: true }).inputValue(), "visibleIf");
+  assert.equal(await rows.getByLabel("condition 1: property", { exact: true }).inputValue(), RAIL + "line");
+  assert.equal(await rows.getByLabel("condition 1: test", { exact: true }).inputValue(), "in");
+  assert.equal(await rows.getByLabel("condition 1: values", { exact: true }).inputValue(), "25\n36");
+  assert.match(await rows.getByLabel("The shape's Turtle").inputValue(), /sh:in \( "25" "36" \)/);
+
+  await rows.getByRole("button", { name: "Save rule" }).click();
+  await page.getByText("Row rule saved.").waitFor();
+  assert.deepEqual(sent.map(([what]) => what), ["shapes", "policies"]);
+  assert.match(sent[0][1].turtle, /sh:in \( "25" "36" \)/);
+  assert.deepEqual(sent[1][1].groups, ["contractors"]);
+  assert.deepEqual(sent[1][1].rowRules, [{ rule: "sg:visibleIf", shape: sent[0][1].id }]);
+});
+
+test("a template says when no property of the class fits, and works on a phone", async (t) => {
+  const page = await open(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(base + "/$/ui/access/ds");
+  const rows = page.locator(".access-rows");
+  await rows.getByText("Add or change a row rule").click();
+  await rows.getByLabel("Start from").selectOption("embargo");
+  await rows.getByLabel("Class", { exact: true }).selectOption(RAIL + "Section");
+  await rows.getByText("No property of this class in the data fits.").waitFor();
+  await rows.getByLabel("Property with the release date").fill(RAIL + "openTo");
+  await rows.getByLabel("Released up to and including").fill("2027-01-31");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "the page scrolls sideways");
+  await rows.getByRole("button", { name: "Fill in the rule" }).click();
+  assert.match(await rows.getByLabel("The shape's Turtle").inputValue(), /sh:minCount 1 \][^]*sh:maxInclusive "2027-01-31"\^\^/);
+  // Back to a rule of one's own.
+  await rows.getByLabel("Start from").selectOption("own");
+  await rows.getByRole("button", { name: "Cancel" }).click();
+  await rows.getByLabel("Rule", { exact: true }).waitFor();
 });
 
 test("the Access pages say what they are for, with the guide's chapter (#1222)", async (t) => {

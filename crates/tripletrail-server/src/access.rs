@@ -748,6 +748,8 @@ fn select_rows(
 
 /// How many classes the shapes and preview answers list.
 const CLASSES: usize = 200;
+/// How many values of a property the shapes answer suggests.
+const VALUES: usize = 50;
 /// How many instances of a class the preview judges one by one for its examples.
 const SAMPLED: usize = 100;
 /// How many classes the preview gives examples for.
@@ -772,10 +774,11 @@ fn classes(
         .collect())
 }
 
-/// `GET /$/access/datasets/{ds}/shapes[?class=]` (enterprise#8): the node shapes of the
+/// `GET /$/access/datasets/{ds}/shapes[?class=[&property=]]` (enterprise#8): the node shapes of the
 /// dataset's policy files, each as Turtle with the policies whose row rules use it, and the
 /// classes of the data with their instances, for the row rule builder. With `class`, also
-/// the properties of that class's instances, most used first.
+/// the properties of that class's instances, most used first, and with `property` that
+/// property's values on them (enterprise#329).
 fn shapes(
     state: &Arc<State>,
     auth: &crate::auth::Auth,
@@ -856,6 +859,26 @@ fn shapes(
                 }))
             })
             .collect();
+        if let Some(property) = params.get("property") {
+            let property = tripletrail::oxigraph::model::NamedNode::new(property)
+                .map_err(|e| HttpError::bad_request(format!("property is not an IRI: {e}")))?;
+            // Text with a language is left out: a rule's text has none and would not match it.
+            let rows = select_rows(
+                &engine,
+                &format!(
+                    "SELECT ?v (COUNT(DISTINCT ?s) AS ?n) WHERE {{ ?s a {class} ; {property} ?v \
+                     FILTER(isIRI(?v) || (isLiteral(?v) && LANG(?v) = \"\")) }} \
+                     GROUP BY ?v ORDER BY DESC(?n) ?v LIMIT {VALUES}"
+                ),
+                None,
+            )?;
+            out["values"] = rows
+                .into_iter()
+                .filter_map(|r| {
+                    Some(json!({ "value": r[0].clone()?, "uses": r[1].as_deref()?.parse::<u64>().ok()? }))
+                })
+                .collect();
+        }
     }
     Ok(json_reply(200, &out))
 }

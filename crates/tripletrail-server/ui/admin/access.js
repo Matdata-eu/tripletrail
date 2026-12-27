@@ -370,6 +370,10 @@ window.TripleTrailAccess = (function () {
           }))))))));
     };
     const grid = el("table", { class: "grid matrix" });
+    // The row rules section, once it is there: a new column can start from one of its templates.
+    let rules = null;
+    const template = el("select", { "aria-label": "Row rule to start with" },
+      [["", "no row rule"], ...(window.TripleTrailRowRules ? window.TripleTrailRowRules.TEMPLATES : []).map((t) => [t.id, t.label])].map(([v, label]) => el("option", { value: v }, label)));
     const principal = el("input", { type: "text", placeholder: "group name, agent IRI, anyone or signed-in", "aria-label": "Who the new column is for" });
     const addColumn = () => {
       const v = principal.value.trim();
@@ -384,6 +388,8 @@ window.TripleTrailAccess = (function () {
       policies.push(p);
       principal.value = "";
       render();
+      if (rules) rules.added(p, template.value);
+      template.value = "";
     };
     const prefix = el("input", { type: "text", placeholder: "urn:network:release:", "aria-label": "Graph prefix" });
     const column = el("select", { "aria-label": "Column" });
@@ -414,6 +420,7 @@ window.TripleTrailAccess = (function () {
       render();
     };
     const blank = d.policies.filter((p) => !p.id).length;
+    rules = await rowRulesIfAny(name, d, policies, (p) => { saved.set(p.id, key(p)); render(); });
     fill(page(),
       el("p", {}, el("a", { href: "/$/ui/access", "data-route": true }, "← Access")),
       el("h2", {}, `Access to ${name}`),
@@ -425,12 +432,13 @@ window.TripleTrailAccess = (function () {
         ", and read and write all of it. Set in ", el("code", {}, "admins"), " in the configuration file.") : null,
       blank ? el("p", { class: "muted small" }, `${blank} polic${blank > 1 ? "ies" : "y"} without an IRI are not shown and stay as they are.`) : null,
       el("div", { class: "access-scroll" }, grid),
-      el("div", { class: "access-row" }, principal, el("button", { type: "button", class: "btn", onclick: addColumn }, "Add column")),
+      el("div", { class: "access-row" }, principal, rules && rules.added ? el("label", {}, "with ", template) : null,
+        el("button", { type: "button", class: "btn", onclick: addColumn }, "Add column")),
       el("details", {}, el("summary", {}, "Grant many graphs at once"),
         el("div", { class: "access-row" }, el("label", {}, "Graphs starting with ", prefix), el("label", {}, " to ", column), el("label", {}, " as ", bulkLevel),
           el("button", { type: "button", class: "btn", onclick: bulk, onfocus: refreshColumns }, "Apply"))),
       el("div", { class: "access-row" }, el("button", { type: "button", class: "btn primary", onclick: save, disabled: !d.editable }, "Save"), status),
-      await rowRulesIfAny(name, d, policies),
+      rules && rules.box,
       viewAsForm(name, policies));
     refreshColumns();
     render();
@@ -438,12 +446,14 @@ window.TripleTrailAccess = (function () {
 
   // ---------- row rules of one dataset (enterprise#8) ----------
   /** The row rules section in the enterprise build (the licence answer says whether its
-   *  rules are enforced); nothing in the open build, which refuses them. */
-  async function rowRulesIfAny(name, d, policies) {
+   *  rules are enforced); nothing in the open build, which refuses them. `{box, added}`: the
+   *  section, and what to call with a new policy and the template it starts from.
+   *  `stored(policy)` is called when a policy was saved with its rules. */
+  async function rowRulesIfAny(name, d, policies, stored) {
     let licence = null;
     try { licence = (await ui.api("GET", "/$/license")).rowPolicies; } catch { licence = null; }
     if (!licence || !licence.enforced || !window.TripleTrailRowRules) return null;
-    return rowRules(name, d, policies, licence);
+    return rowRules(name, d, policies, licence, stored);
   }
   const RULES = () => window.TripleTrailRowRules;
   const short = (iri) => { const n = String(iri || "").replace(/^<|>$/g, "").replace(/^.*[/#:]/, ""); try { return decodeURIComponent(n) || iri; } catch (e) { return n || iri; } };
@@ -460,12 +470,12 @@ window.TripleTrailAccess = (function () {
    * conditions, the shape's Turtle, a preview for a caller, then saved as a shape and a rule.
    * `policies`: the page's working copies, with `rowRules` as the server gave them.
    */
-  async function rowRules(name, d, policies, licence) {
+  async function rowRules(name, d, policies, licence, stored) {
     const box = el("section", { class: "access-rows", "aria-labelledby": "access-rows-h" });
     const ds = encodeURIComponent(name);
     let offered;
     try { offered = await ui.api("GET", `/$/access/datasets/${ds}/shapes`); } catch (e) {
-      return el("section", {}, el("h3", {}, "Row rules"), el("p", { class: "muted" }, "Row rules cannot be shown: " + e.message));
+      return { box: el("section", {}, el("h3", {}, "Row rules"), el("p", { class: "muted" }, "Row rules cannot be shown: " + e.message)) };
     }
     const editable = d.editable && licence.editable;
     const shapeOf = (id) => offered.shapes.find((s) => s.id === id);
@@ -474,6 +484,7 @@ window.TripleTrailAccess = (function () {
       const r = await ui.api("PUT", `/$/access/datasets/${ds}/policies`, { body: JSON.stringify(body), type: "application/json" });
       if (proposed(r)) { ui.toast(PROPOSED); return false; }
       p.rowRules = rules;
+      stored(p);
       return true;
     };
     const list = () => {
@@ -507,7 +518,7 @@ window.TripleTrailAccess = (function () {
     // ---- the builder ----
     // `anyOf`: the "any of" groups (sh:or, enterprise#119). `editing`: the IRI of the saved
     // shape opened in the builder, which saving rewrites; "" for a new shape.
-    const state = { policy: (policies.find((p) => p.id) || {}).id || "", kind: "visibleIf", target: "", conditions: [], anyOf: [], properties: [], existing: "", editing: "", turtle: "", edited: false, open: false };
+    const state = { policy: (policies.find((p) => p.id) || {}).id || "", kind: "visibleIf", target: "", conditions: [], anyOf: [], properties: [], existing: "", editing: "", turtle: "", edited: false, open: false, template: "", filled: "" };
     let props = [];
     const kindOf = (path) => RULES().valueKind(props.find((p) => p.path === path[path.length - 1]));
     const loadProps = async () => {
@@ -540,7 +551,7 @@ window.TripleTrailAccess = (function () {
         kind = used || (state.kind === "hideProperties" ? "visibleIf" : state.kind);
       }
       Object.assign(state, { kind, target: f.target, conditions: f.conditions.map(copy), anyOf: f.anyOf.map((g) => g.map(copy)), properties: [...f.properties],
-        existing: "", id: shape.id, editing: shape.id, edited: false, open: true });
+        existing: "", id: shape.id, editing: shape.id, edited: false, open: true, template: "", filled: "" });
       if (policy) { state.policy = policy; callerFromPolicy(); }
       await loadProps();
       draw();
@@ -597,7 +608,7 @@ window.TripleTrailAccess = (function () {
         }
         if (await saveRules(p, c.policy.rowRules)) ui.toast("Row rule saved.", "good");
         offered = await ui.api("GET", `/$/access/datasets/${ds}/shapes`);
-        Object.assign(state, { conditions: [], anyOf: [], properties: [], existing: "", id: "", editing: "", from: null, edited: false });
+        Object.assign(state, { conditions: [], anyOf: [], properties: [], existing: "", id: "", editing: "", from: null, edited: false, filled: "" });
         draw();
       } catch (e) { ui.fail(e); }
     };
@@ -609,7 +620,98 @@ window.TripleTrailAccess = (function () {
       }));
       return s;
     };
-    const drawBuilder = () => {
+    /** Values of the data to tick, with their uses, in the set `chosen`. */
+    const ticks = (legend, items, chosen) => (items.length ? el("fieldset", { class: "access-group access-ticks" }, el("legend", {}, legend),
+      items.map((x) => {
+        const box = el("input", { type: "checkbox", onchange: (e) => { if (e.target.checked) chosen.add(x.value); else chosen.delete(x.value); } });
+        box.checked = chosen.has(x.value);
+        return el("label", { title: x.value }, box, " ", RULES().isIri(x.value) ? short(x.value) : x.value, el("span", { class: "muted small" }, ` (${ui.fmtNum(x.uses)})`));
+      })) : null);
+    // What was typed and ticked for the template on the page (enterprise#329).
+    let given = {};
+    const startTemplate = (id) => {
+      given = { path: "", chosen: new Set(), other: "", date: new Date().toISOString().slice(0, 10) };
+      Object.assign(state, { template: id, filled: "", existing: "", id: "", editing: "", from: null, edited: false });
+      offerFor(id);
+    };
+    /** Fills in what the data suggests for template `id`: its likely property. */
+    const offerFor = (id) => {
+      given.path = ""; given.chosen = new Set(); given.values = [];
+      if (!id) return;
+      const fits = RULES().suggested(id, props);
+      if (RULES().TEMPLATES.find((t) => t.id === id).asks === "properties") given.chosen = new Set(fits.filter((p) => p.likely).map((p) => p.path));
+      else if (fits.length && fits[0].likely) given.path = fits[0].path;
+    };
+    const steps = (text) => text.split(/\s+/).filter((x) => x && x !== "/");
+    const lines = (text) => text.split("\n").map((x) => x.trim()).filter(Boolean);
+    /** The questions of the chosen template, and the button that fills in the builder. */
+    const drawTemplate = (focus) => {
+      const t = RULES().TEMPLATES.find((x) => x.id === state.template);
+      const fits = RULES().suggested(t.id, props);
+      const values = el("div", {});
+      const problem = el("p", { class: "error small", role: "alert" });
+      const loadValues = async () => {
+        const path = steps(given.path);
+        given.values = [];
+        given.chosen = new Set();
+        fill(values);
+        if (t.asks !== "values" || !state.target || path.length !== 1 || !RULES().isIri(path[0])) return;
+        const asked = given;
+        try {
+          const r = await ui.api("GET", `/$/access/datasets/${ds}/shapes`, { params: { class: state.target, property: path[0] } });
+          if (asked !== given || steps(given.path)[0] !== path[0]) return;
+          given.values = r.values || [];
+        } catch { given.values = []; }
+        fill(values, ticks("Values in the data", given.values, given.chosen));
+      };
+      const other = (label, hint) => el("label", { class: "access-other" }, label,
+        el("textarea", { rows: 2, "aria-label": label, placeholder: hint, onchange: (e) => { given.other = e.target.value; } }, given.other));
+      const use = () => {
+        try {
+          const all = [...given.chosen, ...lines(given.other)];
+          const rule = RULES().fromTemplate(t.id, { target: state.target, path: steps(given.path), values: all, properties: all, date: given.date });
+          // A name that is no IRI, or a value that is no date, is said here.
+          RULES().turtle({ ...rule, id: "urn:x" }, kindOf);
+          Object.assign(state, rule, { template: "", id: "", filled: t.label });
+        } catch (e) { problem.textContent = e.message + "."; return; }
+        drawBuilder("Rule");
+      };
+      fill(datalist, fits.map((p) => el("option", { value: p.path }, `${short(p.path)} (${p.uses})`)));
+      const none = state.target && !fits.length;
+      fill(builder,
+        starts(),
+        el("p", { class: "access-about" }, t.about),
+        el("div", { class: "access-row" },
+          el("label", {}, t.asks === "properties" ? "On resources of " : "Resources of ", select("Class", state.target, [["", t.asks === "properties" ? "every class" : "choose a class"], ...classOptions()],
+            async (v) => { state.target = v; await loadProps(); if (state.template !== t.id) return; offerFor(t.id); drawTemplate("Class"); }))),
+        none ? el("p", { class: "muted small", role: "note" }, "No property of this class in the data fits. You can still type the IRI of one.") : null,
+        t.asks === "properties"
+          ? [ticks("Properties to hide", fits.map((p) => ({ value: p.path, uses: p.uses })), given.chosen), other("Other properties, one a line", "http://example.org/phone")]
+          : el("div", { class: "access-row" }, el("label", {}, t.property + " ", el("input", { type: "text", list: "access-row-props", value: given.path, "aria-label": t.property, placeholder: "property IRI",
+            onchange: (e) => { given.path = e.target.value; loadValues(); } }))),
+        t.asks === "values" ? [values, other("Other values, one a line", "")] : null,
+        t.asks === "date" ? el("div", { class: "access-row" }, el("label", {}, "Released up to and including ", el("input", { type: "date", value: given.date, "aria-label": "Released up to and including",
+          onchange: (e) => { given.date = e.target.value; } }))) : null,
+        problem,
+        el("div", { class: "access-row" }, el("button", { type: "button", class: "btn primary", onclick: use }, "Fill in the rule"),
+          el("button", { type: "button", class: "btn", onclick: () => { state.template = ""; drawBuilder("Start from"); } }, "Cancel")));
+      loadValues();
+      refocus(focus);
+    };
+    const refocus = (label) => { if (label) { const x = [...builder.querySelectorAll("[aria-label]")].find((n) => n.getAttribute("aria-label") === label); if (x) x.focus(); } };
+    const choosePolicy = () => el("label", {}, "Policy ", select("Policy", state.policy, policies.filter((p) => p.id).map((p) => [p.id, who(p)]), (v) => { state.policy = v; callerFromPolicy(); }));
+    const starts = () => el("div", { class: "access-row" }, choosePolicy(),
+      el("label", {}, " Start from ", select("Start from", state.template, [["", "an empty rule"], ...RULES().TEMPLATES.map((t) => [t.id, t.label])],
+        (v) => { startTemplate(v); drawBuilder("Start from"); })));
+    const classOptions = () => {
+      const classes = offered.classes.map((c) => [c.class, `${short(c.class)} (${ui.fmtNum(c.instances)})`]);
+      // A saved shape's class may have no instances yet.
+      if (state.target && !classes.some(([c]) => c === state.target)) classes.push([state.target, short(state.target)]);
+      return classes;
+    };
+    /** Draws the builder, or the questions of a template; `focus`: the control to go to. */
+    const drawBuilder = (focus) => {
+      if (state.template) { drawTemplate(focus); return; }
       regenerate();
       fill(datalist, props.map((p) => el("option", { value: p.path }, `${short(p.path)} (${p.uses})`)));
       const kind = RULES().KINDS.find((k) => k.kind === state.kind);
@@ -635,13 +737,14 @@ window.TripleTrailAccess = (function () {
             el("button", { type: "button", class: "btn small", onclick: () => { state.anyOf.splice(g, 1); drawBuilder(); } }, "Remove group")))),
         el("button", { type: "button", class: "btn small", onclick: () => { state.anyOf.push([fresh()]); drawBuilder(); } }, 'Add an "any of" group'),
       ];
-      const classes = offered.classes.map((c) => [c.class, `${short(c.class)} (${ui.fmtNum(c.instances)})`]);
-      // A saved shape's class may have no instances yet.
-      if (state.target && !classes.some(([c]) => c === state.target)) classes.push([state.target, short(state.target)]);
+      const p = policyOf();
+      const readsNothing = p && !p.readAllGraphs && !p.writeAllGraphs && !p.readGraphs.length && !p.writeGraphs.length;
       fill(builder,
+        starts(),
+        state.filled ? el("p", { class: "access-about", role: "status" }, `Filled in from "${state.filled}". Check the rule, preview it for a caller, then save it.`,
+          readsNothing ? " The policy reads no graph yet: choose what it reads in the table above." : "") : null,
         el("div", { class: "access-row" },
-          el("label", {}, "Policy ", select("Policy", state.policy, policies.filter((p) => p.id).map((p) => [p.id, who(p)]), (v) => { state.policy = v; callerFromPolicy(); })),
-          el("label", {}, " Rule ", select("Rule", state.kind, RULES().KINDS.map((k) => [k.kind, RULES().nativeRule(k.kind, offered.nativeTerms) ? `${k.label} (TripleTrail only)` : k.label]), (v) => { state.kind = v; if (!state.editing) state.id = ""; drawBuilder(); }))),
+          el("label", {}, "Rule ", select("Rule", state.kind, RULES().KINDS.map((k) => [k.kind, RULES().nativeRule(k.kind, offered.nativeTerms) ? `${k.label} (TripleTrail only)` : k.label]), (v) => { state.kind = v; if (!state.editing) state.id = ""; drawBuilder(); }))),
         el("p", { class: "muted small" }, kind.help),
         nativeMarks([RULES().nativeRule(state.kind, offered.nativeTerms)].filter(Boolean)),
         offered.shapes.length ? el("div", { class: "access-row" }, el("label", {}, "Shape ", select("Shape", state.existing,
@@ -652,7 +755,7 @@ window.TripleTrailAccess = (function () {
           `Saving rewrites the shape ${short(state.editing)} for every rule that uses it (${((shapeOf(state.editing) || {}).usedBy || []).length}).`) : null,
         state.existing ? el("pre", { class: "access-turtle" }, (shapeOf(state.existing) || {}).turtle || "") : [
           el("div", { class: "access-row" }, el("label", {}, state.kind === "hideProperties" ? "On resources of " : "Resources of ",
-            select("Class", state.target, [["", state.kind === "hideProperties" ? "every class" : "choose a class"], ...classes],
+            select("Class", state.target, [["", state.kind === "hideProperties" ? "every class" : "choose a class"], ...classOptions()],
               async (v) => { state.target = v; if (!state.editing) state.id = ""; await loadProps(); drawBuilder(); }))),
           state.kind === "hideProperties"
             ? el("div", {}, el("p", { class: "muted small" }, "Properties to hide, one a line:"),
@@ -671,6 +774,7 @@ window.TripleTrailAccess = (function () {
           el("button", { type: "button", class: "btn", onclick: preview, disabled: !state.existing && !state.turtle }, "Preview")),
         result,
         el("div", { class: "access-row" }, el("button", { type: "button", class: "btn primary", onclick: save, disabled: !editable || (!state.existing && !state.turtle) || !state.policy }, "Save rule")));
+      refocus(focus);
     };
     const draw = () => {
       fill(box,
@@ -683,7 +787,18 @@ window.TripleTrailAccess = (function () {
     };
     callerFromPolicy();
     draw();
-    return box;
+    /** A policy added on the page: the builder offers it, and opens with `template` if given. */
+    const added = (p, template) => {
+      if (template) {
+        Object.assign(state, { policy: p.id, open: true, target: "" });
+        props = [];
+        startTemplate(template);
+      } else if (!policyOf()) state.policy = p.id;
+      callerFromPolicy();
+      draw();
+      if (template) { builder.scrollIntoView({ block: "nearest" }); refocus("Class"); }
+    };
+    return { box, added };
   }
 
   /** The page of a server without access control: what it is, and how to turn it on. */

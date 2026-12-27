@@ -10,10 +10,11 @@
 // condition and, in each "any of" group (sh:or, enterprise#119), one condition or more.
 //
 // Operators: "agent" (the value is the requesting user: sg:requestingAgent), "equals" (one
-// value), "in" (values separated by commas or new lines), "exists", "absent". `valueKind`
-// says how to write the value, as the server reads it from a saved shape: "iri", "literal" (a
-// number or boolean as written, else text) or "string" (always text, for codes such as "25",
-// #901); without it the data's word (`kinds`) or the value's look decides.
+// value), "in" (values separated by commas or new lines), "upTo" (a date, number or text that
+// is at most the value), "exists", "absent". `valueKind` says how to write the value, as the
+// server reads it from a saved shape: "iri", "literal" (a number or boolean as written, else
+// text), "string" (always text, for codes such as "25", #901), "date" or "dateTime"; without
+// it the data's word (`kinds`) or the value's look decides.
 "use strict";
 
 (function (root) {
@@ -28,6 +29,7 @@
     { op: "agent", label: "is the requesting user", value: false },
     { op: "equals", label: "is", value: true },
     { op: "in", label: "is one of", value: true },
+    { op: "upTo", label: "is at most, or on or before", value: true },
     { op: "exists", label: "has a value", value: false },
     { op: "absent", label: "has no value", value: false },
   ];
@@ -42,11 +44,22 @@
     if (/^(true|false)$/.test(v) || /^[+-]?\d+(\.\d+)?$/.test(v)) return v;
     return JSON.stringify(v);
   };
+  const XSD = "http://www.w3.org/2001/XMLSchema#";
+  const ZONE = "(Z|[+-]\\d\\d:\\d\\d)?";
+  const DATE = new RegExp(`^\\d{4}-\\d\\d-\\d\\d${ZONE}$`);
+  const DATE_TIME = new RegExp(`^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?${ZONE}$`);
+  /** A date, or a date and time; a day on its own is its first moment in UTC. */
+  const dated = (v, kind) => {
+    if (kind === "dateTime" && /^\d{4}-\d\d-\d\d$/.test(v)) v += "T00:00:00Z";
+    if (!(kind === "date" ? DATE : DATE_TIME).test(v)) throw new Error(`Not a date, as 2027-01-31: ${v}`);
+    return `"${v}"^^<${XSD}${kind}>`;
+  };
   /** A value: an IRI when `kind` says so or when it looks like one, else a literal. */
   const value = (v, kind) => {
     v = String(v).trim();
     if (kind === "string") return JSON.stringify(v);
     if (kind === "literal") return literal(v);
+    if (kind === "date" || kind === "dateTime") return dated(v, kind);
     if (kind === "iri") return iri(v);
     // Without the data's word: web and urn IRIs are IRIs, the rest text.
     return isIri(v) && /^(https?|urn):/i.test(v) ? iri(v) : literal(v);
@@ -72,6 +85,14 @@
         const vs = values(c.value ?? "");
         if (!vs.length) throw new Error("A condition needs one value or more");
         return `[ ${p} ; sh:in ( ${vs.map((v) => value(v, kind)).join(" ")} ) ]`;
+      }
+      case "upTo": {
+        const v = String(c.value ?? "").trim();
+        if (v === "") throw new Error("A condition needs a value");
+        if (kind === "iri") throw new Error("Only a date, a number or text can be at most a value");
+        // What looks like a date is one, unless the data or the saved shape says otherwise.
+        const guess = !c.valueKind && (!kind || kind === "literal") && DATE.test(v);
+        return `[ ${p} ; sh:maxInclusive ${value(v, guess ? "date" : kind || "literal")} ]`;
       }
       case "exists": return `[ ${p} ; sh:minCount 1 ]`;
       case "absent": return `[ ${p} ; sh:maxCount 0 ]`;
@@ -130,13 +151,81 @@
   const nativeRule = (kind, list) => (list || []).find((t) => t.term === SG + kind);
 
   /** How to write a value of a property as the data has it, for `turtle()`'s `kinds`: one of
-   *  the server's `properties` (`{path, kind, datatype}`). Text stays text, even "25" (#901). */
+   *  the server's `properties` (`{path, kind, datatype}`). Text stays text, even "25" (#901),
+   *  and a date a date. */
   const valueKind = (property) => {
     const p = property || {};
-    return p.kind === "literal" && p.datatype === "http://www.w3.org/2001/XMLSchema#string" ? "string" : p.kind;
+    const own = ["string", "date", "dateTime"].find((k) => p.datatype === XSD + k);
+    return p.kind === "literal" && own ? own : p.kind;
   };
 
-  const api = { KINDS, OPS, turtle, shapeId, withRule, withoutRule, isIri, nativeRule, valueKind };
+  // ---------- templates (enterprise#329) ----------
+  // A template makes an ordinary rule from a class, a property and values. `asks` says what
+  // the page asks besides the class: "property" alone, its "values", the "properties" to hide,
+  // or a "date". `fits` picks the properties of the data that can play the part, `likely` those
+  // whose name says so, which the page offers first.
+  const TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+  const isDated = (p) => p.kind === "literal" && (p.datatype === XSD + "date" || p.datatype === XSD + "dateTime");
+  const TEMPLATES = [
+    { id: "own", label: "Own records", asks: "property", property: "Property that names the user",
+      about: "Callers see the resources of a class that name them, for example as owner. All others of the class are hidden.",
+      fits: (p) => p.kind === "iri", likely: /owner|creator|author|assign|user|account|manager|contact|responsible/i },
+    { id: "area", label: "By organisation or region", asks: "values", property: "Property with the organisation or region",
+      about: "Callers see the resources of the organisations or regions that you choose. All others of the class are hidden, also those that name none.",
+      fits: (p) => p.kind !== "blank" && !isDated(p), likely: /organi[sz]ation|region|area|country|department|unit|team|operator|manager|district|zone/i },
+    { id: "status", label: "By status", asks: "values", property: "Property with the status",
+      about: "Callers see the resources with one of the statuses that you choose. All others of the class are hidden, also those without a status.",
+      fits: (p) => p.kind !== "blank" && !isDated(p), likely: /status|state|phase|stage|published/i },
+    { id: "personal", label: "Hide personal data", asks: "properties",
+      about: "Callers see the resources, without the properties that you choose, such as a phone number.",
+      fits: () => true, likely: /phone|mobile|mail|birth|address|salary|national|passport|gender|(first|last|given|family|full)_?name/i },
+    { id: "embargo", label: "Embargo until a date", asks: "date", property: "Property with the release date",
+      about: "Callers see the resources whose release date is on or before the day that you give. Later ones are hidden, also those without a date. The day does not move by itself: change the rule to show more.",
+      fits: isDated, likely: /embargo|release|publi|available|valid|issued|date/i },
+  ];
+  const template = (id) => TEMPLATES.find((t) => t.id === id);
+  const localName = (path) => String(path).replace(/^.*[/#:]/, "");
+
+  /** The properties of the data that fit template `id`, `{...property, likely}`: likely ones
+   *  first, else in the order given (most used first). */
+  function suggested(id, properties) {
+    const t = template(id);
+    const all = (properties || []).filter((p) => p.path !== TYPE && t.fits(p)).map((p) => ({ ...p, likely: t.likely.test(localName(p.path)) }));
+    return [...all.filter((p) => p.likely), ...all.filter((p) => !p.likely)];
+  }
+
+  /** The builder's fields of template `id`, filled in: `{kind, target, conditions, anyOf,
+   *  properties}`. `given`: `{target, path: [IRI…], values: […], properties: […], date}`. */
+  function fromTemplate(id, given) {
+    const t = template(id);
+    const rule = { kind: t.asks === "properties" ? "hideProperties" : "visibleIf", target: given.target || "", conditions: [], anyOf: [], properties: [] };
+    const missing = (what) => { throw new Error(what); };
+    if (t.asks === "properties") {
+      rule.properties = [...new Set((given.properties || []).map((p) => p.trim()).filter(Boolean))];
+      if (!rule.properties.length) missing("Choose the properties to hide");
+      return rule;
+    }
+    if (!rule.target) missing("Choose the class the rule is about");
+    const path = (given.path || []).filter(Boolean);
+    if (!path.length) missing("Choose a property");
+    const about = (op, v) => ({ path: [...path], op, ...(v === undefined ? {} : { value: v }) });
+    if (t.asks === "property") rule.conditions = [about("agent")];
+    else if (t.asks === "date") {
+      if (!given.date) missing("Choose a date");
+      // SHACL lets a resource without a value pass sh:maxInclusive, so the value is asked too.
+      rule.conditions = [about("exists"), about("upTo", given.date)];
+    } else {
+      const vs = [...new Set((given.values || []).map((v) => v.trim()).filter(Boolean))];
+      if (!vs.length) missing("Choose one value or more");
+      if (vs.length === 1) rule.conditions = [about("equals", vs[0])];
+      // "is one of" splits its text at commas, so values that have one are asked one by one.
+      else if (vs.some((v) => v.includes(","))) rule.anyOf = [vs.map((v) => about("equals", v))];
+      else rule.conditions = [about("in", vs.join("\n"))];
+    }
+    return rule;
+  }
+
+  const api = { KINDS, OPS, TEMPLATES, turtle, shapeId, withRule, withoutRule, isIri, nativeRule, valueKind, suggested, fromTemplate };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRowRules = api;
 })(typeof window !== "undefined" ? window : globalThis);

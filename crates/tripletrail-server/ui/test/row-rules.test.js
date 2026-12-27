@@ -147,3 +147,50 @@ test("the edit rule is marked, and the read-only rules of the examples are not",
   assert.strictEqual(rows.nativeRule("hideProperties", NATIVE), undefined);
   for (const example of EXAMPLES) assert.strictEqual(rows.nativeRule(example.kind, NATIVE), undefined, example.name);
 });
+
+// enterprise#329: templates. The same cases as tripletrail-enterprise applies to their data.
+const TEMPLATES = require("./policy-templates.json");
+const kindsOf = (path) => rows.valueKind(TEMPLATES.properties.find((p) => p.path === path[path.length - 1]));
+
+for (const c of TEMPLATES.cases) {
+  test(`the template ${c.template} fills in the builder: ${c.name}`, () => {
+    const rule = rows.fromTemplate(c.template, c.given);
+    assert.strictEqual(rule.kind, c.kind);
+    const built = rows.turtle({ ...rule, id: TEMPLATES.shape }, kindsOf);
+    assert.strictEqual(described(built, TEMPLATES.shape), described(c.turtle, TEMPLATES.shape), built);
+    if (c.suggests) assert.deepStrictEqual(rows.suggested(c.template, TEMPLATES.properties).map((p) => p.path.replace(EX, "")), c.suggests);
+  });
+}
+
+test("every template has a case, and says what it hides", () => {
+  assert.deepStrictEqual([...new Set(TEMPLATES.cases.map((c) => c.template))].sort(), rows.TEMPLATES.map((t) => t.id).sort());
+  for (const t of rows.TEMPLATES) assert.match(t.about, /hidden|without the properties/, t.id);
+});
+
+test("a template that is not filled in makes no rule", () => {
+  const target = EX + "Project";
+  const path = [EX + "status"];
+  assert.throws(() => rows.fromTemplate("own", { path }), /class/);
+  assert.throws(() => rows.fromTemplate("own", { target, path: [] }), /property/);
+  assert.throws(() => rows.fromTemplate("status", { target, path, values: [" "] }), /value/);
+  assert.throws(() => rows.fromTemplate("embargo", { target, path, date: "" }), /date/);
+  assert.throws(() => rows.fromTemplate("personal", { target, properties: [] }), /properties/);
+});
+
+test("a date is written as the data has it, and nothing else passes for one", () => {
+  const XSD = "http://www.w3.org/2001/XMLSchema#";
+  const upTo = (value, kind, valueKind) => rows.turtle({ kind: "visibleIf", id: EX + "S", target: EX + "C",
+    conditions: [{ path: [EX + "d"], op: "upTo", value, ...(valueKind ? { valueKind } : {}) }] }, () => kind);
+  assert.ok(upTo("2027-01-31", "date").includes(`sh:maxInclusive "2027-01-31"^^<${XSD}date> ]`));
+  assert.ok(upTo("2027-01-31", "dateTime").includes(`"2027-01-31T00:00:00Z"^^<${XSD}dateTime> ]`));
+  assert.ok(upTo("2027-01-31T10:00:00.5+01:00", "dateTime").includes(`"2027-01-31T10:00:00.5+01:00"^^<${XSD}dateTime> ]`));
+  // The data does not say: what looks like a date is one. Text in the data stays text.
+  assert.ok(upTo("2027-01-31").includes(`^^<${XSD}date>`));
+  assert.ok(upTo("2027-01-31", "string").includes('sh:maxInclusive "2027-01-31" ]'));
+  assert.ok(upTo("2027-01-31", undefined, "literal").includes('sh:maxInclusive "2027-01-31" ]'));
+  assert.ok(upTo("120", "literal").includes("sh:maxInclusive 120 ]"));
+  assert.throws(() => upTo("tomorrow", "date"), /Not a date/);
+  assert.throws(() => upTo('2027-01-31" ; sh:x "', "date"), /Not a date/);
+  assert.throws(() => upTo("x", "iri"), /Only a date/);
+  assert.strictEqual(rows.valueKind({ kind: "literal", datatype: XSD + "date" }), "date");
+});

@@ -641,7 +641,7 @@ one:
 1. Choose the policy and the kind of rule: *Show only when* (`sg:visibleIf`), *Edit only
    when* (`sg:editableIf`) or *Hide these properties* (`sg:hideProperties`).
 2. Choose the class from the data, then add conditions on its properties: *is the requesting
-   user*, *is*, *is one of*, *has a value* or *has no value*. A path of several properties is
+   user*, *is*, *is one of*, *is at most, or on or before*, *has a value* or *has no value*. A path of several properties is
    written with ` / ` between them. The conditions under **All of these** must all hold;
    **Add an "any of" group** adds a group of which one condition or more must hold, as the
    `sh:or` above. A group with no condition cannot be saved.
@@ -650,9 +650,25 @@ one:
 4. **Preview** for a caller, then **Save rule**: the shape and the rule go into the policy
    file, as `PUT /$/access/datasets/{ds}/shapes` and `…/policies` write them.
 
-A value is written as the data has it: an IRI as an IRI, a number as a number, and a code the
-data keeps as text, such as the line `"25"` above, as text, so the rule matches it. The guide's
-`ex:Line25` and `ex:Lines25And36` open in the builder too.
+For a common rule, choose a template under **Start from** instead, or beside **Add column** when
+you add a policy. It says what it hides, asks only for what it needs, with suggestions from the
+data, and **Fill in the rule** opens the builder with the answers:
+
+| Template | It asks for | Callers see |
+| --- | --- | --- |
+| Own records | A property that names the user, such as an owner | The resources that name them |
+| By organisation or region | The property, and the organisations or regions | The resources of those |
+| By status | The property, and the statuses | The resources with one of those |
+| Hide personal data | The properties to hide | The resources, without those properties |
+| Embargo until a date | A date property, and a day | The resources released on or before that day |
+
+Where a template shows only some resources of the class, those without a value for the property
+are hidden too. The day of an embargo does not move by itself: change the rule to show more.
+What a template makes is an ordinary rule, to preview, save and change as any other.
+
+A value is written as the data has it: an IRI as an IRI, a number as a number, a date as
+a date, and a code the data keeps as text, such as the line `"25"` above, as text, so the rule
+matches it. The guide's `ex:Line25` and `ex:Lines25And36` open in the builder too.
 
 The builder writes only the SHACL that row rules accept, so a saved rule always loads. To
 change a rule, **Edit** beside it in the list (or **Open in the builder** after picking its
