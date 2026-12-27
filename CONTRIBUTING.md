@@ -116,7 +116,11 @@ approach; to work on an open issue, say so in a comment on it.
   the caller may see, and fails when the answers differ. It also fails when a route of the
   routers is not in `routes.rs`, and when a route there is not asked: add the request to
   `compare()` in `tests/leaks.rs`, or, for a route that reads no data, an entry in its
-  `EXEMPT` list with the reason.
+  `EXEMPT` list with the reason. A new path or parameter of the OGC API, the map tiles, the
+  REST API or the search goes into its `paths()`. A few random datasets and policies are asked a
+  part of the same requests. After a change to who sees what, and before a release, ask more
+  (about 25 seconds each):
+  `LEAKS_SEEDS=1..100 cargo test -p tripletrail-server --test leaks random_ -- --nocapture`.
 - A new function, aggregate, service function, endpoint or format has an input that makes it
   work hard in `crates/tripletrail-server/tests/heavy_inputs.rs`, which checks that it keeps to
   `--timeout` and `--query-memory`. `cargo test` asks a few of each kind, and fails for a name
