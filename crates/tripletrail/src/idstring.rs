@@ -14,7 +14,6 @@
 
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{BaseDirection, Literal, NamedNode, NamedNodeRef, Term};
-use regex::{Regex, RegexBuilder};
 use spargebra::algebra::{Expression, Function};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -124,7 +123,9 @@ const LONGEST_TEXT: usize = 1 << 20;
 /// ([`spareval::expression_kernel`]) computes it once per distinct tuple of ids: built-ins
 /// and the casts the evaluator defines, but not `NOW`, `RAND`, `UUID`, `STRUUID`, `BNODE`,
 /// `IRI` (which may resolve against the query's base), `EXISTS` or another custom function
-/// (one TripleTrail registers is called as written, from the query's registry).
+/// (one TripleTrail registers is called as written, from the query's registry). Nor a `REGEX`
+/// or `REPLACE` with a pattern of each row, or one that takes long to read: only the evaluator
+/// stops with the query between two of them.
 pub(crate) fn evaluated(e: &Expression) -> bool {
     use Expression as E;
     use Function as F;
@@ -148,11 +149,27 @@ pub(crate) fn evaluated(e: &Expression) -> bool {
         E::In(a, list) => evaluated(a) && list.iter().all(evaluated),
         E::Coalesce(list) => list.iter().all(evaluated),
         E::FunctionCall(F::Now | F::Rand | F::Uuid | F::StrUuid | F::BNode | F::Iri, _) => false,
+        E::FunctionCall(F::Regex, args) => {
+            quick_pattern(args.get(1), args.get(2)) && args.iter().all(evaluated)
+        }
+        E::FunctionCall(F::Replace, args) => {
+            quick_pattern(args.get(1), args.get(3)) && args.iter().all(evaluated)
+        }
         E::FunctionCall(F::Custom(f), args) => {
             native_cast(f.as_ref()) && args.iter().all(evaluated)
         }
         E::FunctionCall(_, args) => args.iter().all(evaluated),
     }
+}
+
+/// Whether a pattern is fixed, with its flags, and quick to compile.
+fn quick_pattern(pattern: Option<&Expression>, flags: Option<&Expression>) -> bool {
+    let flags = match flags {
+        None => None,
+        Some(Expression::Literal(l)) => Some(l.value()),
+        Some(_) => return false,
+    };
+    matches!(pattern, Some(Expression::Literal(l)) if spareval::is_quick_pattern(l.value(), flags))
 }
 
 /// A cast the evaluator builds itself, which no function TripleTrail registers overrides.
@@ -340,7 +357,7 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
                     None => None,
                 },
             );
-            let regex = compile_pattern(&pattern, flags.as_deref())?;
+            let regex = spareval::compile_quick_pattern(&pattern, flags.as_deref()).ok()?;
             let a = compile(&args[0], t, snapshot)?;
             let replacement = compile(&args[2], t, snapshot)?;
             Box::new(move |row| {
@@ -923,36 +940,4 @@ fn simple(t: Result<Term, ()>) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// A `REPLACE` pattern with its flags, as the evaluator compiles it
-/// (`spareval::expression::compile_pattern`): `None` for flags or a pattern it refuses.
-fn compile_pattern(pattern: &str, flags: Option<&str>) -> Option<Regex> {
-    let flags = flags.unwrap_or_default();
-    let pattern = if flags.contains('q') {
-        regex::escape(pattern)
-    } else {
-        pattern.to_owned()
-    };
-    let mut builder = RegexBuilder::new(&pattern);
-    builder.size_limit(1_000_000);
-    for flag in flags.chars() {
-        match flag {
-            's' => {
-                builder.dot_matches_new_line(true);
-            }
-            'm' => {
-                builder.multi_line(true);
-            }
-            'i' => {
-                builder.case_insensitive(true);
-            }
-            'x' => {
-                builder.ignore_whitespace(true);
-            }
-            'q' => {}
-            _ => return None,
-        }
-    }
-    builder.build().ok()
 }

@@ -1629,6 +1629,7 @@ dependencies = [
  "oxttl",
  "rand",
  "regex",
+ "regex-syntax",
  "rustc-hash",
  "sha1",
  "sha2",

@@ -196,6 +196,16 @@ version the rest of the workspace uses).
 33. **Zero-length paths as in Jena** (#2577, `src/eval.rs`): none in a graph that the dataset
     doesn't have, and in an `EXISTS` a variable that the row outside binds
     (`SimpleEvaluator::outer`) is a constant end.
+35. **Patterns are XPath's** (#2562, #2567, `src/pattern.rs`): `compile_pattern` turns what
+   `REGEX`, `REPLACE` and `sh:pattern` write otherwise than Rust's `regex` into its syntax:
+   `\i`, `\c`, `[a-z-[b]]`, `&&` within brackets, and `#` and spaces with the flag `x`. The id
+   executor and the SHACL validator use it too. The library's size limit counts only what a
+   pattern is compiled to, so the length of the pattern written out and the characters that
+   ignoring case goes through have limits here; a pattern that is kept counts against the query's
+   memory, and those that take long stop with the query. What ignoring case goes through is
+   counted from the pattern as `regex-syntax`, the library's own parser, reads it, and what classes
+   such as `\w` take is estimated before it does. All patterns of requests, shapes and options go
+   through this file.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

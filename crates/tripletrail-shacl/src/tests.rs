@@ -1520,3 +1520,25 @@ fn doubles_are_written_as_xsd_writes_them() {
         }
     }
 }
+
+/// What XPath's regular expressions write otherwise than Rust's (#2562).
+#[test]
+fn patterns_of_xpath() {
+    for (pattern, matches, fails) in [
+        (r"^\\i\\c*$", "a:b-1.é", "1a"),
+        (r"^[\\i-[:]][\\c-[:]]*$", "ab-1", "a:b"),
+        (r"^\\I\\C$", "1 ", "a "),
+        (r"^[a-z-[aeiou]]+$", "xyz", "xaz"),
+        (r"^[^a-z-[x]]$", "A", "b"),
+        (r"^[a&&b]$", "&", "c"),
+        (r"^[\\]\\[a]+$", "[a]", "b"),
+        (r"^\\\\i$", r"\\i", "a"),
+        (r"^a-[b]$", "a-b", "a"),
+    ] {
+        let data = format!("ex:a ex:p \"{matches}\" . ex:b ex:p \"{fails}\" .");
+        let s = format!("sh:path ex:p ; sh:pattern \"{pattern}\"");
+        assert_eq!(conforms(&s, &data, &["a", "b"]), [true, false], "{pattern}");
+    }
+    let refused = graph("ex:S a sh:NodeShape ; sh:pattern \"(a)\\\\1\" .");
+    assert!(Shapes::compile(&refused).is_err());
+}
