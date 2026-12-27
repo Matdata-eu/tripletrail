@@ -347,11 +347,13 @@ pub(crate) fn before_open_with(dir: &Path, policy: UpgradePolicy) -> Result<(), 
         ))),
         _ => {
             let shown = dir.display().to_string();
-            eprintln!(
+            tripletrail_geo::messages::info(format_args!(
                 "upgrade: {shown} is not up to date with this TripleTrail ({}): upgrading it, with a restore point for store rollback",
                 env!("CARGO_PKG_VERSION")
-            );
-            let after = Store::upgrade(dir, &mut |line| eprintln!("upgrade: {shown}: {line}"))?;
+            ));
+            let after = Store::upgrade(dir, &mut |line| {
+                tripletrail_geo::messages::info(format_args!("upgrade: {shown}: {line}"))
+            })?;
             if !after.up_to_date() {
                 return Err(StoreError::Unsupported(format!(
                     "{shown} is still not up to date after its upgrade: run tripletrail store info"

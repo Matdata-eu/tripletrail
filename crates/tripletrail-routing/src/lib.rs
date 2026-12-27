@@ -5,6 +5,8 @@
 //! RDF, ERA, RailTopoModel, OSM or OpenTNF: those are network profiles, i.e. queries that
 //! produce the edge set.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// What a library crate has to say goes through `tripletrail_geo::messages` (#2238).
+#![cfg_attr(not(test), deny(clippy::print_stderr, clippy::print_stdout))]
 
 mod alternatives;
 mod analysis;

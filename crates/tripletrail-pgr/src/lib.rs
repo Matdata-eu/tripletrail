@@ -23,6 +23,8 @@
 //! the parameters and columns pgRouting does not have (`tt:constraint`, `tt:route_geom`, ...),
 //! and run in the same SERVICE. Each name is read in [`TT`], [`PGR`] and [`RAIL`] alike.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// What a library crate has to say goes through `tripletrail_geo::messages` (#2238).
+#![cfg_attr(not(test), deny(clippy::print_stderr, clippy::print_stdout))]
 
 mod affected;
 pub mod bound;

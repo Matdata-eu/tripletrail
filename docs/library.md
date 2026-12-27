@@ -297,6 +297,39 @@ Every method of the engine returns `tripletrail::Error`:
 blame. A function that can't compute its value is not an error of the query: as SPARQL has it, the
 value is unbound.
 
+### Messages
+
+Some of what goes wrong is no error of a call: a checkpoint that failed and is tried again, a slow
+commit, a function name in a query that nothing knows. The library writes these to standard error. An
+application without a console sets a handler, and gets them instead:
+
+<!-- library-example: messages -->
+```rust
+use std::sync::Mutex;
+use tripletrail::messages::{Level, set_handler};
+
+static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+set_handler(|level, message| {
+    if level <= Level::Warning {
+        if let Ok(mut log) = LOG.lock() {
+            log.push(format!("{level}: {message}"));
+        }
+    }
+})?;
+```
+
+| Level | What |
+|---|---|
+| `Error` | something does not work until you act, such as a store that refuses writes after its disk failed |
+| `Warning` | something went wrong or took long, and the library goes on, perhaps after a new try |
+| `Info` | something that went as it should, such as an upgrade of a dataset's files |
+
+- Set it once per process, before you open a dataset. A second handler is refused.
+- It is called on the thread that has the message, which may hold locks of the store. Don't call the
+  library in it, and return soon: hand the text to a log or a channel.
+- The texts are for people and may change between versions.
+
 ### Panics
 
 Keep the default `panic = "unwind"` in the profile you ship. `panic = "abort"` is not supported.

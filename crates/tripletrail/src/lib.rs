@@ -5,6 +5,8 @@
 //! hooks. Before evaluation, spatial FILTERs against a
 //! constant geometry are rewritten to use a spatial index.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// What a library crate has to say goes through `tripletrail_geo::messages` (#2238).
+#![cfg_attr(not(test), deny(clippy::print_stderr, clippy::print_stdout))]
 
 mod aggregate;
 mod argument_counts;
@@ -39,6 +41,7 @@ mod index_writes;
 pub mod language;
 mod lateral_scope;
 mod measures;
+pub mod messages;
 mod misspelt;
 #[doc(hidden)]
 pub use idtree::id_path_edges_read;
@@ -1463,10 +1466,10 @@ fn wait_for_saves(state: &SpatialState, limit: Option<Duration>) -> bool {
     while saves.busy {
         let waited = started.elapsed();
         if limit.is_some_and(|l| waited >= l) {
-            eprintln!(
+            tripletrail_geo::messages::warning(format_args!(
                 "tripletrail: the spatial index save goes on after {:.1} s: not waited for",
                 waited.as_secs_f64()
-            );
+            ));
             return false;
         }
         let step = limit.map_or(Duration::from_secs(1), |l| {
@@ -1480,10 +1483,10 @@ fn wait_for_saves(state: &SpatialState, limit: Option<Duration>) -> bool {
     drop(saves);
     let waited = started.elapsed();
     if waited >= Duration::from_secs(1) {
-        eprintln!(
+        tripletrail_geo::messages::info(format_args!(
             "tripletrail: waited {:.1} s for the spatial index save",
             waited.as_secs_f64()
-        );
+        ));
     }
     true
 }
@@ -1542,7 +1545,9 @@ fn save_pending(state: &SpatialState) {
         {
             Ok(saved) => saved,
             Err(e) => {
-                eprintln!("tripletrail: spatial index not saved with the checkpoint: {e}");
+                tripletrail_geo::messages::warning(format_args!(
+                    "tripletrail: spatial index not saved with the checkpoint: {e}"
+                ));
                 None
             }
         };
@@ -1978,10 +1983,10 @@ impl Engine {
         static UNKNOWN: std::sync::Once = std::sync::Once::new();
         UNKNOWN.call_once(|| {
             spareval::set_unknown_function_handler(Box::new(|name, known| {
-                eprintln!(
+                tripletrail_geo::messages::warning(format_args!(
                     "tripletrail: {}",
                     misspelt::unknown_function(name.as_str(), known.map(|n| n.as_str()))
-                );
+                ));
             }));
         });
         let functions = self.functions.get_or_init(|| {
@@ -4198,10 +4203,10 @@ impl Engine {
             let rows = solutions.collect::<Result<Vec<_>, _>>()?;
             if rows.len() >= knn.limit() || bounded.complete {
                 if total.other_crs > 0 {
-                    eprintln!(
+                    tripletrail_geo::messages::warning(format_args!(
                         "tripletrail-spatial: nearest geometries: left out {} in another CRS than the query's, whose distance to it is an error (#520)",
                         total.other_crs
-                    );
+                    ));
                 }
                 *self.spatial.last.lock_unpoisoned() = total;
                 return Ok(Some(QueryResults::Solutions(QuerySolutionIter::new(
@@ -5829,15 +5834,15 @@ impl Engine {
         let mut wait = INDEX_RETRY_FIRST;
         loop {
             match &outcome {
-                Err(e) => eprintln!(
+                Err(e) => tripletrail_geo::messages::warning(format_args!(
                     "tripletrail: spatial index build failed, trying again in {} s: {e}",
                     wait.as_secs_f32()
-                ),
-                Ok(_) => eprintln!(
+                )),
+                Ok(_) => tripletrail_geo::messages::warning(format_args!(
                     "tripletrail: spatial index built but not kept (writes went on), \
                      trying again in {} s",
                     wait.as_secs_f32()
-                ),
+                )),
             }
             std::thread::sleep(wait);
             // This thread holds the last clone of the engine (`_saves` is shared by the
