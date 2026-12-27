@@ -237,3 +237,176 @@ fn the_list_pages_what_the_facets_count() {
         assert_eq!(list(&format!("{both}&limit=500"))["total"], 18);
     }
 }
+
+/// `sort=match` (#2197): the exact name first, then labels that start with the text, then those
+/// with all its words, then what was found by another text, over the collections together.
+#[test]
+fn a_search_lists_the_best_labels_first() {
+    let dir = tripletrail_testdir::tempdir("feature-list-match");
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         @prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+    );
+    for (iri, class, texts) in [
+        (
+            "a",
+            "Station",
+            "rdfs:label \"Relais\" ; skos:altLabel \"Paris Nord\"",
+        ),
+        ("b", "Station", "rdfs:label \"Nord de Paris\""),
+        ("c", "Station", "rdfs:label \"Paris-Nord-Souterraine\""),
+        ("d", "Station", "rdfs:label \"Páris-NORD (closed)\""),
+        (
+            "e",
+            "Station",
+            "rdfs:label \"Parijs Noord\"@nl , \"Paris Nord\"@fr",
+        ),
+        ("f", "Station", "rdfs:label \"Lyon\""),
+        ("a", "Section", "rdfs:label \"Accès Paris Nord\""),
+        ("b", "Section", "rdfs:label \"Paris Nord (closed)\""),
+        ("c", "Section", "rdfs:label \"Paris Nordest\""),
+    ] {
+        ttl.push_str(&format!(
+            "ex:{class}-{iri} a ex:{class} ; {texts} ; \
+             geo:hasGeometry [ geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral ] .\n"
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    let shapes = |status: &str| {
+        let shape = |class: &str, more: &str| {
+            format!(
+                "<urn:my:{class}> a sh:NodeShape ; sh:targetClass <http://example.com/{class}> ;\n\
+                 tts:key \"{class}\" ; {more}\n\
+                 tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] .\n"
+            )
+        };
+        let own = format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n{}{}",
+            shape(
+                "Station",
+                &format!("tts:labelStrip \" \\\\(closed\\\\)$\" ; {status}")
+            ),
+            shape("Section", ""),
+        );
+        ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(&own)
+            .unwrap();
+    };
+    shapes("");
+    let list = |query: &str| {
+        let url = format!("{base}/kg/tiles/features?collection=Station&collection=Section&{query}");
+        let (code, out) = get(&url);
+        assert_eq!(code, 200, "{query}: {out}");
+        out
+    };
+    let names = |query: &str| -> Vec<String> {
+        iris(&list(query))
+            .iter()
+            .map(|i| i.split_once(':').unwrap().1.to_owned())
+            .collect()
+    };
+    let usual = [
+        "Station-a",
+        "Station-b",
+        "Station-c",
+        "Station-d",
+        "Station-e",
+        "Section-a",
+        "Section-b",
+        "Section-c",
+    ];
+    let best = [
+        // Equal, without the strip, accents, case and punctuation, in any language.
+        "Station-d",
+        "Station-e",
+        "Section-b",
+        // Starts with it, the last word as a prefix.
+        "Station-c",
+        "Section-c",
+        // All the words.
+        "Station-b",
+        "Section-a",
+        // By another text.
+        "Station-a",
+    ];
+    for warmed in [false, true] {
+        if warmed {
+            handle.warm_map("kg").unwrap();
+        }
+        assert_eq!(names("q=paris+nord"), usual);
+        assert_eq!(names("q=paris+nord&sort="), usual);
+        assert_eq!(names("q=paris+nord&sort=match"), best);
+        assert_eq!(names("q=Paris-Nord&sort=match"), best);
+        // Pages neither repeat nor miss a feature.
+        for limit in 1..4 {
+            let paged: Vec<String> = (0..best.len())
+                .step_by(limit)
+                .flat_map(|at| {
+                    names(&format!(
+                        "q=paris+nord&sort=match&limit={limit}&offset={at}"
+                    ))
+                })
+                .collect();
+            assert_eq!(paged, best);
+        }
+        assert_eq!(names("q=paris+nord&sort=match&offset=8").len(), 0);
+        let out = list("q=paris+nord&sort=match&limit=1");
+        assert_eq!(out["total"], 8);
+        assert_eq!(out["features"][0]["label"], "Páris-NORD");
+        // Without a word there is nothing to match.
+        assert_eq!(names("sort=match"), names(""));
+        assert_eq!(names("q=-&sort=match"), names("q=-"));
+    }
+    // After a write the order is that of the data as it is.
+    ureq::post(&format!("{base}/kg/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(
+            "INSERT DATA { <http://example.com/Station-f> \
+               <http://www.w3.org/2004/02/skos/core#prefLabel> \"Paris Nord\" }",
+        )
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let now = names("q=paris+nord&sort=match");
+        if now.len() == 9 {
+            assert_eq!(
+                now[..4],
+                ["Station-d", "Station-e", "Station-f", "Section-b"]
+            );
+            break;
+        }
+        assert!(std::time::Instant::now() < until, "{now:?}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let bad = format!("{base}/kg/tiles/features?collection=Station&q=paris&sort=name");
+    let (code, out) = get(&bad);
+    assert_eq!(code, 400, "{out}");
+    assert!(out.as_str().unwrap().contains("sort is match"), "{out}");
+    // A facet of that key still filters.
+    shapes(
+        "sh:property [ sh:path <http://example.com/sort> ; tts:key \"sort\" ; \
+         tts:facet tts:Facet-Values ] ;",
+    );
+    assert_eq!(get(&bad).0, 200);
+    assert_eq!(names("q=paris+nord&sort=match")[0], "Station-d");
+}
