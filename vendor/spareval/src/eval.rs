@@ -1093,9 +1093,10 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     };
                     match (input_subject, input_object, input_graph_name) {
                         (Some(input_subject), Some(input_object), Some(input_graph_name)) => {
-                            path_eval.constant_end =
-                                matches!(subject_selector, TupleSelector::Constant(_))
-                                    || matches!(object_selector, TupleSelector::Constant(_));
+                            path_eval.constant_end = outer_subject
+                                || outer_object
+                                || matches!(subject_selector, TupleSelector::Constant(_))
+                                || matches!(object_selector, TupleSelector::Constant(_));
                             // tripletrail: a negated property set gives a row per triple, an
                             // alternative the rows of both its sides.
                             match path_eval.closed_count_in_graph(
