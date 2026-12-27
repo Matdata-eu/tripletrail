@@ -12,7 +12,7 @@
 //! - [`check_query`](spargebra::limits::check_query) and
 //!   [`check_update`](spargebra::limits::check_update) count the nodes of the parsed algebra,
 //!   without recursing: graph patterns, triple patterns, path steps and expression nodes. More
-//!   than [`MAX_NODES`] is refused. The values of `VALUES`, `IN` lists of constants and the data
+//!   than [`MAX_NODES`] in a query, or in one operation of an update, is refused (#2441). The values of `VALUES`, `IN` lists of constants and the data
 //!   of `INSERT DATA` do not count: those are lists that every step reads in a loop.
 //!
 //! The limits leave room on the stack of the threads the server and the command line run

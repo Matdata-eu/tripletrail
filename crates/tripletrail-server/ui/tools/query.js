@@ -146,6 +146,7 @@ async function render(shared, name) {
   const sel = $("#query-ds");
   if (name && name.startsWith(WS)) workspaceOpen = name;
   const known = (n) => byName(n) || (n && n === workspaceOpen);
+  if (name && !known(name) && ui.unknownDataset?.(name, datasets.map((d) => d.name))) return;
   if (!name || !known(name)) name = (known(sel.value) && sel.value) || ui.preferred(datasets.map((d) => d.name));
   sel.replaceChildren(...datasets.map((d) => ui.el("option", { value: d.name, selected: d.name === name }, d.alias ? `${d.name} → ${d.target}` : d.name)),
     workspaceOpen ? ui.el("option", { value: workspaceOpen, selected: workspaceOpen === name }, t("query.workspace", { id: workspaceOpen.slice(WS.length, WS.length + 8) })) : null);

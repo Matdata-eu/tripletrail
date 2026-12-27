@@ -23,9 +23,11 @@ pub(crate) mod graphql;
 mod import;
 mod import_geometry;
 pub(crate) mod kept;
+mod refused;
 pub(crate) mod search;
 mod shown;
 mod write;
+pub(crate) mod write_graphs;
 pub(crate) use batch::{batch, batch_with};
 pub(crate) use import::import;
 pub(crate) use write::{
@@ -2496,7 +2498,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "created": { "type": "boolean" },
             "violations": { "type": "array", "items": { "type": "object" } },
             "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the record it leaves" },
-            "stays": { "type": "object", "description": "With dry=true, for a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values" },
+            "stays": { "type": "object", "description": "With dry=true, what the write leaves behind. For a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values. For any write, nested: how many nested blank nodes lose their link from the record and stay, because something else links to them or they have triples in a graph the caller may not change" },
         },
     } } } });
     let forbidden = json!({ "description": "The write changes a graph the caller may not write, or row-level rules limit what the caller sees of the dataset (RFC 9457)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
@@ -2684,8 +2686,9 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             content[JSON] = dry_run["content"][JSON].clone();
             content
         };
-        let problem = json!({ "description": "A key cannot be written: unknown, read-only, or a value that is not of its datatype", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
-        // A record that breaks its shapes is written all the same, and flagged.
+        let problem = json!({ "description": "A key cannot be written: unknown, read-only, or a value that is not of its datatype; or the write adds a violation of the shapes, to a dataset set to refuse those (onViolation)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
+        let refused = json!({ "description": "The write adds a violation of the shapes, to a dataset set to refuse those (onViolation)", "content": problem["content"] });
+        // A record that breaks its shapes is written and flagged, unless the dataset refuses it.
         let flagged = json!({ "TripleTrail-Violations": { "description": "How many violations of the dataset's own shapes the record as written has (a dry run lists them in violations)", "schema": { "type": "integer" } } });
         paths.insert(
             format!("/v1/{}", set.slug),
@@ -2764,7 +2767,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                 "operationId": format!("delete-{}", set.slug),
                 "summary": format!("{}: remove the record's type and keys", set.title),
                 "parameters": on_record(WriteMethod::Delete),
-                "responses": { "200": dry_run, "204": { "description": "Removed" }, "400": error, "403": forbidden, "404": error, "412": error },
+                "responses": { "200": dry_run, "204": { "description": "Removed" }, "400": error, "403": forbidden, "404": error, "412": error, "422": refused },
             }}),
         );
     }
@@ -2778,8 +2781,13 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                 "title": { "type": "string" },
                 "status": { "type": "integer" },
                 "detail": { "type": "string" },
+                "resultCount": { "type": "integer", "description": "How many violations a refused write adds; errors lists at most 100" },
+                "truncated": { "type": "boolean", "description": "Whether errors leaves some out" },
                 "errors": { "type": "array", "items": { "type": "object", "properties": {
                     "key": { "type": "string" },
+                    "focusNode": { "type": "string", "format": "uri", "description": "The resource that breaks the shape, for a refused write; left out when the caller may not read it" },
+                    "judgedNode": { "type": "string", "format": "uri", "description": "The resource the write affected, when it is another one" },
+                    "resultPath": { "type": "string", "description": "The path of the shape, as in SPARQL, when it is not of a key" },
                     "value": {},
                     "constraint": { "type": "string", "description": "The SHACL constraint, as sh:minCount" },
                     "message": { "type": "string" },
@@ -2834,6 +2842,8 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
         }
     }
     // Many records in one transaction (#1152).
+    let refused = json!({ "type": "boolean", "description": "true: the dataset refuses writes that add a violation of its shapes (onViolation), and this adds one" });
+    let others = json!({ "type": "array", "items": { "type": "object" }, "description": "The violations of a refused write that are of none of its records" });
     let result = json!({
         "type": "object",
         "required": ["index", "status"],
@@ -2846,9 +2856,10 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "record": { "type": "object", "description": "The record as written (not for a DELETE)" },
             "violations": { "type": "array", "items": { "type": "object" }, "description": "Shape results of the record as written: flagged, not refused" },
             "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the record it leaves" },
-            "stays": { "type": "object", "description": "With dry=true, for a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values" },
+            "stays": { "type": "object", "description": "With dry=true, what the write leaves behind. For a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values. For any write, nested: how many nested blank nodes lose their link from the record and stay, because something else links to them or they have triples in a graph the caller may not change" },
             "message": { "type": "string" },
-            "errors": { "type": "array", "items": { "type": "object" }, "description": "What is wrong per key (422)" },
+            "refused": refused,
+            "errors": { "type": "array", "items": { "type": "object" }, "description": "What is wrong per key (422), or the violations for which the dataset refuses the operation" },
         },
     });
     schemas.insert("BatchResult".into(), result);
@@ -2860,6 +2871,9 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "written": { "type": "boolean" },
             "dry": { "type": "boolean" },
             "detail": { "type": "string" },
+            "refused": refused,
+            "resultCount": { "type": "integer", "description": "How many violations a refused write adds; at most 100 are listed" },
+            "errors": others,
             "results": { "type": "array", "items": { "$ref": "#/components/schemas/BatchResult" } },
         },
     } } } })
@@ -2899,7 +2913,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                 "409": batch_answer("An operation conflicts with a record, or two write the same record"),
                 "412": batch_answer("A record changed since its ETag was read"),
                 "413": { "description": "More operations than a batch takes" },
-                "422": batch_answer("A record's keys cannot be written"),
+                "422": batch_answer("A record's keys cannot be written, or the dataset refuses the batch for its shapes"),
             },
         }}),
     );
@@ -2912,6 +2926,9 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "dry": { "type": "boolean" },
             "written": { "type": "boolean" },
             "detail": { "type": "string" },
+            "refused": refused,
+            "resultCount": { "type": "integer", "description": "How many violations a refused write adds; at most 100 are listed" },
+            "errors": others,
             "columns": { "type": "array", "items": { "type": "object", "properties": {
                 "column": { "type": "string" }, "key": { "type": ["string", "null"] },
                 "decimal": { "enum": ["comma"], "description": "Its numbers were read with a decimal comma" } } } },
@@ -2928,6 +2945,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                 "status": { "type": "integer" },
                 "id": { "type": "string", "format": "uri" },
                 "message": { "type": "string" },
+                "refused": refused,
                 "errors": { "type": "array", "items": { "type": "object" } },
                 "violations": { "type": "array", "items": { "type": "object" } },
             } } },
@@ -2952,6 +2970,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                     "dataset": { "type": "string", "description": "The dataset, as in /v1/{dataset}" },
                     "csv": { "type": "string", "description": "The file's text" },
                     "columns": { "type": "object", "description": "Per column header: a key, key@lang for a key of texts by language, id, or null to leave it out", "additionalProperties": { "type": ["string", "null"] } },
+                    "graph": { "type": "string", "format": "uri", "description": "The named graph that the new records go to, when the default graph is the union of all graphs; without it, the default graph" },
                     "decimal": { "type": "string", "enum": ["comma", "point"], "description": "The decimal sign of the numbers in the file; found from them when left out" },
                 },
             } } } },
@@ -2962,7 +2981,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                 "404": { "description": "No such dataset" },
                 "409": import_answer("A row conflicts with a record, or two rows write the same record"),
                 "413": { "description": "More rows than an import takes" },
-                "422": import_answer("A row's values cannot be written"),
+                "422": import_answer("A row's values cannot be written, or the dataset refuses the rows for its shapes"),
             },
         }}),
     );

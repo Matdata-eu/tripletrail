@@ -214,3 +214,122 @@ fn a_relative_iri_needs_a_base_as_the_query_does() {
     let mut run = |_: &str| -> Result<Vec<Vec<Option<_>>>, String> { Ok(Vec::new()) };
     assert!(explain("SELECT ?s { ?s <p> ?o }", None, &mut run).is_err());
 }
+
+const ROOMS: &str = "@prefix fm: <urn:fm:> . @prefix ex: <urn:room:> .
+    ex:D1 fm:from ex:A101 ; fm:to ex:A102 ; fm:lengthM 5 .
+    ex:D2 fm:from ex:A102 ; fm:to ex:A103 ; fm:lengthM 7 ; fm:stairs true .
+    ex:D3 fm:from ex:B201 ; fm:to ex:B202 ; fm:lengthM 3 .";
+
+fn rooms() -> Engine {
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ROOMS.as_bytes()).unwrap();
+    // A second question must not find the first answer without its reasons.
+    engine.set_result_cache(1 << 20);
+    engine
+}
+
+/// A route with `call` as its parameters, over the doors, whose length is `length`.
+fn route(call: &str, length: &str) -> String {
+    format!(
+        "PREFIX fm: <urn:fm:> PREFIX r: <urn:room:>
+         PREFIX tt: <http://w3id.org/tripletrail/fn#> PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+         SELECT ?node ?m {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+           [] {call} ; pgr:node ?node ; pgr:agg_cost ?m .
+           {{ SELECT ?id ?source ?target ?cost ?c_stairs {{
+               ?id fm:from ?source ; fm:to ?target ; {length} ?cost
+               OPTIONAL {{ ?id fm:stairs ?c_stairs }} }} }} }} }}"
+    )
+}
+
+fn dijkstra(start: &str, end: &str, more: &str) -> String {
+    let call =
+        format!("tt:function pgr:pgr_dijkstra ; pgr:start_vid {start} ; pgr:end_vid {end} {more}");
+    route(&call, "fm:lengthM")
+}
+
+#[test]
+fn a_route_without_rows_says_which_of_its_vertices_is_not_in_the_network() {
+    let engine = rooms();
+    let both = "; pgr:directed false";
+    assert!(why(&engine, &dijkstra("r:A101", "r:A103", both)).has_results);
+    for _ in 0..2 {
+        let (kind, message, _, examples) = hint(&engine, &dijkstra("r:A999", "r:A103", both));
+        assert_eq!(kind, "start-not-in-network");
+        assert!(message.starts_with("The start <urn:room:A999> is not in the network"));
+        assert_eq!(examples.len(), 3, "{examples:?}");
+        assert!(examples.iter().all(|e| e.starts_with("<urn:room:")));
+    }
+    let (kind, message, ..) = hint(&engine, &dijkstra("r:A101", "r:A999", both));
+    assert_eq!(kind, "end-not-in-network", "{message}");
+    let two = why(&engine, &dijkstra("r:A998", "r:A999", both));
+    let kinds: Vec<_> = two.hints.iter().map(|h| h.kind).collect();
+    assert_eq!(kinds, ["start-not-in-network", "end-not-in-network"]);
+    let (_, message, ..) = hint(&engine, &dijkstra("r:A998, r:A999", "r:A103", both));
+    assert!(message.contains("(nor 1 more of the 2 given)"), "{message}");
+    // Given by values around the call, and to a function without an end.
+    let values = dijkstra("?s", "r:A103", both).replace("[] tt:", "VALUES ?s { r:A999 } [] tt:");
+    assert_eq!(hint(&engine, &values).0, "start-not-in-network");
+    let near = "tt:function pgr:pgr_drivingDistance ; pgr:start_vid r:A999 ; pgr:distance 9";
+    assert_eq!(
+        hint(&engine, &route(near, "fm:lengthM")).0,
+        "start-not-in-network"
+    );
+    let via = "tt:function pgr:pgr_dijkstraVia ; pgr:via r:A101, r:A999 ; pgr:directed false";
+    assert_eq!(
+        hint(&engine, &route(via, "fm:lengthM")).0,
+        "via-not-in-network"
+    );
+}
+
+#[test]
+fn a_route_without_rows_says_that_there_is_no_way() {
+    let engine = rooms();
+    let way = |start, end, more| {
+        let (kind, message, ..) = hint(&engine, &dijkstra(start, end, more));
+        assert_eq!(kind, "no-way-between", "{message}");
+        message
+    };
+    let message = way("r:A101", "r:B202", "; pgr:directed false");
+    assert!(
+        message.ends_with("there is no way between them"),
+        "{message}"
+    );
+    let message = way("r:A101", "r:B202", "");
+    assert!(
+        message.ends_with("there is no way between them"),
+        "{message}"
+    );
+    let message = way("r:A103", "r:A101", "");
+    assert!(
+        message.contains("in the direction of the edges"),
+        "{message}"
+    );
+    let message = way(
+        "r:A101",
+        "r:A103",
+        "; tt:constraint \"!BOUND(?c_stairs)\" ; pgr:directed false",
+    );
+    assert!(message.contains("tt:routeBlockers"), "{message}");
+    // From a vertex to itself: no rows, as in pgRouting, and nothing is wrong.
+    let same = why(&engine, &dijkstra("r:A101", "r:A101", ""));
+    assert!(!same.has_results && same.hints.is_empty(), "{same:?}");
+}
+
+#[test]
+fn a_route_without_edges_says_so_and_why_they_are_none() {
+    let engine = rooms();
+    let call = "tt:function pgr:pgr_dijkstra ; pgr:start_vid r:A101 ; pgr:end_vid r:A103";
+    let found = why(&engine, &route(call, "fm:length"));
+    let kinds: Vec<_> = found.hints.iter().map(|h| h.kind).collect();
+    assert_eq!(kinds, ["edges-empty", "predicate-unknown"], "{found:#?}");
+    assert_eq!(
+        found.hints[1].suggestion.as_deref(),
+        Some("<urn:fm:lengthM>")
+    );
+    // A call that can't empty the answer is not the reason.
+    let optional = dijkstra("r:A999", "r:A103", "").replace(
+        "SERVICE <http://w3id.org/tripletrail/pgr>",
+        "?x fm:colour ?y OPTIONAL { SERVICE <http://w3id.org/tripletrail/pgr>",
+    ) + "}";
+    assert_eq!(hint(&engine, &optional).0, "predicate-unknown");
+}

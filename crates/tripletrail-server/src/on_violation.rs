@@ -193,7 +193,6 @@ struct Partly {
 
 impl Refusal {
     pub(crate) fn of(request: &Request, context: &Context) -> Self {
-        let reads_all = context.reads_all();
         Self {
             format: accepted(request)
                 .iter()
@@ -205,12 +204,41 @@ impl Refusal {
                 })
                 .flatten()
                 .next(),
-            partly: (!reads_all).then(|| Partly {
+            ..Self::rdf4j(context)
+        }
+    }
+
+    /// For what `view` shows, where the answer has one format.
+    pub(crate) fn seen_in(view: &crate::View) -> Self {
+        Self {
+            format: None,
+            partly: (view.graphs.is_some() || view.rows.is_some()).then(|| Partly {
+                graphs: view.graphs.clone().filter(|_| view.rows.is_none()),
+            }),
+        }
+    }
+
+    /// For [`Self::answer_rdf4j`], which has one format.
+    pub(crate) fn rdf4j(context: &Context) -> Self {
+        Self {
+            format: None,
+            partly: (!context.reads_all()).then(|| Partly {
                 graphs: context
                     .readable
                     .clone()
                     .filter(|_| context.row_rules.is_none()),
             }),
+        }
+    }
+
+    /// The violations as far as the caller may read them.
+    pub(crate) fn seen<'a>(&self, found: &'a AddedViolations) -> Vec<SeenViolation<'a>> {
+        match &self.partly {
+            None => found.all(),
+            Some(partly) => {
+                let graphs = partly.graphs.as_ref();
+                found.seen_by(&|g: GraphNameRef<'_>| graphs.is_some_and(|r| r.contains(g)))
+            }
         }
     }
 
@@ -220,13 +248,7 @@ impl Refusal {
         let Some(WriteRefused::Violations(found)) = e.write_refused() else {
             return Err(e.into());
         };
-        let seen = match &self.partly {
-            None => found.all(),
-            Some(partly) => {
-                let graphs = partly.graphs.as_ref();
-                found.seen_by(&|g: GraphNameRef<'_>| graphs.is_some_and(|r| r.contains(g)))
-            }
-        };
+        let seen = self.seen(found);
         let mut reply = match self.format {
             Some(format) => {
                 let mut triples = Vec::new();
@@ -235,16 +257,33 @@ impl Refusal {
                 reply.status = 422;
                 reply
             }
-            None => problem(found, &seen),
+            None => problem(found, seen.iter().map(error).collect()),
         };
         reply.headers.push(("Vary", "Accept".to_owned()));
         Ok(reply)
     }
+
+    /// The same for an RDF4J client (#1661): `409` with the report as RDF4J's own SHACL store
+    /// sends it, whatever `Accept` says, which its Java client raises as a
+    /// `ValidationException`. It takes the text for ISO 8859-1 when no charset is named.
+    pub(crate) fn answer_rdf4j(&self, e: tripletrail::Error) -> Result<Reply, HttpError> {
+        let Some(WriteRefused::Violations(found)) = e.write_refused() else {
+            return Err(e.into());
+        };
+        let mut triples = Vec::new();
+        found.report(&self.seen(found), &mut |t| triples.push(t));
+        let mut reply = crate::reason::rdf_reply(RdfFormat::NQuads, &triples)?;
+        reply.status = 409;
+        reply.content_type = Some(RDF4J_REPORT.to_owned());
+        Ok(reply)
+    }
 }
 
-/// `application/problem+json` (RFC 9457), with the violations named as `/validate` names them.
-fn problem(found: &AddedViolations, seen: &[SeenViolation<'_>]) -> Reply {
-    let errors: Vec<Value> = seen.iter().map(error).collect();
+/// What RDF4J's client knows a validation report by.
+const RDF4J_REPORT: &str = "application/shacl-validation-report+n-quads; charset=utf-8";
+
+/// `application/problem+json` (RFC 9457), with the violations listed as `errors`.
+pub(crate) fn problem(found: &AddedViolations, errors: Vec<Value>) -> Reply {
     let body = json!({
         "type": "about:blank",
         "title": "The write breaks the shapes of the dataset",
@@ -261,7 +300,7 @@ fn problem(found: &AddedViolations, seen: &[SeenViolation<'_>]) -> Reply {
     )
 }
 
-/// One violation. A node or value that the caller may not read is left out.
+/// One violation, named as `/validate` names them. A node or value that the caller may not read is left out.
 fn error(v: &SeenViolation<'_>) -> Value {
     use crate::profile::term;
     let mut out = Map::new();

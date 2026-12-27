@@ -88,7 +88,7 @@ pub(crate) fn import(
     if let Some(key) = request.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "dataset" | "csv" | "columns" | "geometry" | "decimal"
+            "dataset" | "csv" | "columns" | "geometry" | "decimal" | "graph"
         )
     }) {
         return Err(HttpError::bad_request(format!(
@@ -106,6 +106,12 @@ pub(crate) fn import(
     let asked = match request.get("decimal") {
         None | Some(Value::Null) => None,
         Some(sign) => crate::decimal_comma::asked(Some(sign.as_str().unwrap_or("that")))?,
+    };
+    // The graph that the new records go to (#2417).
+    let graph = match request.get("graph") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(g)) => Some(g.as_str()),
+        Some(_) => return Err(HttpError::bad_request("graph is a graph IRI")),
     };
     let columns = match request.get("columns") {
         None | Some(Value::Null) => Map::new(),
@@ -307,6 +313,9 @@ pub(crate) fn import(
             op["id"] = id.into();
         } else {
             op["method"] = "POST".into();
+            if let Some(graph) = graph {
+                op["graph"] = graph.into();
+            }
             if let Some(id) = id {
                 record.insert("id".into(), id.into());
             }
@@ -355,8 +364,9 @@ pub(crate) fn import(
         .into_iter()
         .filter_map(|mut r| {
             let i = *of.get(r["index"].as_u64()? as usize)?;
+            // Those for which the dataset refuses the row are not of its cells.
             match r["errors"].take() {
-                Value::Array(errors) => Some((i, errors)),
+                Value::Array(errors) if r["refused"] != true => Some((i, errors)),
                 _ => None,
             }
         })
@@ -1155,7 +1165,11 @@ fn report(
                     row["message"] = "Not written: another row cannot be".into();
                 }
             }
-            for key in ["id", "violations"] {
+            if r["refused"] == true {
+                // In a dry run, which rejects no row for it.
+                row["errors"] = r["errors"].clone();
+            }
+            for key in ["id", "violations", "refused"] {
                 if let Some(v) = r.get(key) {
                     row[key] = v.clone();
                 }
@@ -1196,6 +1210,14 @@ fn report(
             if dry { "would be" } else { "was" }
         )
         .into();
+    }
+    // Refused for the shapes of the dataset, also where no row is to blame for it.
+    if batch["refused"] == true {
+        for key in ["refused", "errors", "detail", "resultCount"] {
+            if let Some(v) = batch.get(key) {
+                out[key] = v.clone();
+            }
+        }
     }
     out
 }

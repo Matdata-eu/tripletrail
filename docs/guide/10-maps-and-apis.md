@@ -301,7 +301,9 @@ geometry says so in its Layers panel and links to the datasets that have layers.
 - **Overview**, at the top left of the map, opens a summary of what the layers shown hold in
   the map's view, under the filters, the area and the time: how many features of each layer,
   how many per value of its facets (the most frequent first), and the span of its numbers and
-  dates. It
+  dates. A filter on a property counts for that property too: with a length from 20 km, its
+  span starts there. The numbers in the filter list leave out the property's own filter instead,
+  to show what another value would give. The Overview
   counts again as you pan, zoom, filter or show a layer, from the same facet index as the
   counts beside the layers, so a large layer costs no more than a small one. **GeoJSON** and
   **CSV** under it download the listed features (up to 50,000), each with its layer; the CSV
@@ -1177,10 +1179,18 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   did not change keep theirs), **Take theirs** opens the record as it is now.
 - A new record takes the IRI you give it, else one from the shape's `tts:iriTemplate`, else a
   `urn:uuid:` IRI.
+- On a dataset whose default graph is the union of its named graphs, **Stored in** names the graph
+  that a new record goes to. At first that is the graph that holds all records of the class you
+  see, so that colleagues who may read only that graph see the new one too. Otherwise it is the
+  default graph, or the one graph you may add to. Pick another in the list, which has the graphs
+  you may add to. A record that you change stays in its own graph, and a dataset without named
+  graphs shows nothing about this.
 - **Delete…** first says how many links from other resources would be left pointing at the
   record (the links you can see: those you may not read are not counted). A record of two classes,
   such as a room that is also a space, goes from both, with its geometry. When it has values that
   the form does not show, those stay, and the dialog says so before you delete.
+  A nested object, such as an address without an IRI of its own, goes with the record; one that
+  another record links to as well stays, and the dialog says that too.
 - The geometry is a WKT box with a map under it. Type the WKT in WGS 84, longitude then
   latitude, and the map follows it; a WKT that cannot be read is named next to the box, and Save
   writes nothing until it can. On the map, **Point**, **Line** and **Polygon** draw a new part
@@ -1218,7 +1228,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     are named above the rows. In a file with `;` between the cells they are read as numbers for a
     key of numbers, and the rows show them as they will be written (23.689). **Decimal sign of its
     numbers**, under the file in the first step, changes that; choose *comma* for a file with
-    commas between the cells, where `"1,234"` may also be a thousand. A row that breaks a
+    commas between the cells, where `"1,234"` may also be a thousand. When the dataset has
+    named graphs, **New records are stored in** above the rows names the graph they go to, chosen
+    as in the form of a new record. A row that breaks a
     shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **No
     change** (when there are any), **Needs a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
     that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves
@@ -1736,7 +1748,8 @@ curl -s -X PATCH -H 'Content-Type: application/geo+json' \
 
 - A write is a write of the [REST API](#the-rest-api) on the same record: the same access
   rights, the same check against the record's shape (what breaks it is written all the same and
-  counted in `TripleTrail-Violations`), and the same audit log. A property is the REST key of
+  counted in `TripleTrail-Violations`, unless the dataset
+  [refuses it](06-validation-and-reasoning.md#refuse-writes-that-break-the-shapes)), and the same audit log. A property is the REST key of
   the same path; one whose path is more than one property is read-only. The layer's
   queryables mark those `readOnly`, so QGIS shows them but does not let you edit them.
 - A property you send back as you read it changes nothing, so a feature read without
@@ -2419,7 +2432,14 @@ the dataset has shapes of its own, every write is checked against the record's s
 `TripleTrail-Violations` header with how many violations it has, and a dry run (below) lists
 them. If the shapes themselves have a mistake and can't be used, that list holds one item with
 the constraint `notChecked` and the reason. GraphQL mutations return the record with the
-violations as an error beside it. A record
+violations as an error beside it.
+
+A dataset can also [refuse such writes](06-validation-and-reasoning.md#refuse-writes-that-break-the-shapes).
+The REST API then answers 422 and names the record, the key and the value of each violation, a
+batch or a CSV import does so at the operation or the row, and a GraphQL error has the code
+`SHAPES_VIOLATED`. A dry run answers 200 with `"refused": true`.
+
+A record
 comes with an `ETag`: send it back as `If-Match`, and the write is refused (412) if someone
 changed the record since you read it. A tag that is no longer the record's is refused:
 
@@ -2689,7 +2709,9 @@ checked against the dataset's own shapes (see [Make it yours](#make-it-yours-sha
 breaks them is written all the same, and an error beside the data flags it, naming each key and
 what is wrong with it (`tracks: A station has at least one track`), with the full violations
 under `extensions.violations`. A value that cannot be written at all changes nothing, and the
-error says why.
+error says why. So does a dataset that
+[refuses writes that break its shapes](06-validation-and-reasoning.md#refuse-writes-that-break-the-shapes),
+with the code `SHAPES_VIOLATED` under `extensions`.
 
 ## From JavaScript
 
