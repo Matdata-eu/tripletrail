@@ -23,15 +23,15 @@ const OWL_CLASS: NamedNodeRef<'static> =
 const SOURCE: NamedNodeRef<'static> =
     NamedNodeRef::new_unchecked("http://www.w3.org/ns/prov#wasDerivedFrom");
 
-/// The `sh:` terms that describe a shape and decide nothing.
-const DESCRIBING: [&str; 7] = [
+/// The `sh:` terms that describe a shape and decide nothing. Not `sh:defaultValue`: validation
+/// takes it for the value of a property that has none.
+const DESCRIBING: [&str; 6] = [
     "name",
     "description",
     "message",
     "severity",
     "order",
     "group",
-    "defaultValue",
 ];
 const TARGETS: [&str; 4] = [
     "targetClass",
@@ -72,6 +72,16 @@ pub(crate) fn copy(
         within: Vec::new(),
         out: Vec::new(),
     };
+    // Targets that the data gives, which `written` adds to the shapes.
+    if graph
+        .subjects_for_predicate_object(&sh("shape"), source)
+        .next()
+        .is_some()
+    {
+        return Err(
+            "Resources of the data name it with sh:shape, which a rule does not follow".to_owned(),
+        );
+    }
     copier.shape(source.as_ref().into(), id.clone().into(), true)?;
     let mut out = copier.out;
     if !out
@@ -81,7 +91,7 @@ pub(crate) fn copy(
         return Err("It has no conditions".to_owned());
     }
     // A shape that is a class targets its instances. The copy, with its own name, says so.
-    if [rdfs::CLASS, OWL_CLASS]
+    if [rdfs::CLASS, OWL_CLASS, sh("ShapeClass").as_ref()]
         .iter()
         .any(|c| graph.contains(&Triple::new(source.clone(), rdf::TYPE, *c)))
     {
@@ -146,9 +156,12 @@ impl Copier<'_> {
         for t in graph.triples_for_subject(from) {
             any = true;
             let Some(local) = t.predicate.as_str().strip_prefix(SH) else {
-                if self.parameters.contains(&t.predicate.into_owned()) {
+                // Also the one that TripleTrail adds to SHACL's.
+                if t.predicate == tripletrail::shacl::vocab::tts::ORDERED_PERIOD
+                    || self.parameters.contains(&t.predicate.into_owned())
+                {
                     return Err(format!(
-                        "It has a constraint of its own kind, {}",
+                        "It has a constraint that rules do not have, {}",
                         t.predicate
                     ));
                 }
@@ -434,6 +447,7 @@ mod tests {
     fn graph(turtle: &str) -> Graph {
         let head = "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://e/> .
             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+            @prefix tts: <http://w3id.org/tripletrail/shapes#> .
             @prefix sg: <https://matdata.eu/ns/sparql-guard#> . ";
         let mut out = Graph::new();
         for t in RdfParser::from_format(RdfFormat::Turtle)
@@ -502,15 +516,13 @@ mod tests {
 
     #[test]
     fn a_shape_that_is_a_class_is_about_its_instances() {
-        let got = copied(
-            "ex:S a rdfs:Class, sh:NodeShape ; sh:property [ sh:path ex:p ; sh:minCount 1 ] .",
-        );
-        assert!(
-            got.as_ref()
-                .unwrap()
-                .contains("sh:targetClass <http://e/S>"),
-            "{got:?}"
-        );
+        for types in ["rdfs:Class, sh:NodeShape", "sh:ShapeClass"] {
+            let got = copied(&format!(
+                "ex:S a {types} ; sh:property [ sh:path ex:p ; sh:minCount 1 ] ."
+            ))
+            .unwrap();
+            assert!(got.contains("sh:targetClass <http://e/S>"), "{got}");
+        }
     }
 
     #[test]
@@ -531,16 +543,30 @@ mod tests {
                 "; ex:max 5 . ex:Component sh:parameter [ sh:path ex:max ] .",
                 "http://e/max",
             ),
+            (
+                "; sh:property [ sh:path ex:p ; tts:orderedPeriod true ] .",
+                "orderedPeriod",
+            ),
+            (
+                "; sh:node ex:A . ex:A sh:property [ sh:path ex:p ; tts:orderedPeriod true ] .",
+                "orderedPeriod",
+            ),
+            ("; sh:nodeKind sh:IRI . ex:x sh:shape ex:S .", "sh:shape"),
         ] {
             let got = copied(&format!("{shape}{rest}")).unwrap_err();
             assert!(got.contains(why), "{rest}: {got}");
         }
         // A term that row rules do not have stays in, for the check to refuse.
-        let got = copied(&format!(
-            "{shape}; sh:sparql [ sh:select \"SELECT $this {{}}\" ] ."
-        ))
-        .unwrap();
-        assert!(got.contains("sh:sparql"), "{got}");
+        for term in [
+            "sh:sparql [ sh:select \"SELECT $this {}\" ]",
+            "sh:property [ sh:path ex:p ; sh:in ( 1 ) ; sh:defaultValue 2 ]",
+        ] {
+            let got = copied(&format!("{shape}; {term} .")).unwrap();
+            let kept = ["sh:sparql", "sh:defaultValue"]
+                .iter()
+                .any(|t| got.contains(t));
+            assert!(kept, "{got}");
+        }
     }
 
     #[test]

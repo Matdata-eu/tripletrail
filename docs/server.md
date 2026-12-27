@@ -3509,7 +3509,7 @@ the API the access pages use:
   what the shape refers to written in place, a `prov:wasDerivedFrom` to its source, and no names,
   messages or display settings; `withoutValue` names the properties that a resource may lack and
   still conform. It is 404 for no such shape, and 422 for one that cannot be copied (deactivated, without
-  conditions, referring to itself or to a shape that is not there, or over 2,000 triples). The
+  conditions, with `tts:orderedPeriod` or a constraint component of its own, named by the data with `sh:shape`, referring to itself or to a shape that is not there, or over 2,000 triples). The
   listing gives a copy's `copyOf`, `{shape, state}`: `same`, `changed` (with both versions as Turtle, `was`
   and `turtle`, and `withoutValue` and `refused` of the new one), `gone`, or `unknown` with the `error`.
   A change of the source never changes a rule. `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the

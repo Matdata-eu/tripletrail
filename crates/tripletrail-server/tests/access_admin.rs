@@ -332,6 +332,10 @@ fn the_shapes_answer_offers_the_datasets_shapes_and_follows_their_copies() {
             .unwrap()
             .contains("sh:nodeKind sh:IRI")
     );
+    // A resource that names the shape is one of its targets, which a copy would miss.
+    update("INSERT DATA { GRAPH ex:g { ex:b sh:shape ex:Open } }");
+    let why = copy_of()["refused"]["visibleIf"].clone();
+    assert!(why.as_str().unwrap().contains("sh:shape"), "{why}");
     update("DELETE WHERE { ex:Open ?p ?o }");
     assert_eq!(copy_of()["state"], "gone");
 }

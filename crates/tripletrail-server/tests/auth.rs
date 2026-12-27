@@ -4739,6 +4739,7 @@ fn a_rule_keeps_its_copy_when_the_datasets_shape_changes() {
                  ex:p3 a ex:Project ; ex:area ex:south . ex:p4 a ex:Project .
                  ex:Known {project} sh:property ex:area-known .
                  ex:area-known sh:path ex:area ; sh:minCount 1 ; sh:in ( ex:north ) .
+                 ex:Default {project} sh:property [ sh:path ex:area ; sh:in ( ex:north ) ; sh:defaultValue ex:south ] .
                  ex:Closed {project} sh:closed true ; sh:property [ sh:path ex:area ; sh:minCount 1 ] ."
             )
             .as_bytes(),
@@ -4837,8 +4838,11 @@ fn a_rule_keeps_its_copy_when_the_datasets_shape_changes() {
         why.contains("http://example.org/Closed") && why.contains("sh:closed"),
         "{why}"
     );
-    assert_eq!(offered[1]["shape"], "http://example.org/Known");
-    assert_eq!(offered[1]["refused"], json!({}));
+    // Validation counts a default value, so a copy without it would show more.
+    let why = offered[1]["refused"]["visibleIf"].as_str().unwrap();
+    assert!(why.contains("sh:defaultValue"), "{why}");
+    assert_eq!(offered[2]["shape"], "http://example.org/Known");
+    assert_eq!(offered[2]["refused"], json!({}));
 
     // Used: the preview and what is then enforced agree.
     let copy = format!("/shapes?copy=http://example.org/Known&id={id}");
