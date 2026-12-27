@@ -153,6 +153,10 @@ fn other_parts_beside_the_join() {
             "{{ SELECT ?r (COUNT(?z) AS ?c) {{ {ROADS} {ZONES} FILTER({meets}) }} GROUP BY ?r }}"
         ),
         format!("{{ SELECT (COUNT(*) AS ?c) {{ {ROADS} {ZONES} FILTER({meets}) }} }}"),
+        format!("{{ {ROADS} {ZONES} FILTER({meets}) }} UNION {{ BIND(1 AS ?one) }}"),
+        format!("{{ {ROADS} {ZONES} FILTER({meets}) }} UNION {{ VALUES ?one {{ 1 2 }} }}"),
+        format!("{{ {ROADS} {ZONES} FILTER({meets}) }} UNION {{ }}"),
+        format!("OPTIONAL {{ {ROADS} {ZONES} FILTER({meets}) }}"),
         format!("{ROADS} {ZONES} FILTER({meets} && ?g = ex:g1)"),
         format!("{ROADS} {ZONES} ?r (ex:none|a) ?type FILTER({meets})"),
         format!("GRAPH ex:g2 {{ {ROADS} }} {ZONES} FILTER({meets})"),
@@ -163,6 +167,11 @@ fn other_parts_beside_the_join() {
         for graph in ["ex:g1", "?g", "ex:missing"] {
             found += check(&e, &format!("SELECT * {{ GRAPH {graph} {{ {inner} }} }}")).len();
         }
+        // The graph's rows meet a triple outside it.
+        check(
+            &e,
+            &format!("SELECT * {{ ?s ex:nr 7 . GRAPH ex:missing {{ {inner} }} }}"),
+        );
         check(
             &e,
             &format!("SELECT * FROM NAMED ex:g2 {{ GRAPH ex:g2 {{ {inner} }} }}"),

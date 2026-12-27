@@ -174,6 +174,9 @@ fn distributed(name: &NamedNode, p: &G, present: bool) -> Option<G> {
         name: name.clone().into(),
         inner: Box::new(inner),
     };
+    let empty = || G::Bgp {
+        patterns: Vec::new(),
+    };
     Some(match p {
         // A relation triple is planned with the triples beside it.
         p if has_triple(p, |t| is_relation(t) || is_virtual(t)) => return None,
@@ -200,15 +203,16 @@ fn distributed(name: &NamedNode, p: &G, present: bool) -> Option<G> {
                 let (values, read) = group
                     .into_iter()
                     .partition::<Vec<_>, _>(|p| present && matches!(p, G::Values { .. }));
-                out.extend(cost::rejoin(read).map(graph));
+                if !read.is_empty() {
+                    // Without a triple, the empty group: one row if the graph is there.
+                    out.push(graph(cost::rejoin(read).unwrap_or_else(empty)));
+                }
                 out.extend(values);
             }
             for p in &others {
                 out.push(distributed(name, p, present)?);
             }
-            cost::rejoin(out).unwrap_or(G::Bgp {
-                patterns: Vec::new(),
-            })
+            cost::rejoin(out).unwrap_or_else(empty)
         }
         G::Filter { expr, inner } if reads_row(expr) => G::Filter {
             expr: expr.clone(),
@@ -284,9 +288,7 @@ fn distributed(name: &NamedNode, p: &G, present: bool) -> Option<G> {
             } else {
                 // One row whatever the graph holds, but none for a graph that is not there.
                 G::Join {
-                    left: Box::new(graph(G::Bgp {
-                        patterns: Vec::new(),
-                    })),
+                    left: Box::new(graph(empty())),
                     right: Box::new(groups),
                 }
             }
