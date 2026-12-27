@@ -90,10 +90,10 @@ const RUN: usize = 16;
 /// Whether at most `few` pairs of `boxes` that meet are `near`, found from runs of boxes: exact, and
 /// quick for the edges of ordinary shapes. `None` when it takes too long, as many runs meet while
 /// their boxes don't.
-fn few_in_runs(
+pub(crate) fn few_in_runs(
     boxes: &[Rect<f64>],
     few: usize,
-    near: &impl Fn(usize, usize) -> bool,
+    near: &mut impl FnMut(usize, usize) -> bool,
 ) -> Option<bool> {
     let meet = |a: &Rect<f64>, b: &Rect<f64>| {
         (a.min().x <= b.max().x)
@@ -154,12 +154,12 @@ fn few_in_runs(
 
 /// Whether at most `few` pairs of `edges`, whose boxes are `boxes`, are `near`: counted, or guessed
 /// from some of the edges when that takes too long. The same edges always give the same answer.
-fn few_pairs(boxes: &[Rect<f64>], few: usize, near: impl Fn(usize, usize) -> bool) -> bool {
+fn few_pairs(boxes: &[Rect<f64>], few: usize, mut near: impl FnMut(usize, usize) -> bool) -> bool {
     let n = boxes.len();
     if n.saturating_mul(n) / 2 <= few {
         return true;
     }
-    if let Some(is_few) = few_in_runs(boxes, few, &near) {
+    if let Some(is_few) = few_in_runs(boxes, few, &mut near) {
         return is_few;
     }
     let tree = tree(boxes);
@@ -493,14 +493,14 @@ mod tests {
         let mut edges: Vec<Line<f64>> = LineString(coast(900)).lines().collect();
         edges.extend(LineString(coast(700)).lines());
         let boxes: Vec<_> = edges.iter().map(BoundingRect::bounding_rect).collect();
-        let near = |i: usize, j: usize| cross(&edges[i], &edges[j]);
+        let mut near = |i: usize, j: usize| cross(&edges[i], &edges[j]);
         let pairs = (0..edges.len())
             .flat_map(|i| (0..i).map(move |j| (i, j)))
             .filter(|(i, j)| near(*i, *j))
             .count();
         assert!(pairs > 100, "{pairs}");
-        assert_eq!(few_in_runs(&boxes, pairs, &near), Some(true));
-        assert_eq!(few_in_runs(&boxes, pairs - 1, &near), Some(false));
+        assert_eq!(few_in_runs(&boxes, pairs, &mut near), Some(true));
+        assert_eq!(few_in_runs(&boxes, pairs - 1, &mut near), Some(false));
     }
 
     /// A detailed shape is not made of pieces, which takes far longer and has more corners (#2442).
