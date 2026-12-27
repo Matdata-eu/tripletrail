@@ -21,6 +21,9 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
 - **Records, Edit cells:** on a slow page, a double-click on the next cell right after a change
   could drop the change and leave the next cell closed. The change is kept now, and the next cell
   opens (#2506).
+- `INSERT DATA`, and statements sent to the RDF4J API, give a blank node inside a triple term the
+  same new label as in the statements around it. It kept the label that the request wrote, so the
+  triple term spoke about another node (#2520).
 - Binary RDF sent to the RDF4J API keeps to the limits that other formats have.
 - The searches and spanning trees from a root (`pgr_breadthFirstSearch`, `pgr_depthFirstSearch`,
   the `pgr_kruskal` and `pgr_prim` functions, `pgr_lengauerTarjanDominatorTree`) answer `400` for
