@@ -3489,8 +3489,8 @@ the API the access pages use:
   lists the node shapes of the dataset's policy files, each as Turtle with the policies whose
   rules use it (`usedBy`) and the row rule builder's fields for it (`form`, enterprise#119:
   `{target, conditions, anyOf, properties}`, the conditions as `{path, op, value, valueKind}`,
-  where `valueKind` is `iri`, `literal`, or `string` for text that reads as a number or
-  boolean, such as `"25"` (#901), and `anyOf` as one list of conditions per `sh:or`; `null` for a shape the builder could not
+  where `valueKind` is `iri`, `literal`, `date`, `dateTime`, or `string` for text that reads as
+  a number or boolean, such as `"25"` (#901), and `anyOf` as one list of conditions per `sh:or`; `null` for a shape the builder could not
   write back as it is, such as one with a label, `sh:minCount 2` or a language-tagged value),
   the policy terms only TripleTrail enforces, not the sparql-guard proxy (`nativeTerms`,
   enterprise#120: `[{term, label, reason}]`, the write terms `sg:editableIf`, `sg:writeAllGraphs`,
@@ -3498,7 +3498,8 @@ the API the access pages use:
   page marks "TripleTrail only"), and the classes of the data with their instances (at most 200); with
   `?class=IRI` also that class's properties, most used first, with a sample value, whether
   values are IRIs or literals (`kind`), and the datatype of the literals when they all have the
-  same one (`datatype`, #901). `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
+  same one (`datatype`, #901), and with `&property=IRI` too the property's `values` on them
+  (`[{value, uses}]`, at most 50, most used first, without text that has a language). `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
   Turtle may use the file's prefixes and must describe only that shape and its blank nodes,
   and is written again from its triples (`sh:` and `sg:` prefixes are added when missing).
   `DELETE …/shapes?id=IRI` removes one; a shape a rule still uses cannot be removed (422,
@@ -6183,7 +6184,8 @@ Facets (#139) count and filter a collection's features by its property shapes wi
 contain (generated for other plain and language-tagged strings, such as names):
 
 - `/{ds}/tiles/facets/{collection}` answers the number of features the filters keep
-  (`features`; only those with a geometry, which the map draws and the OGC API serves), those
+  (`features`; only those with a geometry, which the map draws and the OGC API serves; one whose
+  geometry is empty or cannot be read counts here too, though nothing is drawn of it), those
   without a geometry under the same filters (`unlocated`, #445; `null` with a `bbox` or `area`
   filter, which keeps only features with a geometry: ask without it to count them), and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
   from `rdfs:label` or `skos:prefLabel`: the one in the request's language, `lang=…` or else

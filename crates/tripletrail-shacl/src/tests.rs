@@ -1691,7 +1691,7 @@ fn counts_of_shared_shapes_are_of_every_path_to_them() {
 }
 
 /// Kept answers change none: on random shapes that share nested ones, by terms and by ids, and
-/// on recursive ones, whose answer hangs on the depth they stop at.
+/// on recursive ones.
 #[test]
 fn kept_answers_are_those_of_a_check() {
     let mut seed = 7u64;
@@ -1836,4 +1836,124 @@ fn a_cancelled_run_stops_and_says_so() {
         .with_evaluator(&stops)
         .run();
     assert!(matches!(ran, Err(crate::ShaclError::Cancelled)));
+
+    // Also while it follows a shape that refers to itself: nothing is known then.
+    let shapes = graph(
+        "ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:node ex:S ] .",
+    );
+    let compiled = Shapes::compile(&shapes).unwrap();
+    let stops = Stops {
+        after: 3,
+        asked: Default::default(),
+    };
+    let v = Validator::new(&compiled, &data).with_evaluator(&stops);
+    v.report(&mut |r| panic!("{:?}", r.focus_node));
+    assert!(matches!(v.take_error(), Some(crate::ShaclError::Cancelled)));
+}
+
+/// Each of the two counts has a result of its own (#2561).
+#[test]
+fn both_qualified_counts_can_fail() {
+    let shapes = graph(
+        "ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ;
+            sh:qualifiedValueShape [ sh:nodeKind sh:IRI ] ;
+            sh:qualifiedMinCount 2 ; sh:qualifiedMaxCount 0 ] .",
+    );
+    let shapes = Shapes::compile(&shapes).unwrap();
+    for (data, expected) in [
+        ("ex:a ex:p 1 .", vec!["QualifiedMinCount"]),
+        (
+            "ex:a ex:p ex:b .",
+            vec!["QualifiedMinCount", "QualifiedMaxCount"],
+        ),
+        ("ex:a ex:p ex:b , ex:c .", vec!["QualifiedMaxCount"]),
+    ] {
+        let data = graph(data);
+        let mut found = Vec::new();
+        Validator::new(&shapes, &data).report(&mut |r| {
+            let component = r.source_constraint_component.to_string();
+            let name = component.rsplit('#').next().unwrap_or_default();
+            found.push(name.trim_end_matches("ConstraintComponent>").to_owned());
+        });
+        assert_eq!(found, expected, "{data}");
+    }
+}
+
+#[test]
+fn doubles_are_written_as_xsd_writes_them() {
+    for (value, valid) in [
+        ("INF", true),
+        ("-INF", true),
+        ("NaN", true),
+        ("1", true),
+        (".5e-3", true),
+        ("1.E+3", true),
+        ("Infinity", false),
+        ("-inf", false),
+        ("nan", false),
+        ("1e", false),
+        ("", false),
+    ] {
+        for datatype in ["xsd:double", "xsd:float"] {
+            let data = format!("ex:a ex:p \"{value}\"^^{datatype} .");
+            let s = format!("sh:path ex:p ; sh:datatype {datatype}");
+            assert_eq!(conforms(&s, &data, &["a"]), [valid], "{value} {datatype}");
+        }
+    }
+}
+
+/// What XPath's regular expressions write otherwise than Rust's (#2562).
+#[test]
+fn patterns_of_xpath() {
+    for (pattern, matches, fails) in [
+        (r"^\\i\\c*$", "a:b-1.é", "1a"),
+        (r"^[\\i-[:]][\\c-[:]]*$", "ab-1", "a:b"),
+        (r"^\\I\\C$", "1 ", "a "),
+        (r"^[a-z-[aeiou]]+$", "xyz", "xaz"),
+        (r"^[^a-z-[x]]$", "A", "b"),
+        (r"^[a&&b]$", "&", "c"),
+        (r"^[\\]\\[a]+$", "[a]", "b"),
+        (r"^\\\\i$", r"\\i", "a"),
+        (r"^a-[b]$", "a-b", "a"),
+    ] {
+        let data = format!("ex:a ex:p \"{matches}\" . ex:b ex:p \"{fails}\" .");
+        let s = format!("sh:path ex:p ; sh:pattern \"{pattern}\"");
+        assert_eq!(conforms(&s, &data, &["a", "b"]), [true, false], "{pattern}");
+    }
+    let refused = graph("ex:S a sh:NodeShape ; sh:pattern \"(a)\\\\1\" .");
+    assert!(Shapes::compile(&refused).is_err());
+}
+
+/// Integers and decimals have any number of digits (#2560).
+#[test]
+fn numbers_of_many_digits_are_compared_exactly() {
+    let n = "123456789012345678901234567890123456789012345678";
+    let data = format!(
+        "ex:a ex:p {n}8 ; ex:q {n}9 . ex:b ex:p {n}8.0 ; ex:q {n}8 . ex:c ex:p -{n}8 ; ex:q -{n}9 ."
+    );
+    let nodes = &["a", "b", "c"];
+    for (s, expected) in [
+        (
+            "sh:path ex:p ; sh:lessThan ex:q".to_owned(),
+            [true, false, false],
+        ),
+        (
+            "sh:path ex:p ; sh:lessThanOrEquals ex:q".to_owned(),
+            [true, true, false],
+        ),
+        (
+            format!("sh:path ex:q ; sh:maxInclusive {n}8"),
+            [false, true, true],
+        ),
+        (
+            format!("sh:path ex:p ; sh:minExclusive {n}7.9999"),
+            [true, true, false],
+        ),
+        (
+            "sh:path ex:q ; sh:datatype xsd:integer".to_owned(),
+            [true, true, true],
+        ),
+    ] {
+        assert_eq!(conforms(&s, &data, nodes), expected, "{s}");
+    }
 }

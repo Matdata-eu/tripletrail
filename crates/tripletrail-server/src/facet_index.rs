@@ -67,6 +67,10 @@ pub(crate) struct Index {
     /// draws the first of these in its window, as its query chose among the rows in the window
     /// (#599), so a track on two sections is drawn in the tiles of each.
     ties: HashMap<u32, Vec<Arc<Geom>>>,
+    /// The features whose every geometry has no box, by position: empty, or not to be read
+    /// (#2536). The map draws none of them, but the counts take them as features with a
+    /// geometry, as the queries do. Empty when `boxes` is None.
+    boxless: HashSet<u32>,
     /// Where the boxes are, made on the first tile that asks (#557).
     grid: std::sync::OnceLock<Grid>,
     /// Whether `boxes` is None because their query ran out of time, not because a geometry
@@ -534,6 +538,18 @@ impl Index {
             .collect()
     }
 
+    /// The positions of the features with a geometry (#2536): those the map draws, and those
+    /// whose geometry is empty or cannot be read. A filter's counts are over these, as they are
+    /// without the index. Empty without boxes.
+    pub(crate) fn located_positions(&self) -> Vec<u32> {
+        let mut out = self.drawn_positions();
+        if !self.boxless.is_empty() {
+            out.extend(&self.boxless);
+            out.sort_unstable();
+        }
+        out
+    }
+
     /// Whether the feature at `position` is drawn.
     pub(crate) fn is_drawn(&self, position: u32) -> bool {
         self.drawn
@@ -730,7 +746,7 @@ impl Index {
                 + g.cells.values().map(|v| 4 * v.capacity()).sum::<usize>()
                 + 4 * g.large.capacity()
         });
-        let lengths = 8 * self.lengths.capacity();
+        let lengths = 8 * self.lengths.capacity() + 8 * self.boxless.capacity();
         features + columns + shapes + drawn + ties + grid + lengths
     }
 }
@@ -911,8 +927,7 @@ pub(crate) fn make(
             Err(e) => return Err(e),
         }
     }
-    let (boxes, shapes, drawn, ties) =
-        boxes_read.unwrap_or_else(|| (None, HashMap::new(), Vec::new(), HashMap::new()));
+    let (boxes, shapes, drawn, ties, boxless) = boxes_read.unwrap_or_default();
     let n = features.names.len();
     let columns = pairs_of
         .into_iter()
@@ -929,6 +944,7 @@ pub(crate) fn make(
         lengths: lengths_of(&drawn),
         drawn,
         ties,
+        boxless,
         grid: Default::default(),
         boxes_cut,
         signature: signature(collection),
@@ -1186,6 +1202,7 @@ pub(crate) fn update(
     let mut new_shapes: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
     let mut new_drawn: Vec<(u32, Arc<Geom>)> = Vec::new();
     let mut new_ties: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
+    let mut new_boxless: HashSet<u32> = HashSet::new();
     let mut boxes_usable = true;
     for chunk in affected.chunks(NAMED_CHUNK) {
         let only = format!("VALUES ?f {{ {} }} ", names(chunk));
@@ -1211,7 +1228,7 @@ pub(crate) fn update(
             };
             match read_boxes(entry, &members, &only, &geometry, t, view, &mut features)? {
                 None => return Ok(None),
-                Some((Some(boxes), shapes, drawn, ties)) => {
+                Some((Some(boxes), shapes, drawn, ties, boxless)) => {
                     new_boxes.extend(
                         boxes
                             .iter()
@@ -1226,6 +1243,7 @@ pub(crate) fn update(
                             .filter_map(|(i, g)| g.map(|g| (i as u32, g))),
                     );
                     new_ties.extend(ties);
+                    new_boxless.extend(boxless);
                 }
                 Some((None, ..)) => boxes_usable = false,
             }
@@ -1254,14 +1272,14 @@ pub(crate) fn update(
         }
     }
     let whole = if boxes_partial || before.boxes.is_none() {
-        Some((None, HashMap::new(), Vec::new(), HashMap::new()))
+        Some(Boxes::default())
     } else {
         match timeout() {
             Some(t) => read_boxes(entry, &members, "", &geometry, t, view, &mut features)?,
             None => None,
         }
     };
-    let Some((whole_boxes, whole_shapes, whole_drawn, whole_ties)) = whole else {
+    let Some((whole_boxes, whole_shapes, whole_drawn, whole_ties, whole_boxless)) = whole else {
         return Ok(None);
     };
     let n = features.names.len();
@@ -1321,10 +1339,16 @@ pub(crate) fn update(
             .chain(new_boxes.iter().map(|(_, b)| *b))
             .collect::<Vec<Rect<f64>>>()
     });
-    let (boxes, shapes, drawn, ties) = if !boxes_partial {
-        (whole_boxes, whole_shapes, whole_drawn, whole_ties)
+    let (boxes, shapes, drawn, ties, boxless) = if !boxes_partial {
+        (
+            whole_boxes,
+            whole_shapes,
+            whole_drawn,
+            whole_ties,
+            whole_boxless,
+        )
     } else if !boxes_usable {
-        (None, HashMap::new(), Vec::new(), HashMap::new())
+        Boxes::default()
     } else {
         let mut boxes = before.boxes.clone().unwrap_or_default();
         boxes.resize(n, None);
@@ -1332,11 +1356,13 @@ pub(crate) fn update(
         let mut drawn = before.drawn.clone();
         drawn.resize(n, None);
         let mut ties = before.ties.clone();
+        let mut boxless = before.boxless.clone();
         for &f in &replaced {
             boxes[f as usize] = None;
             shapes.remove(&f);
             drawn[f as usize] = None;
             ties.remove(&f);
+            boxless.remove(&f);
         }
         for (f, b) in new_boxes {
             boxes[f as usize] = Some(b);
@@ -1346,7 +1372,8 @@ pub(crate) fn update(
         }
         shapes.extend(new_shapes);
         ties.extend(new_ties);
-        (Some(boxes), shapes, drawn, ties)
+        boxless.extend(new_boxless);
+        (Some(boxes), shapes, drawn, ties, boxless)
     };
     let Features { ids, names, .. } = features;
     Ok(Some((
@@ -1359,6 +1386,7 @@ pub(crate) fn update(
             lengths: lengths_of(&drawn),
             drawn,
             ties,
+            boxless,
             grid: Default::default(),
             boxes_cut: before.boxes_cut,
             signature: signature(collection),
@@ -1583,13 +1611,14 @@ fn too_large(collection: &str, limit: usize) -> HttpError {
 /// The box of each feature's geometries, by position, or None when one is in a space other
 /// than CRS84's (the window's facets are then filtered in SPARQL); the
 /// geometries of the features other than those of one point; and the geometry a tile draws of
-/// each, by position (empty with no boxes). A geometry several features share (a section's
+/// each, by position (empty with no boxes); then the ties and [`Index::boxless`]. A geometry several features share (a section's
 /// line, for its tracks) is kept once.
 type Boxes = (
     Option<Vec<Option<Rect<f64>>>>,
     HashMap<u32, Vec<Arc<Geom>>>,
     Vec<Option<Arc<Geom>>>,
     HashMap<u32, Vec<Arc<Geom>>>,
+    HashSet<u32>,
 );
 
 /// A feature's geometries so far on the alternative a tile draws it from: that alternative's
@@ -1625,18 +1654,25 @@ fn read_boxes(
     // Keyed by the literal, which `best` shares: features that borrow one geometry (a line's
     // references located through the line) hold it once, not once each (#863).
     let mut parsed: HashMap<Arc<Term>, Seen> = HashMap::new();
+    let mut boxless: HashSet<u32> = HashSet::new();
     let mut usable = true;
     let read = crate::ogc::try_each_row(entry, &query, Some(timeout), view, |row| {
-        let (Some(Some(Term::NamedNode(f))), Some(Some(w))) = (row.first(), row.get(1)) else {
+        let Some(Some(Term::NamedNode(f))) = row.first() else {
             return Ok(());
         };
         let i = features.position(f.as_str()) as usize;
+        // No value: a line between two ends of which one cannot be read.
+        let Some(Some(w)) = row.get(1) else {
+            boxless.insert(i as u32);
+            return Ok(());
+        };
         // A row's box and its entries in `best` and `shapes`.
         let mut bytes = 64;
         let (w, detail, g) = match parsed.get_key_value(w) {
             Some((w, (detail, g))) => (Arc::clone(w), *detail, Arc::clone(g)),
             None => {
                 let Some(g) = parse_wkt_literal_uncached(w) else {
+                    boxless.insert(i as u32);
                     return Ok(());
                 };
                 let detail = match w {
@@ -1659,6 +1695,7 @@ fn read_boxes(
             return Ok(());
         }
         let Some(r) = g.geometry.bounding_rect() else {
+            boxless.insert(i as u32);
             return Ok(());
         };
         let rank = match row.get(2) {
@@ -1703,6 +1740,7 @@ fn read_boxes(
         Ok(()) if usable => {
             boxes.resize(features.names.len(), None);
             boxes.shrink_to_fit();
+            boxless.retain(|&i| boxes[i as usize].is_none());
             let mut drawn: Vec<Option<Arc<Geom>>> = vec![None; features.names.len()];
             let mut ties: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
             for (i, (_, mut all)) in best {
@@ -1717,9 +1755,9 @@ fn read_boxes(
                 }
             }
             ties.shrink_to_fit();
-            Ok(Some((Some(boxes), shapes, drawn, ties)))
+            Ok(Some((Some(boxes), shapes, drawn, ties, boxless)))
         }
-        Ok(()) => Ok(Some((None, HashMap::new(), Vec::new(), HashMap::new()))),
+        Ok(()) => Ok(Some(Boxes::default())),
         // Out of time: None, so that the index is made again with more (#643).
         Err(e) if e.1 == crate::TIMED_OUT => Ok(None),
         Err(e) => Err(e),
@@ -2383,6 +2421,7 @@ mod tests {
             drawn: Vec::new(),
             lengths: Vec::new(),
             ties: Default::default(),
+            boxless: Default::default(),
             boxes_cut: false,
             grid: Default::default(),
             signature: String::new(),

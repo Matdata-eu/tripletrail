@@ -410,3 +410,132 @@ fn a_search_lists_the_best_labels_first() {
     assert_eq!(get(&bad).0, 200);
     assert_eq!(names("q=paris+nord&sort=match")[0], "Station-d");
 }
+
+/// `features` and `unlocated` add up to the list's total under the same filters, warmed or not
+/// (#2536): for a line between two ends at the same place, and for geometries the map cannot
+/// draw, which are empty or cannot be read. Those count as features, as they have a geometry.
+#[test]
+fn what_the_map_cannot_draw_is_counted_the_same_when_warmed() {
+    const PREFIXES: &str = "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n";
+    let shapes = format!(
+        "{PREFIXES}ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ; tts:key \"section\" ;\n\
+           tts:geometry [ sh:order 0 ; sh:path ( geo:hasGeometry geo:asWKT ) ] ,\n\
+             [ sh:order 1 ; tts:lineBetween ( ( ex:start geo:hasGeometry geo:asWKT ) ( ex:end geo:hasGeometry geo:asWKT ) ) ] ;\n\
+           sh:property [ sh:path ex:country ; tts:key \"country\" ; tts:facet tts:Facet-Values ] ,\n\
+             [ sh:path rdfs:label ; tts:key \"label\" ; tts:facet tts:Facet-Text ] .\n"
+    );
+    // A and B are at the same place, D has none, and that of E is empty.
+    let data = format!(
+        "{PREFIXES}ex:A geo:hasGeometry [ geo:asWKT \"POINT(-9.043 38.8816)\"^^geo:wktLiteral ] .\n\
+         ex:B geo:hasGeometry [ geo:asWKT \"POINT(-9.043 38.8816)\"^^geo:wktLiteral ] .\n\
+         ex:C geo:hasGeometry [ geo:asWKT \"POINT(-9.1 38.9)\"^^geo:wktLiteral ] .\n\
+         ex:E geo:hasGeometry [ geo:asWKT \"POINT EMPTY\"^^geo:wktLiteral ] .\n\
+         ex:same a ex:Section ; rdfs:label \"line same\" ; ex:start ex:A ; ex:end ex:B ; ex:country \"PT\" .\n\
+         ex:apart a ex:Section ; rdfs:label \"line apart\" ; ex:start ex:A ; ex:end ex:C ; ex:country \"PT\" .\n\
+         ex:noplace a ex:Section ; rdfs:label \"line noplace\" ; ex:start ex:A ; ex:end ex:D ; ex:country \"PT\" .\n\
+         ex:other a ex:Section ; rdfs:label \"line other\" ; ex:start ex:A ; ex:end ex:C ; ex:country \"ES\" .\n\
+         ex:halfempty a ex:Section ; rdfs:label \"line halfempty\" ; ex:start ex:A ; ex:end ex:E ; ex:country \"PT\" .\n\
+         ex:empty a ex:Section ; rdfs:label \"empty\" ; ex:country \"PT\" ;\n\
+           geo:hasGeometry [ geo:asWKT \"POINT EMPTY\"^^geo:wktLiteral ] .\n\
+         ex:unreadable a ex:Section ; rdfs:label \"unreadable\" ; ex:country \"PT\" ;\n\
+           geo:hasGeometry [ geo:asWKT \"POINT(no\"^^geo:wktLiteral ] .\n"
+    );
+    let dir = tripletrail_testdir::tempdir("feature-list-undrawn");
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            admin_token: Some("t".to_owned()),
+            update_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    let put = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/sections.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(&shapes)
+        .unwrap();
+    assert_eq!(put.status(), 200);
+
+    let ask = |how: &str, filter: &str| {
+        let query = format!("collection=section{filter}");
+        let list = get(&format!("{base}/kg/tiles/features?{query}")).1;
+        let facets = get(&format!("{base}/kg/tiles/facets?{query}")).1;
+        let counts = &facets["collections"][0];
+        let (features, unlocated) = (&counts["features"], &counts["unlocated"]);
+        assert_eq!(
+            features.as_u64().unwrap() + unlocated.as_u64().unwrap_or(0),
+            list["total"].as_u64().unwrap(),
+            "{how} {filter}: {facets} {list}"
+        );
+        let values: Vec<(String, u64)> = counts["facets"][0]["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                (
+                    v["value"].as_str().unwrap().to_owned(),
+                    v["count"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        (features.clone(), unlocated.clone(), values)
+    };
+    let filters = [
+        "",
+        "&country=PT",
+        "&country=ES",
+        "&q=line",
+        "&q=empty",
+        "&country=PT&q=line",
+        "&bbox=-10,38,-9,39",
+        "&country=PT&bbox=-10,38,-9,39",
+    ];
+    let all = |how: &str| filters.map(|f| ask(how, f));
+    let cold = all("cold");
+    let values = |pt: u64| vec![("PT".to_owned(), pt), ("ES".to_owned(), 1)];
+    assert_eq!(cold[1], (json!(5), json!(1), values(5)));
+    let warmed = || {
+        let done = handle.warm_map("kg").unwrap();
+        assert!(!done.contains("failed"), "{done}");
+    };
+    warmed();
+    assert_eq!(all("warmed"), cold);
+
+    // The index brought up to date after a write knows them too.
+    let update = |text: &str| {
+        ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string(&format!("PREFIX ex: <http://example.com/> PREFIX geo: <http://www.opengis.net/ont/geosparql#> {text}"))
+            .unwrap();
+        warmed();
+    };
+    update(
+        "INSERT DATA { ex:later a ex:Section ; ex:country \"PT\" ; geo:hasGeometry ex:g . ex:g geo:asWKT \"LINESTRING EMPTY\"^^geo:wktLiteral }",
+    );
+    assert_eq!(
+        ask("written", "&country=PT"),
+        (json!(6), json!(1), values(6))
+    );
+    update(
+        "DELETE DATA { ex:g geo:asWKT \"LINESTRING EMPTY\"^^geo:wktLiteral } ; INSERT DATA { ex:g geo:asWKT \"POINT(-9.05 38.89)\"^^geo:wktLiteral }",
+    );
+    assert_eq!(ask("moved", "&country=PT"), (json!(6), json!(1), values(6)));
+    update("DELETE DATA { ex:later geo:hasGeometry ex:g }");
+    assert_eq!(
+        ask("taken away", "&country=PT"),
+        (json!(5), json!(2), values(5))
+    );
+}
