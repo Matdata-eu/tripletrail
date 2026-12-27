@@ -1000,9 +1000,11 @@ and the setting stays as it was.
 
 - The [RDF4J API](#rdf4j-rest-api) answers `409` with the SHACL report in the type that RDF4J's
   own client reads (#1661), for statements and for the commit of a transaction.
-- The REST and GraphQL APIs, pipelines, lifting and the server's own jobs write through the same
-  check, so nothing passes it, but they answer with a plain message instead of the list of
-  violations.
+- The [REST API](#rest-api-json-ld), its batches and CSV import, OGC API Features and
+  [GraphQL](#graphql) refuse the same writes, and name the record, the key and the value in the
+  form of their other errors (#625).
+- Pipelines, lifting and the server's own jobs write through the same check, so nothing passes
+  it, but they answer with a plain message instead of the list of violations.
 - A [pipeline](#pipelines) step with `clear: true` fails on such a dataset before it empties the
   graph, because the data that follows could be refused.
 - `tripletrail load`, `pipeline run` and other commands on the dataset's directory don't check.
@@ -6579,11 +6581,18 @@ curl http://localhost:7878/kg/api/openapi.json
   the first by language tag) and `shape`. When the
   shapes can't be used, such as for a SPARQL constraint with a prefix that nothing declares,
   the record is not checked, and the answer says so in place of an empty list (#1723): one
-  item with `constraint` `notChecked` and the reason in `message`. What
+  item with `constraint` `notChecked` and the reason in `message`.
+  A dataset set to [refuse](#refusing-writes-that-break-the-shapes) answers a write that adds a
+  violation with 422 instead, and writes nothing (#625). `resultCount` counts the violations and
+  `errors` lists at most 100, in the same form. A violation of another record, such as one that
+  links to the record a `DELETE` removes, has no `key` but the record's IRI in `focusNode` and
+  the property in `resultPath`. A dry run still answers 200 with its `violations`, and has
+  `"refused": true` and those `errors` when the write would be refused. A batch is judged as a
+  whole: each error is at the operation it is about, those of none in `errors` beside
+  `results`; a CSV import has them at their rows. What
   cannot be written at all is refused with 422, `application/problem+json`, with `errors` of
   the same form: an unknown or read-only key, a value that is not of its key's datatype (a
-  text in an `xsd:integer` key), a wrong `id` or `type`. (Refusing a write that breaks the
-  shapes, per dataset or per shape, is #625.) The generated shapes describe the data as it is,
+  text in an `xsd:integer` key), a wrong `id` or `type`. The generated shapes describe the data as it is,
   so they constrain nothing: they only decide how values are read. A generated property shape
   that the pack or the own set states (refined on the Shapes page, or in a customised set) is
   checked for every constraint the set's files state; the value list and counts the readers
@@ -6707,7 +6716,8 @@ generated shapes unless the dataset has its own), and writes them with mutations
   `key`, `constraint`, `message`, `shape`) and the write's status in `extensions.status` (200, or 201 for a new record). A refused write changes
   nothing and fails with a GraphQL error of the same form, with the REST API's status in
   `extensions.status` (422 for a value that cannot be written, 409 for a new record whose id
-  exists, 403). The fields of one mutation run one after the other, each its own transaction.
+  exists, 403). On a dataset that [refuses](#refusing-writes-that-break-the-shapes) writes that
+  break its shapes, that error has `"code": "SHAPES_VIOLATED"` in `extensions` (#625). The fields of one mutation run one after the other, each its own transaction.
 - Queries run under the caller's access like SPARQL queries, with the dataset's query timeout
   (`timeout=` too). The schema is kept until the data, the shapes or the caller's view change.
 
@@ -7094,7 +7104,8 @@ comparison had no value has a `TripleTrail-Warning` header, which the log repeat
 page shows (#2241). `NaN` sorts after every other number. Durations add up (#2221): `SUM` and `AVG` of durations give a duration, `?d * 2` and `?d / 2`
 too, and `?d / "PT1H"^^xsd:dayTimeDuration` gives a decimal, here the hours. Durations and numbers
 in one `SUM` are an error, and so is a product or an average of an `xsd:duration` with both months
-and days. Months are rounded to whole ones. A division of decimals or integers, `AVG` and `win:avg` give
+and days. So a group with an `xsd:yearMonthDuration` and an `xsd:dayTimeDuration` has a `SUM`, an
+`xsd:duration` such as `P1MT1H`, but no `AVG`. Months are rounded to whole ones. A division of decimals or integers, `AVG` and `win:avg` give
 what Jena's `XSDFuncOp.decimalDivide` gives (#8): the exact quotient when it ends (`1 / 8` is
 `0.125`), else 24 digits after the point rounded half to even (`2 / 3` is
 `0.666666666666666666666667`). A product of decimals is exact, as Jena's `BigDecimal` product

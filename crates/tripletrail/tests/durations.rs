@@ -98,6 +98,11 @@ fn durations_add_up() {
         "SELECT (SUM(?d) AS ?s) (AVG(?d) AS ?a) { ?x ex:any ?d }",
         &["P1DT1H30M duration, PT8H30M duration"],
     );
+    // Months and hours: a sum has both, an average has no value.
+    check(
+        "SELECT (SUM(?d) AS ?s) (AVG(?d) AS ?a) { VALUES ?d { \"P1M\"^^xsd:yearMonthDuration \"PT1H\"^^xsd:dayTimeDuration } }",
+        &["P1MT1H duration, -"],
+    );
     check(
         "SELECT (SUM(DISTINCT ?d) AS ?s) { VALUES ?d { \"PT1H\"^^xsd:dayTimeDuration \"PT1H\"^^xsd:dayTimeDuration } }",
         &["PT1H dayTimeDuration"],
