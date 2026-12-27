@@ -1358,7 +1358,7 @@ pub fn function_table() -> FunctionTable {
             };
             let (a, b) = (geom(a)?, geom(b)?);
             let b = aligned(&a, &b)?;
-            boolean(crate::fast::relate(&a, &b).matches(p.value()).ok()?)
+            boolean(crate::fast::matrix_of(&a, &b).matches(p.value()).ok()?)
         }),
     );
 

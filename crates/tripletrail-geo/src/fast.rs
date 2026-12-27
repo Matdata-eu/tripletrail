@@ -40,6 +40,7 @@ pub struct Prepared {
     /// Edge indexes of band `i` are `members[offsets[i]..offsets[i + 1]]`.
     offsets: Vec<u32>,
     members: Vec<u32>,
+    valid: std::sync::OnceLock<bool>,
 }
 
 /// Edges per band, on average; a polygon with fewer edges has one band.
@@ -87,6 +88,7 @@ impl Prepared {
             band_height: if height > 0.0 { height } else { 1.0 },
             offsets: vec![0; bands + 1],
             members: Vec::new(),
+            valid: std::sync::OnceLock::new(),
         };
         let mut counts = vec![0u32; bands];
         for e in &prepared.edges {
@@ -111,6 +113,12 @@ impl Prepared {
             }
         }
         Some(prepared)
+    }
+
+    /// Whether `g`, the geometry of these edges, is valid: every edge then has the inside on one
+    /// side only. Parts that share an edge, overlap, or fill each other's holes are not.
+    fn is_valid(&self, g: &Geometry<f64>) -> bool {
+        *self.valid.get_or_init(|| crate::valid::is_valid(g))
     }
 
     fn band_count(&self) -> usize {
@@ -411,6 +419,20 @@ fn needs_own_relate(g: &Geometry<f64>) -> bool {
     )
 }
 
+/// The DE-9IM matrix of two geometries, for the functions that show it: [`relate`], but an area
+/// that is not valid is the union of its parts, also where they share an edge.
+pub(crate) fn matrix_of(a: &Geom, b: &Geom) -> IntersectionMatrix {
+    let valid = |g: &Geom| polygonal(g).is_none_or(|p| p.is_valid(&g.geometry));
+    if valid(a) && valid(b) {
+        return relate(a, b);
+    }
+    let (a, b) = (&a.geometry, &b.geometry);
+    if needs_own_relate(a) || needs_own_relate(b) {
+        return crate::collections::relate(a, b);
+    }
+    relate_geometries(a, b)
+}
+
 /// `a.relate(b)`, through a fast path when one side is a point.
 pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     if let Geometry::Point(p) = &a.geometry
@@ -561,7 +583,8 @@ fn disjoint(a: &Geom, b: &Geom) -> IntersectionMatrix {
 
 /// The DE-9IM matrix of a line string against a polygonal geometry, when the line stays clear
 /// of its edges or goes through one (#2273). A line that only touches the boundary, or runs
-/// along it, gives `None`: the caller computes the relation.
+/// along it, gives `None`: the caller computes the relation. So does an area that is not valid:
+/// a line that goes through an edge between two parts stays inside.
 fn line_matrix(line: &Geom, area: &Geom) -> Option<IntersectionMatrix> {
     let Geometry::LineString(l) = &line.geometry else {
         return None;
@@ -580,7 +603,7 @@ fn line_matrix(line: &Geom, area: &Geom) -> Option<IntersectionMatrix> {
         crosses |= m.crosses;
         touches |= m.touches;
     }
-    if touches && !crosses {
+    if (touches && !crosses) || !p.is_valid(&area.geometry) {
         return None;
     }
     let ends = [p.position(first), p.position(last)];
@@ -1188,5 +1211,46 @@ mod tests {
             by_line > 300 && by_parts > 300 && disjoints > 5,
             "{by_line} {by_parts} {disjoints}"
         );
+    }
+
+    /// Parts that share an edge, fill a hole or overlap: a line through the edge between them is
+    /// still inside, so there is no shortcut.
+    #[test]
+    fn lines_through_parts_that_share_an_edge() {
+        let tiles = "((0 0, 4 0, 4 4, 0 4, 0 0)), ((4 0, 8 0, 8 4, 4 4, 4 0))";
+        let short = "((0 0, 4 0, 4 4, 0 4, 0 0)), ((4 1, 8 1, 8 3, 4 3, 4 1))";
+        let filled = "((0 0, 8 0, 8 4, 0 4, 0 0), (3 1, 3 3, 5 3, 5 1, 3 1)), \
+                      ((3 1, 5 1, 5 3, 3 3, 3 1))";
+        let overlap = "((0 0, 5 0, 5 4, 0 4, 0 0)), ((3 0, 8 0, 8 4, 3 4, 3 0))";
+        for parts in [tiles, short, filled, overlap] {
+            let area = g(&format!("MULTIPOLYGON({parts})"));
+            let line = |x: i32, y: i32, r: i32, t: i32| {
+                let half = |n: i32| f64::from(n) / 2.0;
+                let (x, y, r, t) = (half(x), half(y), half(r), half(t));
+                g(&format!("LINESTRING({x} {y}, {r} {t})"))
+            };
+            for i in 0..400 {
+                let (x, y) = (i % 20 - 1, i / 20 % 10 - 1);
+                let (r, t) = (i * 7 % 19 - 1, i * 5 % 11 - 1);
+                if (x, y) == (r, t) {
+                    continue;
+                }
+                let line = line(x, y, r, t);
+                let kept = text(&crate::collections::relate_geoms(&line, &area));
+                assert_eq!(text(&relate(&line, &area)), kept, "{line:?} {parts}");
+                let union = text(&crate::collections::relate(&line.geometry, &area.geometry));
+                assert_eq!(text(&matrix_of(&line, &area)), union, "{line:?} {parts}");
+                let back = text(&transpose(matrix_of(&area, &line)));
+                assert_eq!(back, union, "{line:?} {parts}");
+            }
+            // From one part to the other, and out of both.
+            let (inside, out) = (line(2, 3, 14, 5), line(4, 4, 18, 4));
+            assert_eq!(text(&matrix_of(&inside, &area)), "1FF0FF212", "{parts}");
+            assert_eq!(text(&matrix_of(&out, &area)), "1010F0212", "{parts}");
+            if parts != overlap {
+                assert!(relate(&inside, &area).is_within(), "{parts}");
+                assert!(!relate(&inside, &area).is_crosses(), "{parts}");
+            }
+        }
     }
 }

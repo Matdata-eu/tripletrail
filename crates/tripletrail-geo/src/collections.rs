@@ -426,6 +426,11 @@ impl<'a> Areas<'a> {
 }
 
 /// The DE-9IM matrix of two geometries, each taken as the union of its members.
+pub(crate) fn relate(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMatrix {
+    relate_kept([(a, None, None), (b, None, None)])
+}
+
+/// As [`relate`], with what the geometries keep.
 pub(crate) fn relate_geoms(a: &Geom, b: &Geom) -> IntersectionMatrix {
     relate_kept([a, b].map(|g| (&g.geometry, g.prepared(), g.boxes())))
 }
@@ -652,10 +657,6 @@ fn relate_kept(both: [KeptGeometry<'_>; 2]) -> IntersectionMatrix {
 mod tests {
     use super::*;
     use std::str::FromStr;
-
-    fn relate(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMatrix {
-        relate_kept([(a, None, None), (b, None, None)])
-    }
 
     fn relation(a: &str, b: &str) -> String {
         let g = |s: &str| Geometry::try_from(wkt::Wkt::<f64>::from_str(s).unwrap()).unwrap();
