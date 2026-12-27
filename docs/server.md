@@ -993,12 +993,15 @@ and the setting stays as it was.
 
 **What else writes**
 
-- The REST and GraphQL APIs, the RDF4J API, pipelines, lifting and the server's own jobs write
-  through the same check, so nothing passes it, but they answer with a plain message instead of
-  the list of violations.
+- The [RDF4J API](#rdf4j-rest-api) answers `409` with the SHACL report in the type that RDF4J's
+  own client reads (#1661), for statements and for the commit of a transaction.
+- The REST and GraphQL APIs, pipelines, lifting and the server's own jobs write through the same
+  check, so nothing passes it, but they answer with a plain message instead of the list of
+  violations.
 - A [pipeline](#pipelines) step with `clear: true` fails on such a dataset before it empties the
   graph, because the data that follows could be refused.
 - `tripletrail load`, `pipeline run` and other commands on the dataset's directory don't check.
+  [Validate](#shacl-service) after them.
 
 ### Dataset profile
 
@@ -1014,7 +1017,8 @@ instances first:
   `minCount` and `maxCount` per instance (`minCount` 0 when some have none), `maxCountAll`
   (the most on any instance of the whole class, when known; see below), how many IRIs,
   blank nodes and literals, the `datatypes`, `languages` and target `classes` of the values,
-  `distinctValues` for a code list (at most 20 values, each used twice on average), and
+  `distinctValues` for a code list (at most 20 values, each used twice on average in the
+  sample; with `distinctValuesAll: true` when they are those of every instance, see below), and
   `inferred: true` when every value read is only in the graph of the dataset's kept entailment
   (`--rdfs`, `--owl-rl`);
 - `geometries`: the property paths by which instances reach a geometry literal (direct
@@ -1070,7 +1074,10 @@ percent-encoded, so a customised set can override it by IRI) with:
   so one wrong value does not turn a column of numbers into text, #2243; what such a shape
   says of the resources a property links to, its `sh:node`, `sh:class` and `sh:nodeKind`, does
   too, but for a class found that is below the one it names, #2411), `sh:in` for a code
-  list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
+  list, with the codes of every instance, also in a class larger than the sample (#2421; on
+  Oxigraph for classes of up to 100,000: past that the property is still a facet of values,
+  without `sh:in`; five code lists of a million records cost about 0.3 s more), and
+  `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
   is single in the APIs and sortable on the Records page: on the tripletrail store this is one
@@ -3920,6 +3927,12 @@ version.
   and `--max-upload` bytes for a Graph Store upload (no limit by default); larger bodies get
   413. An upload is parsed in full before the graph changes, so a body with an error leaves
   the data as it was.
+- **Size of a query**: a query, or one operation of an update, may have 10,000 patterns and
+  expressions; a larger one gets 400. The values of `VALUES`, constants in an `IN` list, the
+  triples of `INSERT DATA` and `DELETE DATA`, and the templates of `INSERT` and `DELETE` don't
+  count, so use `VALUES` or `IN` instead of many `UNION` or `||`. The operations of one update
+  may have 500,000 together, for example 80,000 times a small `DELETE … INSERT … WHERE`
+  (#2441). Brackets may nest 1,000 deep.
 - **Gzipped bodies**: any request may send its body gzipped, with `Content-Encoding: gzip`, as
   Fuseki takes it (#2080). The limits above hold for what it unpacks to. Without
   `--max-upload`, a gzipped upload may unpack to 256 MiB, or to 100 times its own size if that is
@@ -4285,7 +4298,8 @@ addresses, so it is asked for at once after an upgrade (#2430).
   `features` of `/{ds}/tiles/facets?collection=…` for all layers at once, under the filters,
   the area and the time shown (#464), with its `unlocated` shown apart under the layer. Its
   Overview (#1214) asks the same request with the map's view as `bbox`, and lists each layer
-  shown with its count, its facets' values with their counts and its ranges; its downloads page
+  shown with its count, its facets' values with their counts and its ranges, each under its own
+  filter too (`filtered=true`, #2423); its downloads page
   through `/{ds}/ogc/collections/{id}/items` (`limit=10000`, `bbox`, the filters as CQL2) and
   write one GeoJSON FeatureCollection or CSV in the browser, at most 50,000 features (the CSV's
   `id` is the feature's IRI, the GeoJSON's the id of the OGC API, #1635); a layer
@@ -4793,6 +4807,10 @@ dataset answers 405.
   of an array or elements of one name, fewer when they are large (`sampled` in each of the
   `kinds`). `whole` is false when the file has more. A comment in the query then says so: a key
   that only a later record has is not in the draft.
+  The types of the values and the key columns come from the whole file. Reading it ends at
+  `--timeout`, when the client leaves, or past the memory of a query (`--query-memory`), and
+  answers 503. The server reads two files at once for this. A third waits a moment for its turn,
+  and then gets a 503 with `Retry-After`. The same holds for `/draft` below.
 - `POST /{ds}/import/{id}/draft`: `{"namespace": IRI, "keys": {KIND: COLUMN or null}}` as the
   body; the lift drafted again (`{"namespace", "whole", "kinds", "warnings", "query"}`), in another namespace or
   with other key columns (`null`: none). A kind left out of `keys` gets the one found.
@@ -4892,7 +4910,7 @@ URLs, never HTML.
 | `--docs-dir DIR` | `TRIPLETRAIL_DOCS_DIR` | Serves the user guide at `/$/docs/` from this folder, for a server without internet access (#2064): the folder unpacked from the release's `tripletrail-docs-VERSION.tar.gz`. The web UI's documentation links then open it, unless `--docs-url` says otherwise. The pages load nothing from another host, and need no credentials, as they hold no data: put nothing else in the folder. The server does not start when the folder has no `index.html`. |
 | `--contact-email ADDRESS` | `TRIPLETRAIL_CONTACT_EMAIL` | Shown in the About dialog, and each dataset's `dcat:contactPoint` in the DCAT catalog (a `vcard:Kind` with `vcard:hasEmail`, named by `--site-name`) when `--catalog` gives none. |
 | `--ui-home PAGE` | `TRIPLETRAIL_UI_HOME` | The page `/` and `/$/ui/` open: `datasets` (the default), `query`, `map`, `search` or `explore`. The top bar's name links there too. |
-| `--default-dataset NAME` | `TRIPLETRAIL_DEFAULT_DATASET` | The dataset the Query, Map, Search, Explore, Records and Import pages and the top search open on, in place of the first in the list, when the viewer may see it and has not picked another. |
+| `--default-dataset NAME` | `TRIPLETRAIL_DEFAULT_DATASET` | The dataset the Query, Map, Search, Explore, Records and Import pages and the top search open on, in place of the first in the list, when the viewer may see it and has not picked another. An address that names a dataset that isn't there opens none: the page says so and lists those there are. |
 | `--ui-theme auto\|light\|dark` | `TRIPLETRAIL_UI_THEME` | The theme of a viewer's first visit; `auto` (the default) follows the system. The viewer's own choice is kept over it. |
 | `--map-view [DATASET=]ZOOM/LAT/LON` | `TRIPLETRAIL_MAP_VIEW` (one per line) | Where the Map page starts, as in a map link's `#zoom/lat/lon` (such as `7/50.8/4.4`), when the dataset's extent is unknown or spans half the world or more. `DATASET=ZOOM/LAT/LON` gives one dataset's, which wins over the one for all. A link with a place still opens there. |
 | `--ui-css FILE` | `TRIPLETRAIL_UI_CSS` | A stylesheet of at most 256 KB, read at start, that the web UI loads after its own from `/$/ui/brand/custom.css`, for what the options above do not cover. Its class names are not a stable interface: they may change between versions. |
@@ -6140,6 +6158,9 @@ answers the same error at once. Other failures (a memory limit) are tried again 
   comes after the other facets' filters and the check that a feature is drawn, so that it
   (a computed facet's above all) is evaluated only for the features they keep (#256; RINF FR+BE running tracks, 40,143, RINF Atlas's shapes, a country
   and a minimum speed, first request: 1.0 to 1.1 s → 0.1 to 0.45 s).
+- `filtered=true` on `/{ds}/tiles/facets` (#2423; another value is `400`) counts each facet under
+  its own filters too: the values, `min` and `max` are then those of the features the filters
+  keep, a summary of what the map draws. A feature with several values counts under each.
 - `missing=true` on `/{ds}/tiles/facets` (#591; another value is `400`) adds to each values
   and range facet `missing`: `count`, the features its own filters keep that have no value of
   it (in the facet index: none; in a query: none bound by its pattern). `measure=` takes a
@@ -6808,6 +6829,13 @@ Queries and updates are read as RDF4J's server reads them:
   client sends `preserveNodeId=true`.
 - **Errors.** Errors carry RDF4J's types (`MALFORMED QUERY`, `MALFORMED DATA`, `QUERY
   EVALUATION ERROR`), which the client turns into its exceptions.
+- **Refused writes.** A dataset that [refuses the writes that break its
+  shapes](#refusing-writes-that-break-the-shapes) answers `409` with the report as
+  `application/shacl-validation-report+n-quads`, as RDF4J's own SHACL store does (#1661). The
+  Java client throws a `RepositoryException` (an `UpdateExecutionException` for an update) whose
+  cause is a `ValidationException`; its `validationReportAsModel()` has the violations. Nothing
+  is written. A transaction refused at `COMMIT` stays open, to roll it back or to add what is
+  missing and commit again.
 
 RDF4J's repository test suite (`rdf4j-repository-testsuite` 5.3.2) passes 383 of its 497 tests
 against `HTTPRepository`. The differences:

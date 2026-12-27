@@ -198,6 +198,163 @@ fn a_write_that_adds_a_violation_is_refused_on_every_protocol() {
     assert_eq!(update(&base, "kg", &insert).0, 200);
 }
 
+/// A workspace works on a copy that refuses nothing; what it sends back to the dataset, its
+/// changes as a patch, is refused like any other write (#1661).
+#[test]
+fn the_changes_of_a_workspace_are_refused_when_they_add_a_violation() {
+    let dir = tripletrail_testdir::tempdir("on-violation-workspace");
+    let base = serve(&dir, DATA, false, None);
+    put_shapes(&base, "kg", SHAPES);
+    assert_eq!(set(&base, "kg", "refuse").0, 200);
+    let before = all(&base, "kg");
+    let own = |method: &str, path: &str, kind: &str, body: &str| {
+        let (status, _, text) = answer(
+            ureq::request(method, &format!("{base}/$/workspaces{path}"))
+                .set("Authorization", &format!("Bearer {TOKEN}"))
+                .set("Content-Type", kind)
+                .send_string(body),
+        );
+        assert!(status < 300, "{status} {text}");
+        text
+    };
+    let made: Value = serde_json::from_str(&own(
+        "POST",
+        "",
+        "application/json",
+        r#"{"files": {"README.md": "x"}}"#,
+    ))
+    .unwrap();
+    let id = made["id"].as_str().unwrap();
+    let overlay = format!("/{id}/overlay");
+    own("POST", &overlay, "application/json", r#"{"dataset": "kg"}"#);
+    own(
+        "POST",
+        &format!("/{id}/update"),
+        "application/sparql-update",
+        "INSERT DATA { <http://example.com/x> a <http://example.com/Person> }",
+    );
+    let (_, _, patch) = answer(
+        ureq::get(&format!("{base}/$/workspaces{overlay}/patch"))
+            .set("Authorization", &format!("Bearer {TOKEN}"))
+            .call(),
+    );
+    assert!(patch.contains("A <http://example.com/x>"), "{patch}");
+    let (status, _, body) = post(&base, "kg/patch", "application/rdf-patch", "*/*", &patch);
+    assert_eq!(status, 422, "{body}");
+    assert!(body.contains("A person has a name"), "{body}");
+    assert_eq!(all(&base, "kg"), before);
+}
+
+/// RDF4J's client raises its `ValidationException` for a `409` with a report of the type that
+/// RDF4J's own SHACL store sends (#1661).
+#[test]
+fn rdf4j_gets_the_report_that_its_client_reads() {
+    let dir = tripletrail_testdir::tempdir("on-violation-rdf4j");
+    let base = serve(&dir, DATA, false, None);
+    put_shapes(&base, "kg", SHAPES);
+    let repo = format!("{base}/rdf4j-server/repositories/kg");
+    let send = |method: &str, url: &str, kind: &str, body: &str| {
+        let r = ureq::request(method, url)
+            .set("Authorization", &format!("Bearer {TOKEN}"))
+            .set("Content-Type", kind)
+            .send_string(body);
+        let full = match &r {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => {
+                r.header("Content-Type").unwrap_or_default().to_owned()
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let (status, _, body) = answer(r);
+        (status, full, body)
+    };
+    let nameless = "<http://example.com/caf\u{e9}> a <http://example.com/Person> .";
+    let statements = format!("{repo}/statements");
+    // With the setting off nothing changes.
+    let (status, _, body) = send("POST", &statements, "text/turtle", nameless);
+    assert_eq!(status, 204, "{body}");
+    let gone = "DELETE DATA { <http://example.com/caf\u{e9}> a <http://example.com/Person> }";
+    assert_eq!(
+        send("POST", &statements, "application/sparql-update", gone).0,
+        204
+    );
+    assert_eq!(set(&base, "kg", "refuse").0, 200);
+    let before = all(&base, "kg");
+
+    let refused = |(status, kind, body): (u16, String, String)| {
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(
+            kind,
+            "application/shacl-validation-report+n-quads; charset=utf-8"
+        );
+        let report: Vec<_> = tripletrail::oxigraph::io::RdfParser::from_format(RdfFormat::NQuads)
+            .for_slice(body.as_bytes())
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            report
+                .iter()
+                .any(|q| q.predicate.as_str().ends_with("#conforms")
+                    && q.object.to_string().starts_with("\"false\"")),
+            "{body}"
+        );
+        assert!(
+            report
+                .iter()
+                .any(|q| q.predicate.as_str().ends_with("#resultMessage")
+                    && q.object.to_string() == "\"A person has a name\""),
+            "{body}"
+        );
+        assert_eq!(all(&base, "kg"), before);
+        body
+    };
+    let body = refused(send("POST", &statements, "text/turtle", nameless));
+    assert!(
+        body.contains("focusNode> <http://example.com/caf\u{e9}>"),
+        "{body}"
+    );
+    refused(send("PUT", &statements, "text/turtle", nameless));
+    let update = "DELETE WHERE { ?s <http://example.com/name> \"Ann\" }";
+    refused(send(
+        "POST",
+        &statements,
+        "application/sparql-update",
+        update,
+    ));
+    let pattern = "?pred=%3Chttp%3A%2F%2Fexample.com%2Fname%3E&context=null";
+    refused(send(
+        "DELETE",
+        &format!("{statements}{pattern}"),
+        "text/plain",
+        "",
+    ));
+
+    // A transaction is refused at its commit, stays open, and can be rolled back or repaired.
+    let begin = || {
+        let r = ureq::post(&format!("{repo}/transactions"))
+            .set("Authorization", &format!("Bearer {TOKEN}"))
+            .call()
+            .unwrap();
+        assert_eq!(r.status(), 201);
+        r.header("Location").unwrap().to_owned()
+    };
+    let act = |t: &str, action: &str, body: &str| {
+        send("PUT", &format!("{t}?action={action}"), "text/turtle", body)
+    };
+    let t = begin();
+    assert_eq!(act(&t, "ADD", nameless).0, 200);
+    refused(act(&t, "COMMIT", ""));
+    assert_eq!(send("DELETE", &t, "text/plain", "").0, 204);
+    assert_eq!(act(&t, "COMMIT", "").0, 404);
+    assert_eq!(all(&base, "kg"), before);
+    let t = begin();
+    assert_eq!(act(&t, "ADD", nameless).0, 200);
+    refused(act(&t, "COMMIT", ""));
+    let name = "<http://example.com/caf\u{e9}> <http://example.com/name> \"Caf\u{e9}\" .";
+    assert_eq!(act(&t, "ADD", name).0, 200);
+    assert_eq!(act(&t, "COMMIT", "").0, 200);
+    assert_eq!(all(&base, "kg").len(), before.len() + 2);
+}
+
 /// A load past the limit changes nothing, also where a PUT would have emptied the graph.
 #[test]
 fn a_load_that_is_too_large_to_check_is_a_413() {
