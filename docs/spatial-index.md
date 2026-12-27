@@ -122,6 +122,8 @@ geometry of one side:
 - Otherwise, if the two variables are bound by parts of the pattern that share no variable, each
   side is evaluated on its own (a `SELECT DISTINCT ?w` over its triples) and the smaller side
   probes, keeping only partners from the larger side.
+- Otherwise, if the pattern gives at most four times as many rows as there are geometries by the
+  estimate (`?a ex:nr ?n . ?b ex:nr ?n`, #2439), the FILTER tests those rows.
 - Otherwise every indexed geometry probes, up to 2 million candidate pairs; beyond that the
   FILTER is left to the evaluator. With the cost model and from 2000 indexed geometries, this
   join of every geometry with every other is swept instead (below). The sweep's time grows
@@ -198,7 +200,10 @@ of both geometries on every call:
   inside the other geometry or a crossing pair of edges, and never build the matrix.
 
 A polygon's edges are indexed once, in horizontal bands, and kept with its parsed geometry, so a
-polygon met by many candidates (a region in a join) is prepared once. The index nested loop
+polygon met by many candidates (a region in a join) is prepared once. A geometry of 16 or more
+coordinates that is tested against one in another coordinate system also keeps its coordinates in
+that system, for the first such system only (#2439): at most as much again as the geometry itself.
+The index nested loop
 tests its candidate pairs on every core, as the sweep does. When one side of a join is clearly
 smaller and probes, the other side is still evaluated if it is at least 4 times smaller than
 the index: candidates of other classes found in the same place (track elements and signals in
@@ -296,13 +301,15 @@ The query is evaluated as written, pair by pair, when:
 `?a geo:sfIntersects ?b` (any relation above) follows the GeoSPARQL Query Rewrite Extension. Each
 side becomes its geometry literal: its own `geo:asWKT` if it is a geometry, its default geometry's,
 or any geometry's if it has no default geometry. The relation is then a FILTER on those literals,
-which goes through the same planning as a written FILTER. If the store asserts relation triples
-with that predicate, the original pattern is unioned in. The rewrite ends in a `DISTINCT` (a
-feature with several geometries matches once); the pattern's blank nodes are kept in it as
-variables of their own and dropped after it, so the rows that differ in a blank node alone stay
-apart (#1542). The "no default geometry" branch uses
-`MINUS` when the side is a variable: `FILTER NOT EXISTS` was evaluated once per row and made the
-all-pairs query 100 times slower.
+which goes through the same planning as a written FILTER. A join on term ids reads each way to
+look a geometry up as rows of its own (#2439), so only the geometries of the classes in the group
+are joined; a small side that meets few geometries in the index probes it instead. If the store
+asserts relation triples with that predicate, the original pattern is unioned in. The rewrite ends
+in a `DISTINCT` (a feature with several geometries matches once); the pattern's blank nodes are
+kept in it as variables of their own and dropped after it, so the rows that differ in a blank node
+alone stay apart (#1542). The "no default geometry" branch uses `MINUS` when the side is a
+variable: `FILTER NOT EXISTS` was evaluated once per row and made the all-pairs query 100 times
+slower. The branch is left out when the store has no `geo:hasDefaultGeometry`.
 
 The relation triples are planned with their whole group (#1518), as the FILTER form is: the
 group's other triples, also those a `VALUES` between them puts in another BGP, and its `VALUES`

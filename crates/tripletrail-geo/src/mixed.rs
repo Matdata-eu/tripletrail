@@ -25,7 +25,7 @@ pub struct EmptyCall {
 const EMPTY_CALLS: usize = 5;
 
 /// What a query's user should know of its coordinate systems, of the query's text (#1997) and of
-/// the compatibility rules (#2029). Read without a lock once it is
+/// the compatibility rules (#2029) and its date patterns (#2267). Read without a lock once it is
 /// known, as a join of two systems refuses every pair (#1928).
 #[derive(Debug, Default)]
 pub struct MixedCrs {
@@ -43,6 +43,8 @@ pub struct MixedCrs {
     unused_rules: OnceLock<String>,
     /// Whether a time with a timezone met one without, and they were not compared.
     times: OnceLock<()>,
+    /// The first letter of a date pattern that has no meaning, as a sentence.
+    pattern: OnceLock<String>,
     /// Why its service calls had no rows; `None` when nobody asks.
     empty_calls: Option<Mutex<Vec<EmptyCall>>>,
     /// What the text of the query already shows.
@@ -114,6 +116,7 @@ impl MixedCrs {
             || self.heights.get().is_some()
             || self.unused_rules.get().is_some()
             || self.times.get().is_some()
+            || self.pattern.get().is_some()
             || !self.empty_calls().is_empty()
     }
 
@@ -175,6 +178,7 @@ impl MixedCrs {
             heights,
             degrees,
             times,
+            self.pattern.get().cloned(),
             self.unused_rules.get().cloned(),
         ]
         .into_iter()
@@ -247,6 +251,19 @@ pub(crate) fn refused(a: &Crs, b: &Crs) {
 pub fn undecided_times() {
     note(|notes| {
         notes.times.get_or_init(|| ());
+    });
+}
+
+/// Notes that `function` gives no value for a date pattern with `letter`, as it knows only
+/// `letters`, for the query on this thread (#2267).
+pub fn unknown_pattern_letter(function: &str, letter: char, letters: &str) {
+    note(|notes| {
+        notes.pattern.get_or_init(|| {
+            one_line(&format!(
+                "{function} gives no value for a pattern with the letter {letter}: it knows \
+                 {letters}. Put text that is not part of the date between single quotes."
+            ))
+        });
     });
 }
 

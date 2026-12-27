@@ -106,6 +106,8 @@ pub struct StService {
     dataset: Option<oxigraph::sparql::QueryDataset>,
     /// What a caller under row rules sees (#202): its sub-selects read only those rows.
     rows: Option<tripletrail_store::RowView>,
+    /// How its sub-selects are planned.
+    sub_selects: tripletrail_store::SubSelects,
 }
 
 impl StService {
@@ -119,6 +121,7 @@ impl StService {
             cancellation: None,
             dataset: None,
             rows: None,
+            sub_selects: tripletrail_store::SubSelects::default(),
         }
     }
 
@@ -140,13 +143,28 @@ impl StService {
         }
     }
 
-    /// A sub-select prepared on this service's dataset.
-    fn prepare(&self, query: spargebra::Query) -> oxigraph::sparql::PreparedSparqlQuery {
-        let mut prepared = self.evaluator().for_query(query);
-        if let Some(dataset) = &self.dataset {
-            *prepared.dataset_mut() = dataset.clone();
+    /// The same service, its sub-selects planned as `sub_selects` says.
+    #[must_use]
+    pub fn with_sub_selects(&self, sub_selects: tripletrail_store::SubSelects) -> Self {
+        Self {
+            sub_selects,
+            ..self.clone()
         }
-        prepared
+    }
+
+    /// The results of a sub-select: what this service's caller may see.
+    fn evaluate(
+        &self,
+        query: spargebra::Query,
+    ) -> Result<QueryResults<'static>, oxigraph::sparql::QueryEvaluationError> {
+        self.sub_selects.evaluate(
+            &self.store,
+            self.evaluator(),
+            query,
+            self.dataset.as_ref(),
+            self.rows.as_ref(),
+            None,
+        )
     }
 
     /// The same service, its sub-selects stopping once `token` is cancelled.
@@ -179,8 +197,7 @@ impl StService {
             base_iri: None,
         };
         let QueryResults::Solutions(solutions) = self
-            .store
-            .execute_in(self.prepare(query), self.rows.as_ref())
+            .evaluate(query)
             .map_err(|e| StError::Input(Box::new(e)))?
         else {
             return Err(bad("the input query must be a SELECT"));

@@ -171,7 +171,7 @@
    * The geometry field: `{el, ds, id, label, value, stored, onChange}`. `value` is a GeoJSON
    * geometry (CRS84) or null; `onChange(geometry, error, crs)` gets each new one, or the text's
    * error. `stored` is `{crs, value, chosen, choose, transform}` for a geometry kept in another
-   * CRS (#2220): its IRI, the geometry in it, whether to start with that one, `choose(asStored)`
+   * CRS (#2220): its IRI, the geometry in it (null for a new one, #2517), whether to start with that one, `choose(asStored)`
    * when the choice changes, and `transform(wkt, crs)` → Promise of the WKT there. `crs` is then
    * that IRI for a geometry given in it.
    */
