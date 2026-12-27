@@ -42,6 +42,8 @@
 //! [`compat`] compiles vehicle compatibility rules (a small vocabulary, [`compat::NS`]) with
 //! one vehicle's values into plain SHACL shapes.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// What a library crate has to say goes through `tripletrail_geo::messages` (#2238).
+#![cfg_attr(not(test), deny(clippy::print_stderr, clippy::print_stdout))]
 
 mod added;
 mod affected;

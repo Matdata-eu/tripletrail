@@ -208,12 +208,12 @@ pub fn saved_transform_stamp(dir: &Path) -> Option<(u64, bool)> {
 /// Says that the saved spatial index was built with the transformations of `stamp`, not
 /// current for this build, and is built again (#523).
 fn note_stale(stamp: u64) {
-    eprintln!(
+    tripletrail_geo::messages::info(format_args!(
         "tripletrail-spatial: the saved spatial index was built with the transformations of \
          {}, this build has {}: building it again",
         tripletrail_geo::describe_transform_stamp(stamp),
         tripletrail_geo::describe_transform_stamp(tripletrail_geo::transform_stamp())
-    );
+    ));
 }
 
 /// Whether one of the projected CRSs `crss` of an index is among the `affected` (#1033): its

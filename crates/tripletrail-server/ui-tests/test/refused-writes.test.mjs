@@ -223,7 +223,7 @@ test("the grid and the CSV import mark the records that the shapes refuse", asyn
   await page.click("#records-save-cells");
   await page.click("#records-diff-save");
   await page.locator(".records-pending-note[role=alert]", { hasText: "Nothing was saved: 1 record was refused, as marked below. This dataset refuses writes that break its shapes." }).waitFor();
-  assert.deepEqual(await page.locator(".records-refused li").allInnerTexts(), ["Mechelen: tracks: A station has a track"]);
+  assert.deepEqual(await page.locator(".records-refused li").allInnerTexts(), ["Mechelen: tracks: A station has a track."]);
   assert.equal(await ask(base, "ex:BXS ex:tracks 12"), true);
   // Both changes wait still: repaired, they are saved.
   await page.locator(".records-pending-count", { hasText: "2 changes in 2 records" }).waitFor();

@@ -34,12 +34,27 @@ pub(crate) fn watch_parsers() {
 }
 
 /// The answer to the request of this thread once it should end.
-fn ended() -> Option<HttpError> {
+pub(crate) fn ended() -> Option<HttpError> {
     if let Some(answer) = stop::current().and_then(|request| request.error()) {
         return Some(answer);
     }
     // Which limit it was, the scope's owner says.
     cancel::stopped_now().then(|| HttpError(503, TIMED_OUT.to_owned()))
+}
+
+/// The quads of a reader that knows nothing of the request, looking at whether to go on.
+pub(crate) fn watched(
+    quads: impl Iterator<Item = Result<Quad, String>>,
+) -> impl Iterator<Item = Result<Quad, BodyError>> {
+    quads.enumerate().map(|(n, quad)| match quad {
+        Ok(_)
+            if n % EVERY == EVERY - 1
+                && let Some(answer) = ended() =>
+        {
+            Err(BodyError::Ended(answer))
+        }
+        quad => quad.map_err(BodyError::Syntax),
+    })
 }
 
 /// The quads of `body`. A JSON-LD body's remote contexts are not fetched.

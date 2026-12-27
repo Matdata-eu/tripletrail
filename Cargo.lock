@@ -4677,6 +4677,7 @@ dependencies = [
  "md-5",
  "oxigraph",
  "oxiri",
+ "oxrdfxml",
  "oxsdatatypes",
  "oxttl",
  "parquet",

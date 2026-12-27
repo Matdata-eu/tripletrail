@@ -6,7 +6,10 @@
 
 (function () {
   const REPO = "https://github.com/Matdata-eu/tripletrail";
-  const VERSION = document.currentScript.dataset.version;
+  // The server's version; none on the page with --hide-version, when only a signed-in caller is
+  // told: see load().
+  let version = document.currentScript.dataset.version || "";
+  const HIDDEN = !version;
   const MATGUI = document.currentScript.dataset.matgui;
   // The server's own name, help page and e-mail (--site-name, --support-url, --contact-email; #262).
   const SITE = document.documentElement.dataset.siteName || "TripleTrail";
@@ -198,8 +201,8 @@
   // ---------- what's new ----------
   let releases = [];
   const latest = () => (releases[0] && releases[0].version) || "";
-  /** Whether version `a` is newer than `b`: 1.0.0 comes after 1.0.0-rc.2, and that after
-   *  1.0.0-rc.1. A version that can't be read counts as the oldest. */
+  /** Whether version `a` is newer than `b`: 3.0.0 comes after 3.0.0-rc.2, and that after
+   *  3.0.0-rc.1. A version that can't be read counts as the oldest. */
   function newer(a, b) {
     const [pa, pb] = [a, b].map((v) => /^(\d+(?:\.\d+)*)(?:-([^+]+))?(?:\+.*)?$/.exec(String(v).trim()));
     if (!pa || !pb) return !!pa;
@@ -241,11 +244,11 @@
           GROUPS.filter(([k]) => r[k] && r[k].length).map(([k, title]) =>
             el("div", { class: "wn-group wn-" + k }, el("span", { class: "wn-tag" }, title),
               el("ul", {}, r[k].map((item) => el("li", {}, item)))))))
-        : el("p", { class: "muted" }, "The release notes could not be loaded.")));
+        : el("p", { class: "muted" }, HIDDEN ? "This server shows its version and the release notes only to signed-in users." : "The release notes could not be loaded.")));
     news.showModal();
     markNewsSeen();
   }
-  const whatsNewLink = (from) => linkBtn(`What's new in version ${latest() || VERSION}`, () => { from.close(); openWhatsNew(); });
+  const whatsNewLink = (from) => linkBtn("What's new" + (latest() || version ? ` in version ${latest() || version}` : ""), () => { from.close(); openWhatsNew(); });
 
   // ---------- about ----------
   let about = null;
@@ -284,16 +287,22 @@
             link(MATGUI + "LICENSE", "licence"),
             "), with ", link("https://leafletjs.com/", "Leaflet"), " and ", link("https://www.openstreetmap.org/copyright", "© OpenStreetMap contributors"), " on its map"),
           el("li", {}, "Made by ", link("https://matdata.eu", "Matdata"))),
-        el("p", { class: "muted small" }, `Version ${VERSION}`)));
+        el("p", { class: "muted small" }, version ? `Version ${version}` : "This server shows its version only to signed-in users.")));
     d.showModal();
   }
 
   // ---------- start ----------
   document.getElementById("help-btn").addEventListener("click", openTour);
   document.getElementById("about-btn").addEventListener("click", openAbout);
-  fetch("/$/ui/whats-new.json").then((r) => (r.ok ? r.json() : [])).catch(() => []).then((list) => {
+  /** The version (with --hide-version) and the release notes, asked for with the caller's key. */
+  async function load() {
+    const token = HIDDEN && store.get("tripletrail-admin-token");
+    const ask = (path) => fetch(path, token ? { headers: { Authorization: "Bearer " + token } } : {})
+      .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const [config, list] = await Promise.all([HIDDEN ? ask("/$/ui/config.json") : null, ask("/$/ui/whats-new.json")]);
+    if (HIDDEN) version = (config && config.version) || "";
     releases = Array.isArray(list) ? list : [];
-    if (!latest()) return;
+    if (!latest()) { if (HIDDEN) showDot(false); return; }
     if (store.get(NEWS_KEY) == null) {
       // A first visit only remembers the latest release; a browser that used the UI before
       // (it keeps the theme or the token) gets the dot. The tour's key ships with this
@@ -302,7 +311,9 @@
       if (!returning) { markNewsSeen(); return; }
     }
     showDot(newer(latest(), store.get(NEWS_KEY) || "0"));
-  });
+  }
+  load();
+  if (HIDDEN) document.addEventListener("tripletrail-key", load);
   // The tour shows the Datasets page first, so it starts there, on a first visit (#806): not
   // over a page reached by a task link (Import, Records, Explore, a describe link), nor over a
   // dataset's dialog. A visit that starts elsewhere has it when it reaches the Datasets page.

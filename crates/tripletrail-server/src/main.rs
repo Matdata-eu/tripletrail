@@ -200,8 +200,8 @@ enum Command {
         /// that took 10 s or more.
         #[arg(long)]
         verbose: bool,
-        /// Files (format from the extension: .ttl, .nt, .nq, .trig, .rdf..., .parquet for
-        /// GeoParquet, and .rete).
+        /// Files (format from the extension: .ttl, .nt, .nq, .trig, .rdf, .brf..., .parquet
+        /// for GeoParquet, and .rete).
         files: Vec<PathBuf>,
     },
     /// Writes the triples that RDFS or OWL 2 RL entails from a dataset or files.
@@ -700,7 +700,8 @@ enum Command {
         /// The format of the input files, when their extensions don't say.
         #[arg(long)]
         syntax: Option<String>,
-        /// The format to write: `nq`, `nt`, `ttl`, `trig`, `rdf` or `jsonld`.
+        /// The format to write: `nq`, `nt`, `ttl`, `trig`, `rdf`, `jsonld`, `rj`, `trix`, `trdf`,
+        /// `prdf` or `brf`.
         #[arg(long)]
         to: Option<String>,
         /// Where to write (standard output if omitted); its extension gives the format.
@@ -1710,7 +1711,8 @@ struct ServeUiArgs {
     #[arg(long, env = "TRIPLETRAIL_UI_CSS", value_name = "FILE")]
     ui_css: Option<String>,
     /// Leave the version out of the `Server` header (`TripleTrail` instead of
-    /// `TripleTrail/0.2.0`), for security scans that flag it.
+    /// `TripleTrail/0.2.0`) and of the answers to callers without credentials, for security
+    /// scans that flag it.
     #[arg(long, env = "TRIPLETRAIL_HIDE_VERSION")]
     hide_version: bool,
     /// A directory of example queries for the web UI's Query page: `.rq` files, each titled by
@@ -2601,6 +2603,32 @@ fn load_file_with(
                     .load(
                         parser(format)?,
                         std::io::BufReader::with_capacity(1 << 20, reader),
+                    )
+                    .map_err(in_file)?;
+                Ok(())
+            })?;
+        }
+        // Binary RDF (#2291), GraphDB's export: read as it streams, as N-Quads.
+        Some(tripletrail_server::rdf_formats::Format::BinaryRdf) => {
+            let file = std::fs::File::open(path).map_err(|e| file_error(path, e))?;
+            let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+            let read = std::sync::atomic::AtomicU64::new(0);
+            let reader = Counted {
+                inner: file,
+                read: &read,
+            };
+            let reader = std::io::BufReader::with_capacity(
+                1 << 20,
+                tripletrail_server::rdf_formats::unpacked(reader, compressed),
+            );
+            let nquads = tripletrail_server::rdf_formats::AsNQuads::new(
+                tripletrail_server::binary_rdf::read(reader),
+            );
+            with_load_progress(engine, path, size, &read, started, || {
+                engine
+                    .load(
+                        parser(RdfFormat::NQuads)?,
+                        std::io::BufReader::with_capacity(1 << 20, nquads),
                     )
                     .map_err(in_file)?;
                 Ok(())

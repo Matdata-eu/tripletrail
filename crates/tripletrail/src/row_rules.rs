@@ -628,10 +628,10 @@ impl Engine {
             Err(_) => "panicked".to_owned(),
         };
         let shapes: Vec<String> = rules.rules.iter().map(|r| r.shape().to_string()).collect();
-        eprintln!(
+        tripletrail_geo::messages::error(format_args!(
             "tripletrail: the row rules could not be computed (shapes: {}): {why}",
             shapes.join(", ")
-        );
+        ));
     }
 
     /// The compute a read under `rules` started: over the store as it is now, and again while a

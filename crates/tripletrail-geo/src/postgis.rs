@@ -601,7 +601,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, n] = args else { return None };
             let g = geom(a)?;
-            let i = usize::try_from(int(n)? - 1).ok()?;
+            let i = usize::try_from(int(n)?).ok()?.checked_sub(1)?;
             out(
                 Geometry::LineString(polygon(&g.geometry)?.interiors().get(i)?.clone()),
                 &g.crs,

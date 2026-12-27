@@ -2665,16 +2665,6 @@ pub(crate) fn escape(s: &str) -> String {
     out
 }
 
-/// Where the page's scripts are: the tools app's versioned files when it is served (#1335),
-/// else the admin UI's.
-fn ui_scripts(links: &PageLinks) -> String {
-    if links.tools {
-        crate::ui::tools_assets()
-    } else {
-        crate::ui::admin_assets()
-    }
-}
-
 /// How the page links to things: a resource's own page, and the documents of this one.
 pub(crate) struct PageLinks<'a> {
     pub(crate) href: &'a dyn Fn(&str) -> String,
@@ -2685,6 +2675,9 @@ pub(crate) struct PageLinks<'a> {
     /// Whether the links to the dataset's map and Explore open the tools app at `/~/`
     /// (#1334), rather than the admin UI's pages.
     pub(crate) tools: bool,
+    /// Where the page's scripts are: the tools app's files when it is served (#1335), else the
+    /// admin UI's.
+    pub(crate) scripts: &'a str,
     /// The tools the dataset has (`--tools-config`): no link to another (#2155).
     pub(crate) offered: &'a [&'static str],
     /// The raster tiles under it and their attribution (`--map-tiles`); none: no base map.
@@ -5966,7 +5959,7 @@ fn map(out: &mut String, own: &[Geometry], context: &[Geometry], links: &PageLin
                 )
             })
             .unwrap_or_default();
-        let scripts = ui_scripts(links);
+        let scripts = links.scripts;
         let _ = write!(
             out,
             "<div class=\"live-map\" id=\"mg-live-map\"{basemap} hidden></div>\
@@ -6402,14 +6395,14 @@ pub(crate) fn html(view: &View, links: &PageLinks<'_>) -> String {
         let _ = write!(
             out,
             "<script type=\"module\" src=\"{}describe.js\"></script>",
-            ui_scripts(links)
+            links.scripts
         );
     }
     out.push_str("</body></html>\n");
     if links.tools {
         // With the tools app, which shows this page in a frame, the brand's files come from
         // its paths too (#1335): nothing under `/$/`.
-        out = crate::ui::tools_brand_paths(&out);
+        out = crate::ui::tools_brand_paths(&out, links.scripts);
     }
     out
 }

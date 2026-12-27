@@ -23,6 +23,8 @@
 //! [Facade-X]: https://w3c-facade-x.github.io/facade-x-specs/
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// What a library crate has to say goes through `tripletrail_geo::messages` (#2238).
+#![cfg_attr(not(test), deny(clippy::print_stderr, clippy::print_stdout))]
 
 mod archive;
 mod correlate;

@@ -328,3 +328,70 @@ fn relations_take_wide_boxes_as_drawn() {
     let planar = format!("st:ST_Area({})", boxed(-170, 170));
     assert_eq!(number(&e, &planar), 340.0 * 160.0);
 }
+
+/// Edges over exactly 180 or 360 degrees follow the map (#2493): the areas of boxes and bands,
+/// from the authalic latitudes of the ellipsoid.
+#[test]
+fn areas_with_edges_over_half_the_earth_or_all_of_it() {
+    let engine = Engine::new().unwrap();
+    let (e2, half) = (0.006_694_379_990_141_f64, 255_032_810_862_044.2);
+    let q = |lat: f64| {
+        let (s, e) = (lat.to_radians().sin(), e2.sqrt());
+        (1.0 - e2) * (s / (1.0 - e2 * s * s) + (e * s).atanh() / e)
+    };
+    // The area of a box from one latitude to another, `width` degrees wide.
+    let area =
+        |south: f64, north: f64, width: f64| half * (q(north) - q(south)) / q(90.0) * width / 360.0;
+    let world = "-180 -90,180 -90,180 90,-180 90,-180 -90";
+    let band = "-180 10,180 10,180 20,-180 20,-180 10";
+    for (rings, expected) in [
+        (format!("({world})"), area(-90.0, 90.0, 360.0)),
+        (format!("({band})"), area(10.0, 20.0, 360.0)),
+        (
+            "(-180 20,180 20,180 10,-180 10,-180 20)".into(),
+            area(10.0, 20.0, 360.0),
+        ),
+        (
+            "(0 10,360 10,360 20,0 20,0 10)".into(),
+            area(10.0, 20.0, 360.0),
+        ),
+        (
+            "(-180 10,0 10,0 20,-180 20,-180 10)".into(),
+            area(10.0, 20.0, 180.0),
+        ),
+        (
+            "(-180 10,0 10,180 10,180 20,0 20,-180 20,-180 10)".into(),
+            area(10.0, 20.0, 360.0),
+        ),
+        ("(0 0,180 0,180 50,0 50,0 0)".into(), area(0.0, 50.0, 180.0)),
+        (
+            "(-180 60,180 60,180 90,-180 90,-180 60)".into(),
+            area(60.0, 90.0, 360.0),
+        ),
+        (
+            "(-180 -80,180 -80,180 80,-180 80,-180 -80)".into(),
+            area(-80.0, 80.0, 360.0),
+        ),
+        (
+            "(-180 -90,0 -90,0 90,-180 90,-180 -90)".into(),
+            area(-90.0, 90.0, 180.0),
+        ),
+        // A hole of the same kind.
+        (
+            format!("({world}),({band})"),
+            area(-90.0, 90.0, 360.0) - area(10.0, 20.0, 360.0),
+        ),
+    ] {
+        let polygon = wkt(&format!("POLYGON({rings})"));
+        for call in [
+            format!("geof:metricArea({polygon})"),
+            format!("geof:area({polygon}, uom:squareMetre)"),
+        ] {
+            let got = number(&engine, &call);
+            assert!(
+                (got / expected - 1.0).abs() < 1e-3,
+                "{call}: {got}, not {expected}"
+            );
+        }
+    }
+}

@@ -871,10 +871,10 @@ impl Durable {
         let mut s = self.lock();
         s.appending = false;
         if let (Err(e), None) = (cut, &s.failed) {
-            eprintln!(
+            tripletrail_geo::messages::error(format_args!(
                 "tripletrail-store: taking a failed write out of the write-ahead log failed \
                  ({e}): refusing writes until the store is reopened"
-            );
+            ));
             s.failed = Some((e.kind(), e.to_string()));
         }
         if s.failed.is_some() {
@@ -941,11 +941,11 @@ impl Durable {
                     if s.failed.is_none() {
                         // Commits applied since the last good sync stay readable until the
                         // store is reopened, though their callers got an error.
-                        eprintln!(
+                        tripletrail_geo::messages::error(format_args!(
                             "tripletrail-store: syncing the write-ahead log failed ({e}): \
                              refusing writes until the store is reopened; commits since the \
                              last good sync are not kept"
-                        );
+                        ));
                     }
                     s.failed = Some((e.kind(), e.to_string()));
                     s.cut_to_synced();
@@ -1498,14 +1498,14 @@ fn note_stale_stamps(dir: &Path, mut stale: Vec<u64>) {
     stale.sort_unstable();
     stale.dedup();
     for s in stale {
-        eprintln!(
+        tripletrail_geo::messages::info(format_args!(
             "tripletrail-store: the geometries' lon/lat boxes in {} were derived with the \
              transformations of {}, this build has {}: deriving them again (saved at the next \
              checkpoint)",
             dir.display(),
             tripletrail_geo::describe_transform_stamp(s),
             tripletrail_geo::describe_transform_stamp(now)
-        );
+        ));
     }
 }
 
@@ -1602,11 +1602,11 @@ fn remove_stale(dir: &Path, keep: u64, archive: Option<&Path>, keep_from: u64) {
                 && let Err(e) = archive_log(&entry.path(), &archive.join(name.as_ref()))
             {
                 // Kept, to be archived at the next checkpoint.
-                eprintln!(
+                tripletrail_geo::messages::warning(format_args!(
                     "tripletrail-store: archiving {} to {}: {e}",
                     entry.path().display(),
                     archive.display()
-                );
+                ));
                 continue;
             }
             if n >= keep_from && n < keep {
@@ -1654,9 +1654,9 @@ fn remove_later(dir: PathBuf) {
         match spawned {
             Ok(_) => Some(tx),
             Err(e) => {
-                eprintln!(
+                tripletrail_geo::messages::warning(format_args!(
                     "tripletrail-store: old checkpoints are deleted as they are replaced: {e}"
-                );
+                ));
                 None
             }
         }
@@ -2463,7 +2463,9 @@ impl Disk {
         self.dict_pieces = pieces;
         self.generation = next;
         if let Err(e) = synced {
-            eprintln!("tripletrail-store: the older files are kept, the new ones not synced: {e}");
+            tripletrail_geo::messages::warning(format_args!(
+                "tripletrail-store: the older files are kept, the new ones not synced: {e}"
+            ));
             return Ok(());
         }
         // Every older generation: on Windows, files still mapped (by the store, or by

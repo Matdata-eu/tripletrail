@@ -16,7 +16,8 @@
 // - Deleting says first how many links to the record would be left (a dry `DELETE`).
 // - The geometry (#1156), when the OGC API can write the class's (`collection`), is WKT with a
 //   map to draw on (records-geometry.js), written by a `PATCH` of the record's feature after
-//   the keys; the server writes it in the CRS of the literal it replaces.
+//   the keys; the server writes it in the CRS of the literal it replaces. It can be given in
+//   that CRS as well (#2220): it is then written as it is.
 "use strict";
 
 (function (root) {
@@ -75,6 +76,25 @@
     return out;
   }
 
+  /** The property's name and the SHACL term of each message given out, by its key and text: the
+   *  lists by key hold the text alone. */
+  const about = new Map();
+  function remember(e, message) {
+    if (about.size > 5000) about.clear();
+    about.set((e.key || "") + "\n" + message, { name: e.name, constraint: e.constraint });
+  }
+  /** A message where its property is not beside it: with the property's name in front, unless it
+   *  begins with it, as the server's own sentences do (#2244). */
+  function withName(k, message) {
+    const name = (about.get(k + "\n" + message) || {}).name || k;
+    return !name || message.startsWith(name) ? message : name + ": " + message;
+  }
+  /** The SHACL constraint behind a message, for a tooltip; null when there is none. */
+  function term(k, message) {
+    const c = (about.get(k + "\n" + message) || {}).constraint;
+    return c && c !== "notChecked" ? "SHACL: " + c : null;
+  }
+
   /** One problem in words. A refused write (#1662) also breaks the shapes at other records:
    *  those are named, with the property and the value, unless the record is `own`. */
   function said(e, own) {
@@ -93,6 +113,7 @@
     for (const e of (problem && (problem.errors || problem.violations)) || []) {
       const list = (out[e.key || ""] ||= []);
       const message = said(e, own);
+      remember(e, message);
       if (!list.includes(message)) list.push(message);
     }
     if (problem && problem.resultCount > (problem.errors || []).length) {
@@ -129,6 +150,7 @@
     for (const v of (answer && answer.violations) || []) {
       const list = (out[v.constraint === "notChecked" ? NOT_CHECKED : v.key || ""] ||= []);
       const message = v.message || "Breaks the shapes";
+      remember(v, message);
       if (!list.includes(message)) list.push(message);
     }
     return out;
@@ -218,20 +240,25 @@
   let ui = null;
   let el = null;
 
-  /** Fetches `path` with the page's token and view-as headers; answers status, ETag and body. */
-  async function call(method, path, body, headers) {
+  /** Whether a geometry box starts with the CRS the geometry is stored in (#2220). */
+  const AS_STORED = "tripletrail-geometry-as-stored";
+
+  /** Fetches `path` with the page's token and view-as headers; answers status, ETag and body.
+   *  `raw` is a body that is no JSON, its type among the `headers`. */
+  async function call(method, path, body, headers, raw) {
     const h = { "X-TripleTrail-Client": "ui", Accept: "application/json", ...ui.viewAs.headers(), ...(headers || {}) };
     const token = ui.store.get(ui.TOKEN_KEY);
     if (token) h.Authorization = "Bearer " + token;
     if (body !== undefined) h["Content-Type"] = "application/json";
-    const r = await fetch(path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await fetch(path, { method, headers: h, body: body === undefined ? raw : JSON.stringify(body) });
     const text = await r.text();
     let json = null;
     try { json = window.TripleTrailKit.parseJson(text); } catch (e) { /* text */ }
     if (r.status === 401) ui.openToken("Writing records needs a token that may write.");
     // An error is a problem (RFC 9457): its detail says what is wrong.
     const said = json && typeof json.detail === "string" ? json.detail : text.trim();
-    return { status: r.status, etag: r.headers.get("ETag"), flagged: Number(r.headers.get("TripleTrail-Violations")) || 0, json, text: said };
+    return { status: r.status, etag: r.headers.get("ETag"), flagged: Number(r.headers.get("TripleTrail-Violations")) || 0,
+      storedCrs: (r.headers.get("TripleTrail-Stored-Crs") || "").replace(/^<|>$/g, ""), json, text: said };
   }
 
   /**
@@ -274,14 +301,19 @@
       etag = r.etag;
       record = r.json || {};
     }
-    // The geometry as read (CRS84), as edited now (undefined while its text cannot be read), the
-    // feature's ETag and the text's error.
-    const geo = geoKey ? { original: null, now: null, etag: null, error: null } : null;
+    // The geometry as read (CRS84), as edited now (undefined while its text cannot be read) with
+    // the CRS it was given in when that is the stored one (`crs`), the feature's ETag and the
+    // text's error; `stored` is the geometry in that CRS, when it is not CRS84 (#2220).
+    const geo = geoKey ? { original: null, now: null, crs: null, stored: null, etag: null, error: null } : null;
     if (geo && ctx.iri) {
       const r = await call("GET", items + enc(ctx.iri) + "?f=json");
       if (r.status === 200) {
         geo.original = geo.now = (r.json && r.json.geometry) || null;
         geo.etag = r.etag;
+        if (r.storedCrs) {
+          const own = await call("GET", items + enc(ctx.iri) + "?f=json&crs=" + enc(r.storedCrs));
+          if (own.status === 200 && own.etag === r.etag && own.json) geo.stored = { crs: r.storedCrs, value: Geometry.numbers(own.json.geometry) };
+        }
       }
     }
     const where = ctx.iri ? { graphs: [] } : await graphsFor(ui, ctx.ds, ctx.cls);
@@ -295,7 +327,11 @@
     const nameOf = (iri) => names.get(iri) || shortName(iri);
     const title = ctx.iri ? ctx.label || (view && view.label) || shortName(ctx.iri) : null;
     if (ctx.iri) box.setAttribute("aria-label", "Edit " + title);
-    const geoChanged = () => !!geo && geo.now !== undefined && !Geometry.same(geo.now, geo.original);
+    const geoText = () => (geo.crs ? "<" + geo.crs + "> " + Geometry.exactWkt(geo.now) : Geometry.toWkt(geo.now));
+    const geoChanged = () => !!geo && geo.now !== undefined
+      && (geo.crs ? Geometry.exactWkt(geo.now) !== Geometry.exactWkt(geo.stored.value) : !Geometry.same(geo.now, geo.original));
+    /** The headers of a write of the geometry: the feature's `tag`, and the CRS it is given in. */
+    const geoHeaders = (tag) => ({ ...(tag ? { "If-Match": tag } : {}), ...(geo.crs ? { "Content-Crs": "<" + geo.crs + ">" } : {}) });
     // The values being edited, by key: a list per key (rows for text with a language).
     const values = {};
     for (const f of fields) values[f.key] = f.lang ? langRows(record[f.key]) : listOf(record[f.key]);
@@ -339,7 +375,7 @@
     async function check() {
       const body = payload();
       if (noGraph()) { status.textContent = "Choose the graph that the record goes to."; return; }
-      const text = graph + JSON.stringify(body) + (geo ? "|" + (geo.error ? "!" : Geometry.toWkt(geo.now)) : "");
+      const text = graph + JSON.stringify(body) + (geo ? "|" + (geo.error ? "!" : geoText()) : "");
       if (text === checkedFor) return;
       checkedFor = text;
       const r = ctx.iri
@@ -352,7 +388,7 @@
       let geoFlags = [];
       let geoErrors = null; // of a geometry that the shapes refuse, by key
       if (!refused && geoChanged() && ctx.iri) {
-        const g = await call("PATCH", items + enc(ctx.iri) + "?dry=true", { geometry: geo.now }, geo.etag ? { "If-Match": geo.etag } : {});
+        const g = await call("PATCH", items + enc(ctx.iri) + "?dry=true", { geometry: geo.now }, geoHeaders(geo.etag));
         if (text !== checkedFor) return;
         if (g.status === 200 && g.json && g.json.refused) geoErrors = refusedByKey(g.json, ctx.iri).errors;
         else if (g.status === 200) geoFlags = ((g.json && g.json.violations) || []).map((v) => v.message || "Breaks the shapes");
@@ -390,17 +426,17 @@
       if (errors) { answered = errors; warnings = kept || {}; }
       // Each message with whether it is a warning (a shape's violation) or an error.
       const byKey = {};
-      for (const [k, list] of Object.entries(answered)) byKey[k] = list.map((m) => [m, false]);
-      for (const [k, list] of Object.entries(warnings)) (byKey[k] ||= []).push(...list.map((m) => [m, true]));
+      for (const [k, list] of Object.entries(answered)) byKey[k] = list.map((m) => [m, false, term(k, m)]);
+      for (const [k, list] of Object.entries(warnings)) (byKey[k] ||= []).push(...list.map((m) => [m, true, term(k, m)]));
       for (const k of new Set(unpicked.values())) (byKey[k] ||= []).unshift(["Pick a record from the list, or give an IRI.", false]);
       for (const [k, message] of misread.values()) (byKey[k] ||= []).unshift([message, false]);
       const draw = (node, list) => {
-        node.replaceChildren(...list.map(([m, w]) => el("span", w ? { class: "warn" } : {}, m)));
+        node.replaceChildren(...list.map(([m, w, title]) => el("span", { class: w ? "warn" : null, title: title || null }, m)));
         node.hidden = !list.length;
         node.classList.toggle("warn", list.length > 0 && list.every(([, w]) => w));
       };
       for (const [k, node] of Object.entries(problems)) if (k) draw(node, byKey[k] || []);
-      draw(problems[""], Object.entries(byKey).filter(([k]) => !(k in problems) || !k).flatMap(([k, list]) => list.map(([m, w]) => [(k ? k + ": " : "") + m, w])));
+      draw(problems[""], Object.entries(byKey).filter(([k]) => !(k in problems) || !k).flatMap(([k, list]) => list.map(([m, w, title]) => [withName(k, m), w, title])));
     }
 
     /** The control for one value of field `f` at `i`. */
@@ -533,6 +569,15 @@
           d ? el("span", { class: "muted small" }, d.values.map((v) => "“" + (f.class ? nameOf(v) : v) + "”").join(", ") + ": " + derivedFrom(d).replace(/^D/, "d")) : null));
     }
 
+    /** `wkt` in `crs`, by the server's `geof:transform`; null when it has no place there. */
+    async function transform(wkt, crs) {
+      const r = await call("POST", "/" + enc(ctx.ds) + "/sparql", undefined, { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json" },
+        `SELECT (<http://www.opengis.net/def/function/geosparql/transform>("${wkt}"^^<http://www.opengis.net/ont/geosparql#wktLiteral>, <${crs}>) AS ?w) {}`);
+      if (r.status !== 200 || !r.json) throw new Error(r.text || "the server answers " + r.status);
+      const [row] = r.json.results.bindings;
+      return row && row.w ? row.w.value : null;
+    }
+
     /** The geometry's text and map (records-geometry.js), and what the server says of it. */
     function geometryField() {
       const id = "records-edit-" + geoKey.key;
@@ -540,7 +585,9 @@
       const problem = el("span", { class: "records-edit-problem", role: "alert", hidden: true });
       problems[geoKey.key] = problem;
       const editor = Geometry.field({ el, ds: ctx.ds, id, label, value: geo.original,
-        onChange: (g, error) => { geo.now = g; geo.error = error || null; later(); } });
+        stored: geo.stored && { ...geo.stored, chosen: ui.store.get(AS_STORED) === "1",
+          choose: (own) => ui.store.set(AS_STORED, own ? "1" : ""), transform },
+        onChange: (g, error, crs) => { geo.now = g; geo.crs = crs || null; geo.error = error || null; later(); } });
       return el("div", { class: "shapes-field records-field records-edit-field records-edit-geometry", "data-key": geoKey.key },
         el("label", { class: "records-label", for: id }, label),
         el("span", {}, editor, problem));
@@ -636,7 +683,7 @@
         }
         tag = now.etag;
       }
-      const g = await call("PATCH", items + enc(iri), { geometry: geo.now }, tag ? { "If-Match": tag } : {});
+      const g = await call("PATCH", items + enc(iri), { geometry: geo.now }, geoHeaders(tag));
       return { ok: g.status === 200, status: g.status, text: g.text || String(g.status), json: g.json, flagged: g.flagged };
     }
 
@@ -729,7 +776,7 @@
     ].filter(Boolean).join(" ");
   }
 
-  const api = { open, graphsFor, graphName, graphParam, graphPicker, staysText, recordStays, violations, said, refusedByKey, isRefusal, REFUSED, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField, listed, unlisted, shortName };
+  const api = { open, graphsFor, graphName, graphParam, graphPicker, staysText, recordStays, violations, said, refusedByKey, isRefusal, REFUSED, flagsByKey, withName, term, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField, listed, unlisted, shortName };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);

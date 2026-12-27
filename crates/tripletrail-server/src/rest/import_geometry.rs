@@ -233,32 +233,16 @@ impl Columns {
                 (geom, known)
             }
         };
-        let lon_lat = tripletrail::geo::transform_geom(&geom, &Crs::Crs84);
-        let given = || {
-            self.columns()
+        let lon_lat = lon_lat_of(&geom, &known).map_err(|why| {
+            let given = self
+                .columns()
                 .iter()
                 .map(|c| cell(*c))
                 .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let Some(lon_lat) = lon_lat.filter(on_the_globe) else {
-            return Err((
-                given(),
-                format!(
-                    "{} cannot be brought from {} to WGS 84",
-                    given(),
-                    known.name
-                ),
-            ));
-        };
-        if let Some(area) = known.area
-            && !within(&lon_lat, area)
-        {
-            return Err((
-                given(),
-                format!("{} lies outside the area of {}", given(), known.name),
-            ));
-        }
+                .join(" ");
+            let message = format!("{given} {why}");
+            (given, message)
+        })?;
         // To about a centimetre, as the OGC API's features give it.
         let rounded = geo::MapCoords::map_coords(&lon_lat.geometry, |c| geo::Coord {
             x: (c.x * 1e7).round() / 1e7,
@@ -270,6 +254,28 @@ impl Columns {
             other => other.to_string(),
         };
         Ok(Some((geom, wkt)))
+    }
+}
+
+/// `g`, in the CRS `known`, in WGS 84; or why its coordinates can't be of that CRS.
+fn lon_lat_of(g: &Geom, known: &Known) -> Result<Geom, String> {
+    let lon_lat = tripletrail::geo::transform_geom(g, &Crs::Crs84)
+        .filter(on_the_globe)
+        .ok_or_else(|| format!("cannot be brought from {} to WGS 84", known.name))?;
+    match known.area {
+        Some(area) if !within(&lon_lat, area) => {
+            Err(format!("lies outside the area of {}", known.name))
+        }
+        _ => Ok(lon_lat),
+    }
+}
+
+/// Why `g`, whose coordinates a client gave in its CRS, can't be there (#2220); `None` when it
+/// can.
+pub(crate) fn misplaced(g: &Geom) -> Option<String> {
+    match known(g.crs.iri()) {
+        Some(known) => lon_lat_of(g, &known).err(),
+        None => Some(format!("is in <{}>, which is not known", g.crs.iri())),
     }
 }
 

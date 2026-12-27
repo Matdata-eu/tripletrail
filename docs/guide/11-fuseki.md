@@ -641,6 +641,24 @@ network.rj: 158 triples
   "https://example.org/rail#ANT": {
 ```
 
+RDF4J's binary RDF (`.brf`, `application/x-binary-rdf`), which GraphDB exports too, is read and
+written in the same places. The RDF4J API answers `/repositories/{id}/statements` in it, the
+format that RDF4J's Java client asks for:
+
+<!-- test: run -->
+```sh
+tripletrail convert network.ttl --output network.brf
+tripletrail convert --count network.brf
+curl -s http://localhost:7878/repositories/ds/statements \
+  -H 'Accept: application/x-binary-rdf' -o export.brf
+tripletrail convert --validate export.brf
+```
+
+<!-- test: output contains -->
+```text
+network.brf: 158 triples
+```
+
 `tripletrail update --data file.ttl --update … --output new.ttl` runs an update on files and
 writes the result, without a dataset folder. Turtle and N-Triples hold one graph, so `dump`
 asks for `--graph IRI` (or `--graph default`) when the dataset has named graphs.

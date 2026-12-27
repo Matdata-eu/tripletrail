@@ -7,6 +7,8 @@
 //! that pass the test, found through the index. The FILTER stays in place, so results are the
 //! same as without the rewrite; the evaluator just no longer calls the function on every row.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// What a library crate has to say goes through `tripletrail_geo::messages` (#2238).
+#![cfg_attr(not(test), deny(clippy::print_stderr, clippy::print_stdout))]
 
 mod cost;
 mod graphs;
