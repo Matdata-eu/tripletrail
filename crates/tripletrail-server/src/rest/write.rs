@@ -2047,8 +2047,22 @@ fn explain(
             }
             _ => None,
         };
+        let of = subject(r.source_shape);
+        let name = super::sentence::name(
+            field,
+            of.map(|p| (shapes, p)),
+            r.result_path.as_deref(),
+            lang,
+        );
+        let message = message.unwrap_or_else(|| {
+            let asks = of.map_or_else(Vec::new, |p| super::sentence::parameters(shapes, p));
+            super::sentence::sentence(&constraint, &asks, name.as_deref(), r.value.as_ref())
+                .unwrap_or_else(|| default_message(&constraint))
+        });
         e.insert("constraint".into(), constraint.into());
-        let message = message.unwrap_or_else(|| default_message(&e));
+        if let Some(name) = name {
+            e.insert("name".into(), name.into());
+        }
         e.insert("message".into(), message.into());
         e.insert("shape".into(), r.source_shape.to_string().into());
         found.push((e, nested));
@@ -2125,8 +2139,8 @@ pub(super) fn constraint_name(component: &Term) -> String {
         .unwrap_or(component)
 }
 
-pub(super) fn default_message(e: &Map<String, Value>) -> String {
-    let constraint = e.get("constraint").and_then(Value::as_str).unwrap_or("");
+/// For a constraint that [`super::sentence`] has no words for.
+pub(super) fn default_message(constraint: &str) -> String {
     format!("Fails {constraint}")
 }
 
