@@ -6868,6 +6868,17 @@ Queries and updates are read as RDF4J's server reads them:
   graph they are kept in (`urn:tripletrail:inferred`) is then not read, not even when the
   request names it. `size` counts the asserted statements only, as RDF4J does (#2263), unless
   `context` names that graph; `contexts` lists it.
+- **Direct classes and properties** (#2292). `?x sesame:directType ?class`,
+  `?class sesame:directSubClassOf ?parent` and `?property sesame:directSubPropertyOf ?parent`
+  (`sesame:` = `http://www.openrdf.org/schema/sesame#`) give the nearest ones: a class is left
+  out when another type of `?x`, or another parent of `?class`, is a proper sub-class of it. They
+  work in every query and update, also on `/{ds}/sparql`, and in a dataset without an
+  entailment: the levels are then read along the `rdfs:subClassOf` and `rdfs:subPropertyOf`
+  statements, and `directType` gives the asserted types that have no more specific one beside
+  them. Classes that are sub-classes of each other (equivalent classes, a cycle) are one level, so
+  each of them is given and neither is the other's parent; in RDF4J's own inferencer such types
+  hide each other from `directType`. A `statements` request with
+  one of the three as its `pred` finds only statements that are stored.
 - **Special graphs.** In `FROM` and `default-graph-uri`, GraphDB's
   `http://www.ontotext.com/explicit` and `http://www.ontotext.com/implicit` read only the asserted
   or only the inferred statements: of the other graphs that the query names, or of every graph
