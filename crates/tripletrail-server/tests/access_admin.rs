@@ -381,6 +381,62 @@ fn edits_keep_file_modes_and_links() {
     assert_eq!(mode(&dir.join("policies/rinf.ttl")), 0o600);
 }
 
+/// A new key that names a group or a dataset nothing knows is made, with a note for each
+/// (#2422); only server admins can ask, so nobody learns names this way.
+#[test]
+fn a_new_key_says_which_names_nothing_knows() {
+    let dir = tripletrail_testdir::tempdir("access-key-names");
+    let base = start(&dir);
+    let post = |mut spec: Value, key: &str| {
+        spec["agent"] = json!("https://example.org/people/x");
+        let post = ureq::post(&format!("{base}/$/access/keys"));
+        call(as_key(post, key), Some(&spec))
+    };
+    let warnings = |spec: Value| {
+        let (status, made) = post(spec, "admin");
+        assert_eq!(status, 201, "{made}");
+        assert!(made["key"].as_str().unwrap().starts_with("mg_"), "{made}");
+        made["warnings"].clone()
+    };
+    let put = ureq::put(&format!("{base}/$/access/datasets/assets/policies"));
+    let policy = json!({"id": "urn:p:planners", "groups": ["planners"], "readAllGraphs": true});
+    assert_eq!(call(as_key(put, "admin"), Some(&policy)).0, 200);
+
+    // Known names, a pattern that covers a dataset and no names at all: no note.
+    let known =
+        json!({"groups": ["planners", "tripletrail:writer"], "datasets": ["assets", "rin*"]});
+    assert_eq!(warnings(known), Value::Null);
+    assert_eq!(warnings(json!({})), Value::Null);
+    // Unknown and mixed ones: a note for each unknown name, once. That a key made before has
+    // the group makes it no better known.
+    for _ in 0..2 {
+        assert_eq!(
+            warnings(
+                json!({"groups": ["planers", "planners", "planers"], "datasets": ["assets", "asets", "net-*"]})
+            ),
+            json!([
+                "No policy names the group planers yet",
+                "There is no dataset asets yet",
+                "No dataset has a name that fits net-* yet",
+            ])
+        );
+    }
+
+    // An admin of some datasets only cannot make keys, and is told no names.
+    let (status, limited) = post(
+        json!({"groups": ["tripletrail:admin"], "datasets": ["assets"]}),
+        "admin",
+    );
+    assert_eq!(status, 201, "{limited}");
+    let (status, refused) = post(
+        json!({"groups": ["planers"], "datasets": ["rinf", "rinv"]}),
+        limited["key"].as_str().unwrap(),
+    );
+    assert_eq!(status, 403, "{refused}");
+    let text = refused.to_string();
+    assert!(!text.contains("rin") && !text.contains("planers"), "{text}");
+}
+
 #[test]
 fn an_admin_creates_and_revokes_a_key() {
     let dir = tripletrail_testdir::tempdir("access-keys");

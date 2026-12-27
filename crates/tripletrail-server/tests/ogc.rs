@@ -6428,6 +6428,127 @@ fn a_feature_is_read_and_written_in_the_crs_it_is_stored_in() {
     assert!(!body.contains("as it is stored"), "{body}");
 }
 
+/// #2517: a class kept in a national grid takes a new geometry in it, digit for digit: of a new
+/// feature, and of one without a geometry. A class in several systems, or in none, does not.
+#[test]
+fn a_new_geometry_is_given_in_the_crs_of_its_class() {
+    const GRID: &str = "http://www.opengis.net/def/crs/EPSG/0/31370";
+    let ttl = format!(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:q1 a ex:Quay ; ex:name \"Quay 1\" ; geo:hasGeometry ex:g1 .\n\
+         ex:g1 geo:asWKT \"<{GRID}> POINT(148105.50 219012.003)\"^^geo:wktLiteral .\n\
+         ex:q2 a ex:Quay ; ex:name \"Quay 2\" .\n\
+         ex:s1 a ex:Ship ; ex:name \"Ship 1\" ; geo:hasGeometry ex:h1 .\n\
+         ex:h1 geo:asWKT \"<{GRID}> POINT(148105.50 219012.003)\"^^geo:wktLiteral .\n\
+         ex:s2 a ex:Ship ; ex:name \"Ship 2\" ; geo:hasGeometry ex:h2 .\n\
+         ex:h2 geo:asWKT \"POINT(4.5 51.1)\"^^geo:wktLiteral .\n\
+         ex:s3 a ex:Ship ; ex:name \"Ship 3\" .\n"
+    );
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine.clone());
+    let items = |c: &str| format!("{base}/kg/ogc/collections/{c}/items");
+    let item = |c: &str, f: &str| format!("{}/http%3A%2F%2Fexample.com%2F{f}", items(c));
+    let wkt = |f: &str| -> Vec<String> {
+        let q = format!(
+            "PREFIX geo: <http://www.opengis.net/ont/geosparql#>\n\
+             SELECT ?w {{ <http://example.com/{f}> geo:hasGeometry/geo:asWKT ?w }}"
+        );
+        let tripletrail::oxigraph::sparql::QueryResults::Solutions(rows) =
+            engine.query(&q).unwrap()
+        else {
+            unreachable!()
+        };
+        rows.map(|r| match r.unwrap().get(0) {
+            Some(tripletrail::oxigraph::model::Term::Literal(l)) => l.value().to_owned(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+    };
+    let grid = format!("<{GRID}>");
+    let stored = ["TripleTrail-Stored-Crs"];
+    let point = |x: f64, y: f64| json!({ "type": "Point", "coordinates": [x, y] });
+
+    // A form reads the class's CRS from `OPTIONS`; a browser's preflight does not ask it.
+    let (status, headers, _) = send("OPTIONS", &items("Quay"), &[], None, &stored);
+    assert_eq!((status, headers[0].as_deref()), (204, Some(grid.as_str())));
+    let preflight = [("Access-Control-Request-Method", "POST")];
+    let (_, headers, _) = send("OPTIONS", &items("Quay"), &preflight, None, &stored);
+    assert_eq!(headers[0], None);
+    let (_, headers, _) = send("OPTIONS", &items("Ship"), &[], None, &stored);
+    assert_eq!(headers[0], None, "in two systems");
+
+    // A new feature.
+    let new = |c: &str, f: &str, geometry: &Value, query: &str| {
+        send(
+            "POST",
+            &format!("{}{query}", items(c)),
+            &[("Content-Crs", &grid)],
+            Some(&json!({
+                "type": "Feature", "id": format!("http://example.com/{f}"),
+                "properties": { "name": f }, "geometry": geometry,
+            })),
+            &["Content-Crs"],
+        )
+    };
+    // Longitude and latitude are no coordinates of the grid, also said by a dry run.
+    for query in ["?dry=true", ""] {
+        let (status, _, body) = new("Quay", "q9", &point(4.33, 51.281), query);
+        assert_eq!(status, 422, "{body}");
+        assert!(body.contains("outside the area of EPSG:31370"), "{body}");
+    }
+    let (status, headers, body) = new("Quay", "q3", &point(147_500.0, 219_010.0), "");
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(headers[0].as_deref(), Some(grid.as_str()));
+    let feature: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        feature["geometry"],
+        json!({ "type": "Point", "coordinates": [147_500, 219_010] })
+    );
+    assert_eq!(wkt("q3"), [format!("{grid} POINT(147500 219010)")]);
+
+    // A feature without a geometry: read in that CRS it has none, and it is given one.
+    let (status, headers, body) = send("GET", &item("Quay", "q2"), &[], None, &stored);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(headers[0].as_deref(), Some(grid.as_str()));
+    let own = format!("{}?crs={GRID}", item("Quay", "q2"));
+    let (status, _, body) = send("GET", &own, &[], None, &[]);
+    assert_eq!(status, 200, "{body}");
+    let feature: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(feature["geometry"], Value::Null);
+    let patch = |c: &str, f: &str| {
+        send(
+            "PATCH",
+            &item(c, f),
+            &[("Content-Crs", &grid)],
+            Some(&json!({ "geometry": point(147_500.123_456, 219_010.000_1) })),
+            &[],
+        )
+    };
+    let (status, _, body) = patch("Quay", "q2");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        wkt("q2"),
+        [format!("{grid} POINT(147500.123456 219010.0001)")]
+    );
+
+    // In several systems: as before.
+    let (status, headers, _) = send("GET", &item("Ship", "s3"), &[], None, &stored);
+    assert_eq!((status, headers[0].as_deref()), (200, None));
+    let (status, _, body) = patch("Ship", "s3");
+    assert_eq!(status, 400, "{body}");
+    let (status, _, body) = new("Ship", "s9", &point(147_500.0, 219_010.0), "");
+    assert_eq!(status, 400, "{body}");
+    // And in none: the last geometries gone, the class has no system of its own.
+    for f in ["q1", "q2", "q3"] {
+        let (status, _, body) = send("DELETE", &item("Quay", f), &[], None, &[]);
+        assert_eq!(status, 204, "{body}");
+    }
+    let (_, headers, _) = send("OPTIONS", &items("Quay"), &[], None, &stored);
+    assert_eq!(headers[0], None);
+}
+
 #[test]
 fn part_4_needs_the_right_to_write() {
     let ttl = "@prefix ex: <http://example.com/> .\n\

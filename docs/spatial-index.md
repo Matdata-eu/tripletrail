@@ -251,8 +251,11 @@ There is no pair cap: the table holds up to 128 M term ids (1 GB), beyond which 
 back to the `VALUES` path. Tables are registered on the thread that rewrites the query and taken
 by the snapshots of its evaluation; they are dropped when the query (or update) ends. The
 explain output shows the decision as `join ?a (n rows) x ?b (m rows) on term ids: ...`. With
-the sweep join turned off, or on Oxigraph's store, inside `GRAPH` or with a query dataset,
-joins go the `VALUES` way described above. On a synthetic graph of 90 multipolygons of up to
+the sweep join turned off, on Oxigraph's store or with a query dataset, joins go the `VALUES`
+way described above. A join inside `GRAPH <g> { … }` is planned as the join of two patterns that
+each name the graph, and so on ids. For `GRAPH ?g { … }` only the tests are taken out: its two
+sides must come from the same graph, so the join finds the pairs of geometries in the index and
+the evaluation keeps those of one graph. On a synthetic graph of 90 multipolygons of up to
 10,000 vertices (147,000 characters of WKT) and 11,000 lines, each in three CRSs, in 30 named graphs read as the union
 default graph (`cargo run --release -p tripletrail --example contains_join`, with
 `GRAPHS=30`), the `sfContains` join of the EPSG:25832 literals took 0.45 s on 4 cores, where it
@@ -294,7 +297,7 @@ The query is evaluated as written, pair by pair, when:
 - the test is not a conjunct of the FILTER of the `OPTIONAL` or `EXISTS`, or the `EXISTS` itself
   is not one of its FILTER (`?x || EXISTS { … }`), or another conjunct of that `EXISTS` reads
   `RAND()` or a user-defined function;
-- all of it is inside a `GRAPH`.
+- all of it is inside a `GRAPH ?g`, or the `EXISTS` is inside any `GRAPH`.
 
 ### Relation triples
 
@@ -709,7 +712,7 @@ The index is patched by writes and saved with the store's checkpoint (#491). Sti
 
 - Open the saved index on a store opened read-only too.
 
-- Joins on term ids on Oxigraph's store and inside `GRAPH`; sides that are not plain basic
+- Joins on term ids on Oxigraph's store and inside `GRAPH ?g`; sides that are not plain basic
   graph patterns (`OPTIONAL`, or a `FILTER` the id kernels do not evaluate).
 - Stream the result table instead of materialising it, for joins beyond 1 GB of ids.
 - Sweep join: an interval tree on the active sets (each opening box is tested against the

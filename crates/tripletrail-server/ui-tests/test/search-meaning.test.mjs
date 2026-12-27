@@ -107,7 +107,7 @@ const flat = async (loc) => (await loc.innerText()).replace(/\s+/g, " ").trim();
 const link = (m) => base + "/$/ui/search/ds?m=" + encodeURIComponent(JSON.stringify(m));
 
 
-const names = (page) => page.locator("#sb-results tbody th.name a").allInnerTexts();
+const names = (page) => page.locator("#sb-results tbody th.sb-name a").allInnerTexts();
 const model = async (page) => JSON.parse(new URL(page.url()).searchParams.get("m"));
 
 test("Meaning: an IRI finds the nearest resources in the results card, and the filters step aside", async (t) => {

@@ -141,7 +141,18 @@ pub(crate) fn check(
         | Query::Describe { pattern, .. }
         | Query::Construct { pattern, .. } => pattern,
     };
-    check_pattern(pattern, defined, in_data)
+    // Such a call has no value, as a call with an argument of the wrong kind: the answer says so
+    // (#2440), or the log when nobody asks what there is to say.
+    let notes = tripletrail_geo::mixed_crs_notes();
+    check_pattern(pattern, defined, in_data, &|message| match &notes {
+        Some(notes) => notes.note_query(format!("The {message}: such a call has no value.")),
+        None => log(message),
+    })
+}
+
+/// Says once for each query or update what is wrong with it, as for an unknown function (#2242).
+fn log(message: &str) {
+    tripletrail_geo::messages::warning(format_args!("tripletrail: {message}"));
 }
 
 /// [`check`] for the `WHERE` patterns of an update's operations: a misspelt property function
@@ -164,9 +175,8 @@ pub(crate) fn check_update(
             Op::DeleteInsert {
                 insert, pattern, ..
             } => {
-                check_pattern(pattern, defined, &|iri| {
-                    written.contains(iri) || in_data(iri)
-                })?;
+                let in_data = |iri: &str| written.contains(iri) || in_data(iri);
+                check_pattern(pattern, defined, &in_data, &log)?;
                 written.extend(insert.iter().filter_map(|q| match &q.predicate {
                     NamedNodePattern::NamedNode(n) => Some(n.as_str().to_owned()),
                     NamedNodePattern::Variable(_) => None,
@@ -184,6 +194,7 @@ fn check_pattern(
     pattern: &GraphPattern,
     defined: &dyn Fn(&str) -> bool,
     in_data: &dyn Fn(&str) -> bool,
+    say: &dyn Fn(&str),
 ) -> Result<(), String> {
     let mut found = None;
     let mut wrong_counts = BTreeSet::new();
@@ -206,11 +217,7 @@ fn check_pattern(
             found = Some(m);
         }
     });
-    // Such a call has no value, as a call with an argument of the wrong kind; the log says so
-    // once for each query that has one, as for an unknown function (#2242).
-    for message in wrong_counts {
-        tripletrail_geo::messages::warning(format_args!("tripletrail: {message}"));
-    }
+    wrong_counts.iter().for_each(|message| say(message));
     found.map_or(Ok(()), Err)
 }
 

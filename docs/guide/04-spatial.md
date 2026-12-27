@@ -406,8 +406,10 @@ https://example.org/rail#S05,25112
 
 ## PostGIS functions
 
-The `st:` functions have PostGIS's names and arguments. The point halfway along the
-Leuven–Liège section, and the same point as GeoJSON for a web map:
+The `st:` functions have PostGIS's names and arguments, but for some optional ones
+([the list](../spatial.md#differences-from-postgis)). A call with a number of arguments that a
+function does not take has no value, and the Query page says so above the results. The point halfway
+along the Leuven–Liège section, and the same point as GeoJSON for a web map:
 
 <!-- test: query -->
 ```sparql
@@ -426,6 +428,28 @@ SELECT ?middle ?geojson WHERE {
 ```text
 middle,geojson
 POINT(5.14125 50.7529),"{""type"":""Point"",""coordinates"":[5.14125,50.7529]}"
+```
+
+`ST_AsText` and `ST_AsGeoJSON` take the number of decimals too, which keeps the answer of a web map
+small:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:  <https://example.org/rail#>
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX st:  <http://w3id.org/tripletrail/st#>
+SELECT ?middle ?geojson WHERE {
+  ex:S07 geo:hasGeometry/geo:asWKT ?wkt .
+  BIND(st:ST_LineInterpolatePoint(?wkt, 0.5) AS ?point)
+  BIND(st:ST_AsText(?point, 2) AS ?middle)
+  BIND(st:ST_AsGeoJSON(?point, 3) AS ?geojson)
+}
+```
+
+<!-- test: output -->
+```text
+middle,geojson
+POINT(5.14 50.75),"{""type"":""Point"",""coordinates"":[5.141,50.753]}"
 ```
 
 Projected coordinate systems work too: `st:ST_Transform(?wkt, 25831)` gives UTM zone 31N

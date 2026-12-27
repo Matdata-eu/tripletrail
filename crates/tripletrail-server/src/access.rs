@@ -7,7 +7,8 @@
 //! - `PUT /$/access/datasets/{name}/policies` (a policy as JSON) writes one `sg:Policy` into the
 //!   dataset's Turtle policy file, and `DELETE …/policies?id=IRI` removes one. The rest of the
 //!   file, comments and other policies included, stays as it was ([`crate::policy_edit`]);
-//! - `POST /$/access/keys` creates an API key (shown once; only its hash is stored) and
+//! - `POST /$/access/keys` creates an API key (shown once; only its hash is stored), with
+//!   `warnings` for groups and datasets nothing knows (#2422), and
 //!   `DELETE /$/access/keys/{id}` revokes one (not the last admin's, and the caller's own only
 //!   with `?confirm=self`, #2103);
 //! - `PUT /$/access/anonymous` (`{"anonymous": true}`) turns anonymous access on or off;
@@ -245,7 +246,18 @@ pub(crate) fn apply(
             changed.set("id", id.as_str().into());
             let label = spec["label"].as_str().unwrap_or("");
             record(&format!("API key {id} {label} created").replace("  ", " "))?;
-            Ok((201, json!({ "id": id, "key": key })))
+            let mut made = json!({ "id": id, "key": key });
+            let known = {
+                let registry = state.registry.read_unpoisoned();
+                let mut names = datasets(&registry);
+                names.extend(registry.opening.keys().cloned());
+                names
+            };
+            let warnings = auth.key_warnings(spec, &known);
+            if !warnings.is_empty() {
+                made["warnings"] = json!(warnings);
+            }
+            Ok((201, made))
         }
         Change::Anonymous(on) => {
             auth.set_anonymous(*on)?;

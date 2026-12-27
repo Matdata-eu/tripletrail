@@ -246,7 +246,8 @@ fails the query.
 
 A `st:`, `geof:` or `tt:` function that is called with a number of arguments it does not take has no
 value either, and the same log says so once for each query: `function st:ST_DWithin called with 2
-arguments, and it takes 3` (#2242).
+arguments, and it takes 3` (#2242). The answer of a query says it too, in its `TripleTrail-Warning`
+header, which the Query page shows (#2440).
 
 ### D.1 XPath and Jena functions (#231)
 
@@ -288,12 +289,41 @@ need rows: use the property function `apf:strSplit` (D.3).
 | `tt:encodeForIri(s)` | ✅ | R2RML's IRI-safe form of a value: every character but the `iunreserved` ones (ASCII letters, digits, `-._~` and letters outside ASCII) percent-encoded; `ENCODE_FOR_URI` encodes letters outside ASCII too. Used by `tripletrail lift --as-sparql`. |
 | `tt:format(template, args...)`, `spif:buildString`, `spif:buildURI` | ✅ | The same templates, not encoded; SPIF's `{?1}` placeholders work too. `afn:sprintf` is in D.1. |
 | `tt:parseDate(text, pattern [, timezone])`, `spif:parseDate` | ✅ | Java patterns (`dd.MM.yyyy`, `yyyy-MM-dd HH:mm`, `d MMM yyyy h:mm a`, `yyyyMMdd'T'HHmmssX`). `xsd:date` without time fields, `xsd:dateTime` with them. English month and day names; the timezone is an offset (`+01:00`, `Z`, `UTC`). |
-| `tt:formatDate(value, pattern)`, `spif:dateFormat` | ✅ | Java patterns on `xsd:date`, `xsd:dateTime` and `xsd:time`. |
+| `tt:formatDate(value, pattern)`, `spif:dateFormat` | ✅ | Java patterns on `xsd:date`, `xsd:dateTime` and `xsd:time`, with the letters below. |
 | `tt:daysBetween`, `monthsBetween`, `yearsBetween` (and `ofn:`) | ✅ | Whole days, months, years from the first date to the second (negative when earlier). |
 | `tt:levenshtein`, `jaroWinkler`, `ngramSimilarity(a, b [, n])` | ✅ | Code points; n-gram similarity is the Jaccard index of the n-gram sets (n = 2 by default). |
 | `tt:colognePhonetic` | ✅ | Kölner Phonetik, as Apache Commons Codec. |
 | `tt:doubleMetaphone` | ⬜ | Not yet. |
 | `tt:leftPad`, `rightPad`, `titleCase` (and `spif:`), `camelCase`, `snakeCase`, `trim`, `normalizeWhitespace` | ✅ | |
+
+The pattern letters of `tt:formatDate` and `tt:parseDate`, with 1 January 2027, 14:05:07.5 at
+`+01:00`, as the example. A letter that is repeated gives at least that many digits, unless the
+table says otherwise. Text between single quotes is written as it is, and `''` is a quote.
+
+| Letter | Meaning | `tt:formatDate` | `tt:parseDate` |
+|---|---|---|---|
+| `y`, `u` | Year | `yyyy` 2027, `yy` 27 | ✅ |
+| `Y` | Year of the ISO week | `YYYY` 2026, `YY` 26 | |
+| `Q` | Quarter | `Q` 1, `QQQ` Q1, `QQQQ` 1st quarter | |
+| `M`, `L` | Month | `MM` 01, `MMM` Jan, `MMMM` January | ✅ |
+| `w` | ISO week | `ww` 53 | |
+| `d` | Day of the month | `dd` 01 | ✅ |
+| `D` | Day of the year | `DDD` 001 | |
+| `e` | Day of the ISO week, Monday is 1 | `e` 5, `eee` Fri, `eeee` Friday | |
+| `E` | Name of the day | `EEE` Fri, `EEEE` Friday | ✅ read, not checked |
+| `a` | Half of the day | `a` PM | ✅ |
+| `H`, `k` | Hour, 0 to 23 and 1 to 24 | `HH` 14 | ✅ |
+| `h`, `K` | Hour, 1 to 12 and 0 to 11 | `h` 2 | ✅ |
+| `m`, `s` | Minute, second | `mm:ss` 05:07 | ✅ |
+| `S` | Digits of the fraction of a second | `SSS` 500 | ✅ |
+| `n` | Digits of the fraction, as many as there are | | ✅ |
+| `X`, `x`, `Z` | Timezone as an offset | `XXX` +01:00, `X` +01, `Z` +0100 | ✅ |
+| `z`, `V` | Timezone with a name | `z` UTC+01:00 | ✅ |
+
+Weeks are those of ISO 8601, whatever the locale: they start on Monday, and week 1 holds 4 January.
+A week that spans New Year belongs to one year, so write `ww` with `YYYY`, not with `yyyy`. A
+pattern with another letter gives no value, and a warning in the answer (the
+`TripleTrail-Warning` header) and in the log names the letter.
 
 ### D.2b Vectors (#236)
 

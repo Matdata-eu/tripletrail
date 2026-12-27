@@ -171,9 +171,10 @@ window.TripleTrailAccess = (function () {
         ui.toast(`Proposal ${p.proposal} ${how === "approve" ? "approved and made" : "rejected"}.`, "good");
         await overview();
         if (r.key) {
-          document.getElementById("access-new-key-approved").replaceChildren(
+          fill(document.getElementById("access-new-key-approved"),
             el("p", { class: "access-warning", role: "alert" }, "The approved key, shown once: copy it now and hand it to its holder. "),
-            el("p", {}, el("code", { class: "access-key" }, r.key)));
+            el("p", {}, el("code", { class: "access-key" }, r.key)),
+            keyNotes(r));
         }
       } catch (e) { ui.fail(e); }
     };
@@ -248,6 +249,31 @@ window.TripleTrailAccess = (function () {
     }
   }
 
+  /** What a new key names that nothing knows (`warnings`, #2422): it was made all the same. */
+  function keyNotes(r) {
+    if (!(r.warnings || []).length) return null;
+    return el("div", { class: "access-warning", id: "access-key-notes", role: "status" },
+      el("p", {}, "The key was created, but check its names:"),
+      el("ul", {}, r.warnings.map((w) => el("li", {}, w + "."))),
+      el("p", {}, "If a name is a typing mistake, revoke the key and create another. If the policy or the dataset comes later, there is nothing to do."));
+  }
+
+  /** Offers `names` in `input`, a list with commas, for the name being typed: a browser
+   *  compares its suggestions with the whole text, so each one starts with the names before. */
+  function suggest(input, id, names) {
+    const options = el("datalist", { id });
+    input.setAttribute("list", id);
+    const offer = () => {
+      const [, before, space, typed] = input.value.match(/^((?:.*,)?)(\s*)(.*)/);
+      const used = before.split(",").map((x) => x.trim());
+      const start = before + (space || (before && !typed ? " " : ""));
+      fill(options, names.filter((n) => !used.includes(n)).map((n) => el("option", { value: start + n, label: n })));
+    };
+    input.addEventListener("input", offer);
+    offer();
+    return options;
+  }
+
   /** The form that creates an API key; the key is shown once, then only its hash is kept. */
   function newKeyForm(o) {
     const input = (label, attrs) => {
@@ -256,10 +282,14 @@ window.TripleTrailAccess = (function () {
     };
     const [label, labelField] = input("Label", { placeholder: "asset team" });
     const [agent, agentField] = input("Agent IRI", { placeholder: "https://example.org/people/…", required: true, size: 36 });
-    const [groups, groupsField] = input("Groups", { placeholder: "network-readers, …", list: "access-groups" });
+    const [groups, groupsField] = input("Groups", { placeholder: "network-readers, …" });
     const [datasets, datasetsField] = input("Datasets", { placeholder: "all" });
     const [expires, expiresField] = input("Expires after", { type: "date", title: "The key works through this day (UTC)" });
     const out = el("div", { role: "status" });
+    // A group that only keys have may be a mistake of before: it is not offered.
+    const named = o.datasets.flatMap((d) => [...(d.admins || []), ...(d.shapeEditors || [])]).filter((a) => !/^[a-z][a-z0-9+.-]*:\/\//i.test(a));
+    const knownGroups = [...new Set([...o.groups.filter((g) => g.server || g.policies.length).map((g) => g.name), ...named])].sort();
+    const knownDatasets = o.datasets.filter((d) => d.attached || d.pattern).map((d) => d.name);
     const list = (v) => v.split(",").map((x) => x.trim()).filter(Boolean);
     async function create(event) {
       event.preventDefault();
@@ -276,16 +306,17 @@ window.TripleTrailAccess = (function () {
           return;
         }
         const shown = el("code", { class: "access-key" }, r.key);
-        document.getElementById("access-new-key").replaceChildren(
+        fill(document.getElementById("access-new-key"),
           el("p", { class: "access-warning", role: "alert" }, "Copy the key now: it is not stored and will not be shown again. "),
-          el("p", {}, shown, " ", el("button", { type: "button", class: "btn small", onclick: () => ui.copyText(r.key, "Key") }, "Copy")));
+          el("p", {}, shown, " ", el("button", { type: "button", class: "btn small", onclick: () => ui.copyText(r.key, "Key") }, "Copy")),
+          keyNotes(r));
       } catch (e) {
         fill(out, el("p", { class: "error" }, "Not created: " + e.message));
       }
     }
     // The new key goes below the form, which the page drew again (closed) after creating it.
     return [el("details", {}, el("summary", {}, "Create an API key"),
-      el("datalist", { id: "access-groups" }, o.groups.map((g) => el("option", { value: g.name }))),
+      suggest(groups, "access-groups", knownGroups), suggest(datasets, "access-datasets", knownDatasets),
       el("form", { class: "access-row", onsubmit: create }, labelField, agentField, groupsField, datasetsField, expiresField,
         el("button", { type: "submit", class: "btn primary" }, "Create")),
       out),
