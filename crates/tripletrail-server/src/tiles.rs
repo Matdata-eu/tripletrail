@@ -4224,7 +4224,7 @@ fn counted_facets(
             if !colored && (bins.is_none() || !facet.classes.is_empty()) {
                 continue;
             }
-            let positions = positions.get_or_insert_with(|| index.drawn_positions());
+            let positions = positions.get_or_insert_with(|| index.located_positions());
             match indexed_facet(facet, &index, positions, bins, colored, view) {
                 Some(out) => *slot = out,
                 None => {
@@ -4425,7 +4425,7 @@ fn counted_facets(
     // A text filter's features, found once for the data as it is and shared by the
     // collections, tiles and lists that ask (#935), tested in the index with the other
     // filters: its query per collection searched the text index again each time. Over the
-    // features the map draws, or those the box meets.
+    // features with a geometry, or those the box meets.
     let shared_search: Option<Arc<matches::Matches>> =
         match (&index, all.search.as_ref(), version.or(stale_for)) {
             (Some(index), Some(search), Some(v)) if index.has_boxes() && all.answered_by(index) => {
@@ -4435,7 +4435,7 @@ fn counted_facets(
         };
     let searched_base: Option<Vec<u32>> = match (&index, &shared_search, &located) {
         (Some(_), Some(_), Some((Some(met), _))) => Some(met.clone()),
-        (Some(index), Some(_), None) => Some(index.drawn_positions()),
+        (Some(index), Some(_), None) => Some(index.located_positions()),
         _ => None,
     };
     let searched_kept: Option<Vec<u32>> = match (&index, &shared_search, &searched_base) {
@@ -4443,7 +4443,7 @@ fn counted_facets(
         _ => None,
     };
     // Facet filters (and graphs) the index holds the values of, without a text search
-    // (#1544): tested there too, over the box's features or every feature the map draws, as
+    // (#1544): tested there too, over the box's features or every feature with a geometry, as
     // a tile tests them. Their queries each tested the box's geometry on every feature again,
     // with a facet's paths: a country's filtered facets of RINF's 31 collections took minutes
     // and gigabytes, and a few such requests at once took the server's memory. Not on a stale
@@ -4458,7 +4458,7 @@ fn counted_facets(
         }
         (Some(index), _) if !index.has_boxes() || !all.answered_by(index) => None,
         (Some(_), Some((Some(met), _))) => Some(met.clone()),
-        (Some(index), None) => Some(index.drawn_positions()),
+        (Some(index), None) => Some(index.located_positions()),
         _ => None,
     };
     let tested_kept: Option<Vec<u32>> = match (&index, &tested_base) {
@@ -4530,7 +4530,7 @@ fn counted_facets(
                 .map(|(index, kept)| index.positions(kept.iter().map(String::as_str)))
         })
         .or_else(|| {
-            // No filter, with a colour or bins (#880): every feature the map draws, counted in
+            // No filter, with a colour or bins (#880): every feature with a geometry, counted in
             // the index. Without them the counts are kept for the data version anyway, but a
             // computed facet's query can take longer than it may, and its index has the
             // values (#2193).
@@ -4543,7 +4543,7 @@ fn counted_facets(
                         && index.has_boxes()
                         && (computed || index.covers(collection))
                 })
-                .map(|index| index.drawn_positions())
+                .map(|index| index.located_positions())
         });
     // For `measure=` (#591): the features the filters keep, in the index they were found in.
     if let (Some(index), Some(positions)) = (&index, &positions) {
