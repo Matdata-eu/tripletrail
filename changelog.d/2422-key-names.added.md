@@ -1,0 +1,1 @@
+- The Access page offers the known groups and datasets while you type them for a new API key. A key for a group that no policy names, or for a dataset that is not there, is still created, with a note that names it; `POST /$/access/keys` gives the same as `warnings` (#2422).
