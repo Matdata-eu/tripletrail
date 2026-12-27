@@ -14,6 +14,9 @@
 //! - `apf:strSplit` makes its rows from a `VALUES` block of 16 numbers, filtered by the number
 //!   of parts, or for longer strings from three nested blocks of 32: up to 32,768 parts.
 //! - `apf:splitIRI`, `apf:concat` and `apf:assign` are scalar: `BIND`s.
+//! - RDF4J's `sesame:directType`, `sesame:directSubClassOf` and `sesame:directSubPropertyOf`
+//!   (#2292) are the one kind that is no step: they become the triple or path they narrow, which
+//!   the planner orders with the rest of the group, and a filter over the group.
 //!
 //! An argument list `(a b)` is parsed as blank nodes with `rdf:first` / `rdf:rest` triples; the
 //! rewrite reads it back and removes those triples.
@@ -36,6 +39,9 @@ pub const LIST: &str = "http://jena.apache.org/ARQ/list#";
 pub const APF: &str = "http://jena.apache.org/ARQ/property#";
 /// jena-geosparql's spatial property functions.
 pub const SPATIAL: &str = "http://jena.apache.org/spatial#";
+/// RDF4J's own vocabulary, as GraphDB has it.
+pub const SESAME: &str = "http://www.openrdf.org/schema/sesame#";
+const RDFS: &str = "http://www.w3.org/2000/01/rdf-schema#";
 const SPATIALF: &str = "http://jena.apache.org/function/spatial#";
 const GEO: &str = "http://www.opengis.net/ont/geosparql#";
 const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
@@ -63,6 +69,8 @@ enum Kind {
     Spatial(Spatial),
     /// `tt:hasPeriod` (#301): the period of an OWL-Time instant or interval.
     HasPeriod,
+    /// `sesame:directType`, `sesame:directSubClassOf` and `sesame:directSubPropertyOf` (#2292).
+    Direct(Direct),
     /// `tt:validity`, `tt:validAt` and `tt:validDuring` (#302).
     Valid(crate::validity::Kind),
 }
@@ -85,7 +93,23 @@ enum Dir {
     West,
 }
 
+/// What is narrowed to its nearest classes or properties.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Direct {
+    Type,
+    SubClassOf,
+    SubPropertyOf,
+}
+
 fn kind(iri: &str) -> Option<Kind> {
+    if let Some(n) = iri.strip_prefix(SESAME) {
+        return match n {
+            "directType" => Some(Kind::Direct(Direct::Type)),
+            "directSubClassOf" => Some(Kind::Direct(Direct::SubClassOf)),
+            "directSubPropertyOf" => Some(Kind::Direct(Direct::SubPropertyOf)),
+            _ => None,
+        };
+    }
     if let Some(n) = iri.strip_prefix(LIST) {
         return match n {
             "member" => Some(Kind::ListMember),
@@ -175,6 +199,9 @@ pub fn property_functions() -> Vec<oxigraph::model::NamedNode> {
         out.push(format!("{SPATIAL}{n}"));
         out.push(format!("{SPATIAL}{n}Geom"));
     }
+    out.extend(
+        ["directType", "directSubClassOf", "directSubPropertyOf"].map(|n| format!("{SESAME}{n}")),
+    );
     out.into_iter()
         .map(oxigraph::model::NamedNode::new_unchecked)
         .collect()
@@ -312,6 +339,45 @@ fn extract(patterns: Vec<TriplePattern>) -> (Vec<TriplePattern>, Vec<Call>) {
         .map(|(_, t)| t)
         .collect();
     (rest, out_calls)
+}
+
+/// `s` in the relation `d` with `o` and nothing in between (#2292): the pattern that binds
+/// them, and the condition that leaves out the others. "Below" is a proper sub-class or
+/// sub-property: classes that are sub-classes of each other are one level, so neither is below
+/// the other. Read with paths, so it does not matter whether an entailment is kept.
+fn direct(d: Direct, s: TermPattern, o: TermPattern) -> (GraphPattern, Expression) {
+    let sub = match d {
+        Direct::Type | Direct::SubClassOf => "subClassOf",
+        Direct::SubPropertyOf => "subPropertyOf",
+    };
+    let sub = NamedNode::new_unchecked(format!("{RDFS}{sub}"));
+    let up = |a: &TermPattern, b: &TermPattern| {
+        path(
+            a.clone(),
+            PropertyPathExpression::OneOrMore(Box::new(sub.clone().into())),
+            b.clone(),
+        )
+    };
+    let none = |p: GraphPattern| Expression::Not(Box::new(Expression::Exists(Box::new(p))));
+    let and = |a: Expression, b: Expression| Expression::And(Box::new(a), Box::new(b));
+    let between = TermPattern::Variable(fresh("between"));
+    let is_a = |class: &TermPattern| bgp(vec![triple(s.clone(), rdf("type"), class.clone())]);
+    match d {
+        Direct::Type => {
+            let nearer = filter(
+                none(up(&o, &between)),
+                join(is_a(&between), up(&between, &o)),
+            );
+            (is_a(&o), none(nearer))
+        }
+        Direct::SubClassOf | Direct::SubPropertyOf => {
+            let nearer = filter(
+                and(none(up(&between, &s)), none(up(&o, &between))),
+                join(up(&s, &between), up(&between, &o)),
+            );
+            (up(&s, &o), and(none(up(&o, &s)), none(nearer)))
+        }
+    }
 }
 
 static FRESH: AtomicU64 = AtomicU64::new(0);
@@ -505,6 +571,8 @@ fn step(c: &Call) -> Option<GraphPattern> {
     let first = || PropertyPathExpression::NamedNode(rdf("first"));
     let unit = || bgp(Vec::new());
     Some(match c.kind {
+        // Made part of the group before the steps.
+        Kind::Direct(_) => return None,
         Kind::HasPeriod => {
             crate::owltime::step(&term(c.subject.one()?), &term(c.object.one()?), &fresh)?
         }
@@ -1323,17 +1391,33 @@ pub(crate) fn group(left: Option<GraphPattern>, right: GraphPattern) -> GraphPat
         t.subject = term(&t.subject);
         t.object = term(&t.object);
     }
+    let mut paths = Vec::new();
+    let mut conditions = Vec::new();
+    calls.retain(|c| {
+        let (Kind::Direct(d), Some(s), Some(o)) = (c.kind, c.subject.one(), c.object.one()) else {
+            return true;
+        };
+        let (pattern, condition) = direct(d, term(s), term(o));
+        match pattern {
+            GraphPattern::Bgp { patterns } => rest.extend(patterns),
+            other => paths.push(other),
+        }
+        conditions.push(condition);
+        false
+    });
     let base_bgp = bgp(std::mem::take(&mut rest));
     let base = match left {
         Some(l) => join(l, base_bgp),
         None => base_bgp,
     };
+    let base = paths.into_iter().fold(base, join);
     let out = chain(base, calls, &mut extra);
-    if extra.is_empty() {
+    let out = if extra.is_empty() {
         out
     } else {
         join(out, bgp(extra))
-    }
+    };
+    conditions.into_iter().fold(out, |out, c| filter(c, out))
 }
 
 #[cfg(test)]
