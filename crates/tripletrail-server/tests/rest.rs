@@ -3305,6 +3305,42 @@ fn a_csv_import_makes_geometry_from_lat_lon_x_y_or_wkt() {
         "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(141000.5 161000.25)"
     );
 
+    // The same again is no change (#2420), also in degrees; a metre further is.
+    let degrees = {
+        use tripletrail::geo::{Crs, geom_literal, parse_wkt_literal_uncached, transform_geom};
+        use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
+        let wkt = NamedNode::new("http://www.opengis.net/ont/geosparql#wktLiteral").unwrap();
+        let literal = Literal::new_typed_literal(wkt_of("http://example.com/s2"), wkt);
+        let lambert = parse_wkt_literal_uncached(&literal.into()).unwrap();
+        let there = geom_literal(&transform_geom(&lambert, &Crs::Crs84).unwrap());
+        match there {
+            Term::Literal(l) => l.value().to_owned(),
+            other => panic!("{other}"),
+        }
+    };
+    for (geometry, cell, same) in [
+        (
+            json!({ "wkt": "G", "crs": "EPSG:31370" }),
+            "POINT(141000.5 161000.25)",
+            true,
+        ),
+        (
+            json!({ "wkt": "G", "crs": "EPSG:31370" }),
+            "POINT(141001.5 161000.25)",
+            false,
+        ),
+        (json!({ "wkt": "G" }), degrees.as_str(), true),
+    ] {
+        let body = json!({ "dataset": "Station", "geometry": geometry,
+            "csv": format!("id,code,G\nhttp://example.com/s2,HAL,{cell}\n") });
+        let (status, _, report) = write("POST", &format!("{import}?dry=true"), &body);
+        assert_eq!(status, 200, "{report}");
+        let row = &report["rows"][0];
+        assert_eq!(row["before"], json!({}), "{report}");
+        assert_eq!(row["kept"]["geometry"].is_string(), same, "{cell} {report}");
+        assert_eq!(row["geometry"].is_string(), !same, "{cell} {report}");
+    }
+
     // WKT in Lambert 72 changes a station kept in WGS 84: it is brought to WGS 84.
     let csv = "id,Geometry\nhttp://example.com/s1,POINT(149000 170000)\n";
     let body = json!({ "dataset": "Station", "csv": csv,

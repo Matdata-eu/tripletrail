@@ -309,8 +309,17 @@ or the point comes from a `BIND` of a constant or a `VALUES` block of one row
 (`VALUES ?max { 2500 } FILTER(geof:distance(?p, ?q, uom:metre) < ?max)`). A distance changed
 before it is compared, such as `geof:distance(...) / 1000 AS ?km` then `?km < 30`, is not
 recognised: compare the distance itself. A computed geometry, such as
-`geof:buffer(?track, 500, uom:metre)`, is computed once per track and then searches the index too,
-in a filter such as `geof:sfWithin(?p, geof:buffer(?track, 500, uom:metre))` or through a `BIND`.
+`geof:buffer(?track, 500, uom:metre)` or `st:ST_Centroid(?building)`, searches the index too, in a
+filter such as `geof:sfWithin(?p, geof:buffer(?track, 500, uom:metre))` or through a `BIND`. So does
+one that a sub-select computes or a service such as `st:ST_SquareGrid` gives, up to 10,000 of them.
+
+Some filters are still compared pair by pair, which takes long on two large sets:
+
+- a relation that most pairs have (`geof:sfDisjoint`), or a test under `||` or `!`;
+- a computed geometry whose `BIND` is inside an `OPTIONAL` (write the call in the filter instead);
+- more than 10,000 computed geometries of a class that also has a `UNION`, an `OPTIONAL`, a `MINUS`
+  or another `BIND`, such as `BIND(?width / 2 AS ?half)` (write such a `BIND` last in the group);
+- more than 10,000 geometries computed by a sub-select (compute them outside it instead).
 
 The index is built the first time a query needs it (or at start, on a server) and saved with
 the dataset each time its writes are written into a new checkpoint. A server that starts again

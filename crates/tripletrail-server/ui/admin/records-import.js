@@ -684,13 +684,16 @@
               el("a", { href: "#", onclick: (e) => { e.preventDefault(); go(1); } }, "choose the file again"), ": the columns you matched are kept."))));
       }
       body.replaceChildren(...out);
-      const written = all.length - bad.length;
-      const blocked = bad.length && (!s.skip || !written);
-      next.textContent = blocked ? (written ? `Fix line ${bad[0].row.line} first` : "No row can be written") : "Import " + plural(written, "record");
-      next.disabled = !!blocked;
-      note.textContent = blocked && written
-        ? "All rows are written at once, so a row that needs a fix holds back the others."
-        : written ? (written === 1 ? "One transaction." : `One transaction: all ${written} or none.`) : "";
+      const same = all.filter((x) => kind(x) === "same").length;
+      const written = all.length - bad.length - same;
+      const blocked = bad.length && (!s.skip || !(written + same));
+      next.textContent = blocked ? (written + same ? `Fix line ${bad[0].row.line} first` : "No row can be written")
+        : written ? "Import " + plural(written, "record") : "Nothing to import";
+      next.disabled = !!blocked || !written;
+      note.textContent = blocked
+        ? (written + same ? "All rows are written at once, so a row that needs a fix holds back the others." : "")
+        : [written > 1 ? `One transaction: all ${written} or none.` : written ? "One transaction." : "",
+          same ? plural(same, "record") + (same === 1 ? " stays as it is." : " stay as they are.") : ""].filter(Boolean).join(" ");
     }
 
     /** A row's geometry in the review (#1496): its point as latitude, longitude, the cells that
@@ -698,11 +701,15 @@
     function geoCell(x, wrong) {
       if (wrong) return el("td", {}, el("span", { class: "ri-bad" }, wrong.value || ""));
       if (x.r.geometry) return el("td", { class: "ri-geo-cell", title: x.r.geometry }, placeText(x.r.geometry));
+      const kept = (x.r.kept || {}).geometry;
+      if (typeof kept === "string") return el("td", { title: kept }, placeText(kept));
       return el("td", { class: "muted" }, kind(x) === "new" ? "(none)" : "(kept)");
     }
 
     async function importNow() {
-      const keep = s.report.filter((x) => kind(x) !== "bad");
+      // A record that stays as it is is not sent (#2420).
+      const keep = s.report.filter((x) => ["new", "chg"].includes(kind(x)));
+      const same = s.report.filter((x) => kind(x) === "same").length;
       const skipped = s.report.filter((x) => kind(x) === "bad");
       next.disabled = true;
       note.textContent = "Importing…";
@@ -710,7 +717,7 @@
       try { r = await send(false, keep.map((x) => x.row)); } catch (e) { note.textContent = "Nothing was written: " + e.message; next.disabled = false; return; }
       if (!r.written) { note.textContent = "Nothing was written: " + (r.detail || "a row cannot be written"); s.report = null; drawReview(); return; }
       const ids = r.rows.map((x, i) => x.id || idOf(keep[i].row)).filter(Boolean);
-      s.done = { created: r.created || 0, updated: keep.filter((x) => kind(x) === "chg").length, same: keep.filter((x) => kind(x) === "same").length, flagged: r.rows.filter((x) => (x.violations || []).length && !notChecked(x)).length, unchecked: r.rows.map(notChecked).find(Boolean), skipped, ids };
+      s.done = { created: r.created || 0, updated: keep.filter((x) => kind(x) === "chg").length, same, flagged: r.rows.filter((x) => (x.violations || []).length && !notChecked(x)).length, unchecked: r.rows.map(notChecked).find(Boolean), skipped, ids };
       if (ctx.imported) ctx.imported(null);
       go(4);
     }
@@ -719,7 +726,7 @@
     // ---- done ----
     function drawDone() {
       const x = s.done;
-      const n = x.created + x.updated + x.same;
+      const n = x.created + x.updated;
       const parts = [`${x.created} new and ${x.updated} changed, in one transaction.`];
       if (x.created && s.where.graphs.length) parts.push(`${x.created === 1 ? "The new one is" : "The new ones are"} in ${Edit.graphName(s.graph)}.`);
       if (x.same) parts.push(plural(x.same, "record") + (x.same === 1 ? " stayed as it was." : " stayed as they were."));

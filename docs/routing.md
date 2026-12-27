@@ -71,9 +71,9 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   where they stand, not by name, so the same sub-select finds its graph again.
 - A sub-select inside the `pgr`, `path`, `st` and `window` services is planned as the same
   `SELECT` on its own is, and answered on term ids where that query would be. The query's
-  [hints](server.md#query-hints), such as `#pragma tt.executor`, hold for it too. Two things
-  differ: a spatial `FILTER` inside it does not use the spatial index, and a cached network that
-  a write changed evaluates the sub-select for the changed edges with the evaluator.
+  [hints](server.md#query-hints), such as `#pragma tt.executor`, hold for it too. Only a
+  cached network that a write changed evaluates the sub-select for the changed edges as it is
+  written, with the evaluator.
 
 ### What a write costs
 

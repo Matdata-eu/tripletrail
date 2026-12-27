@@ -1765,3 +1765,141 @@ fn a_few_files_are_read_at_once() {
     // Their turns are given back.
     assert_eq!(post(&base, "/kg/import?name=sections.csv", CSV).0, 201);
 }
+
+/// Sends `file` as `name` and answers its id and drafted query.
+fn sent(base: &str, name: &str, file: &[u8]) -> (String, String) {
+    let (code, body) = post(base, &format!("/kg/import?name={name}"), file);
+    assert_eq!(code, 201, "{body}");
+    let upload: Value = serde_json::from_str(&body).unwrap();
+    (
+        upload["id"].as_str().unwrap().to_owned(),
+        upload["query"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// What `step` (`compare` or `run`) answers for the drafted query of the file.
+fn step(base: &str, (id, query): &(String, String), step: &str) -> Value {
+    let (code, body) = post(base, &format!("/kg/import/{id}/{step}"), query.as_bytes());
+    assert_eq!(code, 200, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+/// `[existing, differing, unnamed]` of a comparison of the whole file.
+fn compared(base: &str, file: &(String, String), graph: &str) -> [u64; 3] {
+    let found = step(base, file, &format!("compare?graph={graph}"));
+    assert_eq!(found["complete"], true, "{found}");
+    ["existing", "differing", "unnamed"].map(|k| found[k].as_u64().unwrap())
+}
+
+#[test]
+fn a_new_version_of_a_file_is_compared_and_can_replace_the_values() {
+    let base = start();
+    let values = |key: &str| {
+        ask(
+            &base,
+            &format!(
+                "SELECT ?v {{ ?s ?p ?v FILTER(STRENDS(STR(?p), \"/{key}\")) }} ORDER BY STR(?v)"
+            ),
+        )
+        .lines()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .join(",")
+    };
+    let first = sent(&base, "s.csv", b"id,speed,road\nS1,160,N8\nS2,120,N9\n");
+    assert_eq!(compared(&base, &first, "default"), [0, 0, 0]);
+    step(&base, &first, "run?graph=default");
+    assert_eq!(compared(&base, &first, "default"), [2, 0, 0]);
+    // Another graph has none of it.
+    assert_eq!(compared(&base, &first, "urn:g"), [0, 0, 0]);
+
+    let second = sent(
+        &base,
+        "s.csv",
+        b"id,speed,road\nS1,120,N8\nS2,120,\nS3,90,N8\n",
+    );
+    assert_eq!(compared(&base, &second, "default"), [2, 1, 0]);
+    // The comparison writes nothing.
+    assert_eq!(values("speed"), "120,160");
+
+    // Something else said of the record stays, as does what the new file leaves empty.
+    ureq::post(&format!("{base}/kg/update"))
+        .set("Authorization", "Bearer w")
+        .set("Content-Type", "application/sparql-update")
+        .send_string("INSERT { ?s <urn:note> \"kept\" } WHERE { ?s a ?t }")
+        .unwrap();
+    step(&base, &second, "run?graph=default&replace=true");
+    assert_eq!(values("speed"), "120,120,90");
+    assert_eq!(values("road"), "N8,N8,N9");
+    assert_eq!(
+        ask(&base, "SELECT (COUNT(*) AS ?n) { ?s <urn:note> ?o }").trim(),
+        "n\r\n2"
+    );
+    assert_eq!(compared(&base, &second, "default"), [3, 0, 0]);
+
+    // Added, the default: both values.
+    step(&base, &first, "run?graph=default");
+    assert_eq!(values("speed"), "120,120,160,90");
+}
+
+#[test]
+fn replacing_keeps_lists_and_other_languages_and_leaves_no_nested_record_behind() {
+    let base = start();
+    let old = br#"{"stops":[{"id":"A","tags":["p","q"],"at":{"street":"S"}},{"id":"B"}]}"#;
+    let new = br#"{"stops":[{"id":"A","tags":["q","r"],"at":{"street":"T"}},{"id":"B"}]}"#;
+    let first = sent(&base, "n.json", old);
+    step(&base, &first, "run?graph=default");
+    let second = sent(&base, "n.json", new);
+    // `r` is new beside `p` and `q`; the nested record has no id to compare it by.
+    let [_, differing, unnamed] = compared(&base, &second, "default");
+    assert_eq!((differing, unnamed), (1, 1));
+    let run = step(&base, &second, "run?graph=default&replace=true");
+    assert_eq!(run["before"], run["after"], "{run}");
+    let all = ask(
+        &base,
+        "SELECT ?v { ?s ?p ?v FILTER(isLiteral(?v)) } ORDER BY ?v",
+    );
+    assert_eq!(all.replace("\r\n", " ").trim(), "v A B T q r");
+
+    // By language: a new Dutch name replaces the Dutch one only.
+    let named = |names: &str| {
+        format!(
+            "CONSTRUCT {{ <urn:x> <urn:name> ?n }} WHERE {{ VALUES ?n {{ {names} }} \
+             SERVICE <x-sparql-anything:location=n.json> {{ ?r a <http://sparql.xyz/facade-x/ns/Root> }} }}"
+        )
+    };
+    let id = second.0;
+    step(
+        &base,
+        &(id.clone(), named(r#""Gent"@nl "Gand"@fr"#)),
+        "run?graph=default",
+    );
+    let dutch = (id, named(r#""Gent-Stad"@nl"#));
+    assert_eq!(compared(&base, &dutch, "default"), [1, 1, 0]);
+    step(&base, &dutch, "run?graph=default&replace=true");
+    let names = ask(
+        &base,
+        "SELECT ?n { <urn:x> <urn:name> ?n } ORDER BY STR(?n)",
+    );
+    assert_eq!(names.replace("\r\n", " ").trim(), "n Gand Gent-Stad");
+}
+
+#[test]
+fn of_a_long_file_the_first_rows_are_compared() {
+    let base = start();
+    let first = sent(&base, "s.csv", b"id,speed\nS1,160\nS2,1\n");
+    let mut long = String::from("id,speed,note\nS1,120,\"a\nb\"\n");
+    for i in 0..90 {
+        long.push_str(&format!("L{i},120,\"{}\n\"\n", "x".repeat(100_000)));
+    }
+    let long = sent(&base, "s.csv", long.as_bytes());
+    // Into a graph without triples there is nothing to look for.
+    assert_eq!(compared(&base, &long, "default"), [0, 0, 0]);
+    step(&base, &first, "run?graph=default");
+    let found = step(&base, &long, "compare?graph=default");
+    assert_eq!(found["complete"], false, "{found}");
+    assert_eq!(
+        (&found["existing"], &found["differing"]),
+        (&1.into(), &1.into())
+    );
+}

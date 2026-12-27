@@ -158,3 +158,21 @@ for (const [app, root] of [["admin", "/$/ui/"], ["tools", "/~/ds/"]]) {
     await seen(pages[0], "by its link");
   });
 }
+
+test("the search box says why it cannot search yet (#2486)", async (t) => {
+  const { context, page } = await open(1600, "/$/ui/datasets");
+  t.after(() => context.close());
+  let answer;
+  await context.route("**/search/labels?*", (route) => route.fulfill({ status: 503, ...answer }));
+  const message = page.locator("#top-search-list .top-search-msg");
+  const says = async (q, text) => {
+    await page.fill("#top-search input", q);
+    await message.filter({ hasText: text }).waitFor({ timeout: 5000 });
+    assert.equal((await message.textContent()).trim(), text);
+  };
+  answer = { contentType: "text/plain; charset=utf-8", body: "the full-text index is still being built: try again soon\n" };
+  await says("Mech", "Search is not available: the full-text index is still being built: try again soon");
+  // The page of a proxy in front of the server is not shown.
+  answer = { contentType: "text/html", body: "<html><body>Service unavailable</body></html>" };
+  await says("Leuv", "The search failed (503)");
+});

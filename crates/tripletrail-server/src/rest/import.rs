@@ -40,7 +40,7 @@ use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
-use tripletrail::oxigraph::model::Term;
+use tripletrail::oxigraph::model::{NamedNode, Term};
 
 /// Where a column goes.
 #[derive(Debug, Clone, PartialEq)]
@@ -231,6 +231,19 @@ pub(crate) fn import(
         }
         let id = id_column.map(|c| row[c].trim()).filter(|id| !id.is_empty());
         let update = id.is_some_and(|id| existing.contains(id));
+        // A geometry that the record has already is not written again (#2420).
+        let mut placed = None;
+        if update
+            && let Some(GeometryEdit {
+                steps,
+                geometry: Some(new),
+            }) = &edit
+            && let Some(named) = id.and_then(|id| NamedNode::new(id).ok())
+            && super::write::has_geometry(entry, view, &named, steps, new)?
+        {
+            edit = None;
+            placed = shown[i].take();
+        }
         let mut record = Map::new();
         // Each key's cells, with the language of the column.
         let mut texts: HashMap<&str, Vec<(Option<&str>, String)>> = HashMap::new();
@@ -304,6 +317,9 @@ pub(crate) fn import(
                     keep_languages(by, held);
                 }
                 replaced.insert(field.key.clone(), values());
+            }
+            if let Some(wkt) = placed {
+                kept.insert("geometry".to_owned(), wkt.into());
             }
             before[i] = Some([replaced, kept]);
         }

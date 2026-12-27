@@ -509,6 +509,7 @@ fn describe(state: &State, registry: &Registry, name: &str, detail: bool) -> Opt
         "unionDefaultGraph": entry.engine.union_default_graph(),
         "generatedShapes": crate::shapes::shows_generated(state, entry),
         "onViolation": crate::on_violation::of(state, entry).name(),
+        "emptyCollections": crate::shapes::lists_empty_collections(state, entry),
         "entailment": match entry.engine.kept_entailment() {
             Some((graph, regime)) => {
                 json!({"regime": tripletrail::regime_name(regime), "graph": graph.as_str()})
@@ -830,7 +831,14 @@ fn scope<'a>(
         | (Method::Post, ["backup", name])
         | (Method::Post, ["compact", name])
         | (Method::Post, ["digest", name])
-        | (Method::Post, ["datasets", name, "entailment" | "on-violation"]) => dataset_admin(name),
+        | (
+            Method::Post,
+            [
+                "datasets",
+                name,
+                "entailment" | "on-violation" | "empty-collections",
+            ],
+        ) => dataset_admin(name),
         // File names and sizes of the store: its admins only, reads included.
         (_, ["datasets", name, "upgrade"]) => dataset_admin(name),
         (Method::Post, ["diff", name]) => {
@@ -1198,6 +1206,9 @@ pub(crate) fn route(
         }
         ["datasets", name, "generated-shapes"] if method == Method::Post => {
             generated_shapes(state, name, params)
+        }
+        ["datasets", name, "empty-collections"] if method == Method::Post => {
+            empty_collections(state, name, params)
         }
         ["datasets", name, "on-violation"] if method == Method::Post => {
             crate::on_violation::set(state, &*resolve(state, name)?, params)
@@ -2300,6 +2311,42 @@ fn generated_shapes(state: &State, name: &str, params: &Params) -> Result<Reply,
     Ok(json_reply(
         200,
         &json!({"dataset": entry.name, "generatedShapes": shown}),
+    ))
+}
+
+/// `POST /$/datasets/{name}/empty-collections`: lists (`emptyCollections=true`, the default) or
+/// leaves out (`false`) the OGC API's collections without a feature (#2198).
+fn empty_collections(state: &State, name: &str, params: &Params) -> Result<Reply, HttpError> {
+    let listed = match params.get("emptyCollections") {
+        Some("true") => true,
+        Some("false") => false,
+        Some(other) => {
+            return Err(HttpError::bad_request(format!(
+                "emptyCollections must be true or false, not {other}"
+            )));
+        }
+        None => {
+            return Err(HttpError::bad_request(
+                "emptyCollections=true or false is required",
+            ));
+        }
+    };
+    let entry = resolve(state, name)?;
+    let folder = crate::shapes::folder_of(state, &entry).ok_or_else(|| {
+        HttpError(
+            409,
+            format!(
+                "Dataset {} is in memory and the server has no --location to keep the \
+                 setting in",
+                entry.name
+            ),
+        )
+    })?;
+    crate::shapes::set_empty_collections(&folder, listed)
+        .map_err(|e| HttpError(500, format!("Keeping emptyCollections: {e}")))?;
+    Ok(json_reply(
+        200,
+        &json!({"dataset": entry.name, "emptyCollections": listed}),
     ))
 }
 

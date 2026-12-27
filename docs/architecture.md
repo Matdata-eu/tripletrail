@@ -270,7 +270,8 @@ last step is rare is not taken for a small start (✅ #1319).
 <http://w3id.org/tripletrail/st>` for set-returning and window `ST_*`. Parameters are triples with a
 constant object, result columns triples with a variable object, inputs nested sub-selects. The
 engine plans those as it plans a query (`Engine::sub_selects`, for these services and `path` and
-`window`), on the snapshot, graphs and rows the service reads, but without the spatial rewrite. The
+`window`), on the snapshot, graphs and rows the service reads; the spatial rewrite has already gone
+through them with the calling query. The
 plan's property-function sugar (`(?seq ?edge) pgr:pgr_dijkstra (…)`) was not built ⬜.
 
 ### 5.5 Batch precomputation ⬜
