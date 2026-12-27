@@ -1213,6 +1213,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   `SRID=31370;POINT(147500 219010)`) is taken whatever the list says; any other CRS is refused,
   and so are coordinates outside the area of the grid. What you draw on the map appears in the grid
   to the millimetre, and vertices you leave alone keep their digits. The page remembers your choice.
+  A new record, and one without a geometry, has the same list when all the geometries of its class
+  are stored in that one system. When they are in several, or the class has none yet, you give the
+  geometry in WGS 84.
 - **Import CSV…** in the grid's **⋯** menu creates or changes records of the class from a CSV file (`,` or
   `;` between cells, up to 1,000 rows), in three steps. Nothing is written before the last.
   - **File**: drop the file or choose it. The dialog says what it read (rows, columns, the
@@ -1784,7 +1787,9 @@ curl -s -X PATCH -H 'Content-Type: application/geo+json' \
   says the CRS of the coordinates you send: CRS84 (the default), EPSG:4326, EPSG:3857, or for a
   `PUT` or `PATCH` the CRS that the feature's geometry is stored in. A `GET` of the feature names
   that one in the header `TripleTrail-Stored-Crs` when it is not CRS84, and gives the stored
-  coordinates with `crs=` and its IRI. Coordinates sent in it are stored digit for digit.
+  coordinates with `crs=` and its IRI. Coordinates sent in it are stored digit for digit. A new
+  feature, or one without a geometry, takes the CRS of its class in the same way: an `OPTIONS` of
+  the items, or a `GET` of the feature, names it in that header.
 - Each feature has an `ETag`; a write with `If-Match` and an older tag is refused with 412, so
   two editors do not silently overwrite each other.
 

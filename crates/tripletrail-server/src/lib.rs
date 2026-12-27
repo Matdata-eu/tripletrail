@@ -2388,6 +2388,18 @@ fn ogc_write(
         let allow = ogc::allow(state, entry, &segments[2..], &view, writes)?;
         let mut reply = Reply::empty(204);
         reply.content_type = None;
+        // For a form that makes a feature, so not for a browser's preflight. Finding it can take
+        // reading the class's geometries: when that does not end in time, the header is left out.
+        if allow.contains("POST")
+            && request_header(request, "Access-Control-Request-Method").is_none()
+        {
+            let timeout = context.limits.timeout(None);
+            if let Ok(Some(crs)) =
+                ogc::new_feature_crs(state, entry, &segments[2..], timeout, &view)
+            {
+                reply.headers.push(crs);
+            }
+        }
         reply.headers.push(("Allow", allow));
         return Ok(reply);
     }

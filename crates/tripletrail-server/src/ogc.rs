@@ -26,7 +26,7 @@ mod cql2;
 mod html;
 mod joined;
 pub(crate) mod write;
-pub(crate) use write::{Edit, Writes, allow, write};
+pub(crate) use write::{Edit, Writes, allow, new_feature_crs, write};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 pub(crate) const TTS: &str = "http://w3id.org/tripletrail/shapes#";
@@ -3948,7 +3948,11 @@ fn feature(
     }
     // One feature can be asked for in the CRS that it is stored in as well (#2220): its
     // coordinates are then those of the data, not converted there and back.
-    let stored = Stored::of(entry, collection, iri, timeout, view)?;
+    let stored = match Stored::of(entry, collection, iri, timeout, view) {
+        // Without `crs` it only fills a header: no reason to refuse the feature.
+        Err(_) if params.get("crs").is_none() => None,
+        stored => stored?,
+    };
     let as_stored = stored
         .as_ref()
         .filter(|s| params.get("crs").is_some_and(|asked| s.is_named(asked)));
@@ -3966,12 +3970,13 @@ fn feature(
         view,
     )?;
     let converted = as_stored.is_some() || crs != OutCrs::Crs84;
-    let crs_iri = as_stored.map_or(crs.iri(), |s| s.0.crs.iri());
+    let crs_iri = as_stored.map_or(crs.iri(), |s| s.crs.iri());
     let mut wgs84 = (fg && converted).then(|| geometries.clone());
     match as_stored {
-        Some(s) => {
+        Some(s) if s.geom.is_some() => {
             geometries.insert(iri.clone(), s.json());
         }
+        Some(_) => {}
         None => geometries.values_mut().for_each(|g| reproject(g, crs)),
     }
     let mut features = features(
@@ -4030,7 +4035,7 @@ fn feature(
     if let Some(s) = &stored {
         reply
             .headers
-            .push((STORED_CRS, format!("<{}>", s.0.crs.iri())));
+            .push((STORED_CRS, format!("<{}>", s.crs.iri())));
     }
     // The tag `If-Match` takes on a write (#1087).
     if let Some(tag) = write::feature_tag(entry, collection, iri, timeout, view)? {
@@ -4049,12 +4054,16 @@ fn with_crs(mut reply: Reply, crs: &str) -> Reply {
 /// `crs` and `Content-Crs` take it for this feature (#2220).
 const STORED_CRS: &str = "TripleTrail-Stored-Crs";
 
-/// The geometry of a feature as the data holds it, in a CRS other than CRS84 (#2220).
-struct Stored(tripletrail::geo::Geom);
+/// The CRS other than CRS84 that a feature is stored in, and its geometry as the data holds it
+/// (#2220). A feature without a geometry has the CRS that a new one is written in (#2517).
+struct Stored {
+    crs: Crs,
+    geom: Option<tripletrail::geo::Geom>,
+}
 
 impl Stored {
-    /// The geometry of `iri`; `None` when it is in CRS84, when it has none or several values,
-    /// when its CRS cannot be converted, or for a 3-D form, which GeoJSON does not hold.
+    /// The geometry of `iri`; `None` when it is in CRS84, when it has several values, when its
+    /// CRS cannot be converted, or for a 3-D form, which GeoJSON does not hold.
     fn of(
         entry: &Entry,
         collection: &Collection,
@@ -4064,50 +4073,80 @@ impl Stored {
     ) -> Result<Option<Self>, HttpError> {
         let query = geometries_query(&collection.geometry, &[iri.to_string()], false);
         let rows = run(entry, &query, timeout, view)?;
-        let [row] = rows.as_slice() else {
-            return Ok(None);
+        let row = match rows.as_slice() {
+            [] => return Self::new_in(entry, collection, timeout, view),
+            [row] => row,
+            _ => return Ok(None),
         };
         Ok(row
             .get(1)
             .and_then(Option::as_ref)
             .and_then(tripletrail::geo::parse_wkt_literal)
-            .filter(|g| {
-                g.crs != tripletrail::geo::Crs::Crs84
-                    && g.surface.is_none()
-                    && tripletrail::geo::is_supported_crs(&g.crs)
-            })
-            .map(|g| Self((*g).clone())))
+            .filter(|g| g.surface.is_none() && Self::is_kept(&g.crs))
+            .map(|g| Self {
+                crs: g.crs.clone(),
+                geom: Some((*g).clone()),
+            }))
     }
 
-    /// Whether `given` (`<IRI>`, or the IRI bare) names this geometry's CRS.
+    /// What a feature of `collection` that has no geometry yet gets (#2517): the CRS that all
+    /// the class's geometries are in, as the write itself finds it. `None` when that is CRS84,
+    /// as it is for a class with geometries in several, or without any.
+    fn new_in(
+        entry: &Entry,
+        collection: &Collection,
+        timeout: Option<Duration>,
+        view: &View,
+    ) -> Result<Option<Self>, HttpError> {
+        let Some(steps) = write::writable_way(collection) else {
+            return Ok(None);
+        };
+        let crs = crate::class_crs::Geometries {
+            class: &collection.class,
+            members: collection.members("?f"),
+            steps: &steps,
+        }
+        .crs(entry, timeout, view)?;
+        Ok(Self::is_kept(&crs).then_some(Self { crs, geom: None }))
+    }
+
+    /// Whether geometries in `crs` are given and taken in it.
+    fn is_kept(crs: &Crs) -> bool {
+        *crs != Crs::Crs84 && tripletrail::geo::is_supported_crs(crs)
+    }
+
+    /// Whether `given` (`<IRI>`, or the IRI bare) names this CRS.
     fn is_named(&self, given: &str) -> bool {
-        given.trim().trim_start_matches('<').trim_end_matches('>') == self.0.crs.iri()
+        given.trim().trim_start_matches('<').trim_end_matches('>') == self.crs.iri()
     }
 
-    /// Its coordinates as they are, in the CRS's axis order, as GeoJSON.
+    /// The geometry's coordinates as they are, in the CRS's axis order, as GeoJSON.
     fn json(&self) -> Value {
+        let Some(geom) = &self.geom else {
+            return Value::Null;
+        };
         let plain = tripletrail::geo::Geom {
-            crs: tripletrail::geo::Crs::Crs84,
-            ..self.0.clone()
+            crs: Crs::Crs84,
+            ..geom.clone()
         };
         let mut json = tripletrail::geo::as_geojson_value(&plain, None).unwrap_or_default();
         self.swap(&mut json);
         json
     }
 
-    /// GeoJSON with coordinates in this geometry's CRS as a geometry.
+    /// GeoJSON with coordinates in this CRS as a geometry.
     fn read(&self, given: &Value) -> Option<tripletrail::geo::Geom> {
         let mut lon_first = given.clone();
         self.swap(&mut lon_first);
         Some(tripletrail::geo::Geom {
-            crs: self.0.crs.clone(),
+            crs: self.crs.clone(),
             ..write::geojson(&lon_first)?
         })
     }
 
     /// Between the CRS's axis order and longitude first, as a geometry in memory is.
     fn swap(&self, geometry: &mut Value) {
-        if self.0.crs.is_lat_lon() {
+        if self.crs.is_lat_lon() {
             map_coordinates(geometry, &|a, b| (b, a));
         }
     }
@@ -4116,10 +4155,7 @@ impl Stored {
 /// The refusal of a CRS on one feature: it could also have named the one that is `stored`.
 fn or_as_stored(e: HttpError, stored: Option<&Stored>) -> HttpError {
     match stored {
-        Some(s) => HttpError(
-            e.0,
-            format!("{}, or {}, as it is stored", e.1, s.0.crs.iri()),
-        ),
+        Some(s) => HttpError(e.0, format!("{}, or {}, as it is stored", e.1, s.crs.iri())),
         None => e,
     }
 }
@@ -4564,7 +4600,7 @@ fn openapi(
                 schema.remove("enum");
             }
             p["description"] = json!(format!(
-                "The CRS of the geometry: {}, or the one the feature is stored in (the header TripleTrail-Stored-Crs)",
+                "The CRS of the geometry: {}, or the one the feature is stored in, or without a geometry would be (the header TripleTrail-Stored-Crs)",
                 OutCrs::ALL.map(OutCrs::iri).join(", ")
             ));
         }
@@ -4744,7 +4780,7 @@ fn add_writes(
         "Content-Crs",
         "header",
         json!({ "type": "string" }),
-        "The CRS of the body's coordinates, as <IRI> (CRS84 when absent): one the collections are offered in (see crs on /collections) or, for a feature that has a geometry, the one this is stored in (the header TripleTrail-Stored-Crs of a GET)",
+        "The CRS of the body's coordinates, as <IRI> (CRS84 when absent): one the collections are offered in (see crs on /collections) or the one the feature is stored in (the header TripleTrail-Stored-Crs of a GET), which for a new feature, or one without a geometry, is the one all the collection's geometries are in (the same header of OPTIONS on the items)",
     );
     let feature = json!({
         "type": "object",
