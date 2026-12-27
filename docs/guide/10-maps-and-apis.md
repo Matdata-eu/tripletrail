@@ -1568,7 +1568,10 @@ curl -s 'http://localhost:7878/ds/ogc/collections?f=json' | grep -o '"id":"[A-Za
 "id":"Station"
 ```
 
-Its items are GeoJSON features, with the class's facets: the properties the map shows and
+A class that your shapes describe is a collection even when the data has no feature of it yet;
+a dataset can [leave those out](#shape-packs) of the list.
+
+A collection's items are GeoJSON features, with the class's facets: the properties the map shows and
 filters by, an IRI as its label in the reader's language (`lang=nl`, or the browser's
 `Accept-Language`: the first of its languages that the resource has a label in). `bbox` keeps those in an area,
 and `filter` takes a [CQL2](https://docs.ogc.org/is/21-065r2/21-065r2.html) expression over
@@ -3047,6 +3050,26 @@ curl -s -X POST 'http://localhost:7878/$/datasets/ds/generated-shapes?generatedS
 `generatedShapes=false` when it is created, and `GET /$/datasets/{name}` says which it shows.
 The setting is kept in the dataset's shapes folder, so a store backup (`kind=store`) and its
 restore carry it, as they carry the dataset's own shapes.
+
+Shapes can also describe more classes than the data has features of. So that a GIS lists only
+layers with something on them, leave the empty collections out of the OGC API's list:
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/$/datasets/ds/empty-collections?emptyCollections=false'
+echo
+curl -s -X POST 'http://localhost:7878/$/datasets/ds/empty-collections?emptyCollections=true'
+```
+
+<!-- test: output -->
+```text
+{"dataset":"ds","emptyCollections":false}
+{"dataset":"ds","emptyCollections":true}
+```
+
+A collection is listed again after a write that gives it a feature, and its own address keeps
+answering meanwhile. `emptyCollections=true`, the default, lists them all. The setting is kept
+as `generatedShapes` is.
 
 A pack usually lives in a git repository, released with tags. Give the repository and the tag
 instead of the files: the pack is named after the repository and versioned by the tag (or
