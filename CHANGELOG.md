@@ -15,6 +15,21 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   `tt:constraint` on `pgr_breadthFirstSearch` or `tt:departure` on `tt:route` (#2477).
 - **Rust programs** that build a `PropertyProfile` themselves must give its new field
   `distinct_values_all`: whether `distinct_values` are those of the whole class (#2421).
+- **`pgr_bellmanFord` and `pgr_edwardMoore`: a negative cost closes the edge in that direction**,
+  as in pgRouting and in every other function (#2543). They took it as a cost below zero, so data
+  that closes a direction with -1 gave routes over closed edges. With the edges 1-2 (cost 10), 2-3
+  (cost -1) and 1-3 (cost 20), the route from 1 to 3 is now 1, 3 with cost 20; it was 1, 2, 3 with
+  cost 9.
+  If you used negative costs on purpose: no function takes them any more. Adding one amount to
+  every cost, so that none is negative, keeps the cheapest route only among routes with as many
+  edges.
+- **`pgr:path_id` counts as in pgRouting** (#2545). `pgr_KSP` and `pgr_withPointsKSP` number the
+  paths on over all starts and ends: two starts, one end and `pgr:K 2` give 1, 2, 3, 4, where they
+  gave 1, 2, 1, 2. So grouping by `?path_id` no longer mixes the paths of two starts. If you used
+  the number as the rank of a path, `MIN(?path_id)` per start and end gives where to count from.
+  In `pgr_dijkstraVia`, `pgr_trspVia` and their forms with points, a leg keeps its number when one
+  before it has no path: without a way for the first of two legs, the other one is 2, where it was
+  1.
 
 ### Fixed
 
@@ -100,6 +115,17 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
 - A number at the end of its range no longer overflows (#2496): `st:ST_InteriorRingN` has no value
   for the smallest integer, and routing refuses a start time whose year or hour is too large to count
   with, where it computed with a wrong time.
+- `pgr_dijkstraVia` and `pgr_withPointsVia` take `pgr:U_turn_on_edge false`, which they ignored.
+  With it, `pgr_trspVia` turns back where that is the only way, as pgRouting does; it left the leg
+  out (#2542).
+- `pgr_withPointsKSP` also returns the paths that leave a point the other way along its edge
+  (#2544).
+- `pgr_contraction` lists every vertex that it contracts. One that belonged to the dearer of two
+  ways between the same vertices was in no list (#2546).
+- `pgr_connectedComponents` and `pgr_strongComponents` name a component of numbered vertices by its
+  smallest number, as pgRouting does: one with 3 and 10 is 3. It was 10, the first as text. The
+  rows of these functions, `pgr_floydWarshall` and `pgr_johnson` come in that order too. IRIs are
+  compared by their text, as before (#2547).
 
 ## 1.0.0-rc.1 - 2026-12-27
 
