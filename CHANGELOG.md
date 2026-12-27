@@ -117,6 +117,10 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   whatever the path looks like, also with `FROM` and in an update. In `EXISTS`, such a path from a
   variable that the row outside binds matches its value, also when the value is in no triple. Both
   are as in Fuseki ([#2577](https://github.com/Matdata-eu/tripletrail/issues/2577)).
+- **`ASK`, `EXISTS` and a query with `LIMIT` no longer find a row in `GRAPH ?g { … }` that the query
+  without them doesn't have.** It took an `OPTIONAL` and another pattern that share a variable, such as
+  `GRAPH ?g { OPTIONAL { ?g ex:next ?e } ?e ex:name ?n }`
+  ([#2585](https://github.com/Matdata-eu/tripletrail/issues/2585)).
 
 ## 1.0.0-rc.1 - 2026-12-27
 
