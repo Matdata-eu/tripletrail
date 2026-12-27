@@ -1411,6 +1411,69 @@ fn geometry_change(
     Ok(())
 }
 
+/// Whether the record `named` has the geometry `new` already, and no other, through `steps`
+/// (#2420): the same coordinates in the coordinate system of the one it has, or the same place to
+/// about a centimetre when the new one is in another.
+pub(super) fn has_geometry(
+    entry: &Entry,
+    view: &View,
+    named: &NamedNode,
+    steps: &[NamedNode],
+    new: &tripletrail::geo::Geom,
+) -> Result<bool, HttpError> {
+    use geo::CoordsIter;
+    use tripletrail::geo::{Crs, parse_wkt_literal_uncached, transform_geom};
+    /// Degrees, about a centimetre, as the OGC API compares them.
+    const NEAR: f64 = 1.000_000_1e-7;
+    let union = entry.engine.union_default_graph();
+    let store = entry.engine.store();
+    let mut at: Vec<Term> = vec![named.clone().into()];
+    for step in steps {
+        let mut next = Vec::new();
+        for s in at.iter().filter_map(node) {
+            for q in store.quads_for_pattern(Some(s.as_ref()), Some(step.as_ref()), None, None) {
+                let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
+                let g = q.graph_name.as_ref();
+                if (union || g.is_default_graph())
+                    && view.graphs.as_ref().is_none_or(|r| r.contains(g))
+                {
+                    next.push(q.object);
+                }
+            }
+        }
+        at = next;
+    }
+    let [old] = at.as_slice() else {
+        return Ok(false);
+    };
+    let Some(old) = parse_wkt_literal_uncached(old) else {
+        return Ok(false);
+    };
+    if old.crs == new.crs {
+        return Ok(old.geometry == new.geometry && old.zm == new.zm && old.surface == new.surface);
+    }
+    if [&*old, new]
+        .iter()
+        .any(|g| g.zm.is_some() || g.surface.is_some())
+    {
+        return Ok(false);
+    }
+    let (Some(a), Some(b)) = (
+        transform_geom(&old, &Crs::Crs84),
+        transform_geom(new, &Crs::Crs84),
+    ) else {
+        return Ok(false);
+    };
+    Ok(
+        std::mem::discriminant(&a.geometry) == std::mem::discriminant(&b.geometry)
+            && a.geometry.coords_count() == b.geometry.coords_count()
+            && a.geometry
+                .coords_iter()
+                .zip(b.geometry.coords_iter())
+                .all(|(a, b)| (a.x - b.x).abs() <= NEAR && (a.y - b.y).abs() <= NEAR),
+    )
+}
+
 /// `g` in `crs`, or why it cannot be. A projection has an answer far outside its area too, one
 /// that does not lead back to where the geometry is: that is refused.
 fn brought_to(
