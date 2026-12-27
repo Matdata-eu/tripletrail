@@ -11,11 +11,16 @@ repository = "https://github.com/Matdata-eu/tripletrail"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-oxigraph = { version = "0.5.14", default-features = false, features = ["rdf-12"] }
-oxttl = { version = "0.2.6", features = ["rdf-12"] }
-spareval = { version = "0.2.10", features = ["sparql-12"] }
-oxrdfxml = "0.2.6"
-spargebra = { version = "0.4.9", features = ["sparql-12"] }
+# Oxigraph's crates as TripleTrail builds them, in vendor/ under names of their own: a dependency's
+# [patch] section is ignored, so a project that uses `tripletrail` could not build them otherwise
+# (#1879). `oxrdf`, `oxiri` and `oxsdatatypes` are Oxigraph's own: the terms stay the same types.
+oxigraph = { package = "tripletrail-oxigraph", path = "vendor/oxigraph", version = "0.5.14", default-features = false, features = ["rdf-12"] }
+oxjsonld = { package = "tripletrail-oxjsonld", path = "vendor/oxjsonld", version = "0.2.8" }
+oxrdfxml = { package = "tripletrail-oxrdfxml", path = "vendor/oxrdfxml", version = "0.2.6" }
+oxttl = { package = "tripletrail-oxttl", path = "vendor/oxttl", version = "0.2.6", features = ["rdf-12"] }
+spareval = { package = "tripletrail-spareval", path = "vendor/spareval", version = "0.2.10", features = ["sparql-12"] }
+spargebra = { package = "tripletrail-spargebra", path = "vendor/spargebra", version = "0.4.9", features = ["sparql-12"] }
+sparopt = { package = "tripletrail-sparopt", path = "vendor/sparopt", version = "0.3.10" }
 oxiri = "0.2"
 geo = "0.33.1"
 i_overlay = "4.5.2"
@@ -65,16 +70,7 @@ lto = "thin"
 codegen-units = 1
 debug = 1
 
-# Oxigraph's SPARQL optimizer, with a fix to how it plans the right side of LATERAL joins
-# (see vendor/sparopt/TRIPLETRAIL.md).
 [patch.crates-io]
-spargebra = { path = "vendor/spargebra" }
-sparopt = { path = "vendor/sparopt" }
-spareval = { path = "vendor/spareval" }
-oxjsonld = { path = "vendor/oxjsonld" }
-oxrdfxml = { path = "vendor/oxrdfxml" }
-oxttl = { path = "vendor/oxttl" }
-sparesults = { path = "vendor/sparesults" }
 # i_overlay 4.5.2, the overlays behind `geo`: see vendor/i_overlay/TRIPLETRAIL.md.
 i_overlay = { path = "vendor/i_overlay" }
 # tiny_http 0.12, closing the connection after a body that failed half way (#549, see

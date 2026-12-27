@@ -3,8 +3,8 @@
 Base: spareval 0.2.10
 
 This is [spareval](https://crates.io/crates/spareval) 0.2.10 (#1340, #1444), Oxigraph's SPARQL evaluator
-(MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`), used through
-`[patch.crates-io]` in the workspace, `python/Cargo.toml` and `fuzz/Cargo.toml`. Every change
+(MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`), built as
+`tripletrail-spareval`, a name of its own (#1879). Every change
 is marked with a `tripletrail:` comment. Besides those, `Cargo.toml` asks for `thiserror` 2 (the
 version the rest of the workspace uses).
 
@@ -191,6 +191,13 @@ version the rest of the workspace uses).
    (`SumAccumulator`, `AvgAccumulator`), a duration times or divided by a number, and a duration
    divided by a duration (`Multiply` and `Divide` in `src/expression.rs`), as XPath and XQuery
    Functions 3.1 has them. They were errors.
+33. **A literal in a triple term is kept as written** (#2576, `src/dataset.rs`, `src/eval.rs`,
+    `src/expression.rs`): it was read as a value, so `<<( :a :len 1.50 )>>` became
+    `<<( :a :len 1.5 )>>` and matched nothing. `=`, `<` and `ORDER BY` read the value of the
+    object.
+34. **Zero-length paths as in Jena** (#2577, `src/eval.rs`): none in a graph that the dataset
+    doesn't have, and in an `EXISTS` a variable that the row outside binds
+    (`SimpleEvaluator::outer`) is a constant end.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

@@ -12,7 +12,8 @@
 [package]
 edition = "2024"
 rust-version = "1.87"
-name = "spareval"
+# tripletrail: a name of its own, here and in the dependencies on the other copies (#1879).
+name = "tripletrail-spareval"
 version = "0.2.10"
 authors = ["Tpt <thomas@pellissier-tanon.fr>"]
 build = false
@@ -73,6 +74,7 @@ version = "=0.3.6"
 features = ["oxsdatatypes"]
 
 [dependencies.oxttl]
+package = "tripletrail-oxttl"
 version = "=0.2.6"
 path = "../oxttl"
 
@@ -95,13 +97,19 @@ version = ">=0.10,<0.12"
 version = ">=0.10,<0.12"
 
 [dependencies.sparesults]
+package = "tripletrail-sparesults"
 version = "=0.3.6"
+path = "../sparesults"
 
 [dependencies.spargebra]
+package = "tripletrail-spargebra"
 version = "=0.4.9"
+path = "../spargebra"
 
 [dependencies.sparopt]
+package = "tripletrail-sparopt"
 version = "=0.3.10"
+path = "../sparopt"
 
 [dependencies.thiserror]
 version = "2"
