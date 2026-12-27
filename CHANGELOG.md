@@ -178,6 +178,11 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   integer types and the numeric `fn:`, `math:` and `afn:` functions also read integers of up to 128
   bits, and those functions give no value for a literal outside its type, such as
   `"300"^^xsd:byte` (#2573).
+- `REGEX` and `REPLACE` read their patterns as XPath does, as `sh:pattern` does (#2567).
+  `REGEX("b", "^[a-z-[b]]$")` is false now, since `-[b]` leaves the b out; `\i` and `\c` are the
+  characters of XML names; and `&&` within brackets is two times the character. With the flag `x`,
+  `#` is a character and starts no comment, and spaces within brackets count.
+- The form that edits a shape takes these patterns too; it refused `\i` and `\c` (#2567).
 
 ## 1.0.0-rc.1 - 2026-12-27
 

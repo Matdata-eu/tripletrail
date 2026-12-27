@@ -811,7 +811,9 @@ impl Compiler<'_> {
             let Term::Literal(p) = p else {
                 return Err(bad(format!("{node}: sh:pattern must be a string")));
             };
-            cs.push(Component::Pattern(regex(p.value(), &flags)?));
+            let regex = compile_pattern(p.value(), &flags)
+                .map_err(|e| bad(format!("sh:pattern {:?}: {e}", p.value())))?;
+            cs.push(Component::Pattern(regex));
         }
         for l in self.objects(node, sh::LANGUAGE_IN) {
             let ranges = list(self.g, &l)?
@@ -1638,74 +1640,12 @@ fn named_ancestor(g: &dyn DataGraph, t: &Term) -> Option<NamedNode> {
     None
 }
 
-/// What `\i` stands for within brackets: the characters an XML name may start with.
-const NAME_START: &str = r":A-Z_a-z\u{C0}-\u{D6}\u{D8}-\u{F6}\u{F8}-\u{2FF}\u{370}-\u{37D}\u{37F}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2FEF}\u{3001}-\u{D7FF}\u{F900}-\u{FDCF}\u{FDF0}-\u{FFFD}\u{10000}-\u{EFFFF}";
-/// What `\c` stands for besides: the other characters of a name.
-const NAME_REST: &str = r"\-.0-9\u{B7}\u{300}-\u{36F}\u{203F}-\u{2040}";
+/// The most memory that the compiled pattern of a shape may take, in bytes.
+const PATTERN_LIMIT: usize = 10 << 20;
 
-/// `pattern` with what XPath's regular expressions write otherwise than Rust's (#2562): `\i`
-/// and `\c`, the characters of XML names, and `[a-z-[aeiou]]`, which leaves out.
-fn rust_pattern(pattern: &str) -> String {
-    let mut out = String::with_capacity(pattern.len());
-    let mut brackets = 0usize;
-    let mut chars = pattern.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next() {
-                Some('i') => out.extend(["[", NAME_START, "]"]),
-                Some('I') => out.extend(["[^", NAME_START, "]"]),
-                Some('c') => out.extend(["[", NAME_START, NAME_REST, "]"]),
-                Some('C') => out.extend(["[^", NAME_START, NAME_REST, "]"]),
-                next => {
-                    out.push(c);
-                    out.extend(next);
-                }
-            },
-            '[' => {
-                brackets += 1;
-                out.push(c);
-                if chars.peek() == Some(&'^') {
-                    out.extend(chars.next());
-                }
-            }
-            ']' => {
-                brackets = brackets.saturating_sub(1);
-                out.push(c);
-            }
-            '-' if brackets > 0 && chars.peek() == Some(&'[') => out.push_str("--"),
-            // Two of these are an operator in Rust.
-            '&' | '~' if brackets > 0 => out.extend(['\\', c]),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-/// An XPath regular expression with `sh:flags`, as a Rust one.
-fn regex(pattern: &str, flags: &str) -> Result<Regex, ShaclError> {
-    let mut prefix = String::new();
-    let mut quote = false;
-    for f in flags.chars() {
-        match f {
-            'i' | 's' | 'm' | 'x' => {
-                if prefix.is_empty() {
-                    prefix.push_str("(?");
-                }
-                prefix.push(f);
-            }
-            'q' => quote = true,
-            _ => return Err(bad(format!("unsupported sh:flags {flags:?}"))),
-        }
-    }
-    if !prefix.is_empty() {
-        prefix.push(')');
-    }
-    let body = if quote {
-        regex::escape(pattern)
-    } else {
-        rust_pattern(pattern)
-    };
-    Regex::new(&format!("{prefix}{body}")).map_err(|e| bad(format!("sh:pattern {pattern:?}: {e}")))
+/// `sh:pattern` with `sh:flags`; the error says what is wrong with it.
+pub fn compile_pattern(pattern: &str, flags: &str) -> Result<Regex, String> {
+    spareval::compile_pattern_within(pattern, Some(flags), PATTERN_LIMIT)
 }
 
 /// The checks of `tts:orderedPeriod` (#313), each a SELECT on a property shape's `$PATH` and
