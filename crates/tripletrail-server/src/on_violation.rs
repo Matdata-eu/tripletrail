@@ -114,6 +114,8 @@ pub(crate) fn status(e: &tripletrail::Error) -> Option<HttpError> {
     }
     let status = match e.write_refused() {
         Some(WriteRefused::Cancelled) => 503,
+        // The check needed more than the query memory: no fault of the write or the shapes.
+        Some(WriteRefused::Failed(why)) if why.contains("more memory than its limit") => 503,
         Some(_) => 422,
         None if matches!(
             e,

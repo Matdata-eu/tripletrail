@@ -47,6 +47,14 @@ fn result_bytes(row: &QuerySolution) -> usize {
     RESULT_BYTES + row_bytes(row.values().iter().map(Option::as_ref))
 }
 
+/// About the bytes of a result that is kept.
+fn kept_bytes(r: &ValidationResult<'_>) -> usize {
+    let values = [Some(&r.focus_node), r.value.as_ref()];
+    RESULT_BYTES
+        + row_bytes(values.into_iter().chain(r.messages.iter().map(Some)))
+        + r.details.iter().map(kept_bytes).sum::<usize>()
+}
+
 /// The data graph of a validation as a graph of the store.
 struct OnStore {
     /// `None` for the default graph.
@@ -123,6 +131,20 @@ impl tripletrail_shacl::Evaluator for Ev<'_> {
             return Ok(());
         }
         self.hold_bytes(result_bytes(row))
+    }
+
+    fn hold_result(&self, result: &ValidationResult<'_>) -> Result<(), String> {
+        self.hold_bytes(kept_bytes(result)).map_err(|_| {
+            format!(
+                "the results of the validation need more memory than its limit of {} bytes (the \
+                 query memory)",
+                self.held.limit()
+            )
+        })
+    }
+
+    fn release_result(&self, result: &ValidationResult<'_>) {
+        self.held.release(kept_bytes(result));
     }
 
     fn hold_triple(&self, triple: &Triple) -> Result<(), String> {

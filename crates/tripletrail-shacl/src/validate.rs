@@ -248,6 +248,25 @@ impl<'a> Validator<'a> {
         }
     }
 
+    /// Whether one more result may be kept ([`Evaluator::hold_result`]); if not, the run ends
+    /// with an error.
+    pub(crate) fn hold_result(&self, result: &ValidationResult<'_>) -> bool {
+        if self.halted.get() {
+            return false;
+        }
+        let held = self.evaluator.hold_result(result);
+        if let Err(e) = held {
+            self.halted.set(true);
+            self.fail(ShaclError::Query(e));
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn release_result(&self, result: &ValidationResult<'_>) {
+        self.evaluator.release_result(result);
+    }
+
     /// Whether the run is cancelled: asks the evaluator every so many calls, so that it can
     /// be called for each node.
     pub(crate) fn stopped(&self) -> bool {
