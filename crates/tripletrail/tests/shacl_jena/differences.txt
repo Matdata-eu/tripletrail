@@ -1,0 +1,46 @@
+# Where a result is not Jena's, with the reason above it. A line is a case of cases.jsonl, whose
+# result it is, and the result: the focus node, the path, the value (`=` when it is the focus node),
+# the component, the severity and the shape. A `*` is any text.
+# The test fails when a line here is no longer different: take it out.
+
+# To keep: Jena's answer is another reading, or is not as the specifications have it. The ones that
+# users notice are in docs/validation-and-reasoning.md, "Compared with other validators".
+
+[Jena stops when it comes back to a shape, and misses the fault behind it; the specification leaves recursion open]
+recursion: a fault* | ours: * ex:knows * Node sh:Violation _
+
+[a recursion through sh:not that nothing decides conforms here]
+recursion: through sh:not | Jena: ex:a * Not sh:Violation ex:S
+
+[the value nodes of a property shape are what sh:closed judges; Jena judges the focus node]
+sh:closed on a property shape | *
+
+[a length is in characters, as XPath's string-length; Jena counts two for some]
+characters outside the basic plane | Jena: "😀" * MaxLength sh:Violation ex:S
+
+[no order with NaN, so it is in no range]
+NaN | ours: "NaN"^^xsd:double * MinInclusive sh:Violation ex:S
+
+[SPARQL reads no number with spaces around it]
+spaces around a number | ours: " 1 "^^xsd:integer * MinInclusive sh:Violation ex:S
+
+[a day is less than a year whatever the year; Jena compares no durations of different kinds]
+durations | Jena: "P1D"^^xsd:duration * MaxInclusive sh:Violation ex:S
+
+[values without an order break a range, also when they are the same]
+a value equal to an invalid bound | ours: "x"^^xsd:date * MinInclusive sh:Violation ex:S
+equal IRIs in sh:lessThanOrEquals | ours: ex:a ex:p1 ex:b LessThanOrEquals sh:Violation ex:S
+
+[a time without a time zone has no order with an equal one that has one; Jena takes it as UTC]
+sh:minInclusive "10:00:00Z"^^xsd:time | ours: "10:00:00"^^xsd:time * MinInclusive sh:Violation ex:S
+
+[patterns are XPath's: `$` is the very end, `q` takes the pattern as text, `[a-z-[b]]` leaves b out, and `\d` is a digit of any script]
+a pattern with an end | ours: "ab\n" * Pattern sh:Violation ex:S
+a pattern with flag q | ours: "acb" * Pattern sh:Violation ex:S
+a pattern of one letter that is not one | ours: "b" * Pattern sh:Violation ex:S
+digits of other scripts | Jena: "١" * Pattern sh:Violation ex:S
+
+# Not about Jena: what a store that refuses writes says beyond the violations that are new.
+
+[the violations of a node are compared as a whole, so a new link to a node that had one is refused with it (#1659)]
+a property shape of a property shape | refused: ex:x ex:p2 * MinCount sh:Violation ex:Q

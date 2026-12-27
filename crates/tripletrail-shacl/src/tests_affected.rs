@@ -326,10 +326,10 @@ impl Random {
         }
     }
 
-    /// A constraint of shape `i` of 5; it refers to later shapes only, or to itself along
-    /// `ex:next`, of which a node has one at most.
+    /// A constraint of shape `i` of 5; it refers to later shapes mostly.
     fn constraint(&mut self, i: usize, depth: usize) -> String {
         let shape = |r: &mut Self| match i + 1 + r.below(3) {
+            _ if r.below(8) == 0 => format!("ex:S{}", r.below(5)),
             j @ 0..5 => format!("ex:S{j}"),
             _ => format!("[ sh:class {} ]", r.class()),
         };

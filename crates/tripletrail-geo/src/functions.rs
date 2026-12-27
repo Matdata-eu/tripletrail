@@ -1655,8 +1655,9 @@ pub fn function_table() -> FunctionTable {
         ST,
         "ST_AsText",
         func(|args| {
-            let [a] = args else { return None };
-            Some(Literal::from(crate::literal::postgis_text(&*geom(a)?, false)).into())
+            let (a, decimals) = crate::postgis::value_and_decimals(args)?;
+            let text = crate::literal::postgis_text(&*geom(a)?, false);
+            Some(Literal::from(decimals(text)).into())
         }),
     );
 

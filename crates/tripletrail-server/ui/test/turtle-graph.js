@@ -1,6 +1,6 @@
 // A small Turtle reader for the UI's tests (enterprise#119): enough of Turtle for SHACL shapes
-// (prefixes, IRIs, prefixed names, `a`, `;`, `,`, `[ … ]`, `( … )`, strings, numbers and
-// booleans), and a canonical text of the description of a node, so that two Turtle texts whose
+// (prefixes, IRIs, prefixed names, `a`, `;`, `,`, `[ … ]`, `( … )`, strings, numbers,
+// booleans and `"…"^^type`), and a canonical text of the description of a node, so that two Turtle texts whose
 // blank nodes form trees can be compared as graphs. Test-only: the server reads the real Turtle.
 "use strict";
 
@@ -8,7 +8,7 @@ const RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const XSD = "http://www.w3.org/2001/XMLSchema#";
 
 function tokens(text) {
-  const re = /\s+|#[^\n]*|<([^>]*)>|"((?:[^"\\]|\\.)*)"|([+-]?\d+\.\d+|[+-]?\d+)(?![\w:])|(@prefix)|([A-Za-z][\w-]*)?:([\w.-]*[\w-])?|(true|false|a)(?![\w:])|([;,.\[\]()])/y;
+  const re = /\s+|#[^\n]*|<([^>]*)>|"((?:[^"\\]|\\.)*)"|([+-]?\d+\.\d+|[+-]?\d+)(?![\w:])|(@prefix)|([A-Za-z][\w-]*)?:([\w.-]*[\w-])?|(true|false|a)(?![\w:])|([;,.\[\]()]|\^\^)/y;
   const out = [];
   let m;
   while (re.lastIndex < text.length) {
@@ -66,7 +66,9 @@ function parse(text) {
       }
       return list;
     }
-    return term(t);
+    const value = term(t);
+    if (t.lit !== undefined && peek() && peek().p === "^^") { take(); value.dt = term(take()).iri; }
+    return value;
   }
   function predicates(s) {
     for (;;) {

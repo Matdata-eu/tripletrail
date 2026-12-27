@@ -476,7 +476,7 @@ fn equalities_as_in(e: &Expression) -> Option<Expression> {
 
 /// A numeric value, in the type it came in.
 #[derive(Clone, Copy, Debug)]
-enum Num {
+pub(crate) enum Num {
     Integer(Integer),
     Decimal(Decimal),
     Float(Float),
@@ -499,7 +499,7 @@ const INTEGER_TYPES: &[&str] = &[
     "http://www.w3.org/2001/XMLSchema#unsignedByte",
 ];
 
-fn num(t: &Term) -> Option<Num> {
+pub(crate) fn num(t: &Term) -> Option<Num> {
     let Term::Literal(l) = t else { return None };
     let dt = l.datatype();
     let v = l.value();
@@ -545,15 +545,15 @@ impl Num {
     }
 }
 
-fn f64_arg(t: &Term) -> Option<f64> {
+pub(crate) fn f64_arg(t: &Term) -> Option<f64> {
     num(t).map(Num::f64)
 }
 
-fn double(x: f64) -> Option<Term> {
+pub(crate) fn double(x: f64) -> Option<Term> {
     Some(Literal::from(x).into())
 }
 
-fn integer(i: i64) -> Option<Term> {
+pub(crate) fn integer(i: i64) -> Option<Term> {
     Some(Literal::from(i).into())
 }
 
@@ -695,7 +695,7 @@ fn extreme(args: &[Term], max: bool) -> Option<Term> {
     best.cloned()
 }
 
-fn numeric_mod(args: &[Term]) -> Option<Term> {
+pub(crate) fn numeric_mod(args: &[Term]) -> Option<Term> {
     let [a, b] = args else { return None };
     let (a, b) = (num(a)?, num(b)?);
     match (a, b) {
@@ -865,7 +865,7 @@ const MAX_DIGITS: usize = u16::MAX as usize;
 
 /// `fn:format-number(value, picture)` with the default decimal format: digits `0`-`9`, `#`,
 /// `.` and `,`, `%` and `‰`, and a negative sub-picture after `;`. Rounds half to even.
-fn format_number(x: Num, picture: &str) -> Option<String> {
+pub(crate) fn format_number(x: Num, picture: &str) -> Option<String> {
     let (pos, neg) = match picture.split_once(';') {
         Some((p, n)) => (p, Some(n)),
         None => (picture, None),
@@ -1405,7 +1405,7 @@ fn func(f: impl Fn(&[Term]) -> Option<Term> + Send + Sync + 'static) -> Func {
     Arc::new(f)
 }
 
-fn math1(f: fn(f64) -> f64) -> Func {
+pub(crate) fn math1(f: fn(f64) -> f64) -> Func {
     func(move |a| match a {
         [x] => double(f(f64_arg(x)?)),
         _ => None,
