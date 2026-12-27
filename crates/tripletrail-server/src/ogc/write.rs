@@ -6,7 +6,9 @@
 //! - `PATCH …/items/{id}`: JSON Merge Patch of the feature: only the properties it names, `null`
 //!   removing one; a `geometry` replaces the feature's.
 //! - `DELETE …/items/{id}` (204).
-//! - `OPTIONS` on the items and on a feature: `Allow` lists the methods this caller may use.
+//! - `OPTIONS` on the items and on a feature: `Allow` lists the methods this caller may use. On
+//!   the items, `TripleTrail-Stored-Crs` names the CRS that a new feature's geometry is stored
+//!   in, when that is not CRS84 (#2517).
 //!
 //! A write is a write of the REST API ([`crate::rest`]) on the record of the same class: the
 //! same keys, access checks, shape checks (`TripleTrail-Violations`), audit log and `dry=true`.
@@ -77,6 +79,23 @@ pub(crate) fn allow(
     Ok(methods(writes, item).join(", "))
 }
 
+/// The `TripleTrail-Stored-Crs` of `OPTIONS` on a collection's items (#2517): the CRS, other
+/// than CRS84, that the geometry of a new feature is stored in and may be given in.
+pub(crate) fn new_feature_crs(
+    state: &State,
+    entry: &Entry,
+    rest: &[&str],
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Option<(&'static str, String)>, HttpError> {
+    let ["collections", id, "items"] = rest else {
+        return Ok(None);
+    };
+    let collection = find(state, entry, id, view)?;
+    let stored = Stored::new_in(entry, &collection, timeout, view)?;
+    Ok(stored.map(|s| (super::STORED_CRS, format!("<{}>", s.crs.iri()))))
+}
+
 /// The query parameters a write takes, with each one's JSON type and what it does: what
 /// [`write`] accepts and the OpenAPI definition lists (#1429).
 pub(crate) const PARAMS: [(&str, &str, &str); 2] = [
@@ -131,7 +150,7 @@ pub(crate) fn editable(
 }
 
 /// The predicates of the collection's first geometry way, when it is one or two.
-fn writable_way(collection: &Collection) -> Option<Vec<NamedNode>> {
+pub(super) fn writable_way(collection: &Collection) -> Option<Vec<NamedNode>> {
     way_steps(collection.geometry.path()?)
 }
 
@@ -284,9 +303,11 @@ pub(crate) fn write(
         ),
         None => None,
     };
-    // The CRS that the feature is stored in is one of its own (#2220).
+    // The CRS that the feature is stored in is one of its own (#2220), and a new feature has
+    // that of its class (#2517).
     let stored = match (&iri, edit.content_crs) {
         (Some(iri), Some(_)) => Stored::of(entry, &collection, iri, timeout, view)?,
+        (None, Some(_)) => Stored::new_in(entry, &collection, timeout, view)?,
         _ => None,
     };
     let as_stored = stored
@@ -429,8 +450,9 @@ pub(crate) fn write(
                     if let Some(why) = crate::rest::misplaced(&geom) {
                         return Err(HttpError(422, format!("The geometry {why}")));
                     }
-                    let same = geom.geometry == stored.0.geometry
-                        && (geom.zm.is_none() || geom.zm == stored.0.zm);
+                    let same = stored.geom.as_ref().is_some_and(|old| {
+                        geom.geometry == old.geometry && (geom.zm.is_none() || geom.zm == old.zm)
+                    });
                     (Some(geom), same)
                 }
                 _ => {
@@ -538,8 +560,9 @@ pub(crate) fn write(
     let mut out = feature.clone();
     // In the CRS of the request, also as the feature is stored.
     let stored = match as_stored {
-        Some(before) => Stored::of(entry, &collection, &written, timeout, view)?
-            .filter(|s| s.0.crs == before.0.crs),
+        Some(before) => {
+            Stored::of(entry, &collection, &written, timeout, view)?.filter(|s| s.crs == before.crs)
+        }
         None => None,
     };
     if let Some(stored) = &stored {
@@ -551,7 +574,7 @@ pub(crate) fn write(
     out["links"] = json!([super::link(&url, "self", super::GEOJSON, "This feature")]);
     let mut answer = super::with_crs(
         Reply::bytes(reply.status, super::GEOJSON, out.to_string().into_bytes()),
-        stored.as_ref().map_or(crs.iri(), |s| s.0.crs.iri()),
+        stored.as_ref().map_or(crs.iri(), |s| s.crs.iri()),
     );
     answer.headers.push(("ETag", tag_of(&feature)));
     for (name, value) in &reply.headers {

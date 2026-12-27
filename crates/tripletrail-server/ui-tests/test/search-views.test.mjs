@@ -91,7 +91,7 @@ const link = (m) => base + "/$/ui/search/ds?m=" + encodeURIComponent(JSON.string
 
 
 const rows = (page) => page.locator("#sb-results tbody tr");
-const names = (page) => page.locator("#sb-results tbody th.name a").allInnerTexts();
+const names = (page) => page.locator("#sb-results tbody th.sb-name a").allInnerTexts();
 const model = async (page) => JSON.parse(new URL(page.url()).searchParams.get("m"));
 
 test("Results: a click on a header sorts, the other way on a second click, and a reload keeps it", async (t) => {
@@ -171,7 +171,7 @@ test("Results: Columns picks the shown properties, and Cards shows them per resu
   assert.match(await flat(page.locator(".sb-columns summary")), /Columns \(1\)/);
   // Each row opens its describe page, and Explore in the Open in column.
   const first = rows(page).first();
-  assert.match(await first.locator("th.name a").getAttribute("href"), /describe|\/ds\//);
+  assert.match(await first.locator("th.sb-name a").getAttribute("href"), /describe|\/ds\//);
   assert.match(await first.locator(".sb-open a", { hasText: "Explore" }).getAttribute("href"), /\/explore\/ds\?iri=/);
   // Cards: one per result, with the class and the shown property; the link keeps the view.
   await page.getByRole("radio", { name: "Cards" }).click();

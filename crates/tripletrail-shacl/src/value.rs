@@ -15,7 +15,7 @@ const RDF_LANG_STRING: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langSt
 /// A literal as SPARQL's `<` sees it.
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 enum Value<'a> {
-    Number(f64),
+    Number(Number<'a>),
     String(&'a str),
     Boolean(bool),
     DateTime(DateTime),
@@ -37,6 +37,73 @@ fn is_double(s: &str) -> bool {
         || s.bytes().all(digits) && s.parse::<f64>().is_ok()
 }
 
+/// A number, compared as SPARQL does (#2560): integers and decimals exactly, whatever their
+/// number of digits, with a float as floats, and with a double as doubles.
+#[derive(Debug, Clone, Copy)]
+enum Number<'a> {
+    /// The lexical form of an integer or a decimal.
+    Exact(&'a str),
+    Float(f32),
+    Double(f64),
+}
+
+impl Number<'_> {
+    fn double(self) -> Option<f64> {
+        match self {
+            Self::Exact(s) => s.parse().ok(),
+            Self::Float(f) => Some(f.into()),
+            Self::Double(d) => Some(d),
+        }
+    }
+
+    fn float(self) -> Option<f32> {
+        match self {
+            Self::Exact(s) => s.parse().ok(),
+            Self::Float(f) => Some(f),
+            Self::Double(_) => None,
+        }
+    }
+}
+
+impl PartialEq for Number<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.partial_cmp(other) == Some(Ordering::Equal)
+    }
+}
+
+impl PartialOrd for Number<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        match (*self, *other) {
+            (Self::Exact(a), Self::Exact(b)) => Some(compare_exact(a, b)),
+            (Self::Double(_), _) | (_, Self::Double(_)) => {
+                self.double()?.partial_cmp(&other.double()?)
+            }
+            _ => self.float()?.partial_cmp(&other.float()?),
+        }
+    }
+}
+
+/// Compares two integers or decimals by their digits.
+fn compare_exact(a: &str, b: &str) -> Ordering {
+    // Whether it is below zero, the digits before the point, and those after it.
+    fn parts(s: &str) -> (bool, &str, &str) {
+        let digits = s.trim_start_matches(['+', '-']);
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        let whole = whole.trim_start_matches('0');
+        let fraction = fraction.trim_end_matches('0');
+        let zero = whole.is_empty() && fraction.is_empty();
+        (s.starts_with('-') && !zero, whole, fraction)
+    }
+    let ((below_a, whole_a, rest_a), (below_b, whole_b, rest_b)) = (parts(a), parts(b));
+    let size = || (whole_a.len(), whole_a, rest_a).cmp(&(whole_b.len(), whole_b, rest_b));
+    match (below_a, below_b) {
+        (false, false) => size(),
+        (true, true) => size().reverse(),
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+    }
+}
+
 fn integer_range(name: &str) -> Option<(i128, i128)> {
     Some(match name {
         "integer" => (i128::MIN, i128::MAX),
@@ -56,17 +123,18 @@ fn integer_range(name: &str) -> Option<(i128, i128)> {
     })
 }
 
+/// The integer `s` stands for, or the nearest `i128` when it has more digits.
 fn parse_integer(s: &str) -> Option<i128> {
-    let s = s.strip_prefix('+').unwrap_or(s);
-    if s.is_empty()
-        || !s
-            .trim_start_matches('-')
-            .bytes()
-            .all(|b| b.is_ascii_digit())
-    {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    s.parse().ok()
+    let most = if s.starts_with('-') {
+        i128::MIN
+    } else {
+        i128::MAX
+    };
+    Some(s.parse().unwrap_or(most))
 }
 
 /// Whether `s` is an `xsd:decimal`, of any number of digits: SPARQL computes with 18 decimals,
@@ -88,9 +156,9 @@ fn value(l: &Literal) -> Option<Value<'_>> {
     Some(match name {
         "string" => Value::String(v),
         "boolean" => Value::Boolean(bool::from(Boolean::from_str(v).ok()?)),
-        "decimal" if is_decimal(v) => Value::Number(v.parse().ok()?),
-        "double" if is_double(v) => Value::Number(f64::from(Double::from_str(v).ok()?)),
-        "float" if is_double(v) => Value::Number(f32::from(Float::from_str(v).ok()?).into()),
+        "decimal" if is_decimal(v) => Value::Number(Number::Exact(v)),
+        "double" if is_double(v) => Value::Number(Number::Double(Double::from_str(v).ok()?.into())),
+        "float" if is_double(v) => Value::Number(Number::Float(Float::from_str(v).ok()?.into())),
         "dateTime" | "dateTimeStamp" => Value::DateTime(DateTime::from_str(v).ok()?),
         "date" => Value::Date(Date::from_str(v).ok()?),
         "time" => Value::Time(Time::from_str(v).ok()?),
@@ -108,7 +176,7 @@ fn value(l: &Literal) -> Option<Value<'_>> {
             if i < lo || i > hi {
                 return None;
             }
-            Value::Number(i as f64)
+            Value::Number(Number::Exact(v))
         }
     })
 }
@@ -141,7 +209,7 @@ pub fn compare(a: &Term, b: &Term) -> Option<Ordering> {
 pub fn number(t: &Term) -> Option<f64> {
     match t {
         Term::Literal(l) => match value(l)? {
-            Value::Number(n) => Some(n),
+            Value::Number(n) => n.double(),
             _ => None,
         },
         _ => None,

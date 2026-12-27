@@ -32,7 +32,8 @@ The value ranges (`sh:minInclusive` and the like) and `sh:lessThan` compare as t
 `<` does: numbers, strings, booleans, dates, times and durations, and `xsd:gYear`,
 `xsd:gYearMonth`, `xsd:gMonthDay`, `xsd:gMonth` and `xsd:gDay`, each with values of its own type
 (#1765; SPARQL 1.1 defines no order for those five, and some other validators report them). Values
-that can't be compared are a result.
+that can't be compared are a result. Integers and decimals are compared exactly, whatever their
+number of digits; with an `xsd:float` or `xsd:double`, as numbers of that type.
 
 `sh:pattern` takes the regular expressions of XPath, with `\i` and `\c`
 for the characters of XML names and `[a-z-[aeiou]]` for a range without some. Back-references

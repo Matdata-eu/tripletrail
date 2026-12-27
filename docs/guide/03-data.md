@@ -840,6 +840,37 @@ platform,inUse,average,hours
 2,PT30M,PT30M,0.5
 ```
 
+### Per week
+
+Figures are often reported per ISO week. `tt:formatDate` writes a date by a pattern of letters, in
+which `YYYY` is the year of the week and `ww` its number. Take that year and not `yyyy`: 1 January
+2027 is a Friday in the last week of 2026.
+
+<!-- test: query rail -->
+```sparql
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?week (SUM(?n) AS ?passengers) WHERE {
+  VALUES (?day ?n) {
+    ("2026-12-27"^^xsd:date 120) ("2026-12-28"^^xsd:date 310)
+    ("2027-01-01"^^xsd:date 90)  ("2027-01-04"^^xsd:date 405)
+  }
+  BIND(tt:formatDate(?day, "YYYY-'W'ww") AS ?week)
+} GROUP BY ?week ORDER BY ?week
+```
+
+<!-- test: output -->
+```text
+week,passengers
+2026-W52,120
+2026-W53,400
+2027-W01,405
+```
+
+The [function matrix](../function-matrix.md#d2-etl-helpers-233) lists the letters. A pattern
+with another letter gives no value, and the answer's `TripleTrail-Warning` header, the server's log
+and the Query page name the letter.
+
 ### Say once where validity is
 
 Every query above names the path to the validity. The dataset's shapes can say it once for a
@@ -905,6 +936,7 @@ class the shapes say nothing of is valid in the period of each `time:hasTime` of
   `/{dataset}/search/similar` gives the nearest with their descriptions.
 - `tt:period` reads dates, date-times, years and open ends as one value, and
   `tt:periodContains` tells whether it holds on a day.
+- `tt:formatDate` writes a date by a pattern, also as the year and the number of its ISO week.
 - `?x tt:hasPeriod ?p` reads an OWL-Time instant or interval, however it is written, as that
   value.
 - `tts:validity` in the dataset's shapes says where a class's validity is, and then
