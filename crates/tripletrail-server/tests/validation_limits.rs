@@ -13,12 +13,15 @@ const PREFIXES: &str = "@prefix sh: <http://www.w3.org/ns/shacl#> . \
                         @prefix ex: <http://example.com/> .\n";
 const NODES: usize = 150;
 
-/// Every node has every node as `ex:p`: a recursive shape that counts them takes minutes, also
-/// when each node is judged once at each depth.
+/// Every node has every node as `ex:p`: a path of so many steps takes minutes.
+fn slow_path() -> String {
+    format!("sh:path ( {}) ; sh:maxCount 0", "ex:p ".repeat(9000))
+}
+
 fn slow() -> String {
     format!(
-        "{PREFIXES} ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:p ; \
-         sh:property [ sh:path ex:p ; sh:qualifiedValueShape ex:S ; sh:qualifiedMaxCount 0 ] ."
+        "{PREFIXES} ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:p ; sh:property [ {} ] .",
+        slow_path()
     )
 }
 
@@ -149,8 +152,8 @@ fn the_check_of_a_record_stops_at_the_timeout() {
     let shape = format!(
         "{PREFIXES} @prefix tts: <http://w3id.org/tripletrail/shapes#> . \
          ex:S a sh:NodeShape ; sh:targetClass ex:Node ; tts:key \"Node\" ; \
-         sh:property [ sh:path ex:p ; sh:qualifiedValueShape ex:S ; sh:qualifiedMaxCount 0 ] , \
-         [ sh:path ex:name ; sh:maxCount 1 ] ."
+         sh:property [ {} ] , [ sh:path ex:name ; sh:maxCount 1 ] .",
+        slow_path()
     );
     ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Node.ttl"))
         .set("Authorization", "Bearer t")

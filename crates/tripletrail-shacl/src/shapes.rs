@@ -4,6 +4,7 @@
 use crate::ShaclError;
 use crate::graph::{DataGraph, subject};
 use crate::path::{Path, list};
+use crate::recursion::{self, Links};
 use crate::rules::{NodeExpr, Rule, RuleKind};
 use crate::sparql::{self, ShapeQuery, var};
 use crate::value::number;
@@ -266,6 +267,8 @@ pub struct Shapes {
     pub(crate) checks: Vec<SparqlCheck>,
     pub(crate) target_queries: Vec<ShapeQuery>,
     pub(crate) rules: Vec<Rule>,
+    /// How each shape refers to others.
+    links: Vec<Links>,
 }
 
 impl Shapes {
@@ -324,6 +327,7 @@ impl Shapes {
         }
         c.finish();
         c.name_blank_shapes()?;
+        c.shapes.links = recursion::links(&c.shapes.shapes);
         Ok(c.shapes)
     }
 
@@ -334,6 +338,10 @@ impl Shapes {
 
     pub fn get(&self, id: ShapeId) -> &Shape {
         &self.shapes[id.0 as usize]
+    }
+
+    pub(crate) fn links(&self, id: ShapeId) -> Links {
+        self.links[id.0 as usize]
     }
 
     pub fn len(&self) -> usize {

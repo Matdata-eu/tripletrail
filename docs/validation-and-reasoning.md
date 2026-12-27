@@ -265,12 +265,36 @@ closes the connection. That holds for the SHACL service, `validate` and `infer`,
 a shapes edit, the check of a record written over REST or GraphQL (nothing is written then),
 the check of a write that shapes may refuse, and shapes that filter a route.
 
-Shapes may refer to one another in any way. A node is judged by a nested shape once at each
-depth, however many shapes lead there, and a recursive shape does not conform 64 shapes down.
-Past 4,096 property shapes explained for one focus node, the report leaves out results it
-already has. Two sizes are refused as shapes that do not compile (`422`), as they only occur
+Shapes may refer to one another in any way, also
+[to themselves](#shapes-that-refer-to-themselves). Many shapes that lead to the same nested one
+don't make a validation much longer. The details of a result go 64 shapes deep, and past 4,096
+property shapes explained for one focus node, the report leaves out results it already has. Two sizes are refused as shapes that do not compile (`422`), as they only occur
 when paths or blank nodes share their parts many times over: a path of more than 10,000 steps,
 and blank node shapes and node expressions of more than 1,000,000 parts in total.
+
+### Shapes that refer to themselves
+
+SHACL leaves the meaning of a recursive shape to the validator. Here a node conforms unless its
+data shows that it doesn't:
+
+```turtle
+ex:Person a sh:NodeShape ; sh:targetClass ex:Person ;
+  sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+  sh:property [ sh:path ex:knows ; sh:node ex:Person ] .
+
+ex:ann a ex:Person ; ex:name "Ann" ; ex:knows ex:bob .
+ex:bob a ex:Person ; ex:name "Bob" ; ex:knows ex:ann .
+```
+
+Ann and Bob both conform. Without Bob's name both fail: Bob for the name, and Ann because she
+knows him. Chains, lists and cycles are followed to their end, whatever their length, and the
+answer doesn't depend on the order of the data or the shapes.
+
+A shape may also refer to itself through a negation: `sh:not`, `sh:xone`,
+`sh:qualifiedMaxCount`, or the siblings of `sh:qualifiedValueShapesDisjoint`. Then the data may
+leave it open whether a node conforms, as with "a node that doesn't conform to this shape". Such
+a node conforms: a violation is only reported when there is no doubt. Other validators may
+decide otherwise.
 
 ### The report of a refused write
 

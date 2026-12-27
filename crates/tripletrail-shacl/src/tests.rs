@@ -1691,7 +1691,7 @@ fn counts_of_shared_shapes_are_of_every_path_to_them() {
 }
 
 /// Kept answers change none: on random shapes that share nested ones, by terms and by ids, and
-/// on recursive ones, whose answer hangs on the depth they stop at.
+/// on recursive ones.
 #[test]
 fn kept_answers_are_those_of_a_check() {
     let mut seed = 7u64;
@@ -1836,4 +1836,17 @@ fn a_cancelled_run_stops_and_says_so() {
         .with_evaluator(&stops)
         .run();
     assert!(matches!(ran, Err(crate::ShaclError::Cancelled)));
+
+    // Also while it follows a shape that refers to itself: nothing is known then.
+    let shapes = graph(
+        "ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:p ; sh:node ex:S ] .",
+    );
+    let compiled = Shapes::compile(&shapes).unwrap();
+    let stops = Stops {
+        after: 3,
+        asked: Default::default(),
+    };
+    let v = Validator::new(&compiled, &data).with_evaluator(&stops);
+    v.report(&mut |r| panic!("{:?}", r.focus_node));
+    assert!(matches!(v.take_error(), Some(crate::ShaclError::Cancelled)));
 }
