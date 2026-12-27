@@ -28,6 +28,17 @@ as results, and stop at about 1,000 per focus node and targeted shape. The serve
 (`/$/datasets/NAME/validate`) give them as `details`. SHACL-AF rules of the shapes graph run
 first, in memory.
 
+The value ranges (`sh:minInclusive` and the like) and `sh:lessThan` compare as the query engine's
+`<` does: numbers, strings, booleans, dates, times and durations, and `xsd:gYear`,
+`xsd:gYearMonth`, `xsd:gMonthDay`, `xsd:gMonth` and `xsd:gDay`, each with values of its own type
+(#1765; SPARQL 1.1 defines no order for those five, and some other validators report them). Values
+that can't be compared are a result. Integers and decimals are compared exactly, whatever their
+number of digits; with an `xsd:float` or `xsd:double`, as numbers of that type.
+
+`sh:pattern` takes regular expressions as `REGEX` does. Back-references (`(a)\1`), Unicode blocks
+(`\p{IsGreek}`) and XPath's `\i` and `\c` aren't supported: the shapes are then refused, with the
+pattern in the message.
+
 A `LIMIT` or `OFFSET` in the SPARQL of a shape counts the rows of one focus node (#1860), in a
 SPARQL-based constraint, a SPARQL validator and a rule: `ORDER BY ?value LIMIT 1` reports the
 first value of every focus node that has one. A query runs for up to 4,096 focus nodes at once,
@@ -255,12 +266,36 @@ closes the connection. That holds for the SHACL service, `validate` and `infer`,
 a shapes edit, the check of a record written over REST or GraphQL (nothing is written then), and
 shapes that filter a route.
 
-Shapes may refer to one another in any way. A node is judged by a nested shape once at each
-depth, however many shapes lead there, and a recursive shape does not conform 64 shapes down.
-Past 4,096 property shapes explained for one focus node, the report leaves out results it
-already has. Two sizes are refused as shapes that do not compile (`422`), as they only occur
+Shapes may refer to one another in any way, also
+[to themselves](#shapes-that-refer-to-themselves). Many shapes that lead to the same nested one
+don't make a validation much longer. The details of a result go 64 shapes deep, and past 4,096
+property shapes explained for one focus node, the report leaves out results it already has. Two sizes are refused as shapes that do not compile (`422`), as they only occur
 when paths or blank nodes share their parts many times over: a path of more than 10,000 steps,
 and blank node shapes and node expressions of more than 1,000,000 parts in total.
+
+### Shapes that refer to themselves
+
+SHACL leaves the meaning of a recursive shape to the validator. Here a node conforms unless its
+data shows that it doesn't:
+
+```turtle
+ex:Person a sh:NodeShape ; sh:targetClass ex:Person ;
+  sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+  sh:property [ sh:path ex:knows ; sh:node ex:Person ] .
+
+ex:ann a ex:Person ; ex:name "Ann" ; ex:knows ex:bob .
+ex:bob a ex:Person ; ex:name "Bob" ; ex:knows ex:ann .
+```
+
+Ann and Bob both conform. Without Bob's name both fail: Bob for the name, and Ann because she
+knows him. Chains, lists and cycles are followed to their end, whatever their length, and the
+answer doesn't depend on the order of the data or the shapes.
+
+A shape may also refer to itself through a negation: `sh:not`, `sh:xone`,
+`sh:qualifiedMaxCount`, or the siblings of `sh:qualifiedValueShapesDisjoint`. Then the data may
+leave it open whether a node conforms, as with "a node that doesn't conform to this shape". Such
+a node conforms: a violation is only reported when there is no doubt. Other validators may
+decide otherwise.
 
 ### Run summary and cell index
 

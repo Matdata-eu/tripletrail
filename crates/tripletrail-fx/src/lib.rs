@@ -167,7 +167,11 @@ const SLICE_QUEUE: usize = 4;
 pub const SLICE_STACK: usize = 256 << 20;
 
 /// What `slice=true` gives each row's triples (with the root's) to.
-type EachSlice<'a> = &'a mut dyn FnMut(&[Quad]) -> Result<(), FxError>;
+type EachSlice<'a> = &'a mut dyn FnMut(&mut Vec<Quad>) -> Result<(), FxError>;
+
+/// The triples in one part of a source that [`FxService::parts`] reads, about. Far more than a
+/// sample takes, so that the sample of the first part is that of the whole.
+const PART: usize = 100_000;
 
 /// The handler of `SERVICE <x-sparql-anything:…>` calls, to register as the default service
 /// handler of an evaluator. SERVICE calls to other IRIs fail.
@@ -451,7 +455,7 @@ impl FxService {
                         send.send(Message::Rows(solutions.collect())).is_ok()
                     };
                 let mut stopped = false;
-                let mut each = |quads: &[Quad]| -> Result<(), FxError> {
+                let mut each = |quads: &mut Vec<Quad>| -> Result<(), FxError> {
                     let solutions = fx.backend.evaluate(quads.to_vec(), query.clone(), &fx)?;
                     if !forward(solutions, &mut announced) {
                         stopped = true;
@@ -522,6 +526,48 @@ impl FxService {
     /// The graph that `SERVICE <iri> { ?s ?p ?o }` matches, without the store a query of it
     /// is run on.
     pub fn graph(&self, iri: &str) -> Result<FxGraph, FxError> {
+        let call = self.whole(iri)?;
+        self.graph_of(call)
+    }
+
+    /// Gives [`FxService::graph`] to `each` in parts, so that a long file is never in memory as
+    /// triples: a CSV source some rows at a time, each part with the root's own triples, and any
+    /// other source at once. An error of `each` ends the reading.
+    pub fn parts(
+        &self,
+        iri: &str,
+        each: &mut dyn FnMut(&FxGraph) -> Result<(), FxError>,
+    ) -> Result<(), FxError> {
+        let mut call = self.whole(iri)?;
+        if !self.reads_rows(&call.options) {
+            return each(&self.graph_of(call)?);
+        }
+        call.needs.slice_quads = Some(PART);
+        let mut read = false;
+        let mut part = |quads: &mut Vec<Quad>| {
+            read = true;
+            let graph = FxGraph::new(std::mem::take(quads));
+            let result = each(&graph);
+            *quads = graph.into_quads();
+            result
+        };
+        let rest = self.triplify(&call.options, &call.needs, Some(&mut part))?;
+        // Without rows there is the root alone.
+        if read {
+            return Ok(());
+        }
+        each(&FxGraph::new(rest))
+    }
+
+    /// Whether the source is a CSV file, which is read by its rows.
+    fn reads_rows(&self, options: &Options) -> bool {
+        let location = options.get("location");
+        !database::is_database(options)
+            && matches!(format(options, location), Ok(Format::Csv { .. }))
+    }
+
+    /// The call of `iri` for every triple.
+    fn whole(&self, iri: &str) -> Result<options::Call, FxError> {
         let any = |name| Variable::new_unchecked(name);
         let pattern = GraphPattern::Bgp {
             patterns: vec![TriplePattern {
@@ -530,10 +576,14 @@ impl FxService {
                 object: any("o").into(),
             }],
         };
-        let mut call = options::prepare(iri, &pattern)?;
+        let call = options::prepare(iri, &pattern)?;
         if self.config.fixed_limits {
             fixed_limits(&call.options)?;
         }
+        Ok(call)
+    }
+
+    fn graph_of(&self, mut call: options::Call) -> Result<FxGraph, FxError> {
         let quads = self.triplify(&call.options, &call.needs, None)?;
         if !FxGraph::has_roots(&quads) {
             return Ok(FxGraph::new(quads));
@@ -581,7 +631,23 @@ impl FxService {
     /// With `each`, a CSV source is given to it a slice of rows at a time (with the root's
     /// triples), and
     /// only the root's triples are returned; other formats ignore it.
+    ///
+    /// Fails when the work it is for stops ([`tripletrail_geo::cancel`]): the triples are then
+    /// incomplete.
     fn triplify(
+        &self,
+        options: &Options,
+        needs: &options::Needs,
+        each: Option<EachSlice<'_>>,
+    ) -> Result<Vec<Quad>, FxError> {
+        let quads = self.read(options, needs, each)?;
+        if tripletrail_geo::cancel::stopped_now() {
+            return Err(stopped());
+        }
+        Ok(quads)
+    }
+
+    fn read(
         &self,
         options: &Options,
         needs: &options::Needs,
@@ -738,6 +804,11 @@ impl FxService {
         self.warnings.add(name, std::mem::take(&mut sink.warnings));
         Ok(sink.quads)
     }
+}
+
+/// The error of a reading that was stopped.
+pub(crate) fn stopped() -> FxError {
+    FxError::Option("the reading was stopped".into())
 }
 
 impl DefaultServiceHandler for FxService {

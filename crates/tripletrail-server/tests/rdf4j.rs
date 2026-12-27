@@ -528,6 +528,34 @@ fn an_update_s_bindings_are_bound() {
     assert_eq!(triples(), ["urn:e urn:q 5"]);
 }
 
+/// The blank nodes in a triple term are those of the statements around it (#2520).
+#[test]
+fn a_triple_term_shares_the_blank_nodes_of_its_upload() {
+    let repo = format!("{}/repositories/kg", start(None));
+    for query in ["", "?preserveNodeId=true"] {
+        for _ in 0..2 {
+            write("POST", &format!("{repo}/statements{query}"))
+                .set("Content-Type", "text/turtle")
+                .send_string("_:b <urn:says> <<( _:b <urn:p> <<( <urn:a> <urn:p> _:b )>> )>> .")
+                .unwrap();
+        }
+    }
+    let text = get(&format!("{repo}/statements"));
+    let mut labels: Vec<&str> = text
+        .lines()
+        .map(|line| {
+            let label = line.split(' ').next().unwrap();
+            assert_eq!(line.matches(label).count(), 3, "{line}");
+            label
+        })
+        .collect();
+    labels.sort_unstable();
+    labels.dedup();
+    // New ones each time, and the one that was to be kept.
+    assert_eq!(labels.len(), 3, "{text}");
+    assert!(labels.contains(&"_:b"), "{text}");
+}
+
 #[test]
 fn compressed_uploads_and_fresh_blank_nodes() {
     use std::io::Write;

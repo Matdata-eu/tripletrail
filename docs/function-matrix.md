@@ -268,7 +268,7 @@ need rows: use the property function `apf:strSplit` (D.3).
 | `fn:format-dateTime`, `format-date`, `format-time` (picture strings) | ✅ | English names, ISO calendar; components `Y M D d F H h P m s f Z z` with digit, name (`N`, `n`, `Nn`) and width (`,*-3`) modifiers. Written with #233 (D.2). |
 | `math:pi`, `exp`, `exp10`, `log`, `log10`, `pow`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2` | ✅ | `xsd:double` results. |
 | `afn:localname`, `namespace`, `bnode`, `sprintf`, `strjoin`, `substr`, `substring`, `min`, `max`, `pi`, `e`, `sqrt`, `now`, `sha1sum` | ✅ | `localname` is the longest XML name at the end of the IRI, as in Jena. `sprintf`: Java's `%s %d %f %e %x %c %%`, flags, width, precision, `%2$s`. |
-| Casts `xsd:long`, `int`, `short`, `byte`, `unsignedLong`/`Int`/`Short`/`Byte`, `nonNegativeInteger`, `positiveInteger`, `nonPositiveInteger`, `negativeInteger`, `anyURI` | ✅ | Range-checked. The evaluator keeps computed integers as `xsd:integer`. |
+| Casts `xsd:long`, `int`, `short`, `byte`, `unsignedLong`/`Int`/`Short`/`Byte`, `nonNegativeInteger`, `positiveInteger`, `nonPositiveInteger`, `negativeInteger`, `anyURI` | ✅ | Range-checked, up to 128 bits. The evaluator keeps computed integers as `xsd:integer`. |
 | `fn:normalize-unicode`, collations, `afn:adjust-to-timezone`, Jena aggregates `agg:stdev` etc. | ⬜ | The aggregates belong to #190. |
 
 ### D.2 ETL helpers (#233)
@@ -285,7 +285,8 @@ need rows: use the property function `apf:strSplit` (D.3).
 | `tt:format(template, args...)`, `spif:buildString`, `spif:buildURI` | ✅ | The same templates, not encoded; SPIF's `{?1}` placeholders work too. `afn:sprintf` is in D.1. |
 | `tt:parseDate(text, pattern [, timezone])`, `spif:parseDate` | ✅ | Java patterns (`dd.MM.yyyy`, `yyyy-MM-dd HH:mm`, `d MMM yyyy h:mm a`, `yyyyMMdd'T'HHmmssX`). `xsd:date` without time fields, `xsd:dateTime` with them. English month and day names; the timezone is an offset (`+01:00`, `Z`, `UTC`). |
 | `tt:formatDate(value, pattern)`, `spif:dateFormat` | ✅ | Java patterns on `xsd:date`, `xsd:dateTime` and `xsd:time`. |
-| `tt:daysBetween`, `monthsBetween`, `yearsBetween` (and `ofn:`) | ✅ | Whole days, months, years from the first date to the second (negative when earlier). |
+| `tt:daysBetween`, `monthsBetween`, `yearsBetween`, `ofn:monthsBetween`, `ofn:yearsBetween` | ✅ | Whole days, months, years from the first date to the second (negative when earlier). |
+| `ofn:daysBetween` | ✅ | Whole days of 24 hours between two dates or times, never negative, as in GraphDB. 23 hours are 0 days, where `tt:daysBetween` counts the dates. |
 | `tt:levenshtein`, `jaroWinkler`, `ngramSimilarity(a, b [, n])` | ✅ | Code points; n-gram similarity is the Jaccard index of the n-gram sets (n = 2 by default). |
 | `tt:colognePhonetic` | ✅ | Kölner Phonetik, as Apache Commons Codec. |
 | `tt:doubleMetaphone` | ⬜ | Not yet. |

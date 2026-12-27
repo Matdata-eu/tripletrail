@@ -209,3 +209,9 @@ again, and check the tests.
 29. **The types of a pattern are not inferred once the query is over** (`src/type_inference.rs`,
     with `given_up` of the join order's limit): they are inferred for each part of a large pattern
     again. The evaluation that follows sees the timeout, and nothing reads the plan.
+30. **The parts of a UNION, an AND or an OR are hashed once each to order them** (in
+    `src/algebra.rs`): the sort hashed both sides of each comparison, with all the values they
+    hold.
+31. **Parts chained per row under `GRAPH ?g` are checked with what the parts before them bind**
+    (#2585, in `src/optimizer.rs`): they were checked with the bindings from outside only, so an
+    `OPTIONAL` saw the value that a part beside it gave to a variable of its own.

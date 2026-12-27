@@ -217,6 +217,12 @@ impl PgrFunction {
         )
     }
 
+    /// The searches and spanning trees from a root, which read the whole network: no filter
+    /// (`tt:constraint`, `tt:shapes`, `tt:vehicle`) leaves edges out of it.
+    fn is_search_from_root(self) -> bool {
+        self.is_one_sided() && !matches!(self, Self::DrivingDistance | Self::Isochrone)
+    }
+
     /// Functions that take `pgr:via` vertices instead of start and end vertices.
     pub fn is_via(self) -> bool {
         matches!(self, Self::DijkstraVia | Self::TrspVia)
@@ -468,9 +474,13 @@ pub struct Request {
     pub end_vids: Vec<Term>,
     /// `via_vertices` of pgr_dijkstraVia and pgr_trspVia, in the order written.
     pub vias: Vec<Term>,
+    /// The paths of the searches before this one, when pgr_KSP runs once per start: its
+    /// `path_id` numbers on.
+    pub paths_before: i64,
     /// `strict` of the via functions: no result at all if one leg has no path.
     pub strict: bool,
-    /// `U_turn_on_edge` of pgr_trspVia: a leg may leave along the edge the last one arrived by.
+    /// `U_turn_on_edge` of the via functions: a leg may leave along the edge the last one
+    /// arrived by.
     pub u_turn_on_edge: bool,
     pub directed: bool,
     pub heuristic: i64,
@@ -1180,6 +1190,56 @@ impl Request {
                 ));
             }
         }
+        // The parameters a function would otherwise ignore, answering another question than the
+        // one asked (#2477).
+        if function.is_search_from_root() {
+            let given: Vec<&str> = [
+                ("tt:constraint", constraint.is_some()),
+                ("tt:shapes", shapes.is_some()),
+                ("tt:vehicle", vehicle.is_some()),
+            ]
+            .into_iter()
+            .filter_map(|(name, given)| given.then_some(name))
+            .collect();
+            if !given.is_empty() {
+                return Err(PgrError::Request(format!(
+                    "the searches from a root (pgr_breadthFirstSearch, pgr_depthFirstSearch, the pgr_kruskal and pgr_prim functions, pgr_lengauerTarjanDominatorTree) do not take {}: the path and distance functions do, such as pgr_dijkstra, tt:route, pgr_drivingDistance and tt:reachable",
+                    given.join(" or ")
+                )));
+            }
+        }
+        for (name, taken, by) in [
+            ("departure", function == PgrFunction::RouteAt, "tt:routeAt"),
+            ("wait", function == PgrFunction::RouteAt, "tt:routeAt"),
+            (
+                "concavity",
+                function == PgrFunction::Isochrone,
+                "tt:isochrone",
+            ),
+            (
+                "max_paths",
+                function == PgrFunction::ParetoRoutes,
+                "tt:paretoRoutes",
+            ),
+        ] {
+            if single.contains_key(name) && !taken {
+                return Err(PgrError::Request(format!(
+                    "{} is only for {by}",
+                    written(name)
+                )));
+            }
+        }
+        for (name, vertices) in [
+            ("fine_start_vid", &fine_start_vids),
+            ("fine_end_vid", &fine_end_vids),
+        ] {
+            if !vertices.is_empty() && function != PgrFunction::RouteHierarchical {
+                return Err(PgrError::Request(format!(
+                    "{} is only for tt:routeHierarchical",
+                    written(name)
+                )));
+            }
+        }
         Ok(Self {
             limit: None,
             constraint,
@@ -1221,6 +1281,7 @@ impl Request {
             start_vids,
             end_vids,
             vias,
+            paths_before: 0,
             strict,
             u_turn_on_edge,
             directed,
@@ -1432,7 +1493,7 @@ pub(crate) const PARAMETERS: [&str; 52] = [
 /// The pgRouting functions TripleTrail runs, by their local name without `pgr_` (written
 /// `pgr:pgr_dijkstra`), for the "did you mean" of a misspelt function (#1440). The
 /// `withPoints` forms are in [`PgrFunction::from_iri`]; a test checks every name here runs.
-const PGROUTING_FUNCTIONS: &[&str] = &[
+pub const PGROUTING_FUNCTIONS: &[&str] = &[
     "analyzeGraph",
     "aStar",
     "aStarCost",

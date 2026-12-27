@@ -1633,12 +1633,24 @@ fn read_statements(
         NamedOrBlankNode::BlankNode(b) => NamedOrBlankNode::BlankNode(fresh(b)),
         other => other,
     };
+    let renamed_object = |object: Term| {
+        // Of a triple term too, and of those in it.
+        let mut around = Vec::new();
+        let mut term = object;
+        while let Term::Triple(triple) = term {
+            around.push((rename(triple.subject), triple.predicate));
+            term = triple.object;
+        }
+        if let Term::BlankNode(b) = term {
+            term = fresh(b).into();
+        }
+        around.into_iter().rev().fold(term, |object, (s, p)| {
+            tripletrail::oxigraph::model::Triple::new(s, p, object).into()
+        })
+    };
     let mut quads = Vec::new();
     for quad in parsed {
-        let object = match quad.object {
-            Term::BlankNode(b) => Term::BlankNode(fresh(b)),
-            other => other,
-        };
+        let object = renamed_object(quad.object);
         let subject = rename(quad.subject);
         match &graphs {
             None => quads.push(Quad::new(subject, quad.predicate, object, quad.graph_name)),

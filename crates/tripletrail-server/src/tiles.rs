@@ -3592,6 +3592,12 @@ fn read_facet(
     None
 }
 
+/// The facet whose own filters its counts leave out: itself, or with `filtered=true` none, so
+/// that the counts are those of the features drawn (#2423).
+fn left_out<'a>(facet: &'a Facet, params: &Params) -> Option<&'a str> {
+    (params.get("filtered") != Some("true")).then_some(facet.key.as_str())
+}
+
 /// The index a facets answer was counted in, and the positions of the features its filters
 /// keep (#591).
 type Kept = (Arc<crate::facet_index::Index>, Vec<u32>);
@@ -3608,6 +3614,7 @@ struct Measure {
 /// The measures `measure=` takes, a comma-separated list of them.
 const MEASURES: [&str; 1] = ["length"];
 
+/// Reads `measure=` and `missing=`, and refuses another `filtered=` than `true`.
 fn measure_of(params: &Params) -> Result<Option<Measure>, HttpError> {
     let mut out = Measure {
         missing: false,
@@ -3625,6 +3632,11 @@ fn measure_of(params: &Params) -> Result<Option<Measure>, HttpError> {
                 }
             }
         }
+    }
+    if let Some(other) = params.get("filtered").filter(|v| *v != "true") {
+        return Err(HttpError::bad_request(format!(
+            "filtered: {other} is not true"
+        )));
     }
     match params.get("missing") {
         None => {}
@@ -3837,7 +3849,7 @@ fn measure_answer(
                 missing.push(Some(0));
                 continue;
             }
-            let other = facet_filter(collection, params, true, Some(&facet.key), scope)?;
+            let other = facet_filter(collection, params, true, left_out(facet, params), scope)?;
             let rows = run(
                 entry,
                 &format!(
@@ -3943,7 +3955,7 @@ fn measure_answer(
         }) else {
             continue;
         };
-        let other = facet_filter(collection, params, true, Some(&facet.key), scope)?;
+        let other = facet_filter(collection, params, true, left_out(facet, params), scope)?;
         let own;
         let positions = if other.signature == all.signature {
             &kept_all
@@ -4020,7 +4032,8 @@ fn measure_answer(
 /// `GET /{ds}/tiles/facets/{collection}`: the features of the collection that the facet
 /// filters in `params` keep, and per `tts:Facet-Values` facet its most frequent values with
 /// how many of those features have each, under the filters of the other facets (so a facet
-/// shows what choosing another of its values would give). A computed facet (`tts:select`)
+/// shows what choosing another of its values would give), or under all of them with
+/// `filtered=true`. A computed facet (`tts:select`)
 /// gets at most [`COMPUTED_TIMEOUT`], and its failure is remembered for the data version
 /// (`version`, None for a preview or while collections are made again): the map asks again
 /// on every filter change, and would otherwise wait the whole time again each time.
@@ -4211,7 +4224,7 @@ fn counted_facets(
             if !colored && (bins.is_none() || !facet.classes.is_empty()) {
                 continue;
             }
-            let positions = positions.get_or_insert_with(|| index.drawn_positions());
+            let positions = positions.get_or_insert_with(|| index.located_positions());
             match indexed_facet(facet, &index, positions, bins, colored, view) {
                 Some(out) => *slot = out,
                 None => {
@@ -4412,7 +4425,7 @@ fn counted_facets(
     // A text filter's features, found once for the data as it is and shared by the
     // collections, tiles and lists that ask (#935), tested in the index with the other
     // filters: its query per collection searched the text index again each time. Over the
-    // features the map draws, or those the box meets.
+    // features with a geometry, or those the box meets.
     let shared_search: Option<Arc<matches::Matches>> =
         match (&index, all.search.as_ref(), version.or(stale_for)) {
             (Some(index), Some(search), Some(v)) if index.has_boxes() && all.answered_by(index) => {
@@ -4422,7 +4435,7 @@ fn counted_facets(
         };
     let searched_base: Option<Vec<u32>> = match (&index, &shared_search, &located) {
         (Some(_), Some(_), Some((Some(met), _))) => Some(met.clone()),
-        (Some(index), Some(_), None) => Some(index.drawn_positions()),
+        (Some(index), Some(_), None) => Some(index.located_positions()),
         _ => None,
     };
     let searched_kept: Option<Vec<u32>> = match (&index, &shared_search, &searched_base) {
@@ -4430,7 +4443,7 @@ fn counted_facets(
         _ => None,
     };
     // Facet filters (and graphs) the index holds the values of, without a text search
-    // (#1544): tested there too, over the box's features or every feature the map draws, as
+    // (#1544): tested there too, over the box's features or every feature with a geometry, as
     // a tile tests them. Their queries each tested the box's geometry on every feature again,
     // with a facet's paths: a country's filtered facets of RINF's 31 collections took minutes
     // and gigabytes, and a few such requests at once took the server's memory. Not on a stale
@@ -4445,7 +4458,7 @@ fn counted_facets(
         }
         (Some(index), _) if !index.has_boxes() || !all.answered_by(index) => None,
         (Some(_), Some((Some(met), _))) => Some(met.clone()),
-        (Some(index), None) => Some(index.drawn_positions()),
+        (Some(index), None) => Some(index.located_positions()),
         _ => None,
     };
     let tested_kept: Option<Vec<u32>> = match (&index, &tested_base) {
@@ -4517,7 +4530,7 @@ fn counted_facets(
                 .map(|(index, kept)| index.positions(kept.iter().map(String::as_str)))
         })
         .or_else(|| {
-            // No filter, with a colour or bins (#880): every feature the map draws, counted in
+            // No filter, with a colour or bins (#880): every feature with a geometry, counted in
             // the index. Without them the counts are kept for the data version anyway, but a
             // computed facet's query can take longer than it may, and its index has the
             // values (#2193).
@@ -4530,7 +4543,7 @@ fn counted_facets(
                         && index.has_boxes()
                         && (computed || index.covers(collection))
                 })
-                .map(|index| index.drawn_positions())
+                .map(|index| index.located_positions())
         });
     // For `measure=` (#591): the features the filters keep, in the index they were found in.
     if let (Some(index), Some(positions)) = (&index, &positions) {
@@ -4683,7 +4696,7 @@ fn counted_facets(
             // Searched, not counted: its values are too many to list.
             return Ok(json!({ "key": facet.key, "title": facet.title, "text": true }));
         }
-        let other = facet_filter(collection, params, true, Some(&facet.key), &scope)?;
+        let other = facet_filter(collection, params, true, left_out(facet, params), &scope)?;
         let timeout = capped(timeout, facet.select.is_some() || other.computed);
         let failed_key = version.filter(|_| facet.select.is_some()).map(|v| {
             (
@@ -4878,7 +4891,7 @@ fn counted_facets(
         let quick = if facet.text {
             None
         } else {
-            match facet_filter(collection, params, true, Some(&facet.key), &scope) {
+            match facet_filter(collection, params, true, left_out(facet, params), &scope) {
                 Err(e) => Some(Err(e)),
                 // A computed facet's remembered failure is answered by `one`.
                 Ok(other)
@@ -8959,7 +8972,7 @@ mod tests {
             let kind = ["a", "b", "c"][i as usize % 3];
             let owner = ["x", "y"][i as usize % 2];
             ttl.push_str(&format!(
-                "ex:t{i} a ex:Track ; ex:kind \"{kind}\" ; ex:owner ex:{owner} ; geo:hasGeometry \
+                "ex:t{i} a ex:Track ; ex:kind \"{kind}\" ; ex:owner ex:{owner} ; ex:nr {i} ; geo:hasGeometry \
                  [ geo:asWKT \"LINESTRING({x} 50.0, {x} 50.01)\"^^geo:wktLiteral ] .\n"
             ));
         }
@@ -8989,7 +9002,8 @@ mod tests {
              <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
                tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
                sh:property [ sh:path ex:kind ; tts:key \"kind\" ; tts:facet tts:Facet-Values ] ;\n\
-               sh:property [ sh:path ex:owner ; tts:key \"owner\" ; tts:facet tts:Facet-Values ] .\n";
+               sh:property [ sh:path ex:owner ; tts:key \"owner\" ; tts:facet tts:Facet-Values ] ;\n\
+               sh:property [ sh:path ex:nr ; tts:key \"nr\" ; tts:facet tts:Facet-Range ] .\n";
         let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
             .set("Authorization", "Bearer t")
             .send_string(shapes)
@@ -9012,6 +9026,8 @@ mod tests {
             "bbox=4.2,49.9,5.0,50.1&kind=a".to_owned(),
             format!("bbox=4.2,49.9,5.0,50.1&kind=a&kind=b&{owner_x}"),
             "bbox=4.2,49.9,5.0,50.1&kind=c&kind.missing=true".to_owned(),
+            "kind=a&nr.min=8&nr.max=20&filtered=true".to_owned(),
+            "bbox=4.2,49.9,5.0,50.1&kind=a&nr.min=8&filtered=true".to_owned(),
         ];
         // Counted with queries before the facet indexes are made.
         let by_queries: Vec<serde_json::Value> = queries.iter().map(|q| facets(q)).collect();
@@ -9019,6 +9035,30 @@ mod tests {
         // owner x i even.
         assert_eq!(by_queries[0]["features"], 14);
         assert_eq!(by_queries[2]["features"], 5, "t6, t9, t12, t15 and t18");
+        // Without `filtered`, a facet's counts leave out its own filter (#2423).
+        let kinds = |answer: &serde_json::Value| -> Vec<(String, u64)> {
+            let mut facets = answer["facets"].as_array().unwrap().iter();
+            let kind = facets.find(|f| f["key"] == "kind").unwrap();
+            let values = kind["values"].as_array().unwrap();
+            let one = |v: &serde_json::Value| {
+                (
+                    v["value"].as_str().unwrap().to_owned(),
+                    v["count"].as_u64().unwrap(),
+                )
+            };
+            values.iter().map(one).collect()
+        };
+        assert_eq!(kinds(&by_queries[2]).len(), 3);
+        // t9, t12, t15 and t18, with nothing of what the filters leave out.
+        for filtered in &by_queries[5..] {
+            assert_eq!(filtered["features"], 4);
+            assert_eq!(kinds(filtered), [("a".to_owned(), 4)]);
+            let mut facets = filtered["facets"].as_array().unwrap().iter();
+            let nr = facets.find(|f| f["key"] == "nr").unwrap();
+            assert_eq!((&nr["min"], &nr["max"]), (&9.0.into(), &18.0.into()));
+        }
+        let refused = ureq::get(&format!("{base}/kg/tiles/facets/track?filtered=1")).call();
+        assert!(matches!(refused, Err(ureq::Error::Status(400, _))));
         warm(&state, &entry, Duration::from_secs(60)).unwrap();
         // No warm-up in the background while the queries are counted.
         let _slot = warm_slot(&entry).expect("no warm-up runs");

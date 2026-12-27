@@ -890,6 +890,26 @@ int,less,day,in,byte
 12,true,--02-29,false,
 ```
 
+`GROUP_CONCAT` over a sub-select with `ORDER BY` joins the values in the order of its rows:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/kg/sparql -H 'Accept: text/csv' \
+  --data-urlencode 'query=SELECT (GROUP_CONCAT(?stop; SEPARATOR=" > ") AS ?route) WHERE {
+  { SELECT ?stop WHERE {
+      VALUES (?km ?stop) { (30 "Leuven") (0 "Brussels") (75 "Liège") }
+    } ORDER BY ?km }
+}'
+```
+
+<!-- test: output -->
+```text
+route
+Brussels > Leuven > Liège
+```
+
+Without the `ORDER BY`, the order is open, and TripleTrail mostly sorts the texts.
+
 `ORDER BY` over dates and times with and without a timezone reads a value without one as UTC,
 as Jena's F&O comparison does, where XSD would leave `2020-01-01T03:00:00` and
 `2020-01-01T02:00:00+02:00` unordered; values at the same instant come in the order of their

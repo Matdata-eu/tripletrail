@@ -1509,6 +1509,9 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 .records-flag { display: block; font-size: 12px; color: color-mix(in srgb, var(--warn) 55%, var(--text)); }
 .records-flag-icon { margin-right: 4px; }
 .records-edit-iri input { flex: 1; }
+/* The graph a new record goes to (#2417). */
+.records-edit-graph select, #records-import-goes-to select { max-width: 100%; }
+.records-edit-graph .mono, #records-import-goes-to .mono { overflow-wrap: anywhere; }
 .records-actions .grow { flex: 1; }
 .records-conflict table { width: 100%; }
 /* Records' "Add a column" (#1487). */

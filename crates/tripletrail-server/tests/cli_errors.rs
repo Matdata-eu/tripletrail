@@ -488,3 +488,45 @@ fn a_wrong_number_of_arguments_is_logged_once() {
     let line = "function st:ST_DWithin called with 2 arguments, and it takes 3";
     assert_eq!(stderr.matches(line).count(), 1, "{stderr}");
 }
+
+/// A dataset's folder that Oxigraph or pyoxigraph made (RocksDB) is told apart, and nothing is
+/// written into it (#2428).
+#[test]
+fn a_store_of_oxigraph_is_told_apart_and_left_alone() {
+    let dir = tripletrail_testdir::tempdir("cli-errors-oxigraph");
+    let store = dir.join("db").join("kg");
+    std::fs::create_dir_all(&store).unwrap();
+    for (file, text) in [
+        ("CURRENT", "MANIFEST-000005\n"),
+        ("IDENTITY", "id"),
+        ("LOCK", ""),
+        ("MANIFEST-000005", "x"),
+    ] {
+        std::fs::write(store.join(file), text).unwrap();
+    }
+    std::fs::write(dir.join("a.nt"), "<urn:s> <urn:p> <urn:o> .\n").unwrap();
+    for args in [
+        &[
+            "query",
+            "--location",
+            "db",
+            "--dataset",
+            "kg",
+            "--query",
+            "ASK {}",
+        ][..],
+        &["load", "--location", "db", "--dataset", "kg", "a.nt"],
+        &["dump", "--location", "db", "--dataset", "kg"],
+        &["store", "info", "--location", "db", "--dataset", "kg"],
+        &["store", "compact", "--location", "db", "--dataset", "kg"],
+        &["store", "upgrade", "--location", "db", "--dataset", "kg"],
+    ] {
+        let stderr = tripletrail(&dir, args);
+        assert!(
+            stderr.contains("is a store of Oxigraph or pyoxigraph"),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(std::fs::read_dir(&store).unwrap().count(), 4, "{args:?}");
+        assert!(!dir.join("db").join("kg.networks").exists(), "{args:?}");
+    }
+}

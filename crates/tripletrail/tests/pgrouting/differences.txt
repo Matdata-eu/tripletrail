@@ -1,0 +1,129 @@
+# The calls with another answer than pgRouting's, with the reason above them. A line is a network
+# and a call as in answers.txt; a `*` is any text. "Another answer" is one that is not as right:
+# see `essence` in ../pgrouting_answers.rs.
+# The test fails when a line here is no longer different: take it out.
+
+# To add.
+
+[pgr:global comes in 1.1]
+*1 dijkstraNear * global=false*
+
+[#2548: equicost]
+*1 drivingDistance * equicost=true
+
+# To keep. The ones that users notice are in docs/routing.md, "Differences from pgRouting".
+
+[the points on the way are rows, as with details=true]
+*1 withPointsDD *
+
+[a start that is not in the network gives no row; pgRouting gives the start itself]
+*1 drivingDistance * start=99 *
+*1 kruskalDD * start=99 *
+*1 primDD * start=99 *
+
+[two edges between the same vertices are two paths here; pgRouting takes only the cheaper one]
+multi1 KSP *
+far1 KSP *
+oneway1 KSP * heap_paths=true
+simple1 KSP * heap_paths=true
+ties1 KSP *
+zero1 KSP * heap_paths=true
+
+[the vertices are taken in another order, which gives other shortcuts, and a vertex with arcs in one direction only is no dead end here]
+*1 contraction *
+
+[an edge is one vertex of the line graph here, also for its way back, and its cost is kept]
+*1 lineGraph *
+
+[the cut has the cheaper direction of each edge; pgRouting adds the two when they are not equal]
+far1 stoerWagner *
+
+[the vertices are coloured in another order, so the number of colours differs]
+simple1 sequentialVertexColoring *
+ties1 sequentialVertexColoring *
+
+[where edges cost the same, another tree of the same cost]
+ties1 kruskalBFS *
+zero1 kruskalBFS *
+ties1 kruskalDFS *
+zero1 kruskalDFS *
+ties1 kruskalDD * start=19 *
+ties1 primBFS *
+zero1 primBFS *
+ties1 primDFS *
+zero1 primDFS *
+
+[the vertices within max_depth depend on which edge is taken first]
+dag1 depthFirstSearch * max_depth=2
+ties1 depthFirstSearch * max_depth=2
+zero1 depthFirstSearch * max_depth=2
+
+[ends at the same distance, of which `cap` takes some]
+ties1 dijkstraNear *
+zero1 dijkstraNear *
+ties1 dijkstraNearCost *
+zero1 dijkstraNearCost *
+
+# pgRouting 3.6.1 is not right here.
+
+[not the cheapest path: an undirected edge with two costs is taken at the dearer one, or not at all with costs of 0]
+*1 aStar * directed=false *
+*1 aStarCost * directed=false *
+*1 bdAstar *
+*1 bdAstarCost *
+zero1 bdAstarCostMatrix *
+*1 bdDijkstra * directed=false
+*1 bdDijkstraCost * directed=false
+*1 bdDijkstraCostMatrix * directed=false
+zero1 bdDijkstra *
+zero1 bdDijkstraCost *
+zero1 bdDijkstraCostMatrix *
+
+[a farther end, or none, when a vertex is a start and an end, or with cap=2]
+dag1 dijkstraNear *
+far1 dijkstraNear *
+multi1 dijkstraNear *
+oneway1 dijkstraNear *
+*1 dijkstraNearCost *
+
+[not the cheapest way around a turn that costs 1000]
+multi1 trsp_withPoints *
+multi1 trspVia_withPoints *
+
+[another route than was asked, with numbers that are no vertices]
+far1 withPointsVia *
+
+[paths that use an edge twice, or a direction that is closed]
+*1 edgeDisjointPaths *
+
+[not every edge is in the tour, or there is a cost without a tour]
+far1 chinesePostman *
+simple1 chinesePostman *
+split1 chinesePostmanCost *
+
+[a longer tour]
+simple1 TSP *
+ties1 TSP *
+multi1 TSPeuclidean *
+far1 TSPeuclidean *
+
+[not all circuits]
+*1 hawickCircuits *
+
+[the way back of a loop is missing]
+multi1 lineGraphFull *
+
+[a bridge is missing]
+multi1 bridges *
+
+[edges that are in several components, and rows twice]
+multi1 biconnectedComponents *
+
+[edges that meet have the same colour, or an edge has none]
+*1 edgeColoring *
+
+[fewer edges than can be matched]
+zero1 maxCardinalityMatch *
+
+[numbers from inside pgRouting instead of the vertices]
+*1 lengauerTarjanDominatorTree *

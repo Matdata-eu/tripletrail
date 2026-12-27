@@ -1085,7 +1085,8 @@ impl JsonLdExpansionConverter {
                                         extra_node: None,
                                         types,
                                         id,
-                                        seen_id,
+                                        // tripletrail: the type that a container gives is not out of order
+                                        seen_id: seen_id && k != "@type",
                                         active_property,
                                         active_context,
                                         reverse,
@@ -1207,7 +1208,8 @@ impl JsonLdExpansionConverter {
                             extra_node: None,
                             types,
                             id,
-                            seen_id,
+                            // tripletrail: the type that a container gives is not out of order
+                            seen_id: seen_id && k != "@type",
                             active_property,
                             active_context,
                             reverse,

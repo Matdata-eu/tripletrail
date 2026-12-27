@@ -111,6 +111,7 @@ window.TripleTrailRecords = (function () {
     let datasets = [];
     try { datasets = (await ui.api("GET", "/$/datasets")).datasets.map((d) => d.name); } catch (e) { ui.fail(e); }
     let ds = args[0] ? decodeURIComponent(args[0]) : null;
+    if (ui.unknownDataset(ds, datasets)) return;
     if (!ds || !datasets.includes(ds)) ds = state && datasets.includes(state.ds) ? state.ds : ui.preferred(datasets);
     if (!ds) { root.replaceChildren(el("p", { class: "muted loading" }, "No dataset yet.")); return; }
     root.replaceChildren(el("p", { class: "muted loading" }, "Loading the classes…"));
@@ -565,6 +566,8 @@ window.TripleTrailRecords = (function () {
     }, true);
     if (cells) {
       table.on("cellEdited", (cell) => cells.edited(cell));
+      holder.addEventListener("mousedown", cells.pressed, true);
+      holder.addEventListener("keydown", cells.typed, true);
       holder.addEventListener("keydown", (e) => {
         if (e.key !== "Enter" || e.target.closest(".records-cell-editor") || e.target.closest(".tabulator-header")) return;
         const range = table.getRanges()[0];

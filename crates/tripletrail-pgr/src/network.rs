@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::sync::LockUnpoisoned;
 use tripletrail_routing::{Cch, Graph, GraphBuilder, InternedGraph};
-use tripletrail_store::{Dataset, RowView};
+use tripletrail_store::{Dataset, HeldTables, RowView};
 
 /// The state of a built network, as `tt:networkInfo` reports it.
 #[derive(Debug, Clone)]
@@ -80,7 +80,7 @@ pub struct Network {
     /// Vertex and edge ids in pgRouting's id order, built on first use (see [`Network::id_order`]).
     id_order: OnceLock<(Vec<u32>, Vec<u32>)>,
     /// Every vertex's position when the vertices are sorted by their text, built on first use.
-    text_ranks: OnceLock<Vec<u32>>,
+    vertex_ranks: OnceLock<Vec<u32>>,
     hierarchy: OnceLock<Cch>,
     /// The hierarchy as read from the network's file, not yet checked and customized: that
     /// takes seconds on a large network, so it is done on first use, by the queries that need
@@ -241,12 +241,16 @@ impl Network {
                 held,
             )?]
         } else {
+            // The calling query's tables, which the spatial rewrite puts in a branch.
+            let tables = &HeldTables::of_thread();
             std::thread::scope(|scope| {
                 let workers: Vec<_> = parts
                     .iter()
                     .map(|part| {
                         scope.spawn(move || {
-                            edge_rows(store, dataset, rows, evaluator(), part, prefix, held)
+                            tables.scope(|| {
+                                edge_rows(store, dataset, rows, evaluator(), part, prefix, held)
+                            })
                         })
                     })
                     .collect();
@@ -312,7 +316,7 @@ impl Network {
             vertex_xy: OnceLock::new(),
             constrained: Mutex::default(),
             id_order: OnceLock::new(),
-            text_ranks: OnceLock::new(),
+            vertex_ranks: OnceLock::new(),
             hierarchy: OnceLock::new(),
             saved_hierarchy: Mutex::default(),
             hierarchy_time: OnceLock::new(),
@@ -704,7 +708,7 @@ impl Network {
             vertex_xy: OnceLock::new(),
             constrained: Mutex::default(),
             id_order: OnceLock::new(),
-            text_ranks: OnceLock::new(),
+            vertex_ranks: OnceLock::new(),
             hierarchy: OnceLock::new(),
             saved_hierarchy: Mutex::new(hierarchy),
             hierarchy_time: OnceLock::new(),
@@ -724,11 +728,10 @@ impl Network {
         })
     }
 
-    /// Every vertex's position when the vertices are sorted by their N-Triples text. Built on
-    /// first use.
-    pub(crate) fn text_ranks(&self) -> &[u32] {
-        self.text_ranks
-            .get_or_init(|| text_ranks(&self.graph.vertices))
+    /// Every vertex's position in pgRouting's id order (see [`vertex_ranks`]). Built on first use.
+    pub(crate) fn vertex_ranks(&self) -> &[u32] {
+        self.vertex_ranks
+            .get_or_init(|| vertex_ranks(&self.graph.vertices))
     }
 
     /// The first edge-set row of every edge id.
@@ -1477,13 +1480,10 @@ impl Drop for Registered<'_> {
     }
 }
 
-/// Every term's position when the terms are sorted by their N-Triples text.
-pub(crate) fn text_ranks(terms: &[Term]) -> Vec<u32> {
-    let keys: Vec<String> = terms.iter().map(Term::to_string).collect();
-    let mut order: Vec<u32> = (0..terms.len() as u32).collect();
-    order.sort_unstable_by(|&a, &b| keys[a as usize].cmp(&keys[b as usize]));
+/// Every term's position in pgRouting's id order: numbers by value, then the others by text.
+pub(crate) fn vertex_ranks(terms: &[Term]) -> Vec<u32> {
     let mut rank = vec![0; terms.len()];
-    for (i, v) in order.into_iter().enumerate() {
+    for (i, v) in crate::tables::ranks(terms).into_iter().enumerate() {
         rank[v as usize] = i as u32;
     }
     rank

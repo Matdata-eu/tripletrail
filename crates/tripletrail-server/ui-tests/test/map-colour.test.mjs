@@ -87,6 +87,8 @@ async function open(t) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   t.after(async () => {
+    // The map may still ask for something that a handler here fetches (#2490).
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
   });
@@ -175,4 +177,42 @@ test("Map colours: a colour picked while the first tiles are on their way is dra
   await colourBySpeed(page);
   await drawn(page);
   assert.ok(!asked[0].includes("color."), `the first tiles were asked with the colour: ${asked[0]}`);
+});
+
+test("Map colours: a colour picked as the tiles are asked again after a write is drawn (#2409)", async (t) => {
+  const page = await open(t);
+  // Slow animation frames, in which the map takes the addresses of its tiles.
+  await page.addInitScript(() => {
+    const frame = window.requestAnimationFrame.bind(window);
+    const cancel = window.cancelAnimationFrame.bind(window);
+    const waiting = new Map();
+    window.requestAnimationFrame = (f) => {
+      if (!window.slowFrames) return frame(f);
+      const id = -waiting.size - 1;
+      waiting.set(id, setTimeout(() => frame(f), 1000));
+      return id;
+    };
+    window.cancelAnimationFrame = (id) => (waiting.has(id) ? clearTimeout(waiting.get(id)) : cancel(id));
+  });
+  // The server says that its tiles are of the data before a write, and that they are not any more
+  // just after the colour is picked.
+  let ready;
+  const picked = new Promise((r) => { ready = r; });
+  let asked = 0;
+  await page.route(/\/tiles\/version/, async (route) => {
+    const answer = await (await route.fetch()).json();
+    const first = asked++ === 0;
+    if (!first) await picked;
+    await route.fulfill({ json: { ...answer, tilesBehind: first } }).catch(() => { /* given up */ });
+  });
+  await page.goto(base + "/$/ui/map/ds#8.5/50.4774/4.25");
+  await page.getByTitle("Filter Bridge by its values").click();
+  const by = page.locator('#map-layers .map-entry[data-id="Bridge"] .map-colour select');
+  await by.waitFor();
+  await page.evaluate(() => { window.slowFrames = true; });
+  await by.selectOption({ label: "speed" });
+  ready();
+  await page.waitForTimeout(500);
+  await page.evaluate(() => { window.slowFrames = false; });
+  await drawn(page);
 });

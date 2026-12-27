@@ -21,7 +21,7 @@ use tripletrail_geo::Crs;
 use tripletrail_geo::sync::LockUnpoisoned;
 use tripletrail_routing::cancel;
 use tripletrail_routing::{
-    Cch, CchSpace, CostMatrix, EdgeRow, Graph, Heuristic, InternedGraph, Path, Period, Restriction,
+    Cch, CchSpace, CostMatrix, Graph, Heuristic, InternedGraph, Path, Period, Restriction,
     Restrictions, SearchSpace, ShortestTree, TimeTable, astar, bd_dijkstra, bellman_ford,
     binary_bfs, cch_dijkstra, chinese_postman, circuits, connected_components,
     cut_vertices_and_edges, dag_shortest_paths, dijkstra, dijkstra_between, driving_distance,
@@ -988,7 +988,6 @@ impl PgrService {
             Some((c, built)) => (Some(c), built),
             None => (None, false),
         };
-        let disabled = constrained.as_ref().map(|c| c.disabled.as_slice());
         let mut constraint = match &constrained {
             Some(c) if built => c.build,
             _ => Duration::ZERO,
@@ -1158,15 +1157,18 @@ impl PgrService {
                     }
                 }
                 PgrFunction::Ksp => {
+                    // Numbered on over the pairs, which come in the order of the vertices.
+                    let (mut starts, mut ends) = (starts.clone(), ends.clone());
+                    starts.sort_by(|x, y| tables::id_order(x.1, y.1));
+                    ends.sort_by(|x, y| tables::id_order(x.1, y.1));
+                    let mut number = request.paths_before;
                     for &(s, _) in &starts {
                         go_on()?;
                         for &(t, _) in &ends {
                             go_on()?;
-                            for (i, p) in ksp(graph, a, s, t, request.k, request.heap_paths)
-                                .iter()
-                                .enumerate()
-                            {
-                                w.path(&mut rows, p, i as i64 + 1, 0.0, &none);
+                            for p in ksp(graph, a, s, t, request.k, request.heap_paths) {
+                                number += 1;
+                                w.path(&mut rows, &p, number, 0.0, &none);
                             }
                         }
                     }
@@ -1207,16 +1209,36 @@ impl PgrService {
                         }
                     }
                 }
-                PgrFunction::DijkstraVia => {
-                    // One leg per consecutive pair of via vertices; an unknown vertex or a
-                    // missing leg is skipped, or empties the result when pgr:strict is true.
+                PgrFunction::DijkstraVia | PgrFunction::TrspVia => {
+                    // One leg per consecutive pair of via vertices, numbered by its place; an
+                    // unknown vertex or a missing leg is skipped, or empties the result when
+                    // pgr:strict is true.
+                    let plain = request.function == PgrFunction::DijkstraVia;
                     let vias: Vec<Option<u32>> = request.vias.iter().map(vid).collect();
-                    let mut legs = Vec::new();
-                    for pair in vias.windows(2) {
+                    let mut legs: Vec<(i64, Path)> = Vec::new();
+                    for (number, pair) in (1..).zip(vias.windows(2)) {
                         go_on()?;
+                        // With U_turn_on_edge false a leg does not go back along the edge that
+                        // the one before arrived by, unless there is no other way.
+                        let back = legs
+                            .last()
+                            .filter(|(n, _)| !request.u_turn_on_edge && n + 1 == number)
+                            .and_then(|(_, p)| p.steps.iter().rev().nth(1))
+                            .and_then(|s| Some((s.edge?, s.node)));
                         let leg = match (pair[0], pair[1]) {
                             (Some(s), Some(t)) if s != t => {
-                                shortest(graph, ch, a, c, s, &[t]).pop().flatten()
+                                let mut turning = |avoid| {
+                                    trsp_avoiding(graph, a, &restrictions, s, &[t], avoid)
+                                        .pop()
+                                        .flatten()
+                                };
+                                back.and_then(|_| turning(back)).or_else(|| {
+                                    if plain {
+                                        shortest(graph, ch, a, c, s, &[t]).pop().flatten()
+                                    } else {
+                                        trsp(graph, a, &restrictions, s, &[t]).pop().flatten()
+                                    }
+                                })
                             }
                             _ => None,
                         };
@@ -1224,11 +1246,11 @@ impl PgrService {
                             legs.clear();
                             break;
                         }
-                        legs.extend(leg);
+                        legs.extend(leg.map(|l| (number, l)));
                     }
                     let mut route = 0.0;
-                    for (i, p) in legs.iter().enumerate() {
-                        w.path(&mut rows, p, i as i64 + 1, route, &none);
+                    for (number, p) in legs {
+                        w.path(&mut rows, &p, number, route, &none);
                         route += p.total_cost();
                     }
                 }
@@ -1240,12 +1262,12 @@ impl PgrService {
                     };
                     // Name each component by its smallest vertex term, as pgRouting names it
                     // by its smallest vertex id; list components and their vertices in that
-                    // order. Terms are compared by their text, through ranks.
+                    // order: numbers by value, others by their text.
                     let local;
                     let rank: &[u32] = if std::ptr::eq(g, &network.graph) {
-                        network.text_ranks()
+                        network.vertex_ranks()
                     } else {
-                        local = crate::network::text_ranks(&g.vertices);
+                        local = crate::network::vertex_ranks(&g.vertices);
                         &local
                     };
                     let mut name: std::collections::HashMap<u32, usize> = Default::default();
@@ -1406,13 +1428,13 @@ impl PgrService {
                     }
                 }
                 PgrFunction::FloydWarshall | PgrFunction::Johnson => {
-                    // All pairs: one full search from every vertex, in the order of the
-                    // vertices' text, as the rows are.
+                    // All pairs: one full search from every vertex, in pgRouting's id order,
+                    // as the rows are.
                     let local;
                     let rank: &[u32] = if std::ptr::eq(g, &network.graph) {
-                        network.text_ranks()
+                        network.vertex_ranks()
                     } else {
-                        local = crate::network::text_ranks(&g.vertices);
+                        local = crate::network::vertex_ranks(&g.vertices);
                         &local
                     };
                     let mut order: Vec<u32> = (0..graph.num_vertices() as u32).collect();
@@ -1456,35 +1478,9 @@ impl PgrService {
                 | PgrFunction::EdwardMoore
                 | PgrFunction::DagShortestPath
                 | PgrFunction::BinaryBreadthFirstSearch => {
-                    // Bellman-Ford and Moore keep arcs with negative costs.
-                    let negative = matches!(
-                        request.function,
-                        PgrFunction::BellmanFord | PgrFunction::EdwardMoore
-                    ) && g
-                        .rows
-                        .iter()
-                        .any(|r| r.cost < 0.0 || r.reverse_cost.is_some_and(|c| c < 0.0));
-                    let signed;
-                    let graph = if negative {
-                        let kept: Vec<EdgeRow> = g
-                            .rows
-                            .iter()
-                            .filter(|r| disabled.is_none_or(|d| !d[r.id as usize]))
-                            .copied()
-                            .collect();
-                        signed = Graph::build_keeping_negative(
-                            graph.num_vertices(),
-                            &kept,
-                            request.directed,
-                        );
-                        &signed
-                    } else {
-                        graph
-                    };
                     for &(s, _) in &starts {
                         go_on()?;
-                        // No tree (a negative cycle, or any cycle for the DAG search) gives no
-                        // paths, as in pgRouting.
+                        // No tree (a cycle for the DAG search) gives no paths, as in pgRouting.
                         let tree: Option<ShortestTree> = match request.function {
                             PgrFunction::BellmanFord => bellman_ford(graph, s),
                             PgrFunction::EdwardMoore => edward_moore(graph, s),
@@ -1504,38 +1500,6 @@ impl PgrService {
                                 w.path(&mut rows, &p, 1, 0.0, &none);
                             }
                         }
-                    }
-                }
-                PgrFunction::TrspVia => {
-                    // pgr_dijkstraVia under restrictions; with U_turn_on_edge false a leg may
-                    // not leave along the edge the previous one arrived by.
-                    let vias: Vec<Option<u32>> = request.vias.iter().map(vid).collect();
-                    let mut legs: Vec<Path> = Vec::new();
-                    for pair in vias.windows(2) {
-                        go_on()?;
-                        let avoid = legs
-                            .last()
-                            .filter(|_| !request.u_turn_on_edge)
-                            .and_then(|p| p.steps.iter().rev().nth(1))
-                            .and_then(|s| s.edge);
-                        let leg = match (pair[0], pair[1]) {
-                            (Some(s), Some(t)) if s != t => {
-                                trsp_avoiding(graph, a, &restrictions, s, &[t], avoid)
-                                    .pop()
-                                    .flatten()
-                            }
-                            _ => None,
-                        };
-                        if leg.is_none() && request.strict {
-                            legs.clear();
-                            break;
-                        }
-                        legs.extend(leg);
-                    }
-                    let mut route = 0.0;
-                    for (i, p) in legs.iter().enumerate() {
-                        w.path(&mut rows, p, i as i64 + 1, route, &none);
-                        route += p.total_cost();
                     }
                 }
                 PgrFunction::EdgeDisjointPaths
@@ -2416,16 +2380,27 @@ impl PgrService {
             let mut variables = None;
             let mut all = Vec::new();
             let mut searched = 0;
+            // The paths of pgr_KSP are numbered on from one start to the next.
+            let mut paths_before = 0;
             for mut pairs in tables.pairs(sv, ev) {
                 let ends = std::mem::take(&mut pairs.ends);
                 let mut constants = vec![bound::triple(sp, pairs.start.clone())];
                 constants.extend(ends.into_iter().map(|e| bound::triple(ep, e)));
-                let (vars, rows) = self.answer(&GraphPattern::Join {
+                let mut request = Request::parse(&GraphPattern::Join {
                     left: Box::new(rest.clone()),
                     right: Box::new(GraphPattern::Bgp {
                         patterns: constants,
                     }),
                 })?;
+                request.paths_before = paths_before;
+                let request = self.on_data_graph(request)?;
+                let (vars, rows) = self.answer_request(&request)?;
+                if request.function == PgrFunction::Ksp
+                    && let Some((_, number)) = request.outputs.iter().find(|o| o.0 == "path_id")
+                    && let Some(Term::Literal(last)) = rows.last().and_then(|r| r.get(number))
+                {
+                    paths_before = last.value().parse().unwrap_or(paths_before);
+                }
                 searched += rows.len();
                 // With its own rows only: all of them once per start took ever longer (#2205).
                 let (vars, rows) = pairs.join(&vars, rows);

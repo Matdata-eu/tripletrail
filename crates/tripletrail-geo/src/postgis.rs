@@ -576,7 +576,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a, n] = args else { return None };
             let g = geom(a)?;
-            let i = usize::try_from(int(n)? - 1).ok()?;
+            let i = usize::try_from(int(n)?).ok()?.checked_sub(1)?;
             out(
                 Geometry::LineString(polygon(&g.geometry)?.interiors().get(i)?.clone()),
                 &g.crs,
@@ -615,7 +615,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         func(|args| {
             let [a] = args else { return None };
             match geom(a) {
-                Some(g) => boolean(crate::sets::validity(&g.geometry).is_none()),
+                Some(g) => boolean(crate::valid::is_valid(&g.geometry)),
                 None => crate::literal::has_a_place_that_is_no_number(a)
                     .then(|| Literal::from(false).into()),
             }

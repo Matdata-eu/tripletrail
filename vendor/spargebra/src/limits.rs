@@ -18,8 +18,12 @@ use crate::{GraphUpdateOperation, Query, Update};
 /// The deepest nesting of brackets, and the longest run of prefix signs, a query may have.
 pub const MAX_NESTING: usize = 1_000;
 
-/// The most algebra nodes a query or update may have.
+/// The most algebra nodes a query, or one operation of an update, may have.
 pub const MAX_NODES: usize = 10_000;
+
+/// The most algebra nodes the operations of an update may have together. They run one after the
+/// other and make no tree deeper, so this only bounds the memory that they take.
+pub const MAX_UPDATE_NODES: usize = 50 * MAX_NODES;
 
 /// The most members of chains the parser reads. More than [`MAX_NODES`], as it may read a part of
 /// a query more than once.
@@ -118,10 +122,12 @@ pub fn check_query(query: &Query) -> Result<(), String> {
     limit(Nodes::default().pattern(pattern).count())
 }
 
-/// Refuses an update whose patterns have more than [`MAX_NODES`] algebra nodes in all.
+/// Refuses an update with an operation of more than [`MAX_NODES`] algebra nodes, or with more
+/// than [`MAX_UPDATE_NODES`] in all. The templates of `DELETE` and `INSERT` are lists, read in a
+/// loop: they count for the whole only.
 pub fn check_update(update: &Update) -> Result<(), String> {
-    let mut n = 0;
-    for op in &update.operations {
+    let mut all = 0;
+    for (i, op) in update.operations.iter().enumerate() {
         if let GraphUpdateOperation::DeleteInsert {
             delete,
             insert,
@@ -129,17 +135,33 @@ pub fn check_update(update: &Update) -> Result<(), String> {
             ..
         } = op
         {
-            n += delete.len() + insert.len() + Nodes::default().pattern(pattern).count();
+            let n = Nodes::default().pattern(pattern).count();
+            if n > MAX_NODES {
+                return Err(format!(
+                    "operation {} of the update is too large: more than {MAX_NODES} patterns and \
+                     expressions. {ADVICE}, or DELETE DATA to remove triples that are known",
+                    i + 1
+                ));
+            }
+            all += n + delete.len() + insert.len();
+            if all > MAX_UPDATE_NODES {
+                return Err(format!(
+                    "the update is too large: its operations have more than {MAX_UPDATE_NODES} \
+                     patterns and expressions together. Send them in several requests"
+                ));
+            }
         }
     }
-    limit(n)
+    Ok(())
 }
+
+/// What a user can do about a query with too many patterns or expressions.
+pub(crate) const ADVICE: &str = "Use VALUES or IN instead of many UNION or ||";
 
 fn limit(n: usize) -> Result<(), String> {
     if n > MAX_NODES {
         return Err(format!(
-            "the query is too large: {n} patterns and expressions, at most {MAX_NODES} are \
-             allowed"
+            "the query is too large: more than {MAX_NODES} patterns and expressions. {ADVICE}"
         ));
     }
     Ok(())
@@ -411,6 +433,32 @@ mod tests {
         let error = crate::SparqlParser::new().parse_update(&update).unwrap_err();
         assert!(error.is_too_large(), "{error}");
         let data = format!("INSERT DATA {{ {} }}", "<a:a> <a:b> 1 .".repeat(200_000));
+        assert!(crate::SparqlParser::new().parse_update(&data).is_ok());
+    }
+
+    #[test]
+    fn the_operations_of_an_update_count_one_by_one() {
+        let parse = |update: &str| crate::SparqlParser::new().parse_update(update);
+        let set = "DELETE { <a:a> <a:b> ?o } INSERT { <a:a> <a:b> 1 } \
+                   WHERE { OPTIONAL { <a:a> <a:b> ?o } } ;";
+        assert_eq!(parse(&set.repeat(20_000)).unwrap().operations.len(), 20_000);
+        // Together they take memory, so there is an end to that too.
+        let error = parse(&set.repeat(100_000)).unwrap_err();
+        assert!(error.is_too_large());
+        assert!(error.to_string().contains("several requests"), "{error}");
+        // A template is a list.
+        let template = "<a:a> <a:b> ?o .".repeat(20_000);
+        assert!(parse(&format!("INSERT {{ {template} }} WHERE {{ ?s ?p ?o }}")).is_ok());
+        // One operation that is too large, after many small ones.
+        let large = "{ ?s ?p ?o } UNION ".repeat(6_000);
+        let error = parse(&format!(
+            "{} DELETE {{ ?s ?p ?o }} WHERE {{ {large} {{}} }}",
+            set.repeat(3)
+        ))
+        .unwrap_err();
+        assert!(error.is_too_large());
+        assert!(error.to_string().contains("operation 4 of"), "{error}");
+        let data = "INSERT DATA { <a:a> <a:b> 1 } ;".repeat(1_000);
         assert!(crate::SparqlParser::new().parse_update(&data).is_ok());
     }
 }

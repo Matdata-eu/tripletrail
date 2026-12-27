@@ -11,8 +11,7 @@
 
 use crate::cancel;
 use geo::kernels::{Kernel, RobustKernel};
-use geo::validation::InvalidGeometry;
-use geo::{Coord, CoordsIter, GeoNum, Geometry, MapCoords, Orientation, Validation};
+use geo::{Coord, GeoNum, Geometry, MapCoords, Orientation};
 use i_overlay::watch::{GoOn, Watch};
 use num_traits::{Bounded, Float, FromPrimitive, Num, NumCast, One, Signed, ToPrimitive, Zero};
 use std::cell::Cell;
@@ -196,29 +195,6 @@ pub(crate) fn ticking_coord(c: Coord<f64>) -> Coord<Ticking> {
     Coord {
         x: Ticking(c.x),
         y: Ticking(c.y),
-    }
-}
-
-/// So few coordinates need no [`ticking`].
-const SMALL: usize = 1 << 11;
-
-/// Whether `g` is valid.
-#[expect(clippy::disallowed_methods, reason = "small or ticking")]
-pub(crate) fn is_valid(g: &Geometry<f64>) -> bool {
-    if g.coords_count() <= SMALL {
-        g.is_valid()
-    } else {
-        ticking(g).is_valid()
-    }
-}
-
-/// What is wrong with `g`.
-#[expect(clippy::disallowed_methods, reason = "small or ticking")]
-pub(crate) fn validation_errors(g: &Geometry<f64>) -> Vec<InvalidGeometry> {
-    if g.coords_count() <= SMALL {
-        g.validation_errors()
-    } else {
-        ticking(g).validation_errors()
     }
 }
 

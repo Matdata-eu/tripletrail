@@ -26,6 +26,7 @@ pub(crate) mod kept;
 pub(crate) mod search;
 mod shown;
 mod write;
+pub(crate) mod write_graphs;
 pub(crate) use batch::{batch, batch_with};
 pub(crate) use import::import;
 pub(crate) use write::{
@@ -2496,7 +2497,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "created": { "type": "boolean" },
             "violations": { "type": "array", "items": { "type": "object" } },
             "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the record it leaves" },
-            "stays": { "type": "object", "description": "With dry=true, for a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values" },
+            "stays": { "type": "object", "description": "With dry=true, what the write leaves behind. For a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values. For any write, nested: how many nested blank nodes lose their link from the record and stay, because something else links to them or they have triples in a graph the caller may not change" },
         },
     } } } });
     let forbidden = json!({ "description": "The write changes a graph the caller may not write, or row-level rules limit what the caller sees of the dataset (RFC 9457)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
@@ -2846,7 +2847,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
             "record": { "type": "object", "description": "The record as written (not for a DELETE)" },
             "violations": { "type": "array", "items": { "type": "object" }, "description": "Shape results of the record as written: flagged, not refused" },
             "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the record it leaves" },
-            "stays": { "type": "object", "description": "With dry=true, for a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values" },
+            "stays": { "type": "object", "description": "With dry=true, what the write leaves behind. For a DELETE, when the record keeps values that the class's fields don't show: the classes it stays in (class, title) and how many values. For any write, nested: how many nested blank nodes lose their link from the record and stay, because something else links to them or they have triples in a graph the caller may not change" },
             "message": { "type": "string" },
             "errors": { "type": "array", "items": { "type": "object" }, "description": "What is wrong per key (422)" },
         },
@@ -2949,6 +2950,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet], security: Security) -> Va
                     "dataset": { "type": "string", "description": "The dataset, as in /v1/{dataset}" },
                     "csv": { "type": "string", "description": "The file's text" },
                     "columns": { "type": "object", "description": "Per column header: a key, key@lang for a key of texts by language, id, or null to leave it out", "additionalProperties": { "type": ["string", "null"] } },
+                    "graph": { "type": "string", "format": "uri", "description": "The named graph that the new records go to, when the default graph is the union of all graphs; without it, the default graph" },
                 },
             } } } },
             "responses": {

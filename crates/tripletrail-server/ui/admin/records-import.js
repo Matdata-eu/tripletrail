@@ -258,9 +258,12 @@
     const keys = props.filter((p) => p.kind !== "geometry");
     const prop = (key) => props.find((p) => p.key === key);
     const url = "/" + enc(ctx.ds) + "/api/import";
-    const s = { step: 1, file: null, parsed: null, chosen: [], how: [], linkBy: [], by: "id", report: null, filter: "all", skip: true, done: null, labels: {}, geo: null };
+    const s = { step: 1, file: null, parsed: null, chosen: [], how: [], linkBy: [], by: "id", report: null, filter: "all", skip: true, done: null, labels: {}, geo: null, where: { graphs: [] }, graph: null };
     // The geometry is imported when the OGC API writes the class's (#1496).
     const geoWritable = !!cls.collection;
+    // The graph that new records go to (#2417): asked for at once, drawn in the review.
+    const Edit = window.TripleTrailRecordEdit;
+    const asked = Edit.graphsFor(ui, ctx.ds, cls);
     const geoUsed = () => geometryColumns(s.geo);
     const geoSet = () => !!geometryBody(s.geo, s.parsed ? s.parsed.header : []);
 
@@ -512,7 +515,8 @@
       const r = await fetch(url + (dry ? "?dry=true" : ""), {
         method: "POST", headers: h,
         body: JSON.stringify({ dataset: cls.rest, csv: csvOf(s.parsed, rows), columns: columnsBody(s.parsed.header, chosen, s.linkBy),
-          ...(geoSet() ? { geometry: geometryBody(s.geo, s.parsed.header) } : {}) }),
+          ...(geoSet() ? { geometry: geometryBody(s.geo, s.parsed.header) } : {}),
+          ...(Edit.graphParam(s.graph) ? { graph: s.graph } : {}) }),
       });
       const text = await r.text();
       if (r.status === 401) ui.openToken("Importing records needs a token that may write.");
@@ -569,6 +573,19 @@
 
     async function drawReview() {
       next.disabled = true;
+      if (s.graph === null) {
+        s.where = await asked;
+        if (s.graph === null) s.graph = s.where.proposed || "";
+        if (s.step !== 3) return;
+      }
+      const goesTo = () => el("p", { class: "small", id: "records-import-goes-to" }, el("label", { for: "records-import-graph" }, "New records are stored in "),
+        Edit.graphPicker(el, s.where, s.graph, "records-import-graph", (g) => { s.graph = g; s.report = null; drawReview(); }));
+      if (s.where.graphs.length && !s.graph) {
+        body.replaceChildren(goesTo());
+        note.textContent = "Choose the graph that new records go to.";
+        next.textContent = "Import";
+        return;
+      }
       if (!s.report) {
         body.replaceChildren(el("p", { class: "muted", id: "records-import-checking" }, "Checking every row against the shapes…"));
         note.textContent = "";
@@ -630,6 +647,7 @@
           geo ? el("th", {}, "Geometry") : null)),
         el("tbody", {}, rows.length ? rows : el("tr", {}, el("td", { colspan: String(cols.length + 3 + (geo ? 1 : 0)), class: "muted" }, "No row here.")))));
       const out = [chips, table];
+      if (s.where.graphs.length && all.some((x) => x.r.action === "create" || kind(x) === "bad")) out.unshift(goesTo());
       if (unchecked) out.unshift(el("p", { class: "warn", role: "status", id: "records-import-unchecked" }, unchecked));
       if ((s.warnings || []).length) out.unshift(el("div", { id: "records-import-warnings", role: "status" }, s.warnings.map((w) => el("p", { class: "warn" }, w))));
       if (bad.length) {
@@ -679,6 +697,7 @@
       const n = x.created + x.updated + x.same;
       const parts = [`${x.created} new and ${x.updated} changed, in one transaction.`];
       if (x.same) parts.push(plural(x.same, "record") + (x.same === 1 ? " stayed as it was." : " stayed as they were."));
+      if (x.created && s.where.graphs.length) parts.push(`${x.created === 1 ? "The new one is" : "The new ones are"} in ${Edit.graphName(s.graph)}.`);
       if (x.skipped.length) parts.push(`${x.skipped.length === 1 ? "Line" : "Lines"} ${x.skipped.map((y) => y.row.line).join(", ")} ${x.skipped.length === 1 ? "was" : "were"} skipped.`);
       const out = [el("span", { class: "ri-tick", "aria-hidden": "true" }, "✓"),
         el("h3", { id: "records-import-done" }, plural(n, "record") + " imported"),

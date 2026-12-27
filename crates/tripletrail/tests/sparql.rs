@@ -408,6 +408,41 @@ fn dijkstra_via_chains_legs() {
     assert_eq!(via("true"), 0);
 }
 
+/// `path_id` as in pgRouting (#2545): a leg keeps its number when one before it is missing, and
+/// pgr_KSP numbers on over the pairs, also when the pairs are bound outside.
+#[test]
+fn path_numbers() {
+    let e = engine();
+    let one_way = values("(1 1 2 1) (2 2 3 1) (3 1 3 5) (4 10 3 1)");
+    let via = "pgr:via 3, 1, 2 ; pgr:path_id ?path ; pgr:node ?node";
+    assert_eq!(
+        call(&e, "dijkstraVia", via, &one_way, "?path ?node"),
+        [["2", "1"], ["2", "2"]]
+    );
+    let paths = |given: &str, more: &str| {
+        let args = format!("{given} ; pgr:K 2 ; pgr:path_id ?path ; pgr:node ?node");
+        let rows = call(
+            &e,
+            "KSP",
+            &args,
+            &format!("{one_way} {more}"),
+            "?path ?node",
+        );
+        let mut seen: Vec<String> = Vec::new();
+        for r in rows {
+            match seen.last_mut() {
+                Some(l) if l.starts_with(&format!("{}:", r[0])) => *l += &format!(" {}", r[1]),
+                _ => seen.push(format!("{}: {}", r[0], r[1])),
+            }
+        }
+        seen
+    };
+    let expected = ["1: 1 2 3", "2: 1 3", "3: 10 3"];
+    assert_eq!(paths("pgr:start_vid 10, 1 ; pgr:end_vid 3", ""), expected);
+    let pairs = "{ SELECT ?s ?t WHERE { VALUES (?s ?t) { (1 3) (10 3) } } }";
+    assert_eq!(paths("pgr:start_vid ?s ; pgr:end_vid ?t", pairs), expected);
+}
+
 #[test]
 fn components_cut_vertices_and_bridges() {
     let e = engine();
@@ -1014,18 +1049,15 @@ fn shortest_paths_without_dijkstra() {
             [["a", "0"], ["b", "1"], ["c", "2"], ["d", "3"]]
         );
     }
-    // A negative arc is used, not dropped.
+    // A negative cost closes the edge, as in the other functions (#2543).
     let negative = values("(1 1 2 4) (2 1 3 5) (3 3 2 -3) (4 2 4 1)");
     let args = "pgr:start_vid 1 ; pgr:end_vid 4 ; pgr:node ?node ; pgr:agg_cost ?agg";
     for function in ["bellmanFord", "edwardMoore"] {
         assert_eq!(
             call(&e, function, args, &negative, "?node ?agg"),
-            [["1", "0"], ["3", "5"], ["2", "2"], ["4", "3"]]
+            [["1", "0"], ["2", "4"], ["4", "5"]]
         );
     }
-    // A negative cycle gives no path.
-    let cycle = values("(1 1 2 1) (2 2 3 -2) (3 3 2 1) (4 3 4 1)");
-    assert!(call(&e, "bellmanFord", args, &cycle, "?node").is_empty());
     // The DAG search needs an acyclic graph: e1 runs both ways.
     assert!(call(&e, "dagShortestPath", ends, EDGES, "?node").is_empty());
     let dag = values("(1 1 2 1) (2 2 3 1) (3 3 4 1) (4 1 4 10)");
@@ -1134,6 +1166,48 @@ fn trsp_via_and_with_points() {
     let no_u_turn = via("pgr:U_turn_on_edge false ;");
     assert_eq!(no_u_turn.last().unwrap(), &["2", "", "13"]);
     assert_eq!(no_u_turn[2], ["2", "e2", "1"]);
+    // The same without restrictions, and with a point on the way: from the point the route goes on
+    // along the same edge, not back. In a dead end it turns, as there is no other way (#2542).
+    let chain = values("(1 1 2 4) (2 2 3 4) (3 3 1 90)");
+    let on_1 =
+        "{ SELECT ?pid ?edge ?fraction WHERE { VALUES (?pid ?edge ?fraction) { (-1 1 0.5) } } }";
+    let turn = "{ SELECT ?path WHERE { VALUES ?path { \"8 9\" } } }";
+    let no_u_turn = |function: &str, vias: &str, more: &str| {
+        let args = format!(
+            "pgr:via {vias} ; pgr:directed false ; pgr:U_turn_on_edge false ; pgr:path_id ?path ; pgr:node ?node ; pgr:agg_cost ?agg"
+        );
+        let rows = call(
+            &e,
+            function,
+            &args,
+            &format!("{chain} {more}"),
+            "?path ?node ?agg",
+        );
+        let second = rows.into_iter().filter(|r| r[0] == "2");
+        second
+            .map(|r| format!("{} {}", r[1], r[2]))
+            .collect::<Vec<_>>()
+    };
+    for (function, more) in [("dijkstraVia", ""), ("trspVia", turn)] {
+        assert_eq!(no_u_turn(function, "1, 2, 1", more), ["2 0", "3 4", "1 94"]);
+    }
+    assert_eq!(
+        no_u_turn("withPointsVia", "1, -1, 2", on_1),
+        ["-1 0", "2 2"]
+    );
+    assert_eq!(
+        no_u_turn("withPointsVia", "1, -1, 1", on_1),
+        ["-1 0", "2 2", "3 6", "1 96"]
+    );
+    let chain = values("(1 1 2 4) (2 2 3 4)");
+    let back =
+        "pgr:via 1, 3, 1 ; pgr:directed false ; pgr:U_turn_on_edge false ; pgr:agg_cost ?agg";
+    assert_eq!(
+        call(&e, "dijkstraVia", back, &chain, "?agg")
+            .last()
+            .unwrap(),
+        &["8"]
+    );
     // trsp_withPoints: a point half way along e2, behind a forbidden e1 -> e2 turn.
     let points = r#"{ SELECT ?pid ?edge ?fraction WHERE { VALUES (?pid ?edge ?fraction) { (ex:p1 ex:e2 0.5) } } }"#;
     let to_point = |restriction: &str| {

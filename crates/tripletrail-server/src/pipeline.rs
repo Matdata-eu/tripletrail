@@ -1277,10 +1277,23 @@ impl Run<'_> {
                     "owl-rl" => tripletrail::store::entail::Regime::OwlRl,
                     _ => tripletrail::store::entail::Regime::Rdfs,
                 };
+                // Where the dataset's size is limited, as in a workspace, the step stops as soon
+                // as it goes past that, and keeps to the query memory.
+                let most = self
+                    .options
+                    .max_quads
+                    .map_or(usize::MAX, crate::reason::most_entailed);
                 let done = self
                     .engine
-                    .entail(into.as_ref(), regime)
-                    .map_err(|e| e.to_string())?;
+                    .entail_at_most(into.as_ref(), regime, most)
+                    .map_err(|e| match crate::reason::too_many_entailed(&e) {
+                        Some(most) => format!(
+                            "the step would infer more than {most} triples, more than it may \
+                             here. Nothing was written. {}",
+                            crate::reason::LONG_CHAIN
+                        ),
+                        None => e.to_string(),
+                    })?;
                 self.report.triples = Some(done.triples);
                 // Past the deadline while committing or checking consistency: the entailment is
                 // written, which the message says (a stop before the commit leaves the graph as

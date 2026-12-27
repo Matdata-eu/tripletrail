@@ -279,7 +279,7 @@ fn tile_geometry_moved(
             let mut polys = snap_polygons(&m.0);
             let multi = MultiPolygon(polys.clone());
             let multi = Geometry::MultiPolygon(multi);
-            if !crate::ticking::is_valid(&multi) {
+            if !crate::valid::is_valid(&multi) {
                 polys = snap_polygons(&crate::postgis_processing::polygons_of(&make_valid(
                     &multi,
                 )?));

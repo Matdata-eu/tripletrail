@@ -34,6 +34,7 @@ mod hnsw;
 mod idstring;
 mod idtree;
 mod idvalue;
+mod index_writes;
 pub mod language;
 mod measures;
 mod misspelt;
@@ -78,6 +79,7 @@ pub use path::{PATH_SERVICE, PathError, PathService};
 pub use st_service::{ST_SERVICE, ST_SERVICE_FUNCTIONS, StError, StService};
 pub use window::{WINDOW_SERVICE, WindowError, WindowService};
 
+use index_writes::IndexChanges;
 use oxigraph::io::RdfParser;
 use oxigraph::model::{
     GraphName, GraphNameRef, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Quad,
@@ -1268,6 +1270,9 @@ struct SpatialState {
     sweep: AtomicBool,
     /// Changed with [`SpatialState::keep`] only.
     index: Mutex<Option<Arc<SpatialIndex>>>,
+    /// The writes since the build of an index began, while one is being built (#2434). Changed
+    /// under the lock of `index`.
+    queue: Mutex<Option<index_writes::Queue>>,
     /// Whether `index` holds one, to ask without its lock: a write holds that while it patches
     /// the index (#1999).
     built: AtomicBool,
@@ -1301,6 +1306,9 @@ struct SpatialState {
     /// Builds that fail on purpose, for tests of the background build's retries (#1082).
     #[cfg(test)]
     failing_builds: std::sync::atomic::AtomicUsize,
+    /// Called after each build has read the store, before its index is kept (#2434).
+    #[cfg(test)]
+    during_build: Mutex<Option<DuringBuild>>,
     last: Mutex<RewriteStats>,
     counts: Mutex<Counts>,
     /// Value-ordered numeric objects per predicate, for range FILTERs (see `range`).
@@ -1322,11 +1330,21 @@ struct SpatialState {
     row_filters: Mutex<row_rules::Cache>,
 }
 
+#[cfg(test)]
+type DuringBuild = Box<dyn Fn(&Engine) + Send + Sync>;
+
 impl SpatialState {
     /// Puts `new` in place of the index whose lock is `index`.
     fn keep(&self, index: &mut Option<Arc<SpatialIndex>>, new: Option<Arc<SpatialIndex>>) {
         self.built.store(new.is_some(), Ordering::SeqCst);
         *index = new;
+    }
+
+    /// Tells the build of an index, if one is under way, of a write. Under the lock of `index`.
+    fn queued(&self, tell: impl FnOnce(&mut index_writes::Queue)) {
+        if let Some(queue) = &mut *self.queue.lock_unpoisoned() {
+            tell(queue);
+        }
     }
 }
 
@@ -1733,13 +1751,25 @@ impl Engine {
         })
     }
 
-    /// The Facade-X graph that `SERVICE <iri>` reads, without a query.
-    pub fn fx_graph(&self, iri: &str) -> Result<tripletrail_fx::FxGraph, Error> {
+    /// Gives the Facade-X graph that `SERVICE <iri>` reads to `each`, without a query: a CSV
+    /// source in parts of some rows, another at once (see [`FxService::parts`]). It ends with
+    /// this engine's queries: once its cancellation token fires, or past the query memory.
+    pub fn fx_parts(
+        &self,
+        iri: &str,
+        each: &mut dyn FnMut(&tripletrail_fx::FxGraph),
+    ) -> Result<(), Error> {
         let fx = self
             .fx
             .as_ref()
             .ok_or_else(|| Error::Request("This engine reads no Facade-X sources".to_owned()))?;
-        fx.graph(iri).map_err(|e| Error::Request(e.to_string()))
+        self.within_limits(|| {
+            fx.parts(iri, &mut |graph| {
+                each(graph);
+                Ok(())
+            })
+        })?
+        .map_err(|e| Error::Request(e.to_string()))
     }
 
     /// What was found in the Facade-X sources read since the last call that their reader should
@@ -1973,12 +2003,21 @@ impl Engine {
             evaluator = evaluator
                 .with_custom_function(f.iri.clone(), move |args| udf::call(&engine, &f, args));
         }
+        // They may be called while the results are read, when the tables that the spatial
+        // rewrite put in their sub-selects are no longer registered.
+        let tables = tripletrail_store::HeldTables::of_thread();
         let evaluator = evaluator
-            .with_service_handler(NamedNode::new_unchecked(PGR_SERVICE), self.pgr_service())
-            .with_service_handler(NamedNode::new_unchecked(ST_SERVICE), self.st_service())
+            .with_service_handler(
+                NamedNode::new_unchecked(PGR_SERVICE),
+                WithTables(self.pgr_service(), tables.clone()),
+            )
+            .with_service_handler(
+                NamedNode::new_unchecked(ST_SERVICE),
+                WithTables(self.st_service(), tables.clone()),
+            )
             .with_service_handler(
                 NamedNode::new_unchecked(WINDOW_SERVICE),
-                self.window_service(),
+                WithTables(self.window_service(), tables.clone()),
             )
             .with_service_handler(NamedNode::new_unchecked(PATH_SERVICE), {
                 let path = PathService::new(
@@ -1991,10 +2030,11 @@ impl Engine {
                     Some(d) => path.with_dataset(d.clone()),
                     None => path,
                 };
-                match &self.service_rows {
+                let path = match &self.service_rows {
                     Some(r) => path.with_rows(r.clone()),
                     None => path,
-                }
+                };
+                WithTables(path, tables)
             })
             .with_default_service_handler(services);
         // `#pragma tt.optimizer off` (#238): the joins in the written order.
@@ -4617,22 +4657,12 @@ impl Engine {
         let geometries = changes.objects_where(|p, o| {
             p.as_ref() == AS_WKT || o.kind() == tripletrail_store::Kind::Geometry
         });
-        let patch = |index: &mut Arc<SpatialIndex>| {
-            let net = index.net_changes(&geometries);
-            match &self.store {
-                // Copied only for a change, when a query still reads it.
-                Dataset::TripleTrail(store) if !net.is_empty() => {
-                    Arc::make_mut(index).apply_net(store, &net)
-                }
-                _ => Ok(()),
-            }
-        };
         let predicates = predicates.iter().map(NamedNode::as_str).collect();
         self.refresh(
             &predicates,
             Some(changes.iter()),
             changes.generation(),
-            (!geometries.is_empty()).then_some(&patch as &PatchIndex<'_>),
+            IndexChanges::Ids(geometries),
         );
     }
 
@@ -4709,6 +4739,17 @@ impl Engine {
         into: NamedNodeRef<'_>,
         regime: tripletrail_store::entail::Regime,
     ) -> Result<tripletrail_store::entail::Entailed, Error> {
+        self.entail_at_most(into, regime, usize::MAX)
+    }
+
+    /// [`Engine::entail`] that gives at most `most` triples: with more, the graph stays as it
+    /// was, and the error is [`tripletrail_store::StoreError::EntailmentTooLarge`].
+    pub fn entail_at_most(
+        &self,
+        into: NamedNodeRef<'_>,
+        regime: tripletrail_store::entail::Regime,
+        most: usize,
+    ) -> Result<tripletrail_store::entail::Entailed, Error> {
         let Dataset::TripleTrail(store) = &self.store else {
             return Err(Error::Request(
                 "Entailment needs the tripletrail store".to_owned(),
@@ -4727,17 +4768,20 @@ impl Engine {
         // graph then stays as it was.
         let _limit = self.limit_entailment();
         let mut _reading = None;
+        let cancelled = || self.is_cancelled();
+        let bounds = tripletrail_store::entail::Bounds::new(&cancelled).at_most(most);
         let (count, changes) = store
             .transaction_with_changes(|t| {
                 _reading = self.reading();
-                Ok::<_, tripletrail_store::StoreError>(t.entail_until(
-                    into,
-                    regime,
-                    &tripletrail_store::entail::Bounds::new(&|| self.is_cancelled()),
-                ))
+                Ok::<_, tripletrail_store::StoreError>(t.entail_until(into, regime, &bounds))
             })
             .map_err(DatasetError::from)?;
         self.refresh_changes(&changes);
+        if let Some(most) = bounds.exceeded() {
+            return Err(
+                DatasetError::from(tripletrail_store::StoreError::EntailmentTooLarge(most)).into(),
+            );
+        }
         count.ok_or_else(|| oxigraph::sparql::QueryEvaluationError::Cancelled.into())
     }
 
@@ -4835,7 +4879,7 @@ impl Engine {
 
     /// Brings what is derived from the data up to date after writes of quads with the given
     /// predicates: networks whose edge query reads none of them are kept, and the spatial index
-    /// is patched by `geometries` rather than dropped (`None`: the write touched no geometry
+    /// is patched by `geometries` rather than dropped (none: the write touched no geometry
     /// literal and no `geo:asWKT` object). With `changes`, the
     /// quads the write added and removed (each once), the numeric range columns are patched
     /// too; without, those of the predicates are dropped. `generation`: the store generation
@@ -4845,13 +4889,14 @@ impl Engine {
         predicates: &HashSet<&str>,
         changes: Option<impl IntoIterator<Item = (bool, Quad)>>,
         generation: Option<u64>,
-        geometries: Option<&PatchIndex<'_>>,
+        geometries: IndexChanges,
     ) {
         self.patch(predicates, changes, generation, geometries);
         // Only now, with the index patched: the index holds the commit's quads if it held the
         // previous commit's.
         let _index = self.spatial.index.lock_unpoisoned();
         next_indexed_at(&self.spatial.indexed_at, generation);
+        self.spatial.queued(|q| q.committed(generation));
         drop(_index);
         // The hidden sets reads asked for lately, for the new generation (enterprise #110).
         self.rows_written();
@@ -4863,7 +4908,7 @@ impl Engine {
         predicates: &HashSet<&str>,
         changes: Option<impl IntoIterator<Item = (bool, Quad)>>,
         generation: Option<u64>,
-        geometries: Option<&PatchIndex<'_>>,
+        geometries: IndexChanges,
     ) {
         if predicates.is_empty() {
             return;
@@ -4885,18 +4930,22 @@ impl Engine {
             non_geometry.retain(|p, _| !predicates.contains(p.as_str()));
         }
         self.networks.invalidate_for(predicates);
-        let Some(geometries) = geometries else {
+        if geometries.is_empty() {
             return;
-        };
+        }
         let mut index = self.spatial.index.lock_unpoisoned();
         self.spatial.generation.fetch_add(1, Ordering::SeqCst);
         let mut dropped = false;
         if let Some(i) = index.as_mut()
-            && geometries(i).is_err()
+            && geometries.apply(i, &self.store).is_err()
         {
             self.spatial.keep(&mut index, None);
             dropped = true;
         }
+        self.spatial.queued(|q| {
+            q.push(geometries);
+            q.committed(generation);
+        });
         // With the index, so a reader never sees the patched index at the old generation.
         next_indexed_at(&self.spatial.indexed_at, generation);
         drop(index);
@@ -4908,9 +4957,11 @@ impl Engine {
 
     /// The spatial index, built on first use after any change to the data.
     ///
-    /// The build runs without holding the index lock, so writes go on meanwhile; a build
-    /// that a write overtook is thrown away and done again (a few times at most; then the
-    /// last one serves the query that asked without being kept).
+    /// The build runs without holding the index lock, so writes go on meanwhile. What they
+    /// change is queued and applied to the index before it is kept (#2434). A build overtaken
+    /// by a write that can't be applied (a bulk load, which drops the index) is thrown away and
+    /// done again (a few times at most; then the last one serves the query that asked without
+    /// being kept).
     pub fn spatial_index(&self) -> Result<Arc<SpatialIndex>, Error> {
         if let Some(i) = &*self.spatial.index.lock_unpoisoned() {
             return Ok(Arc::clone(i));
@@ -4923,14 +4974,16 @@ impl Engine {
             if let Some(i) = &*self.spatial.index.lock_unpoisoned() {
                 return Ok(Arc::clone(i));
             }
-            // Read before the store: a write that the build may have missed moves it on.
-            let generation = self.spatial.generation.load(Ordering::SeqCst);
-            let predicates = self.spatial.predicates.lock_unpoisoned().clone();
+            // Before the store is read: a write that the build may miss is queued.
+            let index = self.spatial.index.lock_unpoisoned();
             let store = match &self.store {
                 Dataset::TripleTrail(s) => Some(s),
                 Dataset::Oxigraph(_) => None,
             };
-            let quads_at = store.map(|s| s.generation());
+            let _queue = Queued::new(&self.spatial, store.map(|s| s.generation()));
+            let generation = self.spatial.generation.load(Ordering::SeqCst);
+            let predicates = self.spatial.predicates.lock_unpoisoned().clone();
+            drop(index);
             // The index saved with the checkpoint the store holds, if any (#491).
             let checkpoint = store.and_then(|s| s.clean_checkpoint());
             let saved = checkpoint.as_ref().and_then(|(dir, key)| {
@@ -4946,21 +4999,20 @@ impl Engine {
             {
                 return Err(Error::Io(std::io::Error::other("failing build (test)")));
             }
-            let built = Arc::new(match saved {
+            let mut built = Arc::new(match saved {
                 Some(saved) => saved,
                 None => SpatialIndex::build_with(&self.store, predicates)?,
             });
-            let mut index = self.spatial.index.lock_unpoisoned();
-            if self.spatial.generation.load(Ordering::SeqCst) == generation {
-                self.spatial.keep(&mut index, Some(Arc::clone(&built)));
-                self.spatial
-                    .indexed_at
-                    .store(quads_at.unwrap_or(u64::MAX), Ordering::SeqCst);
-                drop(index);
+            #[cfg(test)]
+            if let Some(during) = &*self.spatial.during_build.lock_unpoisoned() {
+                during(self);
+            }
+            if let Some(at) = self.catch_up(&mut built)? {
                 // Saved for the next start when the store still holds the checkpoint's quads:
                 // until then, each checkpoint saves it (see `with_cache`).
                 if let (Some(s), Some((dir, key))) = (store, checkpoint)
-                    && quads_at == Some(s.generation())
+                    && self.spatial.generation.load(Ordering::SeqCst) == generation
+                    && at == s.generation()
                     && s.clean_checkpoint().is_some_and(|(_, k)| k == key)
                 {
                     if opened {
@@ -4986,6 +5038,36 @@ impl Engine {
             }
         }
         unreachable!()
+    }
+
+    /// Brings an index just built up to date with the writes that went on meanwhile (#2434),
+    /// and keeps it: the store generation whose quads it holds, or `None` when it can't be
+    /// brought up to date and is not kept.
+    fn catch_up(&self, built: &mut Arc<SpatialIndex>) -> Result<Option<u64>, Error> {
+        for round in 0.. {
+            let mut index = self.spatial.index.lock_unpoisoned();
+            let (next, others) = match &mut *self.spatial.queue.lock_unpoisoned() {
+                Some(queue) => (queue.next(round), queue.others_changed()),
+                None => return Ok(None),
+            };
+            match next {
+                index_writes::Next::Lost => return Ok(None),
+                index_writes::Next::Last(changes, at) => {
+                    index_writes::catch_up(built, &self.store, &changes)?;
+                    if others {
+                        Arc::make_mut(built).recount_others(&self.store)?;
+                    }
+                    self.spatial.keep(&mut index, Some(Arc::clone(built)));
+                    self.spatial.indexed_at.store(at, Ordering::SeqCst);
+                    return Ok(Some(at));
+                }
+                index_writes::Next::More(changes) => {
+                    drop(index);
+                    index_writes::catch_up(built, &self.store, &changes)?;
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Waits until the spatial index saves that checkpoints asked for are written (#491): they
@@ -5600,6 +5682,7 @@ impl Engine {
         self.spatial.generation.fetch_add(1, Ordering::SeqCst);
         self.spatial.indexed_at.store(u64::MAX, Ordering::SeqCst);
         self.spatial.keep(&mut index, None);
+        self.spatial.queued(index_writes::Queue::lose);
         drop(index);
         if self.spatial.warm.load(Ordering::Relaxed) {
             self.build_index_in_background();
@@ -5792,6 +5875,7 @@ impl Engine {
                     self.spatial.generation.fetch_add(1, Ordering::SeqCst);
                     self.spatial.evictions.fetch_add(1, Ordering::SeqCst);
                     self.spatial.keep(&mut index, None);
+                    self.spatial.queued(index_writes::Queue::lose);
                     drop(index);
                     self.spatial.views.lock_unpoisoned().clear();
                 }
@@ -5962,16 +6046,15 @@ impl Engine {
             return self.invalidate();
         }
         let predicates = HashSet::from([quad.predicate.as_str()]);
-        let patch = |index: &mut Arc<SpatialIndex>| {
-            Arc::make_mut(index).apply(
-                &self.store,
-                [(added, quad.predicate.as_ref(), &quad.object)],
-            )
-        };
         let geometry = touches_index(quad.predicate.as_ref(), &quad.object)
-            .then_some(&patch as &PatchIndex<'_>);
+            .then(|| (added, quad.predicate.clone(), quad.object.clone()));
         let changes = changed.map(|c| c.then(|| (added, quad.clone())));
-        self.refresh(&predicates, changes, generation, geometry);
+        self.refresh(
+            &predicates,
+            changes,
+            generation,
+            IndexChanges::Terms(geometry.into_iter().collect()),
+        );
     }
 
     /// [`tripletrail_store::Store::store_id`] of the tripletrail store, which a write grant
@@ -5992,7 +6075,7 @@ impl Engine {
         let _limit = self.limit_entailment();
         let result = self.store.load_quads(quads.into_iter().inspect(|q| {
             if touches_index(q.predicate.as_ref(), &q.object) {
-                geometries.push((q.predicate.clone(), q.object.clone()));
+                geometries.push((true, q.predicate.clone(), q.object.clone()));
             }
             if !predicates.contains(&q.predicate) {
                 predicates.insert(q.predicate.clone());
@@ -6004,22 +6087,15 @@ impl Engine {
         }
         let _reading = self.reading();
         let predicates = predicates.iter().map(|p| p.as_str()).collect();
-        let patch = |index: &mut Arc<SpatialIndex>| {
-            let added = geometries.iter().map(|(p, o)| (true, p.as_ref(), o));
-            Arc::make_mut(index).apply(&self.store, added)
-        };
         self.refresh(
             &predicates,
             None::<[(bool, Quad); 0]>,
             None,
-            (!geometries.is_empty()).then_some(&patch as &PatchIndex<'_>),
+            IndexChanges::Terms(geometries),
         );
         Ok(())
     }
 }
-
-/// Brings the spatial index up to date with a write, for [`Engine::refresh`].
-type PatchIndex<'a> = dyn Fn(&mut Arc<SpatialIndex>) -> Result<(), DatasetError> + 'a;
 
 /// Whether a quad can change the spatial index: its object is a geometry literal, or it is a
 /// `geo:asWKT` triple (whose other objects the index counts).
@@ -6780,6 +6856,21 @@ struct Services {
 #[error("{0}")]
 struct ServiceError(String);
 
+/// A built-in service, called with the tables of the query it was made for.
+struct WithTables<S>(S, tripletrail_store::HeldTables);
+
+impl<S: oxigraph::sparql::ServiceHandler> oxigraph::sparql::ServiceHandler for WithTables<S> {
+    type Error = S::Error;
+
+    fn handle(
+        &self,
+        pattern: &spargebra::algebra::GraphPattern,
+        base_iri: Option<&oxiri::Iri<String>>,
+    ) -> Result<oxigraph::sparql::QuerySolutionIter<'static>, S::Error> {
+        self.1.scope(|| self.0.handle(pattern, base_iri))
+    }
+}
+
 impl oxigraph::sparql::DefaultServiceHandler for Services {
     type Error = ServiceError;
 
@@ -6952,6 +7043,23 @@ fn fnv64(s: &str) -> u64 {
     })
 }
 
+/// The queue of the writes that go on while an index is built, taken away when the build ends.
+struct Queued<'a>(&'a SpatialState);
+
+impl<'a> Queued<'a> {
+    /// Under the lock of the index.
+    fn new(state: &'a SpatialState, at: Option<u64>) -> Self {
+        *state.queue.lock_unpoisoned() = Some(index_writes::Queue::new(at));
+        Self(state)
+    }
+}
+
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        *self.0.queue.lock_unpoisoned() = None;
+    }
+}
+
 /// Moves `at` (`SpatialState::indexed_at`) to the commit `generation` an index was just
 /// brought up to: it holds that commit's quads if it held the previous commit's (or already
 /// holds this one's); otherwise, or with no generation, that is not known (`u64::MAX`). Under
@@ -7094,6 +7202,7 @@ mod rows_index_tests {
 #[cfg(test)]
 mod background_index_tests {
     use super::*;
+    use oxigraph::model::Literal;
 
     fn ready_within(engine: &Engine, wait: Duration) -> bool {
         let until = std::time::Instant::now() + wait;
@@ -7140,6 +7249,164 @@ mod background_index_tests {
             "the index is built again after the failed builds"
         );
         assert_eq!(engine.spatial.failing_builds.load(Ordering::SeqCst), 0);
+    }
+
+    /// An engine with `n` points `<urn:p{i}>` at longitude `i / 1000`.
+    fn points(engine: &Engine, from: usize, to: usize) {
+        let quads = (from..to).map(|i| point(i, &format!("POINT({} 1)", i as f64 / 1000.0)));
+        engine.load_quads(quads).unwrap();
+    }
+
+    fn point(i: usize, wkt: &str) -> Quad {
+        const GEO: &str = "http://www.opengis.net/ont/geosparql#";
+        Quad::new(
+            NamedNode::new_unchecked(format!("urn:p{i}")),
+            NamedNode::new_unchecked(format!("{GEO}asWKT")),
+            Literal::new_typed_literal(wkt, NamedNode::new_unchecked(format!("{GEO}wktLiteral"))),
+            GraphName::DefaultGraph,
+        )
+    }
+
+    /// Runs `writes` once, while the next index is built.
+    fn during_build(engine: &Engine, writes: impl Fn(&Engine) + Send + Sync + 'static) {
+        let once = std::sync::Once::new();
+        *engine.spatial.during_build.lock_unpoisoned() =
+            Some(Box::new(move |e: &Engine| once.call_once(|| writes(e))));
+    }
+
+    /// The kept index holds what one built from the store now would.
+    fn assert_up_to_date(engine: &Engine) {
+        let kept = engine
+            .spatial
+            .index
+            .lock_unpoisoned()
+            .clone()
+            .expect("kept");
+        let fresh = SpatialIndex::build(&engine.store).unwrap();
+        let of = |i: &SpatialIndex| (i.stats().geometries, i.stats().skipped);
+        assert_eq!(of(&kept), of(&fresh));
+        if let Dataset::TripleTrail(store) = &engine.store {
+            let at = engine.spatial.indexed_at.load(Ordering::SeqCst);
+            assert!(at == store.generation() || at == u64::MAX, "{at}");
+        }
+        let count = "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+            PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+            SELECT ?s { ?s geo:asWKT ?w FILTER(geof:sfWithin(?w,
+            \"POLYGON((-1 0, 0.0205 0, 0.0205 2, -1 2, -1 0))\"^^geo:wktLiteral)) }";
+        let rows = |e: &Engine| match e.query(count).unwrap() {
+            QueryResults::Solutions(s) => {
+                let mut rows: Vec<_> = s.map(|r| r.unwrap()["s"].to_string()).collect();
+                rows.sort();
+                rows
+            }
+            _ => unreachable!(),
+        };
+        let found = rows(engine);
+        assert!(!found.is_empty());
+        engine.set_spatial_rewrite(false);
+        assert_eq!(found, rows(engine));
+        engine.set_spatial_rewrite(true);
+    }
+
+    /// #2434: writes that go on while the index is built are applied to it, and it is kept.
+    #[test]
+    fn a_build_that_writes_overtook_is_kept() {
+        for engine in [Engine::new_tripletrail(), Engine::new_oxigraph().unwrap()] {
+            points(&engine, 0, 50);
+            let tripletrail = matches!(engine.store, Dataset::TripleTrail(_));
+            during_build(&engine, move |e| {
+                e.insert(&point(100, "POINT(0.0055 1)")).unwrap();
+                // Added and removed again, and one of the first ones removed.
+                e.insert(&point(101, "POINT(0.0065 1)")).unwrap();
+                e.remove(&point(101, "POINT(0.0065 1)")).unwrap();
+                e.remove(&point(3, "POINT(0.003 1)")).unwrap();
+                e.insert(&point(102, "POINT EMPTY")).unwrap();
+                if tripletrail {
+                    // No geometry: the index has nothing to do, but holds this commit too.
+                    e.update("INSERT DATA { <urn:a> <urn:b> 1 . <urn:c> <http://www.opengis.net/ont/geosparql#asWKT> 5 }")
+                        .unwrap();
+                    e.update("INSERT DATA { <urn:a> <urn:b> 2 }").unwrap();
+                }
+            });
+            engine.spatial_index().unwrap();
+            assert!(engine.spatial_index_ready());
+            assert_up_to_date(&engine);
+            assert!(engine.spatial.queue.lock_unpoisoned().is_none());
+            // Writes after it patch the index that is kept.
+            engine.insert(&point(103, "POINT(0.0075 1)")).unwrap();
+            assert_up_to_date(&engine);
+        }
+    }
+
+    /// Many changes are applied while writes still go on, then the last ones.
+    #[test]
+    fn a_build_catches_up_with_many_writes() {
+        let engine = Engine::new_tripletrail();
+        points(&engine, 0, 50);
+        during_build(&engine, |e| {
+            points(e, 50, 2000);
+            points(e, 2000, 4000);
+            // Loaded and removed again, and removed and loaded again.
+            e.update("DELETE WHERE { <urn:p3999> ?p ?o }").unwrap();
+            e.update("DELETE WHERE { <urn:p20> ?p ?o }").unwrap();
+            points(e, 20, 21);
+            e.update("DELETE WHERE { <urn:p7> ?p ?o }").unwrap();
+        });
+        engine.spatial_index().unwrap();
+        assert!(engine.spatial_index_ready());
+        assert_up_to_date(&engine);
+    }
+
+    /// A write that drops the index makes a build of no use: it is made again.
+    #[test]
+    fn a_build_overtaken_by_a_drop_is_made_again() {
+        let engine = Engine::new_tripletrail();
+        points(&engine, 0, 50);
+        let Dataset::TripleTrail(store) = &engine.store else {
+            unreachable!()
+        };
+        let store = store.clone();
+        during_build(&engine, move |e| {
+            store
+                .transaction(|t| {
+                    t.insert(&point(200, "POINT(0.0055 1)"));
+                    Ok::<_, tripletrail_store::StoreError>(())
+                })
+                .unwrap();
+            e.invalidate();
+        });
+        engine.spatial_index().unwrap();
+        assert!(engine.spatial_index_ready());
+        assert_up_to_date(&engine);
+    }
+
+    /// An index is kept while one client writes without a pause (#2434): before, no build was.
+    #[test]
+    fn an_index_is_ready_under_steady_writes() {
+        let engine = Engine::new_tripletrail();
+        points(&engine, 0, 20_000);
+        engine.invalidate();
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (engine, stop) = (engine.clone(), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut i = 100_000;
+                while !stop.load(Ordering::Relaxed) {
+                    engine
+                        .insert(&point(i, &format!("POINT({} 1)", (i % 40) as f64 / 1000.0)))
+                        .unwrap();
+                    i += 1;
+                }
+                i - 100_000
+            })
+        };
+        engine.warm_up();
+        let ready = ready_within(&engine, Duration::from_secs(30));
+        stop.store(true, Ordering::Relaxed);
+        assert!(writer.join().unwrap() > 0);
+        assert!(ready);
+        assert!(!engine.spatial.retrying.load(Ordering::SeqCst), "one build");
+        assert_up_to_date(&engine);
     }
 
     /// #1999: an index in use, or being patched by a write, is still built.

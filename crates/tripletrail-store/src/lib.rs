@@ -30,6 +30,7 @@ mod labels;
 mod log_text;
 pub mod names;
 pub mod par;
+mod pending;
 mod persist;
 mod ranks;
 mod restore;
@@ -106,7 +107,9 @@ pub use id::{DateTimeValue, Kind, Numeric, TermId};
 pub use ranks::StringRanks;
 pub use rows::{RowFilter, SharedHidden};
 pub use steps::LoadStep;
-pub use table::{is_table_column, register_table, register_table_with_terms, table_scope};
+pub use table::{
+    HeldTables, is_table_column, register_table, register_table_with_terms, table_scope,
+};
 pub use update::{
     PrepareWhere, RowGuard, RowsOn, RunWhere, STORED_DEFAULT_GRAPH, UpdateError, WhereRead,
     WhereRows, read_stored_default_graph,
@@ -119,6 +122,7 @@ use oxigraph::model::{
     GraphName, GraphNameRef, NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, Quad,
     QuadRef, Term, TermRef,
 };
+use pending::Pending;
 use rayon::iter::Either;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -152,6 +156,13 @@ pub enum StoreError {
     Corrupt(String),
     #[error("{0}")]
     Unsupported(String),
+    /// The directory holds a store of Oxigraph, in RocksDB.
+    #[error(
+        "{0} is a store of Oxigraph or pyoxigraph (RocksDB), not of TripleTrail. It was left as \
+         it is. To move its data, dump it to N-Quads with the program that made it, and load that \
+         file into a new dataset"
+    )]
+    OxigraphStore(String),
     #[error("the dataset is read-only")]
     ReadOnly,
     /// A write from inside a [`Store::transaction`] of the same store, on its thread: it would
@@ -3836,7 +3847,7 @@ pub struct Transaction<'a> {
     /// What this transaction changed: quads it added (`true`, not in `base`) or removed
     /// (`false`, in `base`). A quad added and then removed again (or the other way round) is
     /// not in it, so it holds each net change once (#382).
-    pending: FxHashMap<[u64; 4], bool>,
+    pending: Pending,
     /// [`Transaction::entail_rdfs`] ran into the graph the store keeps its entailment in: it
     /// needs no maintenance.
     entailed: bool,
@@ -3855,7 +3866,7 @@ impl<'a> Transaction<'a> {
         Self {
             base: store.inner.d().quads.read_unpoisoned().clone(),
             interner: Interner::new(store),
-            pending: FxHashMap::default(),
+            pending: Pending::default(),
             entailed: false,
             fold: false,
             judge: None,
@@ -3885,7 +3896,7 @@ impl<'a> Transaction<'a> {
     }
 
     fn finish(self) -> FxHashMap<[u64; 4], bool> {
-        self.pending
+        self.pending.into_map()
     }
 
     fn has(&self, q: &[u64; 4]) -> bool {
@@ -4046,7 +4057,7 @@ impl<'a> Transaction<'a> {
             // undoes it.
             return self.full_entail(into, regime, bounds);
         }
-        for (&[s, p, o, _], &present) in &self.pending {
+        for (&[s, p, o, _], &present) in self.pending.iter() {
             let t = [TermId(s), TermId(p), TermId(o)];
             if present {
                 added.push(t);
@@ -4305,19 +4316,11 @@ impl<'a> Transaction<'a> {
     }
 
     pub fn view(&self) -> Snapshot {
-        let mut quads = self.base.clone();
-        for (&q, &present) in &self.pending {
-            if present {
-                quads.insert(q);
-            } else {
-                quads.remove(q);
-            }
-        }
         Snapshot {
             inner: Arc::clone(&self.store().inner),
             // The writer lock the transaction holds keeps the data.
             data: self.store().inner.d_full(),
-            quads,
+            quads: self.pending.applied(&self.base),
             ephemeral: Arc::default(),
             stored_default: Arc::default(),
             all_graphs: false,

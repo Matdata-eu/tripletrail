@@ -262,9 +262,9 @@ pub(crate) fn batch_with(
             });
             if method(*i) == Some(Method::Delete) {
                 r["referencedBy"] = referenced_by(entry, &p.named, timeout, view)?.into();
-                if let Some(stays) = &p.stays {
-                    r["stays"] = stays.clone();
-                }
+            }
+            if let Some(stays) = &p.stays {
+                r["stays"] = stays.clone();
             }
             results.push(r);
         }

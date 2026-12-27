@@ -17,9 +17,14 @@ fn server(idle: Duration) -> String {
         .map(|i| format!("<http://example.com/s{i}> <http://example.com/p> {i} .\n"))
         .collect();
     engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    serve(engine, idle, None)
+}
+
+fn serve(engine: Engine, idle: Duration, timeout: Option<Duration>) -> String {
     let options = Options {
         threads: THREADS,
         keep_alive_timeout: Some(idle),
+        timeout,
         ..Options::default()
     };
     let server = Server::bind("127.0.0.1:0", vec![("kg".to_owned(), engine)], options).unwrap();
@@ -220,4 +225,46 @@ fn a_client_of_http_1_0_gets_whole_answers_of_a_bounded_size() {
     let (head, _) = ask("1.1", "", &format!("SELECT ?a ?b {{ {rows} }}"));
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(head.contains("Transfer-Encoding: chunked"), "{head}");
+}
+
+/// A client that keeps reading, slowly, holds its answer no longer than the query's timeout,
+/// also when every row was found before the answer began (enterprise #319).
+#[test]
+fn an_answer_ends_at_the_timeout_of_its_query() {
+    let engine = Engine::new_tripletrail();
+    let data: String = (0..300_000)
+        .map(|i| format!("<http://example.com/s{i}> <http://example.com/p> {i} .\n"))
+        .collect();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let timeout = Duration::from_secs(5);
+    let base = serve(engine, Duration::from_secs(30), Some(timeout));
+    let queries = [
+        "CONSTRUCT%20%7B%3Fs%20%3Fp%20%3Fo%7D%20%7B%3Fs%20%3Fp%20%3Fo%7D",
+        "SELECT%20*%20%7B%3Fs%20%3Fp%20%3Fo%7D",
+    ];
+    let mut clients = queries.map(|q| {
+        send(
+            &base,
+            &format!("GET /kg/query?query={q} HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+        )
+    });
+    let mut answers = queries.map(|_| Vec::new());
+    let mut buffer = vec![0; 1 << 16];
+    let started = Instant::now();
+    while started.elapsed() < timeout + Duration::from_secs(1) {
+        for (client, answer) in clients.iter_mut().zip(&mut answers) {
+            let n = client.read(&mut buffer).unwrap_or(0);
+            answer.extend_from_slice(&buffer[..n]);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // No request is left, and what was sent ends without the last piece of a whole answer.
+    let ended = Instant::now();
+    for (client, answer) in clients.iter_mut().zip(&mut answers) {
+        let _ = client.read_to_end(answer);
+        assert!(answer.starts_with(b"HTTP/1.1 200 OK"));
+        assert!(!answer.ends_with(b"0\r\n\r\n"));
+    }
+    assert!(ended.elapsed() < Duration::from_secs(10));
+    assert_eq!(running(&base), 0);
 }

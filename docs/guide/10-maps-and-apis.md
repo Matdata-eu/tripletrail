@@ -299,7 +299,9 @@ geometry says so in its Layers panel and links to the datasets that have layers.
 - **Overview**, at the top left of the map, opens a summary of what the layers shown hold in
   the map's view, under the filters, the area and the time: how many features of each layer,
   how many per value of its facets (the most frequent first), and the span of its numbers and
-  dates. It
+  dates. A filter on a property counts for that property too: with a length from 20 km, its
+  span starts there. The numbers in the filter list leave out the property's own filter instead,
+  to show what another value would give. The Overview
   counts again as you pan, zoom, filter or show a layer, from the same facet index as the
   counts beside the layers, so a large layer costs no more than a small one. **GeoJSON** and
   **CSV** under it download the listed features (up to 50,000), each with its layer; the CSV
@@ -973,10 +975,18 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   did not change keep theirs), **Take theirs** opens the record as it is now.
 - A new record takes the IRI you give it, else one from the shape's `tts:iriTemplate`, else a
   `urn:uuid:` IRI.
+- On a dataset whose default graph is the union of its named graphs, **Stored in** names the graph
+  that a new record goes to. At first that is the graph that holds all records of the class you
+  see, so that colleagues who may read only that graph see the new one too. Otherwise it is the
+  default graph, or the one graph you may add to. Pick another in the list, which has the graphs
+  you may add to. A record that you change stays in its own graph, and a dataset without named
+  graphs shows nothing about this.
 - **Delete…** first says how many links from other resources would be left pointing at the
   record (the links you can see: those you may not read are not counted). A record of two classes,
   such as a room that is also a space, goes from both, with its geometry. When it has values that
   the form does not show, those stay, and the dialog says so before you delete.
+  A nested object, such as an address without an IRI of its own, goes with the record; one that
+  another record links to as well stays, and the dialog says that too.
 - The geometry is a WKT box with a map under it. Type the WKT in WGS 84, longitude then
   latitude, and the map follows it; a WKT that cannot be read is named next to the box, and Save
   writes nothing until it can. On the map, **Point**, **Line** and **Polygon** draw a new part
@@ -1010,7 +1020,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     value as old → new, where old is everything the record has there and the import replaces, and the geometry as the point's latitude and longitude. A cell that cannot
     be written is outlined, with the reason under the row ("maxSpeed: “fast” is not a whole
     number. It takes one such as 120.", "Geometry: Lat 95 is not between -90 and 90."). Columns of numbers with a decimal comma (`23,689`)
-    are named above the rows: only the geometry reads them, so write the others with a point. A row that breaks a
+    are named above the rows: only the geometry reads them, so write the others with a point. When the dataset has
+    named graphs, **New records are stored in** above the rows names the graph they go to, chosen
+    as in the form of a new record. A row that breaks a
     shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **No
     change** (when there are any), **Needs a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
     that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves

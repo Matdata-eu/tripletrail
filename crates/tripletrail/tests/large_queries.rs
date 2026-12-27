@@ -132,3 +132,47 @@ fn the_variables_in_scope_are_followed() {
         }
     }
 }
+
+/// Each operation of an update counts on its own (#2441): a client that sets a property of many
+/// records sends one small operation for each.
+#[test]
+fn an_update_of_many_small_operations_is_carried_out() {
+    let engine = Engine::new_tripletrail();
+    let set = |n, value: usize| {
+        many(n, |i| {
+            format!(
+                "DELETE {{ <urn:r{i}> <urn:speed> ?o }} INSERT {{ <urn:r{i}> <urn:speed> {value} }} \
+                 WHERE {{ OPTIONAL {{ <urn:r{i}> <urn:speed> ?o }} }} ;\n"
+            )
+        })
+    };
+    let update = |text: String| {
+        let engine = engine.clone();
+        std::thread::Builder::new()
+            .stack_size(tripletrail::complexity::QUERY_STACK)
+            .spawn(move || engine.update(&text).map_err(|e| e.to_string()))
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    // Each operation sees what the ones before it changed, without reading it all again.
+    let started = Instant::now();
+    update(set(5_000, 1)).unwrap();
+    update(set(5_000, 2)).unwrap();
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(60), "{took:?}");
+    assert_eq!(rows(&engine, "SELECT * { ?r <urn:speed> 2 }"), Ok(5_000));
+    assert_eq!(rows(&engine, "SELECT * { ?r <urn:speed> ?s }"), Ok(5_000));
+    // One operation over the limit: nothing of the request is carried out.
+    let union = many(6_000, |i| format!("{{ <urn:r{i}> <urn:speed> ?o }} UNION "));
+    let error = update(format!(
+        "{} DELETE {{ ?r <urn:speed> ?o }} WHERE {{ {union} {{}} }}",
+        set(1, 3)
+    ))
+    .unwrap_err();
+    assert!(
+        error.contains("operation 2") && error.contains("VALUES"),
+        "{error}"
+    );
+    assert_eq!(rows(&engine, "SELECT * { ?r <urn:speed> 3 }"), Ok(0));
+}

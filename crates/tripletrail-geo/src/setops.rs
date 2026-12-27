@@ -646,6 +646,28 @@ mod tests {
         wkt::ToWkt::wkt_string(g)
     }
 
+    /// Two versions of a parcel with a yard that touches its corner, the second with that corner a
+    /// little further, and a parcel far away (#2591): the yard is no part of their union.
+    #[test]
+    fn a_yard_that_touches_the_outline_stays_out_of_the_union() {
+        for by in [0.0, 0.00001, 0.0001, 0.0003, 0.0005, 0.001, 0.002] {
+            let parcel = |by: f64| {
+                let corner = format!("{} {}", 150_000.0 + by, 170_000.0 + by);
+                g(&format!(
+                    "POLYGON(({corner},150100 170000,150100 170100,150000 170100,{corner}),\
+                       ({corner},150060 170020,150020 170060,{corner}))"
+                ))
+                .geometry
+            };
+            let far = g(
+                "POLYGON((290000 240000,290100 240000,290100 240100,290000 240100,290000 240000))",
+            );
+            let all = GeometryCollection(vec![parcel(0.0), parcel(by), far.geometry]);
+            let area = geo::Area::unsigned_area(&unary_union(&Geometry::GeometryCollection(all)));
+            assert!((area - 18_400.0).abs() < 0.1, "{by}: {area}");
+        }
+    }
+
     /// An area on one side of a straight border and four on the other. This fails with the
     /// published i_overlay 4.5.2, so also when `[patch.crates-io]` no longer applies: see
     /// vendor/i_overlay/TRIPLETRAIL.md.
@@ -911,7 +933,7 @@ mod tests {
             } else {
                 Geometry::Polygon(Polygon::new(LineString(c), vec![]))
             };
-            if crate::ticking::is_valid(&shape)
+            if crate::valid::is_valid(&shape)
                 && (shape.unsigned_area() > 0.0 || length(&shape) > 0.0)
             {
                 return Geom::new(shape, crate::literal::Crs::Crs84);

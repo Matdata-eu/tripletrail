@@ -155,6 +155,34 @@ fn dates_with_patterns() {
         ),
         r#""9"^^<http://www.w3.org/2001/XMLSchema#integer>"#
     );
+    // `ofn:daysBetween` counts as GraphDB does (#2293): whole days of 24 hours, never negative.
+    for (from, to, days) in [
+        (r#""2019-03-24"^^xsd:date"#, r#""2019-04-19"^^xsd:date"#, 26),
+        (
+            r#""2019-01-01T10:00:00Z"^^xsd:dateTime"#,
+            r#""2019-01-02T09:00:00Z"^^xsd:dateTime"#,
+            0,
+        ),
+        (
+            r#""2019-01-01T10:00:00.5Z"^^xsd:dateTime"#,
+            r#""2019-01-02T12:00:00.5+02:00"^^xsd:dateTime"#,
+            1,
+        ),
+        (
+            r#""2026-10-31"^^xsd:date"#,
+            r#""2026-11-09T08:00:00"^^xsd:dateTime"#,
+            9,
+        ),
+        (r#""10:00:00"^^xsd:time"#, r#""12:30:00"^^xsd:time"#, 0),
+    ] {
+        for (x, y) in [(from, to), (to, from)] {
+            assert_eq!(
+                one(&e, &format!("ofn:daysBetween({x}, {y})")),
+                format!(r#""{days}"^^<http://www.w3.org/2001/XMLSchema#integer>"#),
+                "{x} {y}"
+            );
+        }
+    }
     assert_eq!(
         one(
             &e,

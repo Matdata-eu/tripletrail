@@ -1333,8 +1333,8 @@ struct ServeDataArgs {
         value_name = "[NAME=]OFFSET"
     )]
     time_offset: Vec<String>,
-    /// Storage: the tripletrail store (the default) or Oxigraph's store (RocksDB on disk,
-    /// needs the rocksdb feature).
+    /// Storage: the tripletrail store (the default) or Oxigraph's store, in memory (on disk
+    /// only in a build with RocksDB, which the releases are not).
     #[arg(long, env = "TRIPLETRAIL_STORE", value_enum, default_value_t = StoreKind::TripleTrail)]
     store: StoreKind,
 }
@@ -2279,7 +2279,11 @@ fn open_on_disk(path: &Path) -> Result<Store> {
 
 #[cfg(not(feature = "rocksdb"))]
 fn open_on_disk(_: &Path) -> Result<Store> {
-    Err("on-disk datasets need the rocksdb feature (cargo build --features rocksdb)".into())
+    Err(
+        "--store oxigraph keeps its data in memory only in this build, which has no RocksDB: \
+         leave out --location, or leave out --store to use TripleTrail's own store on disk"
+            .into(),
+    )
 }
 
 fn load_file(engine: &Engine, path: &Path, graph: Option<&str>) -> Result<()> {

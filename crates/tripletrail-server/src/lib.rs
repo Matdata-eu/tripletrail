@@ -2558,7 +2558,9 @@ fn handle(state: &Arc<State>, mut request: Request) {
         // The map's queries were all busy (#1544), or a dataset is still being opened
         // (#1580): a turn comes soon.
         let busy = status == 503
-            && (message == ogc::QUERIES_BUSY || message.ends_with(admin::BEING_OPENED));
+            && (message == ogc::QUERIES_BUSY
+                || message == import::FILES_BUSY
+                || message.ends_with(admin::BEING_OPENED));
         let mut reply = if problem_json && (400..500).contains(&status) {
             problem_reply(status, &message)
         } else {
@@ -4215,6 +4217,16 @@ fn route(
                         && may_write_as(state, request, context).is_ok();
                     return rest::search::classes(state, &entry, &view, writable, &lang);
                 }
+                // Where a new record of a class can go (#2417).
+                "graphs" => {
+                    let writable = !read_only
+                        && view.rows.is_none()
+                        && may_write_as(state, request, context).is_ok();
+                    let granted = context.write_grant.as_ref().and_then(|w| w.insert.as_ref());
+                    return rest::write_graphs::graphs(
+                        state, &entry, &params, &view, granted, writable,
+                    );
+                }
                 // The properties that Meaning searches (#1354).
                 "vectors" => return rest::search::vectors(state, &entry, &params, &view),
                 // Retrieval for GraphRAG (#219): the resources nearest a vector.
@@ -5049,20 +5061,26 @@ fn why_empty(
     options: &tripletrail::QueryOptions,
 ) -> Result<Reply, HttpError> {
     let (engine, _deadline) = with_deadline(engine, timeout);
+    // Why a probe failed: the query's own answer would have the same status.
+    let mut failed = None;
     let mut run =
         |text: &str| -> Result<Vec<Vec<Option<tripletrail::oxigraph::model::Term>>>, String> {
-            match engine
-                .query_with_options(text, options.clone())
-                .map_err(|e| e.to_string())?
-            {
-                QueryResults::Solutions(rows) => rows
-                    .map(|r| r.map(|r| r.values().to_vec()).map_err(|e| e.to_string()))
-                    .collect(),
-                _ => Err("a probe is a SELECT query".to_owned()),
-            }
+            let rows = match engine.query_with_options(text, options.clone()) {
+                Ok(QueryResults::Solutions(rows)) => rows
+                    .map(|r| r.map(|r| r.values().to_vec()))
+                    .collect::<Result<_, _>>()
+                    .map_err(tripletrail::Error::from),
+                Ok(_) => return Err("a probe is a SELECT query".to_owned()),
+                Err(e) => Err(e),
+            };
+            rows.map_err(|e| {
+                let message = e.to_string();
+                failed = Some(HttpError::from(e));
+                message
+            })
         };
-    let found = tripletrail::why_empty::explain(query, options.base_iri.as_deref(), &mut run)
-        .map_err(HttpError::bad_request)?;
+    let found = tripletrail::why_empty::explain(query, options.base_iri.as_deref(), &mut run);
+    let found = found.map_err(|e| failed.unwrap_or_else(|| HttpError::bad_request(e)))?;
     let hints: Vec<serde_json::Value> = found
         .hints
         .iter()
@@ -6088,6 +6106,10 @@ fn run_query(
     let (results, cache) = otel::step("sparql.prepare", prepare)?;
     #[cfg(not(feature = "otel"))]
     let (results, cache) = prepare()?;
+    let ends = Ends {
+        engine: engine.clone(),
+        _deadline: deadline,
+    };
     let mut cut = false;
     let mut warnings = Vec::new();
     // The first rows are evaluated before answering (the rest while the body is sent).
@@ -6178,7 +6200,7 @@ fn run_query(
                             writer,
                             |w, r: &std::ops::Range<usize>| w.rows(r.clone()),
                             |w| w.finish(),
-                            deadline,
+                            ends,
                         )?;
                         return Ok((format.media_type(), body, length));
                     }
@@ -6211,7 +6233,7 @@ fn run_query(
                         text_results::TextResults::start(variables, sink),
                         |s, row| s.serialize(row),
                         |s| s.finish(),
-                        deadline,
+                        ends,
                     )?;
                     return Ok((text_results::TEXT, body, length));
                 }
@@ -6223,7 +6245,7 @@ fn run_query(
                         serializer,
                         |s, row| s.serialize(row),
                         |s| s.finish(),
-                        deadline,
+                        ends,
                     )?;
                     let media = match encoding {
                         jena_binary::Encoding::Thrift => jena_binary::RESULTS_THRIFT,
@@ -6241,7 +6263,7 @@ fn run_query(
                         serializer,
                         |s, row| s.serialize(row),
                         |s| s.finish().map(drop),
-                        deadline,
+                        ends,
                     )?
                 } else {
                     let serializer = QueryResultsSerializer::from_format(format)
@@ -6252,7 +6274,7 @@ fn run_query(
                         serializer,
                         |s, row| s.serialize(row),
                         |s| s.finish().map(drop),
-                        deadline,
+                        ends,
                     )?
                 };
                 (format.media_type(), body, length)
@@ -6283,7 +6305,7 @@ fn run_query(
                     serializer,
                     |s, triple| s.serialize_triple(triple),
                     |s| s.finish().map(drop),
-                    deadline,
+                    ends,
                 )?;
                 (format.media_type(), body, length)
             }
@@ -6399,7 +6421,13 @@ struct Pulled {
     read: usize,
     /// Serializes the next rows into `sink`; `false` once the body is complete.
     next: Option<Box<dyn FnMut() -> std::io::Result<bool>>>,
-    /// The query's timeout runs until the body is sent.
+    ends: Ends,
+}
+
+/// When a body stops before it is whole: the query's timeout runs, and its client is watched,
+/// until the body is sent.
+struct Ends {
+    engine: Engine,
     _deadline: Deadline,
 }
 
@@ -6415,7 +6443,7 @@ impl Pulled {
         serializer: S,
         mut write: impl FnMut(&mut S, &T) -> std::io::Result<()> + 'static,
         finish: impl FnOnce(S) -> std::io::Result<()> + 'static,
-        deadline: Deadline,
+        ends: Ends,
     ) -> Result<(Body, Option<usize>), HttpError> {
         let mut state = Some((rows, serializer, finish));
         let chunk = sink.clone();
@@ -6446,7 +6474,7 @@ impl Pulled {
             sink,
             read: 0,
             next: Some(Box::new(next)),
-            _deadline: deadline,
+            ends,
         };
         Ok((Box::new(body), None))
     }
@@ -6474,6 +6502,14 @@ impl Read for Pulled {
             let Some(next) = &mut self.next else {
                 return Ok(0);
             };
+            // Asked here too: rows that were all found before the answer began come without
+            // the query being asked again, and a client may take them slowly.
+            if self.ends.engine.is_cancelled() {
+                self.next = None;
+                return Err(std::io::Error::other(
+                    tripletrail::oxigraph::sparql::QueryEvaluationError::Cancelled,
+                ));
+            }
             // An error (a timeout, say) fails the body: the patched tiny_http then sends no
             // last chunk and closes the connection (#549), so a client sees a cut result, also
             // in CSV or N-Triples where a shorter body would read as a whole one.

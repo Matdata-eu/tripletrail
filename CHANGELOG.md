@@ -127,6 +127,17 @@ for this version by name. No change to the store format is planned between this 
     Without `i_overlay` the build fails.
   - Rust: the `validate…` methods give an error for a graph that does not exist (#2240), and a write
     to a store from inside a transaction of the same store is an error (#2236).
+  - **Routing:** a negative cost closes an edge for `pgr_bellmanFord` and `pgr_edwardMoore` too (#2543),
+    `pgr:path_id` counts on over all starts and ends (#2545), a component of numbered vertices is
+    named by its smallest number (#2547), and a `tt:` parameter that a function would ignore answers
+    `400` (#2477).
+  - **Validation:** a shape that refers to itself no longer reports valid data (#2559), integers and
+    decimals are compared exactly (#2560), and `"Infinity"` or `"nan"` is no valid `xsd:double`
+    (#2562). So a report on the same data can have other results.
+  - **Queries as in Fuseki:** `GROUP_CONCAT` keeps the order of its sub-select (#2575), and a literal
+    in a triple term is found as it was written (#2576).
+  - `ofn:daysBetween` counts whole days of 24 hours and is never negative; `tt:daysBetween` counts
+    from date to date (#2293).
 - `expires` of a key or user in the access configuration must be a date that exists: `2027-02-30` was read
   as 2 March, and now stops the server from starting, with the entry named. A key with a date alone
   works one day longer than before, through the end of that day in UTC (#2066).
@@ -147,19 +158,12 @@ for this version by name. No change to the store format is planned between this 
   line (#2400). Polygons with polygons are right.
 - The union of polygons that touch in one point can be one ring that touches itself, which
   `ST_IsValid` and other GIS tools refuse. Its area is right, and `st:ST_MakeValid` repairs it (#2435).
-- A replica that restarts while its leader takes several writes a second may not get ready
-  (`/$/ready`) as long as those writes go on, on a dataset with hundreds of thousands of geometries.
-  Each spatial query then builds the index again: the answers are right but slow. A server that did
-  not stop normally has the same. 0.7.x does so too (#2434).
-- With shapes of your own, a nested object without an `rdf:type`, such as an address, is missing from
-  REST, GraphQL and Records once a record in the data has one (#2411). Deleting its record, or
-  clearing the key, leaves the triples of that object in the dataset (#2412). Giving such objects a
-  type avoids the second.
-- A record that is made or imported on the Records page goes to the default graph, also when the other
-  records of its class are in a named graph. Someone whose key reads only that graph does not see it.
-  The REST API takes `?graph=` (#2417).
-- The generated shape of a class with more than 200 records can leave rare codes out of its `sh:in`
-  list, so validation with it reports records that are right (#2421).
+- Unions, intersections, differences and buffers of large or detailed shapes, with thousands of
+  corners or tens of thousands of polygons in one union, can take 1.3 to 2.5 times as long as in
+  0.7.1. Most of it is work that makes the answers right. 1.1 makes the unions faster (#2476).
+- `REGEX`, `REPLACE` and `sh:pattern` do not read a few parts of XPath's patterns: `\i` and `\c`
+  are not known, `[a-z-[b]]` does not leave the b out, `&&` within brackets means "in both", and
+  with the flag `x`, `#` starts a comment. A later version reads them (#2562, #2567).
 
 ### Changed
 
@@ -287,6 +291,89 @@ for this version by name. No change to the store format is planned between this 
   nodes, as pyoxigraph, `tripletrail load` and the server's uploads do. Before, `_:b0` of two files
   became one node, and counts and sums over them were too large. Pass `rename_blank_nodes=False` to
   keep the labels, for example to load a dump in parts (#2424).
+- `ofn:daysBetween` counts as GraphDB does: whole days of 24 hours, never negative. From
+  `2019-01-01T10:00:00Z` to `2019-01-02T09:00:00Z` it gives 0, where it gave 1; the other way round
+  it gives 0 too, where it gave -1. `tt:daysBetween` still counts from date to date, negative when
+  the second is earlier (#2293).
+- A routing function answers `400` for a `tt:` parameter that it would ignore, such as
+  `tt:constraint` on `pgr_breadthFirstSearch` or `tt:departure` on `tt:route` (#2477).
+- **Rust programs** that build a `PropertyProfile` themselves must give its new field
+  `distinct_values_all`: whether `distinct_values` are those of the whole class (#2421).
+- **`pgr_bellmanFord` and `pgr_edwardMoore`: a negative cost closes the edge in that direction**,
+  as in pgRouting and in every other function (#2543). They took it as a cost below zero, so data
+  that closes a direction with -1 gave routes over closed edges. With the edges 1-2 (cost 10), 2-3
+  (cost -1) and 1-3 (cost 20), the route from 1 to 3 is now 1, 3 with cost 20; it was 1, 2, 3 with
+  cost 9.
+  If you used negative costs on purpose: no function takes them any more. Adding one amount to
+  every cost, so that none is negative, keeps the cheapest route only among routes with as many
+  edges.
+- **`pgr:path_id` counts as in pgRouting** (#2545). `pgr_KSP` and `pgr_withPointsKSP` number the
+  paths on over all starts and ends: two starts, one end and `pgr:K 2` give 1, 2, 3, 4, where they
+  gave 1, 2, 1, 2. So grouping by `?path_id` no longer mixes the paths of two starts. If you used
+  the number as the rank of a path, `MIN(?path_id)` per start and end gives where to count from.
+  In `pgr_dijkstraVia`, `pgr_trspVia` and their forms with points, a leg keeps its number when one
+  before it has no path: without a way for the first of two legs, the other one is 2, where it was
+  1.
+- A SHACL shape that refers to itself no longer reports valid data: two persons who know each
+  other both conform to "whoever a person knows is a valid person", and so do lists of more than
+  20 items and chains of any length. Before, a node did not conform 64 shapes down. See
+  [shapes that refer to themselves](docs/validation-and-reasoning.md#shapes-that-refer-to-themselves)
+  (#2559).
+- SHACL compares integers and decimals exactly, as SPARQL does, and no longer as doubles (#2560).
+  With `sh:maxInclusive 9007199254740992`, the value 9007199254740993 is now a violation; before,
+  the two were taken as equal. A decimal and an `xsd:float` are compared as floats, so
+  `"0.1"^^xsd:float` is within `sh:maxInclusive 0.1`. An `xsd:integer` may have any number of
+  digits.
+- **`GROUP_CONCAT` over a sub-select with `ORDER BY` joins the values in that order**, as Fuseki does.
+  `SELECT (GROUP_CONCAT(?stop) AS ?route) { SELECT ?stop { … } ORDER BY ?km }` gave the stops in
+  alphabetical order. Without an `ORDER BY` in the sub-select, the order is still open
+  ([#2575](https://github.com/Matdata-eu/tripletrail/issues/2575)).
+- **A literal in a triple term keeps the text it was written with**, as Fuseki has it. After loading
+  `:r rdf:reifies <<( :track :length 1.50 )>>`, the pattern
+  `?r rdf:reifies <<( :track :length 1.50 )>>` found nothing, and neither did a
+  `DELETE WHERE` with it, because the query read `1.50` as `1.5`. Both now find the triple.
+  `OBJECT()` gives `1.50`, `=` still compares by value, and a pattern with `1.5` finds only `1.5`
+  ([#2576](https://github.com/Matdata-eu/tripletrail/issues/2576)).
+- `/{dataset}/why-empty` answers `503` when its time runs out, as the query does, not `400`; what
+  else a query fails with has the same status on both (#2451).
+- Python: `dump(path)` without a format takes it from the path's extension, as pyoxigraph does,
+  and refuses an extension it doesn't know. It wrote N-Quads or N-Triples whatever the file's
+  name (#2426).
+- Python: a file or store that is not there raises `FileNotFoundError` with its name, a document
+  that does not parse a `SyntaxError` with its file and line, and a value that is no quad a
+  `TypeError`, as in pyoxigraph (#2429).
+- `st:ST_IsValid`, `st:ST_IsValidReason` and `st:ST_IsValidDetail` are fast for detailed borders,
+  and with them `st:ST_MakeValid` and `st:ST_SimplifyPreserveTopology` of valid areas (#2443). A
+  ring that goes back along itself is invalid, as in PostGIS.
+- `pgr_dijkstraVia` and `pgr_withPointsVia` take `pgr:U_turn_on_edge false`, which they ignored.
+  With it, `pgr_trspVia` turns back where that is the only way, as pgRouting does; it left the leg
+  out (#2542).
+- `pgr_withPointsKSP` also returns the paths that leave a point the other way along its edge
+  (#2544).
+- `pgr_contraction` lists every vertex that it contracts. One that belonged to the dearer of two
+  ways between the same vertices was in no list (#2546).
+- `pgr_connectedComponents` and `pgr_strongComponents` name a component of numbered vertices by its
+  smallest number, as pgRouting does: one with 3 and 10 is 3. It was 10, the first as text. The
+  rows of these functions, `pgr_floydWarshall` and `pgr_johnson` come in that order too. IRIs are
+  compared by their text, as before (#2547).
+- A SHACL report has a result for `sh:qualifiedMinCount` and one for `sh:qualifiedMaxCount` when a
+  property breaks both, which it can when the minimum is above the maximum (#2561). It had the
+  first only.
+- `sh:datatype xsd:double` and `xsd:float` report `"Infinity"`, `"inf"` and `"nan"`, which are not
+  valid: XSD writes `INF` and `NaN` (#2562).
+- A path that can have no steps (`ex:a ex:p* ?x`) in a `GRAPH` that doesn't exist no longer gives a row,
+  whatever the path looks like, also with `FROM` and in an update. In `EXISTS`, such a path from a
+  variable that the row outside binds matches its value, also when the value is in no triple. Both
+  are as in Fuseki ([#2577](https://github.com/Matdata-eu/tripletrail/issues/2577)).
+- `xsd:decimal()` of an `xsd:int`, an `xsd:long` or another type derived from `xsd:integer` gives
+  the number, as Fuseki does. It gave no value, so a `FILTER` on it dropped the row. The casts to
+  integer types and the numeric `fn:`, `math:` and `afn:` functions also read integers of up to 128
+  bits, and those functions give no value for a literal outside its type, such as
+  `"300"^^xsd:byte` (#2573).
+- **`ASK`, `EXISTS` and a query with `LIMIT` no longer find a row in `GRAPH ?g { … }` that the query
+  without them doesn't have.** It took an `OPTIONAL` and another pattern that share a variable, such as
+  `GRAPH ?g { OPTIONAL { ?g ex:next ?e } ?e ex:name ?n }`
+  ([#2585](https://github.com/Matdata-eu/tripletrail/issues/2585)).
 
 ### Deprecated
 
@@ -1270,6 +1357,87 @@ for this version by name. No change to the store format is planned between this 
 - After an upgrade, a browser loads the new version's query editor, map and table libraries at once.
   It could keep those of the old version for up to 24 hours, and the Query page then showed the
   result of an update as raw HTML (#2430).
+- **Map and Search:** a feature whose geometry is empty or cannot be read, or a line between ends of
+  which one is, went missing from the filtered counts of `/{dataset}/tiles/facets` and from the list of
+  a text search once the map was warm. It counts in `features`, as it did before the warm-up and
+  without a filter, so that `features` and `unlocated` add up to the total of `/tiles/features`
+  (#2536).
+- **Records, Edit cells:** on a slow page, a double-click on the next cell right after a change
+  could drop the change and leave the next cell closed. The change is kept now, and the next cell
+  opens (#2506).
+- `INSERT DATA`, and statements sent to the RDF4J API, give a blank node inside a triple term the
+  same new label as in the statements around it. It kept the label that the request wrote, so the
+  triple term spoke about another node (#2520).
+- Binary RDF sent to the RDF4J API keeps to the limits that other formats have.
+- The union of many areas that have one corner in common, with `st:ST_Union`, `st:ST_UnaryUnion` or
+  `geof:aggUnion`, is valid and has every one of them.
+- A spatial join of two classes inside `GRAPH <g> { … }` is planned as the same join outside it.
+- A spatial join in a sub-select of the `pgr`, `path`, `st` and `window` services no longer loses
+  its rows when the sub-select is a `UNION` of edges, or when the service is evaluated while the
+  first results of the query are already read (#2524).
+- A JSON-LD document with a `@set` or `@list` as the value of a term with
+  `"@container": "@graph"` is read, instead of ending in an internal error (#2539).
+- A JSON-LD term with the container `@type` reads objects that have an `@id`, and
+  `["@type", "@set"]` is a container too. Both were refused (#2558).
+- The searches and spanning trees from a root (`pgr_breadthFirstSearch`, `pgr_depthFirstSearch`,
+  the `pgr_kruskal` and `pgr_prim` functions, `pgr_lengauerTarjanDominatorTree`) answer `400` for
+  `tt:constraint`, `tt:shapes` and `tt:vehicle`, which they ignored without an error. So does any
+  function for a parameter of another one, such as `tt:departure` on `tt:route` (#2477).
+- The answer of a query ends at `--timeout`, also when all of its rows were found before and its
+  client takes them slowly. Such answers, those of many `CONSTRUCT` queries among them, were sent
+  until their end.
+- Reasoning on a workspace, on request or as a pipeline's `reason` step, keeps to
+  `--query-memory` and ends sooner after `--timeout`. When more would be inferred than there is
+  memory for, the request answers `503` and the step fails, with the reason.
+- A distance or relation between two geometries that a sub-select, an inner group or a `UNION` gives
+  is tested on its rows, or in the join that it makes. Before, it was a second join of all
+  geometries of the dataset.
+- Opening a store on disk that Oxigraph or pyoxigraph made says what it is and how to move its
+  data, and writes nothing into its folder. Before, it said "corrupt store file" and left a file
+  there (#2428).
+- A plain shape's `sh:node`, `sh:class` and `sh:nodeKind` hold in REST, GraphQL, Records and the
+  other readers also once the data has values for the property. A nested object, such as an
+  address, was left out of the answer from then on, and could not be written (#2411).
+- "Features in view" on the Map page follows a write also when the last tile to come had not changed. It
+  kept the old list until the map was moved (#2466).
+- A page of the web UI whose address names a dataset that isn't there says so and opens no other
+  one, so a file or an edit no longer goes into the wrong dataset from an old link (#2425).
+- The map's Overview shows a property's values and span under that property's own filter too: it
+  listed values that the filter leaves out. `/{ds}/tiles/facets` takes `filtered=true` for it
+  (#2423).
+- A colour or a filter picked on the map while the server brings its tiles up to date after a write
+  is drawn at once: on a busy machine the features could stay grey until the map was moved (#2409).
+- The generated shape of a class with more than 200 records lists every code of a code list in
+  `sh:in`, not only those of the 200 records it samples, so validation no longer reports records
+  with a rarer code. `GET /$/datasets/{name}/profile` says with `distinctValuesAll` whether a
+  list is that of the whole class (#2421).
+- A read replica that restarts, or a server that was killed, is ready soon also while writes go
+  on without a pause: what is written while the spatial index is built is added to it. Before, no
+  index was kept until the writes paused, and each spatial query built one for itself (#2434).
+- An update request of many small operations, such as a `DELETE … INSERT … WHERE` for each of
+  20,000 records, is carried out: the limit of 10,000 patterns and expressions now holds for each
+  operation instead of all together. The message of a refusal says what to do instead. The
+  operations also no longer slow down as their number grows: 4,000 take 0.2 s instead of 20 s
+  (#2441).
+- `ST_VoronoiPolygons` and `ST_VoronoiLines` have no answer for points so close together or so far
+  apart that the distances between them can't be computed, instead of a wrong or failing one
+  (#2454).
+- The Records page names the graph that a new or an imported record goes to, on a dataset whose
+  default graph is the union of its named graphs, and proposes the one that holds the class's
+  records. Before, such a record went to the default graph without a word, where a colleague who
+  may read only the class's graph did not see it, and someone who may write only that graph could
+  not create one. `POST /{ds}/api/import` takes `graph`, `GET /{ds}/search/graphs?class=` lists the
+  graphs, and the refusal now says "You may not write to the default graph" (#2417).
+- The Import page's endpoint (`POST /{ds}/import`) reads a long CSV file faster and in much less
+  memory. The reading ends at `--timeout` and when the client leaves, and keeps to
+  `--query-memory`. Two files are read at once; another one gets a 503 with `Retry-After`.
+- **REST API, Records:** deleting a record, or setting a key to `null`, also removes the triples of
+  a nested blank node without a type or node shape (`ex:contact [ ex:phone … ]`), which stayed in the
+  dataset with nothing linking to them. A nested node that something else links to stays, and
+  `?dry=true` and the delete dialog say so (`stays.nested`) (#2412).
+- A number at the end of its range no longer overflows (#2496): `st:ST_InteriorRingN` has no value
+  for the smallest integer, and routing refuses a start time whose year or hour is too large to count
+  with, where it computed with a wrong time.
 
 ## 0.7.0 - 2026-12-23
 

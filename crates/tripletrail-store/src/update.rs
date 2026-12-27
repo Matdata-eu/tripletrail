@@ -352,14 +352,8 @@ fn apply(
             let quads = data
                 .iter()
                 .map(|q| {
-                    let subject = match &q.subject {
-                        NamedOrBlankNode::BlankNode(b) => fresh(b, &mut bnodes).into(),
-                        s => s.clone(),
-                    };
-                    let object = match &q.object {
-                        Term::BlankNode(b) => fresh(b, &mut bnodes).into(),
-                        o => o.clone(),
-                    };
+                    let subject = fresh_node(&q.subject, &mut bnodes);
+                    let object = fresh_term(&q.object, &mut bnodes);
                     Quad::new(subject, q.predicate.clone(), object, graph(&q.graph_name))
                 })
                 .collect();
@@ -715,6 +709,30 @@ fn graph(g: &spargebra::term::GraphName) -> GraphName {
 
 fn fresh(b: &BlankNode, bnodes: &mut FxHashMap<BlankNode, BlankNode>) -> BlankNode {
     bnodes.entry(b.clone()).or_default().clone()
+}
+
+fn fresh_node(
+    node: &NamedOrBlankNode,
+    bnodes: &mut FxHashMap<BlankNode, BlankNode>,
+) -> NamedOrBlankNode {
+    match node {
+        NamedOrBlankNode::BlankNode(b) => fresh(b, bnodes).into(),
+        node => node.clone(),
+    }
+}
+
+/// `term` with new blank nodes, those in a triple term too (#2520).
+fn fresh_term(term: &Term, bnodes: &mut FxHashMap<BlankNode, BlankNode>) -> Term {
+    match term {
+        Term::BlankNode(b) => fresh(b, bnodes).into(),
+        Term::Triple(t) => Triple::new(
+            fresh_node(&t.subject, bnodes),
+            t.predicate.clone(),
+            fresh_term(&t.object, bnodes),
+        )
+        .into(),
+        term => term.clone(),
+    }
 }
 
 fn has_graph(t: &Transaction<'_>, g: &NamedNode) -> bool {

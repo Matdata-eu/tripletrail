@@ -313,3 +313,76 @@ fn a_new_value_per_pair_is_not_one_per_row() {
         }
     }
 }
+
+/// A test of the pairs that a sub-select, an inner group or a `UNION` gives is no second join of
+/// all the geometries of the store.
+#[test]
+fn a_test_of_the_pairs_of_a_sub_select_joins_no_others() {
+    let e = engine(300);
+    let join = format!("{ROADS} {ZONES} {MEET}");
+    let near = "BIND(geof:distance(?rg, ?fg, uom:metre) AS ?d) FILTER(?d < 1)";
+    let within = "FILTER(geof:distance(?rg, ?fg, uom:metre) < 5)";
+    let pairs = sorted(&e, &format!("SELECT * {{ {join} }}")).len();
+    for group in [
+        format!("{{ SELECT * {{ {join} }} }} {near}"),
+        format!("{{ SELECT DISTINCT ?rg ?fg {{ {join} }} }} {near}"),
+        format!("{{ SELECT ?rg ?fg {{ {join} }} ORDER BY ?r }} {near}"),
+        format!("{{ SELECT ?rg ?fg (STR(?r) AS ?name) {{ {join} }} }} {near}"),
+        format!("{{ SELECT ?rg ?fg {{ {{ SELECT * {{ {join} }} }} }} }} {near}"),
+        // The join is in the test outside only, or a distance itself.
+        format!("{{ SELECT * {{ {ROADS} {ZONES} }} }} {near} {MEET}"),
+        format!("{{ SELECT * {{ {ROADS} {ZONES} {within} }} }} {near}"),
+        // Beside more triples, and with an OPTIONAL inside or outside.
+        format!("{{ SELECT ?r ?rg ?fg {{ {join} }} }} ?r ex:lanes ?lanes . {near}"),
+        format!("{{ SELECT ?r ?rg ?fg {{ {join} }} }} OPTIONAL {{ ?r ex:name ?name }} {near}"),
+        format!("{{ SELECT ?rg ?fg ?name {{ {join} OPTIONAL {{ ?r ex:name ?name }} }} }} {near}"),
+        // Rows are counted before the test: it stays outside.
+        format!("{{ SELECT ?rg ?fg {{ {join} }} ORDER BY ?r ?f LIMIT 9 }} {near}"),
+        format!("{{ SELECT ?rg ?fg {{ {join} }} ORDER BY ?r ?f OFFSET 3 }} {near}"),
+        format!("{{ SELECT ?rg ?fg (COUNT(*) AS ?n) {{ {join} }} GROUP BY ?rg ?fg }} {near}"),
+        // An inner group, and the two of a UNION.
+        format!("{{ {join} }} {near}"),
+        format!("{{ {join} }} UNION {{ {join} FILTER(STRENDS(STR(?r), \"1\")) }} {near}"),
+        format!("{{ {join} }} UNION {{ {ROADS} }} {near}"),
+    ] {
+        let q = format!("SELECT * {{ {group} }}");
+        let rows = sorted(&e, &q);
+        let stats = e.last_spatial_stats();
+        assert!(!rows.is_empty(), "{group}");
+        assert!(
+            stats.candidates <= 3 * pairs,
+            "{} pairs, of {pairs} in the sub-select: {group}",
+            stats.candidates
+        );
+        e.set_spatial_rewrite(false);
+        assert_eq!(rows, sorted(&e, &q), "other rows with the index: {group}");
+        e.set_spatial_rewrite(true);
+    }
+}
+
+/// A geometry that a sub-select leaves unbound comes from the rest of the group, so the test
+/// stays there; and a variable that it doesn't return is another than the one outside.
+#[test]
+fn a_test_stays_outside_a_sub_select_that_does_not_give_both() {
+    let e = engine(30);
+    for group in [
+        format!(
+            "{{ SELECT ?r ?rg {{ {ROADS} {ZONES} {MEET} }} }} {ZONES} FILTER(geof:distance(?rg, ?fg, uom:metre) < 1)"
+        ),
+        format!(
+            "{{ SELECT ?r ?rg ?fg {{ {ROADS} OPTIONAL {{ ?z a ex:FloodZone ; ex:risk 1 ; \
+             geo:hasGeometry/geo:asWKT ?fg . {MEET} }} }} }} {ZONES} {MEET}"
+        ),
+        format!("{{ {ROADS} }} UNION {{ {ROADS} {ZONES} }} {ZONES} {MEET}"),
+        format!(
+            "{{ SELECT ?rg ?fg {{ {ROADS} {ZONES} }} }} MINUS {{ ?z ex:risk 1 ; geo:hasGeometry/geo:asWKT ?fg }} {MEET}"
+        ),
+    ] {
+        let q = format!("SELECT * {{ {group} }}");
+        let rows = sorted(&e, &q);
+        assert!(!rows.is_empty(), "{group}");
+        e.set_spatial_rewrite(false);
+        assert_eq!(rows, sorted(&e, &q), "{group}");
+        e.set_spatial_rewrite(true);
+    }
+}

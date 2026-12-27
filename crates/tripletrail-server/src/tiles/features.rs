@@ -352,7 +352,7 @@ fn kept(
             };
             let base = match &scope.window {
                 Some((window, _)) => index.in_window(window),
-                None => Some(index.drawn_positions()),
+                None => Some(index.located_positions()),
             };
             match (undrawn, base) {
                 (Some(undrawn), Some(base)) => {

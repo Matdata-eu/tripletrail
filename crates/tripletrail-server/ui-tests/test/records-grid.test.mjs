@@ -225,3 +225,39 @@ test("Enter on a cell the grid does not edit says where it is edited, without an
   await page.locator(".records-cell-editor input").waitFor();
   await page.keyboard.press("Escape");
 });
+
+test("on a slow page a cell's value is kept, and the next cell opens (#2506)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await editing(base);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  // The page's timers come late: the editor has no focus yet when the next key or click comes.
+  await page.evaluate(() => {
+    const now = window.setTimeout.bind(window);
+    window.setTimeout = (f, ms, ...rest) => now(f, (ms || 0) + 400, ...rest);
+  });
+  const box = page.locator(".records-cell-editor input");
+  await cell(page, "S01", "maxSpeed").dblclick();
+  await box.fill("160");
+  await page.keyboard.press("Enter");
+  await cell(page, "S02", "maxSpeed").dblclick();
+  await box.fill("120");
+  // Without Enter: a double-click on the next cell keeps this one too.
+  await cell(page, "S03", "line").dblclick();
+  await box.fill("36");
+  await page.keyboard.press("Enter");
+  // Esc leaves a cell as it was, and typed text is the editor's.
+  await cell(page, "S04", "maxSpeed").dblclick();
+  await box.fill("50");
+  await page.keyboard.press("Escape");
+  await cell(page, "S04", "lengthKm").dblclick();
+  await page.keyboard.type("12");
+  await page.keyboard.press("Enter");
+  await page.locator(".records-pending-count", { hasText: "4 changes in 4 records" }).waitFor();
+  assert.match(await cell(page, "S01", "maxSpeed").textContent(), /160$/);
+  assert.match(await cell(page, "S02", "maxSpeed").textContent(), /120$/);
+  assert.match(await cell(page, "S03", "line").textContent(), /36$/);
+  assert.match(await cell(page, "S04", "lengthKm").textContent(), / 12$/);
+});

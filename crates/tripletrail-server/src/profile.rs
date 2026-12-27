@@ -148,6 +148,7 @@ pub(crate) fn to_json(name: &str, profile: &DatasetProfile) -> Value {
                     }
                     if let Some(values) = &p.distinct_values {
                         v["distinctValues"] = Value::Array(values.iter().map(term).collect());
+                        v["distinctValuesAll"] = p.distinct_values_all.into();
                     }
                     v
                 })

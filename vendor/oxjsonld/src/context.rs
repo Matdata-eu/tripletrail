@@ -959,7 +959,8 @@ impl JsonLdContextProcessor {
                 &["@list"],
                 &["@set"],
                 &["@type"],
-                &["@type", "@set"],
+                // tripletrail: in sorted order, as the values are compared
+                &["@set", "@type"],
             ];
 
             // 19.1)

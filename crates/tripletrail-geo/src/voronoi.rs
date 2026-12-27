@@ -50,7 +50,12 @@ fn distinct(mut points: Vec<Coord<f64>>, tolerance: f64) -> Option<Vec<Coord<f64
     Some(points)
 }
 
+/// The longer side of the box of a diagram, at least and at most: the distances in it are
+/// squared and compared, and its corners are told apart at 1e-12 of it (#2454).
+const SIDES: std::ops::Range<f64> = 1e-150..1e150;
+
 /// The box a diagram fills: that of the points, wider by half its longer side, and `extend`.
+/// None when it is too narrow or too wide to compute with.
 fn extent(sites: &[Coord<f64>], extend: Option<Rect<f64>>) -> Option<Rect<f64>> {
     let r = MultiPoint::from(sites.to_vec()).bounding_rect()?;
     let pad = r.width().max(r.height()) / 2.0;
@@ -63,7 +68,9 @@ fn extent(sites: &[Coord<f64>], extend: Option<Rect<f64>>) -> Option<Rect<f64>> 
         max.x = max.x.max(e.max().x);
         max.y = max.y.max(e.max().y);
     }
-    Some(Rect::new(min, max))
+    SIDES
+        .contains(&(max.x - min.x).max(max.y - min.y))
+        .then(|| Rect::new(min, max))
 }
 
 /// Gives corners that differ by rounding only one position, so that cells meet exactly.
@@ -319,6 +326,46 @@ mod tests {
             let own = Polygon::new(own.into_iter().map(|(c, _)| c).collect(), vec![]);
             let (own, cell) = (own.unsigned_area(), cell.unsigned_area());
             assert!((own - cell).abs() < 1e-9 * own, "{own} {cell} at {p:?}");
+        }
+    }
+
+    /// A diagram too narrow or too wide to compute with is no diagram (#2454): the first one
+    /// here is what the fuzz job found.
+    #[test]
+    fn an_extreme_extent_has_no_diagram() {
+        let tiny = f64::from_le_bytes([b'i', b's', b'j', 0xff, 0, 0, 0, 0]);
+        let wide = Rect::new((-1e200, -1e200), (1e200, 1e200));
+        for (points, extend) in [
+            (vec![(tiny, 0.0), (0.0, 0.0)], None),
+            (vec![(0.0, 0.0), (1e-160, 0.0), (0.0, 1e-160)], None),
+            (vec![(-1e300, 0.0), (1e300, 0.0), (0.0, 1e300)], None),
+            (vec![(-1.7e308, 0.0), (1.7e308, 1.0)], None),
+            (vec![(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)], Some(wide)),
+        ] {
+            let points = coords(&points);
+            assert_eq!(polygons(points.clone(), 0.0, extend), None, "{points:?}");
+            assert_eq!(lines(points.clone(), 0.0, extend), None, "{points:?}");
+        }
+    }
+
+    /// Far from where maps are, but not too far, and the smallest steps between coordinates.
+    #[test]
+    fn large_and_small_extents_have_a_diagram() {
+        for size in [1e-140, 1e-20, 1e20, 1e140] {
+            check(coords(&[
+                (0.0, 0.0),
+                (size, 0.0),
+                (0.0, size),
+                (size, size * 0.7),
+            ]));
+        }
+        let next = 1e9_f64.next_up();
+        for points in [
+            [(1e9, 1e9), (next, 1e9), (1e9, next)],
+            [(1e100, 0.0), (1e100_f64.next_up(), 0.0), (1e100, 1e84)],
+        ] {
+            assert!(polygons(coords(&points), 0.0, None).is_some(), "{points:?}");
+            assert!(lines(coords(&points), 0.0, None).is_some(), "{points:?}");
         }
     }
 

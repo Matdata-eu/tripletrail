@@ -74,6 +74,8 @@ async function open(t) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   t.after(async () => {
+    // The map may still ask for something that a handler here fetches (#2490).
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
   });
@@ -147,6 +149,23 @@ test("Map after a write: a server that does not say whether tiles are behind", a
   await put("M1", "Mover", 2.9, 51.9);
   // Long enough for the server to have caught up.
   await page.waitForTimeout(3000);
+  await check(page);
+  await shows(page, ["Anchor"], 10000);
+});
+
+test("Map after a write: the list follows when the last tile to come is one the map had", async (t) => {
+  await put("M1", "Mover", 2.6, 51.6);
+  await put("M2", "Anchor", 2.601, 51.601);
+  const page = await open(t);
+  // An empty tile beside the stations, always the last and always the same to the map.
+  await page.route("**/tiles/all/12/2076/1361.mvt*", async (route) => {
+    const response = await route.fetch();
+    await new Promise((r) => setTimeout(r, 700));
+    await route.fulfill({ response, headers: { ...response.headers(), etag: '"the same"' } });
+  });
+  await openMap(page, SEA);
+  await shows(page, ["Mover", "Anchor"]);
+  await put("M1", "Mover", 2.9, 51.9);
   await check(page);
   await shows(page, ["Anchor"], 10000);
 });

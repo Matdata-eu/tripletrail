@@ -579,45 +579,11 @@ pub fn coverage(kind: CoverageKind, geoms: &[Term], param: f64) -> Vec<Option<Te
 
 // --- ST_IsValidDetail --------------------------------------------------------------------------
 
+use crate::valid::{contact, first_error, self_contact};
 use geo::algorithm::validation::{
     InvalidGeometry, InvalidGeometryCollection, InvalidLineString, InvalidMultiPolygon,
     InvalidPolygon, RingRole,
 };
-
-/// The segments of a ring.
-fn ring_lines(r: &LineString<f64>) -> Vec<Line<f64>> {
-    r.lines().collect()
-}
-
-/// Where two sets of segments meet: an overlap or a proper crossing first, then any contact.
-/// Within one ring (`same`), neighbouring segments are skipped.
-fn contact(a: &[Line<f64>], b: &[Line<f64>], same: bool) -> Option<Coord<f64>> {
-    use geo::line_intersection::{LineIntersection, line_intersection};
-    let mut any = None;
-    for (i, la) in a.iter().enumerate() {
-        for (j, lb) in b.iter().enumerate() {
-            if same && (j <= i + 1 || (i == 0 && j + 1 == b.len())) {
-                continue;
-            }
-            match line_intersection(*la, *lb) {
-                Some(LineIntersection::Collinear { intersection }) => {
-                    return Some(intersection.start);
-                }
-                Some(LineIntersection::SinglePoint {
-                    intersection,
-                    is_proper,
-                }) => {
-                    if is_proper || same {
-                        return Some(intersection);
-                    }
-                    any.get_or_insert(intersection);
-                }
-                None => {}
-            }
-        }
-    }
-    any
-}
 
 fn ring(p: &Polygon<f64>, role: RingRole) -> Option<&LineString<f64>> {
     match role {
@@ -631,27 +597,24 @@ fn polygon_location(p: &Polygon<f64>, e: &InvalidPolygon) -> Option<Coord<f64>> 
     match e {
         InvalidPolygon::TooFewPointsInRing(r) => first(ring(p, *r)),
         InvalidPolygon::SelfIntersection(r) => {
-            let lines = ring_lines(ring(p, *r)?);
-            contact(&lines, &lines, true).or_else(|| first(ring(p, *r)))
+            let r = ring(p, *r)?;
+            self_contact(r).or_else(|| first(Some(r)))
         }
         InvalidPolygon::NonFiniteCoord(..) => None,
         InvalidPolygon::InteriorRingNotContainedInExteriorRing(r) => {
-            let hole = ring_lines(ring(p, *r)?);
-            contact(&ring_lines(p.exterior()), &hole, false).or_else(|| first(ring(p, *r)))
+            let hole = ring(p, *r)?;
+            contact(&[p.exterior()], &[hole]).or_else(|| first(Some(hole)))
         }
         InvalidPolygon::IntersectingRingsOnALine(a, b)
         | InvalidPolygon::IntersectingRingsOnAnArea(a, b) => {
             let (ra, rb) = (ring(p, *a)?, ring(p, *b)?);
-            contact(&ring_lines(ra), &ring_lines(rb), false).or_else(|| first(Some(rb)))
+            contact(&[ra], &[rb]).or_else(|| first(Some(rb)))
         }
     }
 }
 
-fn polygon_lines(p: &Polygon<f64>) -> Vec<Line<f64>> {
-    std::iter::once(p.exterior())
-        .chain(p.interiors())
-        .flat_map(ring_lines)
-        .collect()
+fn all_rings(p: &Polygon<f64>) -> Vec<&LineString<f64>> {
+    std::iter::once(p.exterior()).chain(p.interiors()).collect()
 }
 
 fn location(g: &Geometry<f64>, e: &InvalidGeometry) -> Option<Coord<f64>> {
@@ -664,8 +627,7 @@ fn location(g: &Geometry<f64>, e: &InvalidGeometry) -> Option<Coord<f64>> {
             InvalidMultiPolygon::ElementsOverlaps(i, j)
             | InvalidMultiPolygon::ElementsTouchOnALine(i, j) => {
                 let (a, b) = (m.0.get(i.0)?, m.0.get(j.0)?);
-                contact(&polygon_lines(a), &polygon_lines(b), false)
-                    .or_else(|| b.exterior().0.first().copied())
+                contact(&all_rings(a), &all_rings(b)).or_else(|| b.exterior().0.first().copied())
             }
         },
         (
@@ -695,28 +657,8 @@ pub fn is_valid_detail(g: &Term) -> Option<(bool, Option<String>, Option<Term>)>
 
 /// Why a geometry is not valid, and where; nothing when it is.
 pub(crate) fn validity(g: &Geometry<f64>) -> Option<(String, Option<Coord<f64>>)> {
-    use geo::kernels::{Kernel, Orientation, RobustKernel};
-    if let Some(e) = crate::ticking::validation_errors(g).first() {
-        return Some((e.to_string(), location(g, e)));
-    }
-    // A ring along one line has no inside. `geo` lets it pass.
-    let flat = |p: &geo::Polygon<f64>| {
-        let ring = &p.exterior().0;
-        let first = *ring.first()?;
-        let other = *ring.iter().find(|c| **c != first)?;
-        let inside = ring
-            .iter()
-            .any(|c| RobustKernel::orient2d(first, other, *c) != Orientation::Collinear);
-        (!inside).then(|| {
-            (
-                "exterior ring has a self-intersection".to_owned(),
-                Some(other),
-            )
-        })
-    };
-    crate::postgis_processing::polygons_of(g)
-        .iter()
-        .find_map(flat)
+    let e = first_error(g)?;
+    Some((e.to_string(), location(g, &e)))
 }
 
 #[cfg(test)]

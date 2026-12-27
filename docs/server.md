@@ -207,7 +207,7 @@ for Fuseki or oxigraph-server work unchanged:
   another datatype or language tag), `object-not-found` (with the predicate's values),
   `swapped` (subject and object), `join-empty` (the shared variables, with the kinds of
   values on each side) and `filter-never-true`. The probes run as the caller's queries do,
-  with its graph grants and row rules and the query timeout, so the hints never name what the
+  with its graph grants and row rules and the query timeout (`503` past it), so the hints never name what the
   caller may not read. A query to `/{ds}/query` runs none of this. `hasResults` is true, with
   no hints, when the query does have results.
 - `POST /{ds}/shacl`: validates the dataset against shapes in the body, as Fuseki's SHACL
@@ -649,8 +649,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   `SOURCE_DATE_EPOCH` are kept), in a temporary folder, without downloading what a schema
   imports, for at most 120 seconds.
 - The spatial index is built in the background at start, and again after a write that drops
-  it (a bulk load, say), rather than on the first spatial query. A background build that fails,
-  or that writes kept overtaking, is tried again after 1 s, then 2, 4, … up to every 60 s, with
+  it (a bulk load, say), rather than on the first spatial query. What other writes change
+  meanwhile is added to the index before it is used (#2434). A background build that fails,
+  or that such loads kept overtaking, is tried again after 1 s, then 2, 4, … up to every 60 s, with
   a `spatial index build failed` or `not kept` line on standard error, until the index is
   kept (#1082). `/$/ready` answers 200 once every dataset is open and its index built (503
   before), and `/$/status` gives the state per dataset. An index that a write brings up to
@@ -923,7 +924,8 @@ instances first:
   `minCount` and `maxCount` per instance (`minCount` 0 when some have none), `maxCountAll`
   (the most on any instance of the whole class, when known; see below), how many IRIs,
   blank nodes and literals, the `datatypes`, `languages` and target `classes` of the values,
-  `distinctValues` for a code list (at most 20 values, each used twice on average), and
+  `distinctValues` for a code list (at most 20 values, each used twice on average in the
+  sample; with `distinctValuesAll: true` when they are those of every instance, see below), and
   `inferred: true` when every value read is only in the graph of the dataset's kept entailment
   (`--rdfs`, `--owl-rl`);
 - `geometries`: the property paths by which instances reach a geometry literal (direct
@@ -976,8 +978,12 @@ percent-encoded, so a customised set can override it by IRI) with:
   property as a date, #1839; so do `xsd:gYear` and `xsd:gYearMonth` beside those or each other,
   for dates known only to the year or the month, #2056; a datatype that a written shape of the
   class or of a superclass declares for the property goes before all of these for every reader,
-  so one wrong value does not turn a column of numbers into text, #2243), `sh:in` for a code
-  list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
+  so one wrong value does not turn a column of numbers into text, #2243; what such a shape
+  says of the resources a property links to, its `sh:node`, `sh:class` and `sh:nodeKind`, does
+  too, but for a class found that is below the one it names, #2411), `sh:in` for a code
+  list, with the codes of every instance, also in a class larger than the sample (#2421; on
+  Oxigraph for classes of up to 100,000: past that the property is still a facet of values,
+  without `sh:in`; five code lists of a million records cost about 0.3 s more), and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
   says nothing about the others). In a class larger than the sample, a property with one value
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
   is single in the APIs and sortable on the Records page: on the tripletrail store this is one
@@ -1958,7 +1964,10 @@ scratch store (#401):
   many entailed triples each has, most first), `triples` (the first 10,000, `limit=` for
   more, `truncated`), `ms`, and under OWL 2 RL `inconsistencies`: `count`, `atLeast` and the
   `first` 1,000 (`rule`, such as `cax-dw`, and the `terms` it found contradicting each
-  other). RDF by `Accept` (or `format=turtle`): the entailed triples.
+  other). RDF by `Accept` (or `format=turtle`): the entailed triples. The request keeps to the
+  server's timeout (`timeout=` for less) and to `--query-memory`, counted as 300 bytes for each
+  entailed triple, with at most 10 million triples and 3 for each triple of the workspace: past
+  either it answers `503`. As JSON, `limit=` lists no more triples than that memory holds.
   `…/reason/why?regime=…&subject=…&predicate=…&object=…` (N-Triples terms) gives the
   derivation of a triple, down to asserted triples:
 
@@ -1974,8 +1983,9 @@ scratch store (#401):
   `null` when the triple is not entailed (`entailed` is then `false`) or no derivation is found (a few corner cases of
   OWL 2 RL, such as triples about a schema property used as data), and also when the search
   goes beyond its bounds: 20,000 triples, and the first 256 entries of each index lookup.
-  The entailment keeps to the server's timeout (`timeout=` for less), as `…/reason` does, and
-  the search too, or to 10 s when the server has none; either answers `503` past it.
+  The entailment keeps to the same timeout and memory as `…/reason` does. The
+  search keeps to the timeout too, or to 10 s when the server has none; past it the answer is
+  `503`.
 - `…/validate` checks the data, plus what the rules of `rules/` infer (`rules=false` for the
   data alone), against `shapes/`. JSON: `conforms`, `resultCount`, `results` (the first
   10,000, `limit=` for more: `focusNode`, `resultPath` as a SPARQL path, `value`,
@@ -2070,7 +2080,7 @@ kind key naming its files (a file, a folder, or a list), relative to the `pipeli
 | `load` | RDF files (`.gz` too) into the step's graph |
 | `update` | a SPARQL update, or a folder of `.ru` files in name order |
 | `infer` | SHACL-AF rules on `data:` (the default graph if omitted); what they infer goes into the step's graph (`data` if omitted). `max_passes:` (64), `all_constructed: true` to also write the constructed triples that were already there. `ordered: true` runs each rule once, in `sh:order` and then by rule IRI, each seeing what the rules before it inferred: one pass, no fixpoint, as a list of `INSERT`s run in that order (rail KG's rule stages) |
-| `reason` | `reason: rdfs` (or `owl-rl`, which adds owl:equivalentClass/Property, inverseOf, SymmetricProperty, TransitiveProperty, the value restrictions, intersections, unions, property chains, owl:sameAs, (inverse) functional properties, a maximum cardinality of 1, owl:hasKey and owl:oneOf; see `tripletrail entail --regime`): what Jena's default RDFS rules derive from the other graphs (domain, range, subproperty and subclass, with their closures; see `tripletrail entail`), written to the step's graph (`urn:tripletrail:inferred` if omitted), replacing what it held. An `owl-rl` step reports the contradictions it finds, and fails on one with `fail_on_inconsistency: true` (see [Consistency](validation-and-reasoning.md#consistency)) |
+| `reason` | `reason: rdfs` (or `owl-rl`, which adds owl:equivalentClass/Property, inverseOf, SymmetricProperty, TransitiveProperty, the value restrictions, intersections, unions, property chains, owl:sameAs, (inverse) functional properties, a maximum cardinality of 1, owl:hasKey and owl:oneOf; see `tripletrail entail --regime`): what Jena's default RDFS rules derive from the other graphs (domain, range, subproperty and subclass, with their closures; see `tripletrail entail`), written to the step's graph (`urn:tripletrail:inferred` if omitted), replacing what it held. In a workspace, the step fails when it would infer more triples than the run may hold, or than fit `--query-memory`. An `owl-rl` step reports the contradictions it finds, and fails on one with `fail_on_inconsistency: true` (see [Consistency](validation-and-reasoning.md#consistency)) |
 | `validate` | a gate: validates `data:` against the shapes and stops the pipeline when results of `fail_on:` (`violation`, the default; `warning`, `info`, or `never`) or worse remain. `report:` writes the validation report |
 | `export` | the step's graph, or a CONSTRUCT `query:` (the path of a `.rq` file, or the query itself: a value with a `{` is the query), to a file (format from its extension). Without either, the default graph; a `.nq` or `.trig` file without a graph gets every graph |
 | `publish` | a new on-disk dataset folder where it says (serve it with `tripletrail serve --attach NAME=DIR`, or publish to `LOCATION/NAME` for `--location LOCATION`; a server already serving it keeps the old data until it is restarted): `graphs:` lists the graphs it gets (IRIs; one ending in `*` stands for every graph starting with the rest; `default` is the default graph; all of them if omitted), `merge: true` puts them all into its default graph instead of under their names. It is written beside the folder and swapped in when complete, replacing the dataset there; a folder that holds other files, and the store the pipeline runs on, are refused. `tripletrail pipeline run` only |
@@ -3638,7 +3648,10 @@ version.
   spans are written by TripleTrail itself (no OpenTelemetry SDK); build without the `otel`
   feature to leave them out.
 - **Timeouts**: `--timeout` seconds for every query and update; `?timeout=` on a request
-  can ask for less, never for more.
+  can ask for less, never for more. The time a query's answer takes to send counts too, for a
+  `CONSTRUCT` as for a `SELECT`: an answer cut by the timeout ends without the last chunk of its
+  body, which HTTP clients report as an error. Take a whole graph with `GET /{dataset}/data`,
+  which has no timeout.
 - **Query memory**: `--query-memory` (`TRIPLETRAIL_QUERY_MEMORY`, e.g. `256M`) bounds the
   memory of one query's intermediate rows, also those of the sub-selects in a built-in
   service. Joins on term ids that would pass it are
@@ -3750,6 +3763,12 @@ version.
   and `--max-upload` bytes for a Graph Store upload (no limit by default); larger bodies get
   413. An upload is parsed in full before the graph changes, so a body with an error leaves
   the data as it was.
+- **Size of a query**: a query, or one operation of an update, may have 10,000 patterns and
+  expressions; a larger one gets 400. The values of `VALUES`, constants in an `IN` list, the
+  triples of `INSERT DATA` and `DELETE DATA`, and the templates of `INSERT` and `DELETE` don't
+  count, so use `VALUES` or `IN` instead of many `UNION` or `||`. The operations of one update
+  may have 500,000 together, for example 80,000 times a small `DELETE … INSERT … WHERE`
+  (#2441). Brackets may nest 1,000 deep.
 - **Per-dataset limits**: `--limits FILE` (`TRIPLETRAIL_LIMITS`) sets limits per dataset, so
   one busy dataset cannot take the whole server. The JSON file has a `default` entry and one
   per dataset name under `datasets`; a dataset's entry overrides `default`, and what neither
@@ -4111,7 +4130,8 @@ addresses, so it is asked for at once after an upgrade (#2430).
   `features` of `/{ds}/tiles/facets?collection=…` for all layers at once, under the filters,
   the area and the time shown (#464), with its `unlocated` shown apart under the layer. Its
   Overview (#1214) asks the same request with the map's view as `bbox`, and lists each layer
-  shown with its count, its facets' values with their counts and its ranges; its downloads page
+  shown with its count, its facets' values with their counts and its ranges, each under its own
+  filter too (`filtered=true`, #2423); its downloads page
   through `/{ds}/ogc/collections/{id}/items` (`limit=10000`, `bbox`, the filters as CQL2) and
   write one GeoJSON FeatureCollection or CSV in the browser, at most 50,000 features (the CSV's
   `id` is the feature's IRI, the GeoJSON's the id of the OGC API, #1635); a layer
@@ -4599,6 +4619,10 @@ dataset answers 405.
   of an array or elements of one name, fewer when they are large (`sampled` in each of the
   `kinds`). `whole` is false when the file has more. A comment in the query then says so: a key
   that only a later record has is not in the draft.
+  The types of the values and the key columns come from the whole file. Reading it ends at
+  `--timeout`, when the client leaves, or past the memory of a query (`--query-memory`), and
+  answers 503. The server reads two files at once for this. A third waits a moment for its turn,
+  and then gets a 503 with `Retry-After`. The same holds for `/draft` below.
 - `POST /{ds}/import/{id}/draft`: `{"namespace": IRI, "keys": {KIND: COLUMN or null}}` as the
   body; the lift drafted again (`{"namespace", "whole", "kinds", "warnings", "query"}`), in another namespace or
   with other key columns (`null`: none). A kind left out of `keys` gets the one found.
@@ -4693,7 +4717,7 @@ URLs, never HTML.
 | `--docs-url URL` | `TRIPLETRAIL_DOCS_URL` | Where the web UI's documentation links point: the top bar's Documentation link, About, and the guide links of the Access, Tasks and Backups pages (#1222). An http(s) URL or a path on this server (`/docs`) of a site whose home page is the user guide, with its chapters under `guide/` (the Documentation link opens the chapter that shows the page it is on, and About the site's home); `https://docs.tripletrail.eu` by default. |
 | `--contact-email ADDRESS` | `TRIPLETRAIL_CONTACT_EMAIL` | Shown in the About dialog, and each dataset's `dcat:contactPoint` in the DCAT catalog (a `vcard:Kind` with `vcard:hasEmail`, named by `--site-name`) when `--catalog` gives none. |
 | `--ui-home PAGE` | `TRIPLETRAIL_UI_HOME` | The page `/` and `/$/ui/` open: `datasets` (the default), `query`, `map`, `search` or `explore`. The top bar's name links there too. |
-| `--default-dataset NAME` | `TRIPLETRAIL_DEFAULT_DATASET` | The dataset the Query, Map, Search, Explore, Records and Import pages and the top search open on, in place of the first in the list, when the viewer may see it and has not picked another. |
+| `--default-dataset NAME` | `TRIPLETRAIL_DEFAULT_DATASET` | The dataset the Query, Map, Search, Explore, Records and Import pages and the top search open on, in place of the first in the list, when the viewer may see it and has not picked another. An address that names a dataset that isn't there opens none: the page says so and lists those there are. |
 | `--ui-theme auto\|light\|dark` | `TRIPLETRAIL_UI_THEME` | The theme of a viewer's first visit; `auto` (the default) follows the system. The viewer's own choice is kept over it. |
 | `--map-view [DATASET=]ZOOM/LAT/LON` | `TRIPLETRAIL_MAP_VIEW` (one per line) | Where the Map page starts, as in a map link's `#zoom/lat/lon` (such as `7/50.8/4.4`), when the dataset's extent is unknown or spans half the world or more. `DATASET=ZOOM/LAT/LON` gives one dataset's, which wins over the one for all. A link with a place still opens there. |
 | `--ui-css FILE` | `TRIPLETRAIL_UI_CSS` | A stylesheet of at most 256 KB, read at start, that the web UI loads after its own from `/$/ui/brand/custom.css`, for what the options above do not cover. Its class names are not a stable interface: they may change between versions. |
@@ -5101,6 +5125,13 @@ reader's shapes, and a limited caller sees only what it can read.
 - Every `/{ds}/search/…` endpoint takes `profile=` (IRIs, repeated or comma-separated, #1367):
   the classes and properties come from the shapes of those [profiles](#profiles-on-the-readers),
   and the `describe` links keep it.
+- `GET /{ds}/search/graphs?class=` (a class's `id` or IRI) lists where a new record of the class
+  can go (#2417), for the Records page's form and its import: `{"graphs": ["default", IRI, …],
+  "proposed": …}`. `graphs` are those the caller may add to, `default` for the default graph and
+  the first 1,000 named graphs. `proposed` is the graph that holds all records of the class the
+  caller sees, when it may add to it; else the default graph; else the only graph it may add to;
+  else it is left out. `graphs` is empty when there is nothing to choose: for a caller who may not
+  write, when the default graph is not the union of all graphs, and without named graphs.
 - `GET /{ds}/search/classes` answers `{"classes": [...]}`, with `"generatedShapes": false`
   beside them when the dataset shows only the classes with shapes (#1481). It lists the
   classes to search, in the order the **Records** and **Search** pages open on the first of
@@ -5810,7 +5841,8 @@ Facets (#139) count and filter a collection's features by its property shapes wi
 contain (generated for other plain and language-tagged strings, such as names):
 
 - `/{ds}/tiles/facets/{collection}` answers the number of features the filters keep
-  (`features`; only those with a geometry, which the map draws and the OGC API serves), those
+  (`features`; only those with a geometry, which the map draws and the OGC API serves; one whose
+  geometry is empty or cannot be read counts here too, though nothing is drawn of it), those
   without a geometry under the same filters (`unlocated`, #445; `null` with a `bbox` or `area`
   filter, which keeps only features with a geometry: ask without it to count them), and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
   from `rdfs:label` or `skos:prefLabel`: the one in the request's language, `lang=…` or else
@@ -5852,6 +5884,9 @@ answers the same error at once. Other failures (a memory limit) are tried again 
   comes after the other facets' filters and the check that a feature is drawn, so that it
   (a computed facet's above all) is evaluated only for the features they keep (#256; RINF FR+BE running tracks, 40,143, RINF Atlas's shapes, a country
   and a minimum speed, first request: 1.0 to 1.1 s → 0.1 to 0.45 s).
+- `filtered=true` on `/{ds}/tiles/facets` (#2423; another value is `400`) counts each facet under
+  its own filters too: the values, `min` and `max` are then those of the features the filters
+  keep, a summary of what the map draws. A feature with several values counts under each.
 - `missing=true` on `/{ds}/tiles/facets` (#591; another value is `400`) adds to each values
   and range facet `missing`: `count`, the features its own filters keep that have no value of
   it (in the facet index: none; in a query: none bound by its pattern). `measure=` takes a
@@ -6151,7 +6186,8 @@ curl http://localhost:7878/kg/api/openapi.json
     "created": …, "violations": […]}` (the record's violations of its shape, which the write
     would flag, #624), and for `DELETE` `referencedBy`, the links to the record that would be
     left, and `stays` when part of the record would be: `{"classes": [{class, title}], "values": n}`,
-    its other classes and its number of values; a refusal is the same as the write's. `inferred` lists the keys with values that only
+    its other classes and its number of values. `stays` also has `nested`, for any write, when
+    nested blank nodes lose their link from the record and stay: their number (#2412). A refusal is the same as the write's. `inferred` lists the keys with values that only
     the dataset's kept entailment gives, each `{"values": […], "from": [keys they follow from],
     "only": true when the key has no value of its own}`.
   - Values that a kept RDFS or OWL 2 RL entailment infers (`--rdfs`, `--owl-rl`) are not the
@@ -6172,7 +6208,7 @@ curl http://localhost:7878/kg/api/openapi.json
     operation `{index, status, message, errors}`, the others `424`. Written, it answers 200
     with `{"written": true, "results": [{index, status (201, 200 or 204), id, etag, record,
     violations}]}` and the violations' total in `TripleTrail-Violations`; `?dry=true` checks it
-    and writes nothing (`created`, `referencedBy` and `stays` for a DELETE). More operations are a 413. On
+    and writes nothing (`created`, `referencedBy` for a DELETE, and `stays`). More operations are a 413. On
     the tripletrail store the batch is one transaction of exactly its quads, elsewhere one
     SPARQL update. The records' shape results (`violations`) are of the data as the whole
     batch leaves it, so records of one batch may refer to each other. Two operations on
@@ -6197,6 +6233,8 @@ curl http://localhost:7878/kg/api/openapi.json
     changes), and `kept`, those of the keys with an empty cell; `?dry=true` writes nothing.
     `warnings` names the columns whose numbers have a decimal comma (`23,689`, `1.234,56`; in a
     file separated by commas only numbers that can't be thousands): a key of numbers refuses them, a key of text keeps them as text (#2014).
+    `"graph"` in the body is the named graph that the new records go to, when the default graph is
+    the union of all graphs (#2417); a record that a row changes stays in its own graph.
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
     A column of a link (a key whose values are records of another dataset) takes their IRIs,
     or (#1495) `{"key": "from", "match": "code"}`: each value (each of several, separated by
@@ -6260,8 +6298,9 @@ curl http://localhost:7878/kg/api/openapi.json
   `sh:maxCount`, the profile) are not checked (#1196). The record's triples are in the default graph. When the default graph is the
   union of all graphs, the values a write removes go from every graph that holds them, new values
   go to the graph of the record's type triple, and a new record to the default graph or
-  `?graph=`. Removing an embedded blank node removes its triples too, and those of the blank
-  nodes below it, from every graph that holds them, when nothing else links to them once the
+  `?graph=` (`graph` in an operation of a batch and in the body of an import). Removing an embedded blank node removes its triples too, and so does a `DELETE`, or a
+  `PATCH` that sets the key to `null`, for a blank node with no node shape or type (#2412). Those of the blank
+  nodes below it go as well, from every graph that holds them, when nothing else links to them once the
   record's link is gone (in any graph, those the caller can't read too; a cycle among them
   goes as a whole). A blank node something else links to, or with triples in a graph the
   caller may not change, keeps its triples: only the record's link goes. On the tripletrail

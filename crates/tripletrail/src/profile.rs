@@ -169,8 +169,13 @@ pub struct PropertyProfile {
     /// Classes of the IRI and blank node values (of up to 200 looked up), the most used first.
     pub classes: Vec<(NamedNode, u64)>,
     /// Every distinct value, when there are at most [`MAX_LISTED_VALUES`], each is used twice
-    /// on average and no literal is longer than 256 bytes (a code list).
+    /// on average in the sample and no literal is longer than 256 bytes (a code list). In a
+    /// class larger than the sample, the values of the other instances too (#2421), unless
+    /// `distinct_values_all` says otherwise.
     pub distinct_values: Option<Vec<Term>>,
+    /// Whether `distinct_values` holds the values of every instance of the class, not only
+    /// those of the sample.
+    pub distinct_values_all: bool,
     /// Every value read is in the graph of the kept entailment ([`Engine::set_entailment`]) and
     /// in no other: the property follows from others (#1773).
     pub inferred: bool,
@@ -578,6 +583,25 @@ struct Profiler<'a> {
     entailed: Option<NamedNode>,
 }
 
+/// The values of a property that may be a code list.
+enum CodeList {
+    Values(HashSet<Term>),
+    /// Too many values, or one too long: not a code list.
+    None,
+}
+
+impl CodeList {
+    fn add(&mut self, value: Term) {
+        if let Self::Values(values) = self {
+            let long = matches!(&value, Term::Literal(l) if l.value().len() > MAX_LISTED_LENGTH);
+            values.insert(value);
+            if long || values.len() > MAX_LISTED_VALUES {
+                *self = Self::None;
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct PropertyCounts {
     instances: u64,
@@ -872,6 +896,7 @@ impl Profiler<'_> {
                 datatypes: ranked(c.datatypes),
                 languages: ranked(c.languages),
                 classes: ranked(c.classes),
+                distinct_values_all: distinct_values.is_some() && sampled == instances,
                 distinct_values,
                 inferred: !asserted.contains(&property),
                 property,
@@ -928,6 +953,9 @@ impl Profiler<'_> {
             }
         }
         let umbrella = self.umbrella(class, instances, &properties)?;
+        if sampled < instances {
+            self.complete_code_lists(class, instances, &mut properties)?;
+        }
         Ok(ClassProfile {
             umbrella,
             geometry_nodes: self.geometry_nodes(class)?,
@@ -1085,6 +1113,190 @@ impl Profiler<'_> {
             }
         }
         Ok(candidates.into_iter().collect())
+    }
+
+    /// Adds to the code lists of a class larger than the sample the values that only other
+    /// instances have (#2421), and drops a list that turns out to be none (too many values, or
+    /// a long one).
+    ///
+    /// On the tripletrail store the property's quads are read as ids, and only a value that is
+    /// not in the list yet has its subject looked up for the class. As in
+    /// [`Self::single_valued`], a property shared with much larger classes is looked up per
+    /// instance instead, and elsewhere each instance is read, for classes of at most
+    /// [`MAX_COUNT_CHECKS`] instances: past that the list stays the sample's.
+    fn complete_code_lists(
+        &self,
+        class: &NamedNode,
+        instances: u64,
+        properties: &mut [PropertyProfile],
+    ) -> Result<(), Error> {
+        let mut lists: Vec<(&mut PropertyProfile, CodeList)> = properties
+            .iter_mut()
+            .filter(|p| p.property != rdf::TYPE)
+            .filter_map(|p| {
+                let values = p.distinct_values.take()?;
+                Some((p, CodeList::Values(values.into_iter().collect())))
+            })
+            .collect();
+        if lists.is_empty() {
+            return Ok(());
+        }
+        let snapshot;
+        let ids = match (self.view, self.store) {
+            (Some(view), _) => Some(view),
+            (None, Dataset::TripleTrail(store)) => {
+                snapshot = store.snapshot();
+                Some(&snapshot)
+            }
+            (None, _) => None,
+        };
+        let mut all = true;
+        if let Some(ids) = ids {
+            self.complete_by_ids(ids, class, instances, &mut lists)?;
+        } else if instances <= MAX_COUNT_CHECKS {
+            let mut read = 0u64;
+            for q in self.quads(None, Some(rdf::TYPE), Some(TermRef::from(class.as_ref()))) {
+                let subject = q?.subject;
+                read += 1;
+                if read.is_multiple_of(4096) {
+                    self.check()?;
+                }
+                for (p, list) in &mut lists {
+                    if matches!(list, CodeList::None) {
+                        continue;
+                    }
+                    for v in self.quads(Some(subject.as_ref()), Some(p.property.as_ref()), None) {
+                        list.add(v?.object);
+                    }
+                }
+            }
+        } else {
+            all = false;
+        }
+        for (p, list) in lists {
+            if let CodeList::Values(values) = list {
+                let mut values: Vec<Term> = values.into_iter().collect();
+                values.sort_by_key(ToString::to_string);
+                p.distinct_values = Some(values);
+                p.distinct_values_all = all;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::complete_code_lists`] on the ids of the tripletrail store.
+    fn complete_by_ids(
+        &self,
+        ids: &Snapshot,
+        class: &NamedNode,
+        instances: u64,
+        lists: &mut [(&mut PropertyProfile, CodeList)],
+    ) -> Result<(), Error> {
+        let (Some(kind), Some(class)) = (
+            ids.term_id(rdf::TYPE.into()),
+            ids.term_id(class.as_ref().into()),
+        ) else {
+            return Ok(());
+        };
+        // The graphs the caller may read: a value of another graph is never listed.
+        let mut graphs: HashMap<TermId, bool> = HashMap::new();
+        let mut readable = |graph: TermId| -> Result<bool, Error> {
+            let Some(readable) = self.readable else {
+                return Ok(true);
+            };
+            if let Some(known) = graphs.get(&graph) {
+                return Ok(*known);
+            }
+            let may = if graph == TermId::DEFAULT_GRAPH {
+                readable.default_graph
+            } else {
+                match ids
+                    .term(graph)
+                    .map_err(tripletrail_store::DatasetError::from)?
+                {
+                    Term::NamedNode(n) => readable.contains(GraphNameRef::NamedNode(n.as_ref())),
+                    Term::BlankNode(b) => readable.contains(GraphNameRef::BlankNode(b.as_ref())),
+                    _ => false,
+                }
+            };
+            graphs.insert(graph, may);
+            Ok(may)
+        };
+        let mut read = 0u64;
+        let mut tick = |every: u64| {
+            read += 1;
+            if read.is_multiple_of(every) {
+                self.check()
+            } else {
+                Ok(())
+            }
+        };
+        let mut per_instance = Vec::new();
+        for (p, list) in lists {
+            let Some(id) = ids.term_id(p.property.as_ref().into()) else {
+                continue;
+            };
+            let CodeList::Values(values) = &*list else {
+                continue;
+            };
+            let mut known: HashSet<TermId> = values
+                .iter()
+                .filter_map(|v| ids.term_id(v.as_ref()))
+                .collect();
+            let quads = ids.estimate_ids(None, Some(id), None, GraphSelector::All) as u64;
+            if quads > instances.saturating_mul(SCAN_FACTOR) {
+                per_instance.push((id, known, list));
+                continue;
+            }
+            for [s, _, o, g] in ids.quad_ids_for_pattern(None, Some(id), None, GraphSelector::All) {
+                tick(65_536)?;
+                if known.contains(&o) || !readable(g)? {
+                    continue;
+                }
+                let mut member = false;
+                for t in
+                    ids.quad_ids_for_pattern(Some(s), Some(kind), Some(class), GraphSelector::All)
+                {
+                    if readable(t[3])? {
+                        member = true;
+                        break;
+                    }
+                }
+                if member {
+                    known.insert(o);
+                    list.add(ids.term(o).map_err(tripletrail_store::DatasetError::from)?);
+                    if matches!(list, CodeList::None) {
+                        break;
+                    }
+                }
+            }
+        }
+        if per_instance.is_empty() {
+            return Ok(());
+        }
+        for [s, _, _, g] in
+            ids.quad_ids_for_pattern(None, Some(kind), Some(class), GraphSelector::All)
+        {
+            tick(4096)?;
+            if !readable(g)? {
+                continue;
+            }
+            per_instance.retain(|(_, _, list)| matches!(list, CodeList::Values(_)));
+            if per_instance.is_empty() {
+                break;
+            }
+            for (id, known, list) in &mut per_instance {
+                for [_, _, o, g] in
+                    ids.quad_ids_for_pattern(Some(s), Some(*id), None, GraphSelector::All)
+                {
+                    if !known.contains(&o) && readable(g)? {
+                        known.insert(o);
+                        list.add(ids.term(o).map_err(tripletrail_store::DatasetError::from)?);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether `class` is an umbrella ([`ClassProfile::umbrella`]). The sample tells first, as
