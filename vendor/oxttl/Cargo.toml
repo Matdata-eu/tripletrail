@@ -12,7 +12,8 @@
 [package]
 edition = "2024"
 rust-version = "1.87"
-name = "oxttl"
+# tripletrail: a name of its own, here and in the dependencies on the other copies (#1879).
+name = "tripletrail-oxttl"
 version = "0.2.6"
 authors = ["Tpt <thomas@pellissier-tanon.fr>"]
 build = false

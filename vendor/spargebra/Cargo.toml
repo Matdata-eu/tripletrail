@@ -12,7 +12,8 @@
 [package]
 edition = "2024"
 rust-version = "1.87"
-name = "spargebra"
+# tripletrail: a name of its own, here and in the dependencies on the other copies (#1879).
+name = "tripletrail-spargebra"
 version = "0.4.9"
 authors = ["Tpt <thomas@pellissier-tanon.fr>"]
 build = false
@@ -57,6 +58,7 @@ version = "0.2.11"
 version = "=0.3.6"
 
 [dependencies.oxttl]
+package = "tripletrail-oxttl"
 version = "=0.2.6"
 path = "../oxttl"
 
