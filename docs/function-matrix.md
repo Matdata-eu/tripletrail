@@ -199,7 +199,7 @@ network built from one. That contract is unchanged in the target state.
 |---|---|---|---|---|
 | Named networks (`tt:Network` with `tt:edgeQuery`, kept across unrelated writes, saved with `Engine::with_network_dir`) | | ✅ | The server persists networks and hierarchies with the store and reloads them at open; a `/$/status` ready state. The plan's `CREATE NETWORK` SPARQL Update syntax is not built (networks are RDF resources instead). | ✅ #69 |
 | `tt:networkInfo` | T | ✅ | | |
-| `tt:route`, `tt:reachable`, `tt:constraint` on every path function | T | ✅ | | |
+| `tt:route`, `tt:reachable`, `tt:constraint` on every function over a network | T | ✅ | | |
 | `tt:shapes`, `tt:vehicle` + `tt:rules` (`compat:`), `tt:compatibilityShapes`, `tt:compatibilityReport`, `tt:shaclRules` | T | ✅ | | |
 | `tt:routeHierarchical`, `tt:refine` | T | ✅ | | |
 | `tt:routeGeometry`, `tt:routeAsList` | S | ✅ | | |

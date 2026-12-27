@@ -61,30 +61,8 @@ geof:symDifference(gc, pt5)
 geof:symDifference(gc, ln3)
 geof:symDifference(gc, mlring)
 
-[it cuts through the middle of the box, which gives more pieces (#2392)]
-ST_Subdivide(ell, 5)
+[as many pieces: two corners are as near to the middle, and the cut goes through the other]
 ST_Subdivide(hole, 5)
-ST_Subdivide(holetouch, 5)
-
-[lines only, and no empty blade (#2392)]
-ST_Split(ln3, lne)
-ST_Split(mlring, lne)
-ST_Split(lne, lne)
-ST_Split(ell, ln3)
-ST_Split(ell, mlring)
-ST_Split(ell, lne)
-ST_Split(hole, ln3)
-ST_Split(hole, mlring)
-ST_Split(hole, lne)
-ST_Split(my, ln3)
-ST_Split(my, mlring)
-ST_Split(my, lne)
-
-[a flat box is a flat polygon (#2392)]
-ST_Envelope(mpdup)
-ST_Envelope(lnback)
-geof:envelope(mpdup)
-geof:envelope(lnback)
 
 [square corners, and the loops stay (#2392)]
 ST_OffsetCurve(ln3, 0.5)

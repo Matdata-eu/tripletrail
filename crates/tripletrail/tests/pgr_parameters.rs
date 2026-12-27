@@ -138,3 +138,48 @@ fn a_number_that_would_be_cut_is_refused() {
     // A whole number may be written as a decimal.
     road(&format!("{ksp} ; pgr:K 2.0")).unwrap();
 }
+
+/// The error of a call, or "answered".
+fn refusal(call: &str) -> String {
+    let e = Engine::new_tripletrail();
+    e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+    let q = format!(
+        "PREFIX ex: <http://example.org/> PREFIX pgr: <http://w3id.org/tripletrail/pgr#> PREFIX tt: <http://w3id.org/tripletrail/fn#>
+        SELECT * WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+          [] pgr:seq ?seq ; {call} .
+          {{ SELECT ?id ?source ?target ?cost ?c_h WHERE {{
+            ?id ex:from ?source ; ex:to ?target ; ex:cost ?cost ; ex:height ?c_h }} }} }} }}"
+    );
+    let QueryResults::Solutions(rows) = (match e.query(&q) {
+        Ok(rows) => rows,
+        Err(e) => return e.to_string(),
+    }) else {
+        panic!("not a SELECT");
+    };
+    for row in rows {
+        if let Err(e) = row {
+            return e.to_string();
+        }
+    }
+    "answered".into()
+}
+
+/// A parameter of one function is refused on another (#2477): a departure would not change the
+/// route.
+#[test]
+fn a_parameter_of_another_function_is_refused() {
+    for (parameter, value, function) in [
+        ("tt:departure", "100", "tt:routeAt"),
+        ("tt:wait", "false", "tt:routeAt"),
+        ("tt:concavity", "3", "tt:isochrone"),
+        ("tt:max_paths", "2", "tt:paretoRoutes"),
+        ("tt:fine_start_vid", "ex:A", "tt:routeHierarchical"),
+        ("tt:fine_end_vid", "ex:B", "tt:routeHierarchical"),
+    ] {
+        let message = refusal(&format!("{FORTH} ; {parameter} {value}"));
+        assert!(
+            message.contains(&format!("{parameter} is only for {function}")),
+            "{message}"
+        );
+    }
+}

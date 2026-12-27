@@ -7118,7 +7118,8 @@ comparison had no value has a `TripleTrail-Warning` header, which the log repeat
 page shows (#2241). `NaN` sorts after every other number. Durations add up (#2221): `SUM` and `AVG` of durations give a duration, `?d * 2` and `?d / 2`
 too, and `?d / "PT1H"^^xsd:dayTimeDuration` gives a decimal, here the hours. Durations and numbers
 in one `SUM` are an error, and so is a product or an average of an `xsd:duration` with both months
-and days. Months are rounded to whole ones. A division of decimals or integers, `AVG` and `win:avg` give
+and days. So a group with an `xsd:yearMonthDuration` and an `xsd:dayTimeDuration` has a `SUM`, an
+`xsd:duration` such as `P1MT1H`, but no `AVG`. Months are rounded to whole ones. A division of decimals or integers, `AVG` and `win:avg` give
 what Jena's `XSDFuncOp.decimalDivide` gives (#8): the exact quotient when it ends (`1 / 8` is
 `0.125`), else 24 digits after the point rounded half to even (`2 / 3` is
 `0.666666666666666666666667`). A product of decimals is exact, as Jena's `BigDecimal` product
