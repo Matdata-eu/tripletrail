@@ -200,7 +200,10 @@ of both geometries on every call:
   inside the other geometry or a crossing pair of edges, and never build the matrix.
 
 A polygon's edges are indexed once, in horizontal bands, and kept with its parsed geometry, so a
-polygon met by many candidates (a region in a join) is prepared once. The index nested loop
+polygon met by many candidates (a region in a join) is prepared once. A geometry of 16 or more
+coordinates that is tested against one in another coordinate system also keeps its coordinates in
+that system, for the first such system only (#2439): at most as much again as the geometry itself.
+The index nested loop
 tests its candidate pairs on every core, as the sweep does. When one side of a join is clearly
 smaller and probes, the other side is still evaluated if it is at least 4 times smaller than
 the index: candidates of other classes found in the same place (track elements and signals in
