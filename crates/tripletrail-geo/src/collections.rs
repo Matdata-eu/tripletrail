@@ -16,7 +16,7 @@ use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::relate::IntersectionMatrix;
 use geo::winding_order::{Winding, WindingOrder};
-use geo::{BoundingRect, Coord, CoordsIter, Geometry, Line, LineString, Polygon, Rect};
+use geo::{BoundingRect, Coord, CoordsIter, Geometry, Intersects, Line, LineString, Polygon, Rect};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 use std::collections::{HashMap, HashSet};
@@ -160,6 +160,17 @@ impl Window {
             parts: lines.iter().flat_map(|l| boxes(l, step)).collect(),
             segments: segments.collect(),
         })
+    }
+
+    /// Makes room around it, so that all that leads to a place of the other geometry is inside.
+    fn widen(&mut self) -> Rect<f64> {
+        let (min, max) = (self.all.min(), self.all.max());
+        let size = (max.x - min.x).max(max.y - min.y);
+        let far = [min.x, min.y, max.x, max.y].map(f64::abs);
+        let room = (size / 2.0).max(far.into_iter().fold(1.0, f64::max) * 1e-9);
+        let room = Coord { x: room, y: room };
+        self.all = Rect::new(min - room, max + room);
+        self.all
     }
 
     /// Whether what lies in `b` is outside.
@@ -387,6 +398,37 @@ impl Place {
     }
 }
 
+/// How far apart two crossings on `s` can be computed that are at one place; 0 when `s` itself is
+/// hardly longer.
+fn rounding(s: Line<f64>) -> f64 {
+    let largest = [s.start.x, s.start.y, s.end.x, s.end.y]
+        .into_iter()
+        .fold(0.0, |a: f64, b| a.max(b.abs()));
+    let (gap, d) = (largest * 1e-13, s.delta());
+    if d.x.abs().max(d.y.abs()) > 1e3 * gap {
+        gap
+    } else {
+        0.0
+    }
+}
+
+/// Where `s` enters and leaves `r`.
+fn cuts_at(s: Line<f64>, r: Rect<f64>) -> impl Iterator<Item = Cut> {
+    let (d, min, max) = (s.delta(), r.min(), r.max());
+    let at = [
+        (min.x - s.start.x) / d.x,
+        (max.x - s.start.x) / d.x,
+        (min.y - s.start.y) / d.y,
+        (max.y - s.start.y) / d.y,
+    ];
+    // A division by zero gives no number, or none in between.
+    let inside = at.into_iter().filter(|t| *t > 0.0 && *t < 1.0);
+    inside.map(move |t| Cut {
+        t,
+        at: s.start + d * t,
+    })
+}
+
 /// What the pieces that end at a place say about it, for one geometry.
 #[derive(Clone, Copy, Default)]
 struct Node {
@@ -469,10 +511,18 @@ type KeptGeometry<'a> = (&'a Geometry<f64>, Option<&'a Prepared>, Option<&'a Box
 /// `parts`: the polygons of a geometry whose polygons share edges or overlap ([`Geom::parts`]).
 fn relate_kept(both: [KeptGeometry<'_>; 2], parts: [Option<&[Geom]>; 2]) -> IntersectionMatrix {
     let mut members = Members::default();
+    // Polygons that overlap cross each other's edges, also those far from the other geometry,
+    // which are left out: there it is not known what is inside of what.
+    let mut clip: [Option<Rect<f64>>; 2] = [None; 2];
+    let collection = |(g, ..): &KeptGeometry<'_>| matches!(g, Geometry::GeometryCollection(_));
+    let can_overlap = parts.iter().any(Option::is_some) || both.iter().any(collection);
     for (of, (g, ..)) in both.iter().enumerate() {
         if !matches!(g, Geometry::GeometryCollection(_)) {
             // Without a box the other one is empty, and all of this one is looked at.
             members.window[of] = Window::new(both[1 - of].0, both[of].2.is_some());
+            if parts[of].is_some() {
+                clip[of] = members.window[of].as_mut().map(Window::widen);
+            }
         }
     }
     for (of, (g, edges, boxes)) in both.into_iter().enumerate() {
@@ -579,27 +629,50 @@ fn relate_kept(both: [KeptGeometry<'_>; 2], parts: [Option<&[Geom]>; 2]) -> Inte
                 cuts.push(cut);
             }
         });
+        if let Some(known) = clip[own] {
+            cuts.extend(cuts_at(s, known));
+        }
         cuts.sort_by(|a, b| a.t.total_cmp(&b.t));
         touched.sort_by(f64::total_cmp);
         crossed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let pass = |t: f64, around: &mut Option<Vec<(usize, usize)>>| {
-            if touched.binary_search_by(|x| x.total_cmp(&t)).is_ok() {
+        let pass = |place: &[Cut], around: &mut Option<Vec<(usize, usize)>>| {
+            let (from, to) = (place[0].t, place[place.len() - 1].t);
+            let at = touched.partition_point(|t| *t < from);
+            if touched.get(at).is_some_and(|t| *t <= to) {
                 *around = None;
             }
             let Some(inside) = around else { return };
-            let first = crossed.partition_point(|c| c.0 < t);
-            for (_, polygon) in crossed[first..].iter().take_while(|c| c.0 == t) {
+            let first = crossed.partition_point(|c| c.0 < from);
+            for (_, polygon) in crossed[first..].iter().take_while(|c| c.0 <= to) {
                 match inside.iter().position(|p| p == polygon) {
                     Some(at) => _ = inside.swap_remove(at),
                     None => inside.push(*polygon),
                 }
             }
         };
-        // Cuts at one place may have coordinates that differ in the last digit.
-        let groups: Vec<&[Cut]> = cuts.chunk_by(|a, b| a.t == b.t).collect();
+        // Cuts at one place may have coordinates that differ in the last digit. Where `s` goes from
+        // one polygon into the next, their edges are crossed at one place, though rounding can
+        // leave a gap.
+        let gap = if can_overlap { rounding(s) } else { 0.0 };
+        let one_place = |a: &Cut, b: &Cut| {
+            let d = b.at - a.at;
+            a.t == b.t || d.x.abs().max(d.y.abs()) < gap
+        };
+        let groups: Vec<&[Cut]> = cuts.chunk_by(one_place).collect();
         for w in groups.windows(2) {
             tick_over(along.len());
-            let (from, to) = (w[0][0], w[1][0]);
+            let (from, to) = (w[0][w[0].len() - 1], w[1][0]);
+            let middle = (from.at + to.at) / 2.0;
+            if clip[own].is_some_and(|known| !known.intersects(&middle)) {
+                // The union reaches past the other geometry here, and so does its edge.
+                for (place, dimension) in [(Position::Interior, 2), (Position::Boundary, 1)] {
+                    let mut places = [Position::Exterior; 2];
+                    places[own] = place;
+                    cells.meet(places, dimension);
+                }
+                around = None;
+                continue;
+            }
             let mut places = [Place::default(); 2];
             let mut edge_of = Vec::new();
             for (part, i, same_way) in &along {
@@ -622,8 +695,8 @@ fn relate_kept(both: [KeptGeometry<'_>; 2], parts: [Option<&[Geom]>; 2]) -> Inte
                     }
                 }
             }
-            pass(from.t, &mut around);
-            let inside = around.get_or_insert_with(|| areas.around((from.at + to.at) / 2.0));
+            pass(w[0], &mut around);
+            let inside = around.get_or_insert_with(|| areas.around(middle));
             tick_over(inside.len());
             for (polygon, of) in inside.iter() {
                 if !edge_of.contains(polygon) {
@@ -650,7 +723,7 @@ fn relate_kept(both: [KeptGeometry<'_>; 2], parts: [Option<&[Geom]>; 2]) -> Inte
                 fits(nodes.capacity() * NODE_BYTES);
             }
         }
-        pass(1.0, &mut around);
+        pass(groups[groups.len() - 1], &mut around);
     }
     for p in members.points.iter().flat_map(HashMap::values) {
         nodes.entry(key(*p)).or_insert_with(|| {

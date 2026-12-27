@@ -1253,27 +1253,40 @@ mod tests {
 
     /// Zones whose parts share an edge or a piece of one, fill a hole or overlap (#2492), and the
     /// same places as one valid polygon.
-    const ZONES: [(&str, &str); 5] = [
+    const ZONES: [(&str, &str); 7] = [
         (
             "((0 0, 4 0, 4 4, 0 4, 0 0)), ((4 0, 8 0, 8 4, 4 4, 4 0))",
-            "(0 0, 8 0, 8 4, 0 4, 0 0)",
+            "POLYGON((0 0, 8 0, 8 4, 0 4, 0 0))",
         ),
         (
             "((0 0, 4 0, 4 4, 0 4, 0 0)), ((4 1, 8 1, 8 3, 4 3, 4 1))",
-            "(0 0, 4 0, 4 1, 8 1, 8 3, 4 3, 4 4, 0 4, 0 0)",
+            "POLYGON((0 0, 4 0, 4 1, 8 1, 8 3, 4 3, 4 4, 0 4, 0 0))",
         ),
         (
             "((0 0, 8 0, 8 4, 0 4, 0 0), (3 1, 3 3, 5 3, 5 1, 3 1)), ((3 1, 5 1, 5 3, 3 3, 3 1))",
-            "(0 0, 8 0, 8 4, 0 4, 0 0)",
+            "POLYGON((0 0, 8 0, 8 4, 0 4, 0 0))",
         ),
         (
             "((0 0, 5 0, 5 4, 0 4, 0 0)), ((3 0, 8 0, 8 4, 3 4, 3 0))",
-            "(0 0, 8 0, 8 4, 0 4, 0 0)",
+            "POLYGON((0 0, 8 0, 8 4, 0 4, 0 0))",
         ),
         (
             "((0 0, 4 0, 4 2, 0 2, 0 0)), ((4 0, 8 0, 8 2, 4 2, 4 0)), \
              ((0 2, 4 2, 4 4, 0 4, 0 2)), ((4 2, 8 2, 8 4, 4 4, 4 2))",
-            "(0 0, 8 0, 8 4, 0 4, 0 0)",
+            "POLYGON((0 0, 8 0, 8 4, 0 4, 0 0))",
+        ),
+        // A part across the edge of a hole, over another part.
+        (
+            "((0 0, 10 0, 10 10, 0 10, 0 0), (2 2, 8 2, 8 8, 2 8, 2 2)), \
+             ((2 2, 5 2, 5 8, 2 8, 2 2)), ((4 3, 9 3, 9 6, 4 6, 4 3)), \
+             ((10 10, 14 10, 14 14, 10 14, 10 10))",
+            "MULTIPOLYGON(((0 0, 10 0, 10 10, 0 10, 0 0), (5 2, 8 2, 8 3, 5 3, 5 2), \
+             (5 6, 8 6, 8 8, 5 8, 5 6)), ((10 10, 14 10, 14 14, 10 14, 10 10)))",
+        ),
+        // Three in a chain.
+        (
+            "((0 0, 4 0, 4 3, 0 3, 0 0)), ((3 1, 7 1, 7 4, 3 4, 3 1)), ((6 0, 9 0, 9 2, 6 2, 6 0))",
+            "POLYGON((0 0, 4 0, 4 1, 6 1, 6 0, 9 0, 9 2, 7 2, 7 4, 3 4, 3 3, 0 3, 0 0))",
         ),
     ];
 
@@ -1303,10 +1316,7 @@ mod tests {
             }
         }
         for (parts, one) in ZONES {
-            let (zone, one) = (
-                g(&format!("MULTIPOLYGON({parts})")),
-                g(&format!("POLYGON({one})")),
-            );
+            let (zone, one) = (g(&format!("MULTIPOLYGON({parts})")), g(one));
             assert!(zone.parts().is_some(), "{parts}");
             assert!(matrix_of(&zone, &one).is_equal_topo(), "{parts}");
             for shape in &shapes {
@@ -1344,6 +1354,90 @@ mod tests {
             }
         }
     }
+
+    /// Rectangles and frames that overlap in every way, against their union.
+    #[test]
+    fn random_parts_are_one_area() {
+        let mut state = 11u64;
+        let mut next = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            i32::try_from((state >> 20) % n).unwrap()
+        };
+        let mut compared = 0;
+        for turn in 0..RANDOM_ZONES {
+            // Whole coordinates, and those of a national grid, which are rounded: there the shapes
+            // lie beside the corners, as only rounding would say on which side of one they are.
+            let place = |x: i32, y: i32, beside: f64| match turn % 2 {
+                0 => format!("{} {}", f64::from(x) / 2.0, f64::from(y) / 2.0),
+                _ => format!(
+                    "{} {}",
+                    150_000.1 + (f64::from(x) + beside) * 0.3,
+                    170_000.7 + (f64::from(y) + beside * beside) * 0.3
+                ),
+            };
+            let at = |x: i32, y: i32| place(x, y, 0.0);
+            let ring = |x: i32, y: i32, r: i32, t: i32| {
+                let corners = [(x, y), (r, y), (r, t), (x, t), (x, y)];
+                format!("({})", corners.map(|(x, y)| at(x, y)).join(", "))
+            };
+            let parts: Vec<String> = (0..2 + next(4))
+                .map(|_| {
+                    let (x, y) = (next(8) * 2, next(8) * 2);
+                    let (w, h) = (2 + next(5) * 2, 2 + next(5) * 2);
+                    let outer = ring(x, y, x + w, y + h);
+                    match w > 4 && h > 4 && next(2) == 0 {
+                        true => format!("({outer}, {})", ring(x + 2, y + 2, x + w - 2, y + h - 2)),
+                        false => format!("({outer})"),
+                    }
+                })
+                .collect();
+            let zone = g(&format!("MULTIPOLYGON({})", parts.join(", ")));
+            if zone.parts().is_none() {
+                continue;
+            }
+            let one = Geom::new(crate::setops::unary_union(&zone.geometry), Crs::Crs84);
+            let members: Vec<String> = parts.iter().map(|p| format!("POLYGON{p}")).collect();
+            let members = g(&format!("GEOMETRYCOLLECTION({})", members.join(", ")));
+            assert!(crate::valid::is_valid(&one.geometry), "{parts:?}");
+            let at = |x: i32, y: i32| place(x, y, 0.137);
+            let ring = |x: i32, y: i32, r: i32, t: i32| {
+                let corners = [(x, y), (r, y), (r, t), (x, t), (x, y)];
+                format!("({})", corners.map(|(x, y)| at(x, y)).join(", "))
+            };
+            for i in 0..40 {
+                let (x, y, r, t) = (next(28) - 1, next(28) - 1, next(28) - 1, next(28) - 1);
+                let shape = match i % 4 {
+                    0 => format!("POINT({})", at(x, y)),
+                    1 if x != r && y != t => format!("POLYGON({})", ring(x, y, r, t)),
+                    2 if x != r && y != t => {
+                        format!(
+                            "POLYGON(({}, {}, {}, {}))",
+                            at(x, y),
+                            at(r, y),
+                            at(r, t),
+                            at(x, y)
+                        )
+                    }
+                    _ if (x, y) != (r, t) => format!("LINESTRING({}, {})", at(x, y), at(r, t)),
+                    _ => continue,
+                };
+                let shape = g(&shape);
+                let right = text(&matrix_of(&shape, &one));
+                let ours = text(&matrix_of(&shape, &zone));
+                assert_eq!(ours, right, "{:?} {parts:?}", shape.geometry);
+                let back = text(&transpose(relate(&zone, &shape)));
+                assert_eq!(back, right, "{:?} {parts:?}", shape.geometry);
+                let ours = text(&relate(&shape, &members));
+                assert_eq!(ours, right, "{:?} {parts:?}", shape.geometry);
+                compared += 1;
+            }
+        }
+        assert!(compared > 20 * RANDOM_ZONES, "{compared}");
+    }
+
+    const RANDOM_ZONES: usize = 200;
 
     /// Only parts that meet in more than points: any other multipolygon keeps its edges.
     #[test]
