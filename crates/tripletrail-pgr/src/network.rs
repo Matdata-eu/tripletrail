@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::sync::LockUnpoisoned;
 use tripletrail_routing::{Cch, FxMap, FxSet, Graph, GraphBuilder, InternedGraph};
-use tripletrail_store::{Dataset, IdRows, RowView, Snapshot, TermId};
+use tripletrail_store::{Dataset, IdRows, RowView, Snapshot, SubSelects, TermId};
 
 /// The state of a built network, as `tt:networkInfo` reports it.
 #[derive(Debug, Clone)]
@@ -374,20 +374,25 @@ impl Network {
         directed: bool,
     ) -> Result<Self, PgrError> {
         let held = HeldRows::new(None);
-        Self::build_prefixed(store, None, None, evaluator, pattern, directed, "", &held)
+        let plain = SubSelects::default();
+        Self::build_prefixed(
+            store, None, None, evaluator, &plain, pattern, directed, "", &held,
+        )
     }
 
     /// Like [`Network::build`], reading the columns whose names start with `prefix`
     /// (`?fine_id ?fine_source ...` for the fine network of hierarchical routing).
     /// `dataset`: the graphs the edge sub-select reads (a caller limited to some graphs,
     /// #203); `None` reads the store's own. `rows`: what a caller under row rules sees
-    /// (#202); `None` reads every row. `held` counts the edges' memory.
+    /// (#202); `None` reads every row. `sub_selects` plans the edge sub-select. `held` counts
+    /// the edges' memory.
     #[allow(clippy::too_many_arguments)]
     pub fn build_prefixed(
         store: &Dataset,
         dataset: Option<&QueryDataset>,
         rows: Option<&RowView>,
         evaluator: &(dyn Fn() -> SparqlEvaluator + Sync),
+        sub_selects: &SubSelects,
         pattern: &GraphPattern,
         directed: bool,
         prefix: &str,
@@ -404,6 +409,7 @@ impl Network {
             view: view.as_ref(),
             dataset,
             rows,
+            sub_selects,
             prefix,
             held,
         };
@@ -539,12 +545,15 @@ impl Network {
         let mut columns = None;
         let mut rows = Vec::new();
         let held = HeldRows::new(None);
+        // A few edges by id: the evaluator reads them as they are written.
+        let sub_selects = &SubSelects::default();
         tripletrail_store::table_scope(|| {
             let read = Read {
                 store,
                 view: Some(&view),
                 dataset,
                 rows: None,
+                sub_selects,
                 prefix,
                 held: &held,
             };
@@ -845,6 +854,7 @@ struct Read<'a> {
     view: Option<&'a Snapshot>,
     dataset: Option<&'a QueryDataset>,
     rows: Option<&'a RowView>,
+    sub_selects: &'a SubSelects,
     /// What the names of the columns start with.
     prefix: &'a str,
     /// Counts the memory of the edges.
@@ -862,16 +872,18 @@ fn edge_rows(
         pattern: pattern.clone(),
         base_iri: None,
     };
-    let mut prepared = evaluator.for_query(query);
-    if let Some(d) = read.dataset {
-        *prepared.dataset_mut() = d.clone();
-    }
     let prefix = read.prefix;
-    let QueryResults::Solutions(solutions) = match read.view {
-        Some(view) => read.store.execute_on(prepared, Some(view.clone())),
-        None => read.store.execute_in(prepared, read.rows),
-    }
-    .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?
+    let QueryResults::Solutions(solutions) = read
+        .sub_selects
+        .evaluate(
+            read.store,
+            evaluator,
+            query,
+            read.dataset,
+            read.rows,
+            read.view,
+        )
+        .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?
     else {
         return Err(PgrError::Request("the edge query must be a SELECT".into()));
     };

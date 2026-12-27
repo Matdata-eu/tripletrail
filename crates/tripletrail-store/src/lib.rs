@@ -40,6 +40,7 @@ mod rows;
 mod segment;
 mod stats;
 mod steps;
+mod sub_select;
 mod table;
 mod update;
 mod upgrade;
@@ -110,6 +111,7 @@ pub use id::{DateTimeValue, Kind, Numeric, TermId};
 pub use ranks::StringRanks;
 pub use rows::{RowFilter, SharedHidden};
 pub use steps::LoadStep;
+pub use sub_select::{Planned, SubSelects};
 pub use table::{is_table_column, register_table, register_table_with_terms, table_scope};
 pub use update::{
     PrepareWhere, RowGuard, RowsOn, RunWhere, STORED_DEFAULT_GRAPH, UpdateError, WhereRead,
