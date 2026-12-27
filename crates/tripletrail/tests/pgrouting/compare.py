@@ -293,6 +293,13 @@ def calls(rnd, net, kind):
     yield f"TSP matrix=dijkstra start_id={a}"
     yield f"TSP matrix=dijkstra start_id={a} end_id={b}"
     yield f"TSPeuclidean coordinates start_id={a}"
+    # Numbers of their own, so that adding calls here leaves the networks after this one as they are.
+    rnd = random.Random(f"{a} {b}")
+    for d in both:
+        side = "b" if d else "r"
+        for far in (60, 150):
+            yield f"drivingDistance edges=plain start={some(3)} distance={far}{d} equicost=true"
+            yield f"withPointsDD edges=plain points start=-1,{some(2)} distance={far} driving_side={side}{d} details=true equicost=true"
 
 
 def sql_of(net, call):

@@ -27,9 +27,9 @@ use tripletrail_routing::{
     Period, Restriction, Restrictions, SearchSpace, ShortestTree, TimeTable, alternative_routes,
     astar, bd_dijkstra, bellman_ford, binary_bfs, cch_dijkstra, chinese_postman, circuits,
     connected_components, cut_vertices_and_edges, dag_shortest_paths, dijkstra, dijkstra_between,
-    dijkstra_nearest, driving_distance, edge_disjoint_paths, edward_moore, fewest_left_out, ksp,
-    minimum_spanning_forest, staged_routes, strong_components, td_dijkstra, trsp, trsp_avoiding,
-    turn_restricted_path,
+    dijkstra_nearest, driving_distance, driving_distance_equicost, edge_disjoint_paths,
+    edward_moore, fewest_left_out, ksp, minimum_spanning_forest, staged_routes, strong_components,
+    td_dijkstra, trsp, trsp_avoiding, turn_restricted_path,
 };
 use tripletrail_store::{Dataset, RowView};
 
@@ -1824,9 +1824,16 @@ impl PgrService {
                 PgrFunction::DrivingDistance => {
                     let max = request.distance.unwrap_or(f64::INFINITY);
                     let mut seq = 0i64;
-                    for &(s, _) in &starts {
+                    let runs = if request.equicost { 1 } else { starts.len() };
+                    for run in 0..runs {
                         go_on()?;
-                        for n in driving_distance(graph, a, s, max) {
+                        let reached = if request.equicost {
+                            let starts: Vec<u32> = starts.iter().map(|s| s.0).collect();
+                            driving_distance_equicost(graph, &starts, max)
+                        } else {
+                            driving_distance(graph, a, starts[run].0, max)
+                        };
+                        for n in reached {
                             seq += 1;
                             let cell = |c: &Column| -> Option<Term> {
                                 match c {
@@ -1837,6 +1844,7 @@ impl PgrService {
                                     Column::Node => Some(g.vertices[n.node as usize].clone()),
                                     Column::Pred => Some(g.vertices[n.pred as usize].clone()),
                                     Column::Edge => n.edge.map(|e| g.edges[e as usize].clone()),
+                                    Column::Depth => Some(Literal::from(i64::from(n.depth)).into()),
                                     Column::Cost => Some(Literal::from(n.cost).into()),
                                     Column::AggCost => Some(Literal::from(n.agg_cost).into()),
                                     Column::Geom => {
@@ -2395,7 +2403,7 @@ impl<'a> Writer<'a> {
                     }
                     Column::Leg => leg.map(|(_, (number, _))| Literal::from(number).into()),
                     Column::Vehicle => leg.map(|(l, (_, vehicle))| l.vehicles[vehicle].clone()),
-                    Column::Pred | Column::Component | Column::Size => None,
+                    Column::Pred | Column::Depth | Column::Component | Column::Size => None,
                 }
             };
             rows.push(self.columns.iter().map(cell).collect());
@@ -2458,6 +2466,8 @@ enum Column {
     Cost,
     AggCost,
     Pred,
+    /// The number of edges from the start (pgr_drivingDistance).
+    Depth,
     PathId,
     RouteAggCost,
     Component,
@@ -2486,7 +2496,7 @@ enum Column {
 }
 
 /// The names of the result columns ([`Column::parse`]), for suggestions.
-const COLUMNS: [&str; 29] = [
+const COLUMNS: [&str; 30] = [
     "seq",
     "path_seq",
     "start_vid",
@@ -2497,6 +2507,7 @@ const COLUMNS: [&str; 29] = [
     "cost",
     "agg_cost",
     "pred",
+    "depth",
     "path_id",
     "route_agg_cost",
     "component",
@@ -2530,6 +2541,7 @@ impl Column {
             "cost" => Self::Cost,
             "agg_cost" => Self::AggCost,
             "pred" => Self::Pred,
+            "depth" => Self::Depth,
             "path_id" => Self::PathId,
             "route_agg_cost" => Self::RouteAggCost,
             "component" => Self::Component,
@@ -2567,6 +2579,13 @@ impl Column {
         if matches!(c, Self::Size) && !components {
             return Err(PgrError::Request(format!(
                 "{} is a result column of the component functions only",
+                written(name)
+            )));
+        }
+        if matches!(c, Self::Depth) && function != PgrFunction::DrivingDistance {
+            return Err(PgrError::Request(format!(
+                "{} is a result column of the driving distances, the searches and the spanning \
+                 trees from a root only",
                 written(name)
             )));
         }
