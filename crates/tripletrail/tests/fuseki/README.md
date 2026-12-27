@@ -58,7 +58,6 @@ Some of those are expected, and are no fault:
 - `SUM` of a single number, which Jena gives with the type and the text of that number (`"01"`,
   `xsd:int`);
 - a row that Jena loses: one of two equal rows of a `VALUES` beside a `SELECT DISTINCT`, or the second
-  half of `(ex:p/^ex:r)|^(ex:p/ex:r)`.
-
-Still open: a path of zero steps from a fixed term in `GRAPH ?g`
-([#2586](https://github.com/Matdata-eu/tripletrail/issues/2586)).
+  half of `(ex:p/^ex:r)|^(ex:p/ex:r)`;
+- a path of zero steps from a fixed term in `GRAPH ?g`: a row for each named graph takes three to four
+  times as long, on 1,000 and on 20,000 graphs (#2586).

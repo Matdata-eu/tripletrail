@@ -1168,6 +1168,7 @@ https://example.org/rail#signal7,https://example.org/rail#Signal
 | Query | TripleTrail | Fuseki |
 |---|---|---|
 | `ex:a ex:p* ex:a`, and `ex:a` is in no triple | matches, as SPARQL has it | no match, but `ex:a ex:p* ?x` gives `ex:a` |
+| `GRAPH ?g { ex:a ex:p* ?x }`, or with `?` | the named graphs that hold `ex:a`; all of them when none does | every named graph, also those where `ex:a` is only paired with itself |
 | `WITH ex:new INSERT { … } WHERE { }`, and `ex:new` does not exist | inserts | inserts nothing, though a `WHERE` with only an `OPTIONAL` does on a TDB2 dataset |
 | `?x IN ()` when `?x` has no value | false | an error |
 | `"NaN"^^xsd:double > 1`, and `<=` or `>=` between two of `NaN` | false, as in XPath | true |
