@@ -103,6 +103,11 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
 - A number at the end of its range no longer overflows (#2496): `st:ST_InteriorRingN` has no value
   for the smallest integer, and routing refuses a start time whose year or hour is too large to count
   with, where it computed with a wrong time.
+- `xsd:decimal()` of an `xsd:int`, an `xsd:long` or another type derived from `xsd:integer` gives
+  the number, as Fuseki does. It gave no value, so a `FILTER` on it dropped the row. The casts to
+  integer types and the numeric `fn:`, `math:` and `afn:` functions also read integers of up to 128
+  bits, and those functions give no value for a literal outside its type, such as
+  `"300"^^xsd:byte` (#2573).
 
 ## 1.0.0-rc.1 - 2026-12-27
 

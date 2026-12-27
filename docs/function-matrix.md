@@ -268,7 +268,7 @@ need rows: use the property function `apf:strSplit` (D.3).
 | `fn:format-dateTime`, `format-date`, `format-time` (picture strings) | ✅ | English names, ISO calendar; components `Y M D d F H h P m s f Z z` with digit, name (`N`, `n`, `Nn`) and width (`,*-3`) modifiers. Written with #233 (D.2). |
 | `math:pi`, `exp`, `exp10`, `log`, `log10`, `pow`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2` | ✅ | `xsd:double` results. |
 | `afn:localname`, `namespace`, `bnode`, `sprintf`, `strjoin`, `substr`, `substring`, `min`, `max`, `pi`, `e`, `sqrt`, `now`, `sha1sum` | ✅ | `localname` is the longest XML name at the end of the IRI, as in Jena. `sprintf`: Java's `%s %d %f %e %x %c %%`, flags, width, precision, `%2$s`. |
-| Casts `xsd:long`, `int`, `short`, `byte`, `unsignedLong`/`Int`/`Short`/`Byte`, `nonNegativeInteger`, `positiveInteger`, `nonPositiveInteger`, `negativeInteger`, `anyURI` | ✅ | Range-checked. The evaluator keeps computed integers as `xsd:integer`. |
+| Casts `xsd:long`, `int`, `short`, `byte`, `unsignedLong`/`Int`/`Short`/`Byte`, `nonNegativeInteger`, `positiveInteger`, `nonPositiveInteger`, `negativeInteger`, `anyURI` | ✅ | Range-checked, up to 128 bits. The evaluator keeps computed integers as `xsd:integer`. |
 | `fn:normalize-unicode`, collations, `afn:adjust-to-timezone`, Jena aggregates `agg:stdev` etc. | ⬜ | The aggregates belong to #190. |
 
 ### D.2 ETL helpers (#233)
