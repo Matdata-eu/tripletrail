@@ -1360,6 +1360,8 @@ for this version by name. No change to the store format is planned between this 
 - After an upgrade, a browser loads the new version's query editor, map and table libraries at once.
   It could keep those of the old version for up to 24 hours, and the Query page then showed the
   result of an update as raw HTML (#2430).
+- The union of many areas that have one corner in common, with `st:ST_Union`, `st:ST_UnaryUnion` or
+  `geof:aggUnion`, is valid and has every one of them.
 
 ## 0.7.0 - 2026-12-23
 
