@@ -357,6 +357,41 @@ fn time_dependent_routes() {
     );
 }
 
+/// An edge with the cost -1 exists at its departures only (#2250).
+#[test]
+fn timetable_journeys() {
+    let e = engine();
+    let journey = |departure: u32, extra: &str| {
+        rows(
+            &e,
+            &format!(
+                r#"SELECT ?node ?edge ?t WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] tt:function tt:routeAt ; pgr:start_vid ex:a ; pgr:end_vid ex:c ; {extra}
+               tt:departure {departure} ;
+               pgr:seq ?seq ; pgr:node ?node ; pgr:edge ?edge ; tt:time ?t .
+            {{ SELECT ?id ?source ?target ?cost ?c_line WHERE {{
+                VALUES (?id ?source ?target ?cost ?c_line) {{
+                  (ex:ride ex:a ex:b -1 1) (ex:walk ex:b ex:c 5 0) }} }} }}
+            {{ SELECT ?edge ?t_from ?t_to ?t_cost WHERE {{
+                VALUES (?edge ?t_from ?t_to ?t_cost) {{
+                  (ex:ride 200 201 60) (ex:ride 100 101 60) }} }} }} }} }} ORDER BY ?seq"#
+            ),
+        )
+    };
+    let arrivals = |r: Vec<Vec<Option<String>>>| -> Vec<String> {
+        r.into_iter().map(|r| r[2].clone().unwrap()).collect()
+    };
+    assert_eq!(arrivals(journey(50, "")), ["50", "160", "165"]);
+    assert_eq!(arrivals(journey(101, "")), ["101", "260", "265"]);
+    // After the last departure, and when a constraint leaves the ride out: no journey.
+    assert!(journey(201, "").is_empty());
+    assert!(journey(50, "tt:constraint \"?c_line = 0\" ;").is_empty());
+    assert_eq!(
+        arrivals(journey(50, "tt:constraint \"?c_line < 2\" ;")),
+        ["50", "160", "165"]
+    );
+}
+
 #[test]
 fn hierarchical_routes() {
     let e = engine();

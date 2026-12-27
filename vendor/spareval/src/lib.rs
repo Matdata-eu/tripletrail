@@ -5,6 +5,8 @@
 #![doc(html_logo_url = "https://raw.githubusercontent.com/oxigraph/oxigraph/main/logo.svg")]
 
 mod dataset;
+#[cfg(feature = "sep-0002")]
+mod duration;
 mod error;
 mod eval;
 mod expression;

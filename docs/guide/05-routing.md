@@ -136,6 +136,29 @@ seq,station,km
 far, and the result rows join the rest of the query like any others: here they pick up the
 stations' names.
 
+A route without rows doesn't always mean that there is no way: a misspelt station gives none
+either. `/ds/why-empty`, or **Why empty** on the Query page, says which it is. Here the end is
+`ex:LGG`, which no section has:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/why-empty --data-urlencode 'query=
+  PREFIX ex:  <https://example.org/rail#>
+  PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+  PREFIX tt:  <http://w3id.org/tripletrail/fn#>
+  SELECT ?seq WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function pgr:pgr_dijkstra ;
+       pgr:start_vid ex:OTN ; pgr:end_vid ex:LGG ; pgr:directed false ; pgr:seq ?seq .
+    { SELECT ?id ?source ?target ?cost WHERE {
+        ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost } } } }'
+```
+
+<!-- test: output contains -->
+```text
+"kind":"end-not-in-network"
+"message":"The end <https://example.org/rail#LGG> is not in the network: it is not the ?source or ?target of any edge.
+```
+
 ## The fastest route
 
 Change the cost and you change what "best" means. With the cost in minutes at each section's
@@ -545,6 +568,57 @@ So Market is where the train has to stop. No rows mean that there is a route, an
 `tt:reason` means that no rule is to blame: the network itself
 [does not connect the two](../routing.md#why-there-is-no-route-ttrouteblockers).
 
+The cargo can go on from there in another train. `tt:routeStaged` finds one route over several
+vehicles: `?vehicle` names each of them next to its values, and a second table says where to change
+and what that costs, here as many kilometres as it is worth. The standard gauge train alone went
+through Junction, 27 km. A change at Market is better:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:    <https://example.org/rail#>
+PREFIX era:   <http://data.europa.eu/949/>
+PREFIX gauge: <http://data.europa.eu/949/concepts/nominal-track-gauges/>
+PREFIX pgr:   <http://w3id.org/tripletrail/pgr#>
+PREFIX tt:    <http://w3id.org/tripletrail/fn#>
+SELECT ?seq ?leg ?train ?at ?section ?km WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:routeStaged ;
+       pgr:start_vid ex:Harbour ; pgr:end_vid ex:Mill ; pgr:directed false ;
+       tt:rules ex:rinf ; tt:focus "c_track" ;
+       pgr:seq ?seq ; tt:leg ?leg ; tt:vehicle ?vehicle ;
+       pgr:node ?node ; pgr:edge ?edge ; pgr:agg_cost ?km .
+    VALUES (?vehicle ?v_property ?v_value) {
+      (ex:broadTrain era:wheelSetGauge gauge:1668)
+      (ex:standardTrain era:wheelSetGauge gauge:1435)
+    }
+    VALUES (?h_node ?h_from ?h_to ?h_cost) {
+      (ex:Market ex:broadTrain ex:standardTrain 3)
+    }
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?vehicle), "#") AS ?train)
+  BIND(STRAFTER(STR(?node), "#") AS ?at)
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+ORDER BY ?seq
+```
+
+<!-- test: output -->
+```text
+seq,leg,train,at,section,km
+1,1,broadTrain,Harbour,HarbourMarket,0
+2,1,broadTrain,Market,,15
+3,2,standardTrain,Market,MarketMill,18
+4,2,standardTrain,Mill,,23
+```
+
+The second row is the change of trains. A route changes at most twice, or as often as
+`tt:max_handovers` says; the reference has [the rest](../routing.md#one-route-over-several-vehicles-ttroutestaged).
+
 Data has gaps too. Say the line goes on from Mill to a Quarry, and nobody has recorded the gauge
 of its track. A track without a value passes, unless the rule says otherwise: with
 `compat:whenMissing compat:Fail` it fails, and with `compat:Unknown` the report says that it
@@ -902,6 +976,72 @@ https://example.org/rail#P9,90
 
 Without `FROM` the route takes `P1` and `P2`, the sections of the default graph. In an update,
 `USING` and `WITH` say the same.
+
+## A journey by timetable
+
+A traveller can't leave when they like: a train runs at its time. `tt:routeAt` finds the
+earliest arrival over edges that exist only at their departures. Here are the last trains of an
+evening, in a graph of their own, and the walk between two stations:
+
+<!-- test: update -->
+```sparql
+PREFIX ex:  <https://example.org/rail#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+INSERT DATA { GRAPH ex:timetable {
+  ex:IC2330 ex:from ex:OTN ; ex:to ex:BXC ; ex:minutes 22 ; ex:leaves "2026-06-01T23:30:00Z"^^xsd:dateTime .
+  ex:L2335  ex:from ex:OTN ; ex:to ex:LV ; ex:minutes 95 ; ex:leaves "2026-06-01T23:35:00Z"^^xsd:dateTime .
+  ex:IC0010 ex:from ex:BXN ; ex:to ex:LV ; ex:minutes 18 ; ex:leaves "2026-06-02T00:10:00Z"^^xsd:dateTime .
+  ex:IC0025 ex:from ex:BXN ; ex:to ex:LV ; ex:minutes 18 ; ex:leaves "2026-06-02T00:25:00Z"^^xsd:dateTime .
+  ex:walk   ex:from ex:BXC ; ex:to ex:BXN ; ex:minutes 25 .
+} }
+```
+
+A train gets the cost `-1`, "no edge", and a period that opens it for the second in which it
+leaves, with the time of the ride as its cost. The walk is an ordinary edge. Times are in seconds:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX tt:   <http://w3id.org/tripletrail/fn#>
+PREFIX xsd:  <http://www.w3.org/2001/XMLSchema#>
+SELECT ?station ?time ?take WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:routeAt ;
+       pgr:start_vid ex:OTN ; pgr:end_vid ex:LV ;
+       tt:departure "2026-06-01T23:20:00Z"^^xsd:dateTime ;
+       pgr:seq ?seq ; pgr:node ?node ; tt:time ?time ; pgr:edge ?take .
+    { SELECT ?id ?source ?target ?cost WHERE {
+        GRAPH ex:timetable {
+          ?id ex:from ?source ; ex:to ?target ; ex:minutes ?minutes .
+          OPTIONAL { ?id ex:leaves ?leaves }
+        }
+        BIND(IF(BOUND(?leaves), -1, ?minutes * 60) AS ?cost)
+    } }
+    { SELECT ?edge ?t_from ?t_to ?t_cost WHERE {
+        GRAPH ex:timetable { ?edge ex:leaves ?t_from ; ex:minutes ?minutes }
+        BIND(?t_from + "PT1S"^^xsd:dayTimeDuration AS ?t_to)
+        BIND(?minutes * 60 AS ?t_cost)
+    } }
+  }
+  ?node rdfs:label ?station .
+}
+ORDER BY ?seq
+```
+
+<!-- test: output -->
+```text
+station,time,take
+Ottignies,2026-06-01T23:20:00Z,https://example.org/rail#IC2330
+Brussels-Central,2026-06-01T23:52:00Z,https://example.org/rail#walk
+Brussels-North,2026-06-02T00:17:00Z,https://example.org/rail#IC0025
+Leuven,2026-06-02T00:43:00Z,
+```
+
+The traveller misses the train of 00:10, as the walk ends at 00:17, and takes the next. The slow
+direct train would arrive at 01:10. The rules for periods are in
+[time-dependent routing](../routing.md#time-dependent-routing).
 
 ## How far can you get
 

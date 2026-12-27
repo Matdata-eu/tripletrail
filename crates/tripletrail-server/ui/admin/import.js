@@ -53,6 +53,7 @@ window.TripleTrailImport = (function () {
       datasets = (await ui.api("GET", "/$/datasets")).datasets.map((d) => d.name).filter((n) => !n.startsWith("$"));
     } catch (e) { ui.fail(e); }
     let want = args[0] ? decodeURIComponent(args[0]) : null;
+    if (ui.unknownDataset(want, datasets)) return;
     if (!want || !datasets.includes(want)) want = ds && datasets.includes(ds) ? ds : ui.preferred(datasets);
     if (!want) { fill(root, el("p", { class: "muted loading" }, "No dataset to import into yet.")); return; }
     if (queue.length && queueFor && datasets.includes(queueFor)) want = queueFor;

@@ -3,7 +3,7 @@ use crate::network::{
     BuildStats, Constrained, Grades, Network, NetworkCache, Renewed, edge_key, number,
     predicates_read,
 };
-use crate::request::{EdgeSource, PgrFunction, Request, written};
+use crate::request::{EdgeSource, PgrFunction, ROUTE_STAGED, Request, written};
 use crate::shapes::Blocked;
 use crate::tables::{self, Row, Rows, View, go_on};
 use crate::{PGR, PGR_SERVICE, RAIL, TT, bound, geometry, local_name, shapes, time, topology};
@@ -19,17 +19,17 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tripletrail_geo::Crs;
 use tripletrail_geo::sync::LockUnpoisoned;
+use tripletrail_geo::{Crs, EmptyCall};
 use tripletrail_routing::cancel;
 use tripletrail_routing::{
-    Alternatives, Cch, CchSpace, CostMatrix, EdgeRow, Graph, Heuristic, InternedGraph, Path,
-    Period, Restriction, Restrictions, SearchSpace, ShortestTree, TimeTable, alternative_routes,
-    astar, bd_dijkstra, bellman_ford, binary_bfs, cch_dijkstra, chinese_postman, circuits,
-    connected_components, cut_vertices_and_edges, dag_shortest_paths, dijkstra, dijkstra_between,
-    dijkstra_nearest, driving_distance, edge_disjoint_paths, edward_moore, fewest_left_out, ksp,
-    minimum_spanning_forest, strong_components, td_dijkstra, trsp, trsp_avoiding,
-    turn_restricted_path,
+    Alternatives, Cch, CchSpace, CostMatrix, EdgeRow, Graph, Handover, Heuristic, InternedGraph,
+    Path, Period, Restriction, Restrictions, SearchSpace, ShortestTree, TimeTable,
+    alternative_routes, astar, bd_dijkstra, bellman_ford, binary_bfs, cch_dijkstra,
+    chinese_postman, circuits, connected_components, cut_vertices_and_edges, dag_shortest_paths,
+    dijkstra, dijkstra_between, dijkstra_nearest, driving_distance, edge_disjoint_paths,
+    edward_moore, fewest_left_out, ksp, minimum_spanning_forest, staged_routes, strong_components,
+    td_dijkstra, trsp, trsp_avoiding, turn_restricted_path,
 };
 use tripletrail_store::{Dataset, RowView};
 
@@ -908,6 +908,7 @@ impl PgrService {
             PgrFunction::RouteHierarchical | PgrFunction::Refine => {
                 self.run_hierarchical(request, &columns)?
             }
+            PgrFunction::RouteStaged => self.run_staged(request, &columns)?,
             _ => self.run_paths(request, &columns)?,
         };
         let solutions = rows
@@ -1069,6 +1070,154 @@ impl PgrService {
         )
     }
 
+    /// `tt:routeStaged` (#947): the cheapest route from each start to each end over the
+    /// networks of all the vehicles, with the places to change between them.
+    fn run_staged(&self, request: &Request, columns: &[Column]) -> Result<Vec<Row>, PgrError> {
+        let (network, cache_hit) = self.network(request)?;
+        let given = required(request.vehicle_values.as_ref(), "the vehicles")?;
+        let (variables, rows) = self.select(given)?;
+        let given = bound::Table { variables, rows };
+        let vehicles = given.values_of(&Variable::new_unchecked("vehicle"));
+        if vehicles.len() > MAX_STAGED {
+            return Err(PgrError::Request(format!(
+                "tt:{ROUTE_STAGED} takes at most {MAX_STAGED} vehicles, not {}",
+                vehicles.len()
+            )));
+        }
+        // Held for the whole search: the network keeps fewer of them than there may be vehicles.
+        let mut filtered = Vec::with_capacity(vehicles.len());
+        let mut stats = QueryStats {
+            cache_hit,
+            build: network.stats,
+            ..QueryStats::default()
+        };
+        for vehicle in &vehicles {
+            go_on()?;
+            let mut own = request.clone();
+            own.vehicle = Some(vehicle.clone());
+            own.give(&given.variables, &given.rows)?;
+            let (c, built) = required(self.filtered(&network, &own)?, "tt:rules")?;
+            if built {
+                stats.constraint += c.build;
+                stats.rules_checked += c.rules_checked;
+            }
+            filtered.push(c);
+        }
+        let mut points = Vec::new();
+        let augmented;
+        let masked: Vec<Graph>;
+        let (g, graphs): (_, Vec<&Graph>) = match &request.points {
+            Some(pattern) => {
+                points = self.points(&network, pattern)?;
+                augmented = network.graph.with_points(&points, request.directed);
+                masked = filtered
+                    .iter()
+                    .map(|c| {
+                        let left = augmented.graph.without_edges(&c.disabled);
+                        match c.penalties() {
+                            Some(penalties) => left.with_penalties(penalties),
+                            None => left,
+                        }
+                    })
+                    .collect();
+                (&augmented, masked.iter().collect())
+            }
+            None => (&network.graph, filtered.iter().map(|c| &c.graph).collect()),
+        };
+        let handovers = self.handovers(request, g, &vehicles)?;
+        let targets: Vec<u32> = request
+            .end_vids
+            .iter()
+            .filter_map(|t| g.vertex_id(t))
+            .collect();
+        let grades: Vec<Option<&Grades>> = filtered.iter().map(|c| c.grades.as_ref()).collect();
+        let mut w = Writer::new(&network, g, columns, &points);
+        let mut rows = Rows::default();
+        let start = Instant::now();
+        for s in request.start_vids.iter().filter_map(|t| g.vertex_id(t)) {
+            go_on()?;
+            let found = staged_routes(&graphs, &handovers, request.max_handovers, s, &targets);
+            for route in found.into_iter().flatten() {
+                if route.path.start_vid == route.path.end_vid {
+                    continue;
+                }
+                let mut leg = 1;
+                let steps = route.path.steps.iter().zip(&route.networks);
+                let legs = Legs {
+                    steps: steps
+                        .map(|(step, &vehicle)| {
+                            let of = (leg, vehicle as usize);
+                            // The next leg starts after a handover.
+                            leg += i64::from(step.edge.is_none());
+                            of
+                        })
+                        .collect(),
+                    vehicles: &vehicles,
+                    grades: &grades,
+                };
+                let extra = Extra {
+                    legs: Some(&legs),
+                    ..Extra::default()
+                };
+                let path = if filtered.iter().any(|c| c.penalties().is_some()) {
+                    w.without_penalties(route.path, |i| grades[legs.steps[i].1]?.penalties.as_ref())
+                } else {
+                    route.path
+                };
+                w.path(&mut rows, &path, 1, 0.0, &extra);
+            }
+        }
+        let rows = rows.into_vec();
+        stats.search = start.elapsed();
+        stats.result_rows = rows.len();
+        *self.stats.lock_unpoisoned() = stats;
+        Ok(rows)
+    }
+
+    /// The places to change between `vehicles` that the request gives. A place that is not in
+    /// the network and a vehicle that is not one of these are left out: the rows may be of
+    /// more than this route.
+    fn handovers(
+        &self,
+        request: &Request,
+        g: &InternedGraph<Term>,
+        vehicles: &[Term],
+    ) -> Result<Vec<Handover>, PgrError> {
+        let pattern = required(request.handovers.as_ref(), "the handovers")?;
+        let (variables, rows) = self.select(pattern)?;
+        let position = |name: &str| variables.iter().position(|v| v.as_str() == name);
+        let (Some(node), Some(cost)) = (position("h_node"), position("h_cost")) else {
+            unreachable!("checked by Request::parse")
+        };
+        let (from, to) = (position("h_from"), position("h_to"));
+        let mut handovers = Vec::new();
+        for row in &rows {
+            // `None`: a vehicle that is not one of these; `Some(None)`: any.
+            let vehicle = |column: Option<usize>| match column.and_then(|i| row[i].as_ref()) {
+                Some(t) => Some(Some(vehicles.iter().position(|v| v == t)? as u32)),
+                None => Some(None),
+            };
+            let place = row[node].as_ref().and_then(|t| g.vertex_id(t));
+            let (Some(node), Some(from), Some(to)) = (place, vehicle(from), vehicle(to)) else {
+                continue;
+            };
+            let cost = row[cost].as_ref();
+            let Some(cost) = cost.and_then(number).filter(|c| c.is_finite() && *c >= 0.0) else {
+                return Err(PgrError::Request(format!(
+                    "?h_cost is a number of at least 0, not {}",
+                    cost.map_or_else(|| "unbound".to_owned(), Term::to_string)
+                )));
+            };
+            handovers.push(Handover {
+                node,
+                from,
+                to,
+                cost,
+            });
+        }
+        Ok(handovers)
+    }
+
     fn run_paths(&self, request: &Request, columns: &[Column]) -> Result<Vec<Row>, PgrError> {
         let (network, cache_hit) = self.network(request)?;
         let restrictions = match &request.restrictions {
@@ -1103,7 +1252,7 @@ impl PgrService {
             (Some(c), None) => &c.graph,
             (Some(c), Some(_)) => {
                 let left = g.graph.without_edges(&c.disabled);
-                masked = match c.grades.as_ref().and_then(|g| g.penalties.as_ref()) {
+                masked = match c.penalties() {
                     Some(penalties) => left.with_penalties(penalties),
                     None => left,
                 };
@@ -1141,7 +1290,10 @@ impl PgrService {
             ));
         }
         let periods = match request.function {
-            PgrFunction::RouteAt => Some(self.time_table(&network, request)?),
+            PgrFunction::RouteAt => {
+                let rejected = constrained.as_ref().map(|c| c.disabled.as_slice());
+                Some(self.time_table(&network, request, rejected)?)
+            }
             _ => None,
         };
         let vid = |t: &Term| g.vertex_id(t);
@@ -1813,7 +1965,13 @@ impl PgrService {
     /// tt:routeAt's periods: `?edge ?t_from ?t_to [?t_cost] [?t_reverse_cost]` rows. An
     /// unbound `?t_from` or `?t_to` leaves the period open on that side; an unbound,
     /// negative or infinite `?t_cost` closes the edge.
-    fn time_table(&self, network: &Network, request: &Request) -> Result<TimeTable, PgrError> {
+    /// `rejected`: the edges that the request's filter leaves out, by edge id.
+    fn time_table(
+        &self,
+        network: &Network,
+        request: &Request,
+        rejected: Option<&[bool]>,
+    ) -> Result<TimeTable, PgrError> {
         let rows = network.edge_rows();
         let edge_source: Vec<u32> = rows
             .iter()
@@ -1859,7 +2017,12 @@ impl PgrService {
                 },
             ));
         }
-        Ok(TimeTable::new(edge_source, periods))
+        let keep = |e: u32| !rejected.is_some_and(|r| r[e as usize]);
+        Ok(TimeTable::new(edge_source, periods).with_departures(
+            &network.graph.rows,
+            request.directed,
+            keep,
+        ))
     }
 
     /// The fine network of tt:routeHierarchical.
@@ -2042,6 +2205,17 @@ struct Extra<'a> {
     coarse: Option<&'a HashMap<u32, Term>>,
     /// Whether the fine route stayed in the corridor.
     corridor: Option<bool>,
+    /// The legs of a route over several vehicles (tt:routeStaged).
+    legs: Option<&'a Legs<'a>>,
+}
+
+/// Which leg each step of a route is in, and with which vehicle.
+struct Legs<'a> {
+    /// Per step, the leg's number and the vehicle's index.
+    steps: Vec<(i64, usize)>,
+    vehicles: &'a [Term],
+    /// What the rules say of the edges, by vehicle.
+    grades: &'a [Option<&'a Grades>],
 }
 
 /// Writes paths as result rows, with edge and route geometries when asked for.
@@ -2103,16 +2277,26 @@ impl<'a> Writer<'a> {
     }
 
     /// `p`, found on costs with penalties, with the costs of the edge set itself.
-    fn own_costs(&self, mut p: Path) -> Path {
-        let Some(penalties) = self.grades.and_then(|g| g.penalties.as_ref()) else {
-            return p;
-        };
+    fn own_costs(&self, p: Path) -> Path {
+        match self.grades.and_then(|g| g.penalties.as_ref()) {
+            Some(penalties) => self.without_penalties(p, |_| Some(penalties)),
+            None => p,
+        }
+    }
+
+    /// `p` with the costs of the edge set itself, where step `i` was found on costs with
+    /// `penalties(i)`.
+    fn without_penalties<'p>(
+        &self,
+        mut p: Path,
+        penalties: impl Fn(usize) -> Option<&'p Vec<f64>>,
+    ) -> Path {
         let mut agg = 0.0;
         for i in 0..p.steps.len() {
             let next = p.steps.get(i + 1).map(|s| s.node);
             let step = &mut p.steps[i];
             step.agg_cost = agg;
-            if let (Some(edge), Some(next)) = (step.edge, next) {
+            if let (Some(edge), Some(next), Some(penalties)) = (step.edge, next, penalties(i)) {
                 // The penalty raises all arcs of an edge alike: the cheapest is still the one.
                 step.cost = self
                     .g
@@ -2122,8 +2306,8 @@ impl<'a> Writer<'a> {
                     .map(|(_, cost, _)| cost)
                     .min_by(f64::total_cmp)
                     .unwrap_or(step.cost / (1.0 + penalties[edge as usize]));
-                agg += step.cost;
             }
+            agg += step.cost;
         }
         p
     }
@@ -2208,6 +2392,11 @@ impl<'a> Writer<'a> {
             self.seq += 1;
             let seq = self.seq;
             let next = p.steps.get(i + 1).map(|s| s.node);
+            let leg = x.legs.map(|l| (l, l.steps[i]));
+            let grades = match leg {
+                Some((l, (_, vehicle))) => l.grades[vehicle],
+                None => self.grades,
+            };
             let cell = |c: &Column| -> Option<Term> {
                 match c {
                     Column::Seq => Some(Literal::from(seq).into()),
@@ -2232,14 +2421,16 @@ impl<'a> Writer<'a> {
                     Column::CoarseEdge => x.coarse?.get(&step.edge?).cloned(),
                     Column::Corridor => x.corridor.map(|b| Literal::from(b).into()),
                     Column::Penalty => {
-                        let sums = self.grades.and_then(|g| g.penalties.as_ref());
+                        let sums = grades.and_then(|g| g.penalties.as_ref());
                         let penalty = step.edge.zip(sums).map_or(0.0, |(e, s)| s[e as usize]);
                         Some(Literal::from(step.cost * penalty).into())
                     }
                     Column::Result => {
-                        let result = self.grades?.results[step.edge? as usize];
+                        let result = grades?.results[step.edge? as usize];
                         Some(Literal::from(result.name()).into())
                     }
+                    Column::Leg => leg.map(|(_, (number, _))| Literal::from(number).into()),
+                    Column::Vehicle => leg.map(|(l, (_, vehicle))| l.vehicles[vehicle].clone()),
                     Column::Pred | Column::Component | Column::Size => None,
                 }
             };
@@ -2325,10 +2516,13 @@ enum Column {
     Penalty,
     /// The worst that a rule says of the step's edge.
     Result,
+    /// The leg of the route (tt:routeStaged), from 1, and its vehicle.
+    Leg,
+    Vehicle,
 }
 
 /// The names of the result columns ([`Column::parse`]), for suggestions.
-const COLUMNS: [&str; 27] = [
+const COLUMNS: [&str; 29] = [
     "seq",
     "path_seq",
     "start_vid",
@@ -2356,6 +2550,8 @@ const COLUMNS: [&str; 27] = [
     "corridor",
     "penalty",
     "result",
+    "leg",
+    "vehicle",
 ];
 
 impl Column {
@@ -2382,6 +2578,8 @@ impl Column {
             "corridor" => Self::Corridor,
             "penalty" => Self::Penalty,
             "result" => Self::Result,
+            "leg" => Self::Leg,
+            "vehicle" => Self::Vehicle,
             _ => {
                 // The nearest column, or a parameter given a variable by mistake (#467).
                 let near = tripletrail_store::names::nearest(name, COLUMNS).or_else(|| {
@@ -2408,13 +2606,23 @@ impl Column {
                 written(name)
             )));
         }
+        if matches!(c, Self::Leg | Self::Vehicle) && function != PgrFunction::RouteStaged {
+            let elsewhere = match c {
+                Self::Vehicle => "; elsewhere it takes a vehicle, or a variable that has values",
+                _ => "",
+            };
+            return Err(PgrError::Request(format!(
+                "{} is a result column of tt:{ROUTE_STAGED} only{elsewhere}",
+                written(name)
+            )));
+        }
         if matches!(c, Self::Penalty | Self::Result) {
             if function.takes_penalties() {
                 return Ok(c);
             }
             return Err(PgrError::Request(format!(
-                "{} is a result column of tt:route, pgr_dijkstra, pgr_dijkstraVia, pgr_KSP and \
-                 tt:alternativeRoutes only",
+                "{} is a result column of tt:route, pgr_dijkstra, pgr_dijkstraVia, pgr_KSP, \
+                 tt:alternativeRoutes and tt:routeStaged only",
                 written(name)
             )));
         }
@@ -2519,6 +2727,9 @@ impl ServiceHandler for PgrService {
     }
 }
 
+/// The most vehicles of one `tt:routeStaged` call.
+const MAX_STAGED: usize = 16;
+
 /// The vertex parameters that take a variable bound around the call (#785). Not `pgr:via`:
 /// its vertices are the route itself, in order, so a row of values has no via of its own.
 /// And `tt:vehicle` (#952): one run per vehicle.
@@ -2541,8 +2752,11 @@ impl PgrService {
         let (rest, mut bindings) = bound::take(pattern, &parameters);
         // Vehicles given in the query, for a variable nothing else binds: each of them (#942).
         let vehicle = [TT, PGR, RAIL].map(|ns| format!("{ns}vehicle"));
-        if let Some((_, v)) =
-            bound::parameter_triples(&rest, &vehicle.each_ref().map(String::as_str)).first()
+        // All of them run together in tt:routeStaged, where tt:vehicle is a result (#947).
+        let per_vehicle = !bound::asks_for(pattern, ROUTE_STAGED);
+        if per_vehicle
+            && let Some((_, v)) =
+                bound::parameter_triples(&rest, &vehicle.each_ref().map(String::as_str)).first()
             && !bindings.binds(v)
             && let Some(given) = bound::named_vehicles(&rest)
         {
@@ -2574,7 +2788,8 @@ impl PgrService {
             let (variables, rows) = self.answer(&rest)?;
             return Ok(tables.join(&variables, rows));
         }
-        let triples = bound::parameter_triples(&rest, &iris);
+        let mut triples = bound::parameter_triples(&rest, &iris);
+        triples.retain(|(p, _)| per_vehicle || local_name(p.as_str()) != Some("vehicle"));
         let bound_one = |names: &[&str]| {
             triples.iter().find(|(p, v)| {
                 local_name(p.as_str()).is_some_and(|l| names.contains(&l)) && tables.binds(v)
@@ -2699,24 +2914,184 @@ impl PgrService {
         request: &Request,
     ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
         let ran = if request.vehicle_values.is_none() && request.rule_choice.is_none() {
-            self.run(request)
+            self.run_and_explain(request)
         } else {
             let mut request = request.clone();
-            if let Some(values) = &request.vehicle_values {
+            // Those of tt:routeStaged are of several vehicles (see [`Self::run_staged`]).
+            if let Some(values) = &request.vehicle_values
+                && request.function != PgrFunction::RouteStaged
+            {
                 let (variables, rows) = self.select(values)?;
-                request.give(&variables, rows)?;
+                request.give(&variables, &rows)?;
             }
             if let Some(rules) = &request.rule_choice {
                 let (variables, rows) = self.select(rules)?;
                 request.choose(&variables, rows)?;
             }
-            self.run(&request)
+            self.run_and_explain(&request)
         };
         // A stopped algorithm returns what it had so far: never answer with that.
         if cancel::stopped_now() {
             return Err(PgrError::Cancelled);
         }
         ran
+    }
+
+    /// [`PgrService::run`], and why there are no rows when somebody asks.
+    fn run_and_explain(
+        &self,
+        request: &Request,
+    ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
+        let answer = self.run(request)?;
+        if answer.1.is_empty()
+            && !cancel::stopped_now()
+            && let Some(notes) = tripletrail_geo::mixed_crs_notes()
+            && notes.asks_why_empty()
+        {
+            for reason in self.why_empty(request)? {
+                notes.note_empty_call(reason);
+            }
+        }
+        Ok(answer)
+    }
+
+    /// Why `request` has no rows (#2235): its edges have none, a start or an end is not in the
+    /// network, or there is no way between them. Nothing when it is none of these.
+    fn why_empty(&self, request: &Request) -> Result<Vec<EmptyCall>, PgrError> {
+        const EXAMPLES: usize = 3;
+        let function = request.function;
+        if request.edges.is_none()
+            || function.is_topology()
+            || matches!(
+                function,
+                // Their starts and ends may be on another level of the network.
+                PgrFunction::RouteHierarchical | PgrFunction::Refine
+            )
+        {
+            return Ok(Vec::new());
+        }
+        let (network, _) = self.network(request)?;
+        if network.graph.rows.is_empty() {
+            return Ok(vec![EmptyCall {
+                kind: "edges-empty",
+                about: match &request.edges {
+                    Some(EdgeSource::Network(iri)) => format!("tt:network {iri}"),
+                    _ => "the edges query".to_owned(),
+                },
+                message: "The network has no edges: its edges query gives no rows with an ?id, \
+                          a ?source and a ?target"
+                    .to_owned(),
+                examples: Vec::new(),
+            }]);
+        }
+        let augmented;
+        let g = match &request.points {
+            Some(pattern) => {
+                let points = self.points(&network, pattern)?;
+                augmented = network.graph.with_points(&points, request.directed);
+                &augmented
+            }
+            None => &network.graph,
+        };
+        let mut reasons = Vec::new();
+        for (kind, what, terms) in [
+            ("start-not-in-network", "start", &request.start_vids),
+            ("end-not-in-network", "end", &request.end_vids),
+            ("via-not-in-network", "via", &request.vias),
+        ] {
+            let mut missing = terms.iter().filter(|t| g.vertex_id(t).is_none());
+            let Some(first) = missing.next() else {
+                continue;
+            };
+            let others = match missing.count() {
+                0 => String::new(),
+                n => format!(" (nor {n} more of the {} given)", terms.len()),
+            };
+            reasons.push(EmptyCall {
+                kind,
+                about: first.to_string(),
+                message: format!(
+                    "The {what} {first} is not in the network: it is not the ?source or ?target \
+                     of any edge{others}. The examples are vertices of the network"
+                ),
+                examples: g
+                    .vertices
+                    .iter()
+                    .take(EXAMPLES)
+                    .map(Term::to_string)
+                    .collect(),
+            });
+        }
+        if let Some(reason) = self.no_way(request, &network, g)? {
+            reasons.push(reason);
+        }
+        Ok(reasons)
+    }
+
+    /// The first start and end in the network of `request` without a way between them.
+    fn no_way(
+        &self,
+        request: &Request,
+        network: &Network,
+        g: &InternedGraph<Term>,
+    ) -> Result<Option<EmptyCall>, PgrError> {
+        // The report's own route takes no account of the rules.
+        let filtered = match request.function {
+            PgrFunction::CompatibilityReport => None,
+            _ => self.filtered(network, request)?.map(|(c, _)| c),
+        };
+        let left_out: &[bool] = filtered.as_ref().map_or(&[], |c| &c.disabled);
+        let pair = if request.function.is_via() || !request.vias.is_empty() {
+            request.vias.windows(2).find_map(|w| {
+                let (s, t) = (g.vertex_id(&w[0])?, g.vertex_id(&w[1])?);
+                (s != t
+                    && !matches!(
+                        fewest_left_out(&g.graph, left_out, None, s, &[t]).pop(),
+                        Some(Some(crossed)) if crossed.is_empty()
+                    ))
+                .then_some((s, t))
+            })
+        } else {
+            let known = |terms: &[Term]| terms.iter().find_map(|t| g.vertex_id(t));
+            known(&request.start_vids).and_then(|s| {
+                let mut ends = request.end_vids.iter().filter_map(|t| g.vertex_id(t));
+                ends.find(|t| *t != s).map(|t| (s, t))
+            })
+        };
+        let Some((s, t)) = pair else {
+            return Ok(None);
+        };
+        let crossed = fewest_left_out(&g.graph, left_out, None, s, &[t])
+            .pop()
+            .flatten();
+        let (from, to) = (&g.vertices[s as usize], &g.vertices[t as usize]);
+        let message = match crossed {
+            // There is a way: something else of the call leaves it out.
+            Some(crossed) if crossed.is_empty() => return Ok(None),
+            Some(_) => format!(
+                "{from} and {to} are in the network, but every way from the first to the second \
+                 has an edge that tt:constraint, tt:shapes or tt:vehicle leaves out: \
+                 tt:routeBlockers names these edges"
+            ),
+            None => {
+                let parts = connected_components(&g.graph);
+                if request.directed && parts[s as usize] == parts[t as usize] {
+                    format!(
+                        "{from} and {to} are in the network, but there is no way from the first \
+                         to the second in the direction of the edges: pgr:directed false lets a \
+                         route take each edge both ways"
+                    )
+                } else {
+                    format!("{from} and {to} are in the network, but there is no way between them")
+                }
+            }
+        };
+        Ok(Some(EmptyCall {
+            kind: "no-way-between",
+            about: format!("{from} to {to}"),
+            message,
+            examples: Vec::new(),
+        }))
     }
 
     /// Runs `f`, whose algorithms stop once the query is cancelled or what they found takes

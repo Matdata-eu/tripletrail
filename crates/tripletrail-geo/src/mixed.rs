@@ -6,8 +6,23 @@
 //! for.
 
 use crate::Crs;
+use crate::sync::LockUnpoisoned;
 use std::cell::RefCell;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// Why a service call had no rows, in the words of a hint (#2235).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmptyCall {
+    pub kind: &'static str,
+    /// What of the call it is about: a vertex, or two.
+    pub about: String,
+    pub message: String,
+    /// A few values that would have rows.
+    pub examples: Vec<String>,
+}
+
+/// How many reasons are kept: a query may call a service once per row.
+const EMPTY_CALLS: usize = 5;
 
 /// What a query's user should know of its coordinate systems, of the query's text (#1997) and of
 /// the compatibility rules (#2029). Read without a lock once it is
@@ -28,6 +43,8 @@ pub struct MixedCrs {
     unused_rules: OnceLock<String>,
     /// Whether a time with a timezone met one without, and they were not compared.
     times: OnceLock<()>,
+    /// Why its service calls had no rows; `None` when nobody asks.
+    empty_calls: Option<Mutex<Vec<EmptyCall>>>,
     /// What the text of the query already shows.
     query: OnceLock<String>,
 }
@@ -46,6 +63,35 @@ impl MixedCrs {
     /// Notes that compatibility rules had nothing to compare: `text` says which, for the user.
     pub fn note_unused_rules(&self, text: &str) {
         self.unused_rules.get_or_init(|| one_line(text));
+    }
+
+    /// Notes that also ask each service call without rows why (#2235).
+    pub fn asking_why_empty() -> Self {
+        Self {
+            empty_calls: Some(Mutex::default()),
+            ..Self::default()
+        }
+    }
+
+    /// Whether a service call without rows should say why.
+    pub fn asks_why_empty(&self) -> bool {
+        self.empty_calls.is_some()
+    }
+
+    /// Notes why a service call had no rows, the first few reasons and each once.
+    pub fn note_empty_call(&self, call: EmptyCall) {
+        if let Some(calls) = &self.empty_calls {
+            let mut calls = calls.lock_unpoisoned();
+            if calls.len() < EMPTY_CALLS && !calls.contains(&call) {
+                calls.push(call);
+            }
+        }
+    }
+
+    /// Why the query's service calls had no rows.
+    pub fn empty_calls(&self) -> Vec<EmptyCall> {
+        let calls = self.empty_calls.as_ref();
+        calls.map_or_else(Vec::new, |c| c.lock_unpoisoned().clone())
     }
 
     /// Notes what the query's text shows, on one line of ASCII.
@@ -68,6 +114,7 @@ impl MixedCrs {
             || self.heights.get().is_some()
             || self.unused_rules.get().is_some()
             || self.times.get().is_some()
+            || !self.empty_calls().is_empty()
     }
 
     /// What to tell the user, on one line of ASCII; `None` when there is nothing.
