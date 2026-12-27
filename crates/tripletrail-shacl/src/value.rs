@@ -29,6 +29,14 @@ enum Value<'a> {
     Day(GDay),
 }
 
+/// Whether `s` is of `xsd:double` or `xsd:float`: Rust also reads `inf`, `Infinity` and `nan`
+/// (#2562).
+fn is_double(s: &str) -> bool {
+    let digits = |b: u8| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E');
+    matches!(s, "INF" | "+INF" | "-INF" | "NaN")
+        || s.bytes().all(digits) && s.parse::<f64>().is_ok()
+}
+
 /// A number, compared as SPARQL does (#2560): integers and decimals exactly, whatever their
 /// number of digits, with a float as floats, and with a double as doubles.
 #[derive(Debug, Clone, Copy)]
@@ -149,8 +157,8 @@ fn value(l: &Literal) -> Option<Value<'_>> {
         "string" => Value::String(v),
         "boolean" => Value::Boolean(bool::from(Boolean::from_str(v).ok()?)),
         "decimal" if is_decimal(v) => Value::Number(Number::Exact(v)),
-        "double" => Value::Number(Number::Double(Double::from_str(v).ok()?.into())),
-        "float" => Value::Number(Number::Float(Float::from_str(v).ok()?.into())),
+        "double" if is_double(v) => Value::Number(Number::Double(Double::from_str(v).ok()?.into())),
+        "float" if is_double(v) => Value::Number(Number::Float(Float::from_str(v).ok()?.into())),
         "dateTime" | "dateTimeStamp" => Value::DateTime(DateTime::from_str(v).ok()?),
         "date" => Value::Date(Date::from_str(v).ok()?),
         "time" => Value::Time(Time::from_str(v).ok()?),
@@ -224,8 +232,7 @@ pub fn has_datatype(l: &Literal, datatype: &str) -> bool {
     match name {
         "boolean" => Boolean::from_str(v).is_ok(),
         "decimal" => is_decimal(v),
-        "double" => Double::from_str(v).is_ok(),
-        "float" => Float::from_str(v).is_ok(),
+        "double" | "float" => is_double(v),
         "dateTime" => DateTime::from_str(v).is_ok(),
         "dateTimeStamp" => DateTime::from_str(v).is_ok_and(|d| d.timezone().is_some()),
         "date" => Date::from_str(v).is_ok(),

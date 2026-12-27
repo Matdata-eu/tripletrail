@@ -1253,24 +1253,28 @@ impl<'a> Validator<'a> {
                 Component::Qualified {
                     shape,
                     min,
+                    max,
                     siblings,
                     ..
                 } => {
+                    let value = s.path.is_none().then(|| focus.clone());
                     let count = self.qualified_count(*shape, siblings, &values, at);
                     if min.is_some_and(|m| count < m) {
                         // Too few conform: why the others do not.
-                        let value = s.path.is_none().then(|| focus.clone());
-                        let mut r = result(value, core_component("QualifiedMinCount"), &[]);
+                        let mut r = result(value.clone(), core_component("QualifiedMinCount"), &[]);
                         for v in &values {
                             if why.budget.get() > 0 && !self.check(v, *shape, at) {
                                 self.details(v, *shape, why, &mut r.details);
                             }
                         }
                         emit(r);
-                        continue;
-                    } else {
-                        ("QualifiedMaxCount", false)
                     }
+                    // Both fail when the minimum is above the maximum.
+                    let count = self.qualified_count(*shape, siblings, &values, at.negated());
+                    if max.is_some_and(|m| count > m) {
+                        emit(result(value, core_component("QualifiedMaxCount"), &[]));
+                    }
+                    continue;
                 }
                 Component::In(_) => ("In", true),
                 Component::NodeKind(_) => ("NodeKind", true),

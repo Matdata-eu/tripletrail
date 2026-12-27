@@ -110,6 +110,13 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
 - A number at the end of its range no longer overflows (#2496): `st:ST_InteriorRingN` has no value
   for the smallest integer, and routing refuses a start time whose year or hour is too large to count
   with, where it computed with a wrong time.
+- A SHACL report has a result for `sh:qualifiedMinCount` and one for `sh:qualifiedMaxCount` when a
+  property breaks both, which it can when the minimum is above the maximum (#2561). It had the
+  first only.
+- `sh:datatype xsd:double` and `xsd:float` report `"Infinity"`, `"inf"` and `"nan"`, which are not
+  valid: XSD writes `INF` and `NaN` (#2562).
+- `sh:pattern` takes `\i` and `\c`, the characters of XML names, and `[a-z-[aeiou]]` leaves the
+  vowels out; it kept them in (#2562).
 
 ## 1.0.0-rc.1 - 2026-12-27
 
