@@ -862,6 +862,25 @@ PREFIX ex: <https://example.org/rail#>
 INSERT DATA { ex:S50 a ex:Section ; ex:from ex:MEC ; ex:to ex:BXS ; ex:electrified true ; ex:maxSpeed 320 }
 ```
 
+The [REST API](10-maps-and-apis.md#the-rest-api) names the record, the key and the value. Here a
+section loses one of its ends:
+
+<!-- test: run -->
+```sh
+curl -s -X PATCH \
+  http://localhost:7878/ds/api/v1/Section/https%3A%2F%2Fexample.org%2Frail%23S50 \
+  -H 'Content-Type: application/json' -d '{"to": null}' \
+  | grep -o '"key":"[^"]*"\|"focusNode":"[^"]*"\|"constraint":"[^"]*"\|"status":[0-9]*'
+```
+
+<!-- test: output -->
+```text
+"constraint":"sh:minCount"
+"focusNode":"https://example.org/rail#S50"
+"key":"to"
+"status":422
+```
+
 Violations that the data already has don't stop you: only a write that adds one is refused. A
 load of more than 100,000 triples can't be checked this way and gets a 413; the
 [reference](../server.md#refusing-writes-that-break-the-shapes) says how to load it, and what a

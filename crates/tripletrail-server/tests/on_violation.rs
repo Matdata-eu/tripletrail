@@ -14,6 +14,7 @@ const SHAPES: &str = "@prefix ex: <http://example.com/> .
 @prefix sh: <http://www.w3.org/ns/shacl#> .
 ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ;
     sh:property [ sh:path ex:name ; sh:minCount 1 ; sh:message \"A person has a name\" ] ;
+    sh:property [ sh:path ex:email ] ;
     sh:uniqueValuesFor ex:email .
 ";
 
@@ -196,6 +197,217 @@ fn a_write_that_adds_a_violation_is_refused_on_every_protocol() {
 
     assert_eq!(set(&base, "kg", "flag").0, 200);
     assert_eq!(update(&base, "kg", &insert).0, 200);
+}
+
+/// The records' writes name the resource, the rule and the value of a refusal (#625).
+#[test]
+fn record_writes_say_why_they_are_refused() {
+    let dir = tripletrail_testdir::tempdir("on-violation-records");
+    let data = "@prefix ex: <http://example.com/> .
+        ex:ann a ex:Person ; ex:name \"Ann\" ; ex:email \"ann@example.com\" ; ex:age 40 ; ex:boss ex:bob .
+        ex:bob a ex:Person ; ex:name \"Bob\" ; ex:email \"bob@example.com\" ; ex:age 50 .
+        ex:odd a ex:Person ; ex:age 200 .";
+    let base = serve(&dir, data, false, None);
+    let shapes = "@prefix ex: <http://example.com/> .
+        @prefix sh: <http://www.w3.org/ns/shacl#> .
+        ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:name ; sh:minCount 1 ;
+                sh:message \"A person has a name\"@en, \"Een persoon heeft een naam\"@nl ] ;
+            sh:property [ sh:path ex:age ; sh:maxInclusive 150 ] ;
+            sh:property [ sh:path ex:email ; sh:pattern \"@example.com$\" ; sh:severity sh:Warning ] ;
+            sh:property [ sh:path ex:boss ; sh:class ex:Person ; sh:message \"A boss is a person\" ] ;
+            sh:uniqueValuesFor ex:email .";
+    put_shapes(&base, "kg", shapes);
+    let send = |method: &str, path: &str, body: &Value| {
+        let (status, kind, text) = answer(
+            ureq::request(method, &format!("{base}/kg/{path}"))
+                .set("Content-Type", "application/json")
+                .send_string(&body.to_string()),
+        );
+        (
+            status,
+            kind,
+            serde_json::from_str::<Value>(&text).unwrap_or(text.into()),
+        )
+    };
+    let at = |name: &str| format!("api/v1/Person/http%3A%2F%2Fexample.com%2F{name}");
+    let ann = at("ann");
+
+    // By default a write is flagged; a dry run says nothing of a refusal.
+    let (status, _, answered) = send("PATCH", &ann, &json!({ "age": 151 }));
+    assert_eq!(status, 200, "{answered}");
+    let (_, _, dry) = send("PATCH", &format!("{ann}?dry=true"), &json!({ "age": 152 }));
+    assert_eq!(dry["violations"].as_array().unwrap().len(), 1, "{dry}");
+    assert_eq!(dry.get("refused"), None, "{dry}");
+    assert_eq!(send("PATCH", &ann, &json!({ "age": 40 })).0, 200);
+
+    assert_eq!(set(&base, "kg", "refuse").0, 200);
+    let before = all(&base, "kg");
+    let one = |answered: &Value| {
+        let errors = answered["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{answered}");
+        errors[0].clone()
+    };
+    // Create, replace, change.
+    let (status, kind, refused) = send(
+        "POST",
+        "api/v1/Person",
+        &json!({ "id": "http://example.com/cat", "age": 3 }),
+    );
+    assert_eq!((status, kind.as_str()), (422, "application/problem+json"));
+    assert_eq!(refused["resultCount"], 1, "{refused}");
+    let mut error = one(&refused);
+    assert!(
+        error["shape"]
+            .take()
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert_eq!(
+        error,
+        json!({ "key": "name", "focusNode": "http://example.com/cat", "constraint": "sh:minCount",
+                "message": "A person has a name", "shape": null })
+    );
+    let (status, _, refused) = send("PUT", &ann, &json!({ "age": 41 }));
+    assert_eq!(
+        (status, &one(&refused)["key"]),
+        (422, &json!("name")),
+        "{refused}"
+    );
+    let change = json!({ "age": 151 });
+    let (status, _, refused) = send("PATCH", &ann, &change);
+    assert_eq!(status, 422, "{refused}");
+    let error = one(&refused);
+    assert_eq!(
+        (&error["key"], &error["value"], &error["constraint"]),
+        (&json!("age"), &json!(151), &json!("sh:maxInclusive"))
+    );
+    // In the reader's language.
+    let dutch = ureq::request("PATCH", &format!("{base}/kg/{ann}"))
+        .set("Accept-Language", "nl")
+        .send_string(r#"{"name": null}"#);
+    assert!(answer(dutch).2.contains("Een persoon heeft een naam"));
+    // Deleting the boss of someone breaks the shape of the other record: no key of this one.
+    let (status, _, refused) = send("DELETE", &at("bob"), &json!({}));
+    assert_eq!(status, 422, "{refused}");
+    let error = one(&refused);
+    assert_eq!(error.get("key"), None, "{error}");
+    assert_eq!(error["focusNode"], "http://example.com/ann");
+    assert_eq!(error["value"], "http://example.com/bob");
+    assert_eq!(error["resultPath"], "<http://example.com/boss>");
+    // A dry run lists what is flagged as before, and says that the write would be refused.
+    let (status, _, dry) = send("PATCH", &format!("{ann}?dry=true"), &change);
+    assert_eq!((status, &dry["refused"]), (200, &json!(true)), "{dry}");
+    assert_eq!(one(&dry)["key"], "age");
+    assert_eq!(dry["violations"].as_array().unwrap().len(), 1, "{dry}");
+
+    // A batch: the errors at the operation that adds them.
+    let batch = json!({ "operations": [
+        { "method": "PATCH", "dataset": "Person", "id": "http://example.com/ann", "record": { "age": 41 } },
+        { "method": "POST", "dataset": "Person", "record": { "id": "http://example.com/cat", "name": "Cat", "email": "bob@example.com" } },
+        { "method": "PATCH", "dataset": "Person", "id": "http://example.com/bob", "record": { "age": 151 } },
+    ] });
+    let (status, _, refused) = send("POST", "api/batch", &batch);
+    assert_eq!(status, 422, "{refused}");
+    assert_eq!(
+        (&refused["written"], &refused["refused"]),
+        (&json!(false), &json!(true))
+    );
+    let statuses: Vec<_> = refused["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["status"].as_u64().unwrap())
+        .collect();
+    assert_eq!(statuses, [424, 422, 422], "{refused}");
+    assert_eq!(refused["results"][2]["errors"][0]["key"], "age");
+    let (status, _, dry) = send("POST", "api/batch?dry=true", &batch);
+    assert_eq!((status, &dry["refused"]), (200, &json!(true)), "{dry}");
+    assert_eq!(dry["results"][0].get("refused"), None);
+    assert_eq!(dry["results"][2]["refused"], true);
+    // Rows of a CSV file.
+    let csv = json!({ "dataset": "Person", "csv": "id,name,age\nhttp://example.com/c1,C,10\nhttp://example.com/c2,D,151\n" });
+    let (status, _, report) = send("POST", "api/import", &csv);
+    assert_eq!(
+        (status, &report["written"]),
+        (422, &json!(false)),
+        "{report}"
+    );
+    assert_eq!(report["rejected"], 1, "{report}");
+    assert_eq!(report["rows"][1]["errors"][0]["key"], "age", "{report}");
+    let (status, _, report) = send("POST", "api/import?dry=true", &csv);
+    assert_eq!(
+        (status, &report["refused"]),
+        (200, &json!(true)),
+        "{report}"
+    );
+    assert_eq!(report["rows"][1]["refused"], true, "{report}");
+    // GraphQL: an error of its own kind.
+    let mutation = json!({ "query": "mutation { updatePerson(id: \"http://example.com/ann\", record: {age: 151}) { id } }" });
+    let (status, _, answered) = send("POST", "graphql", &mutation);
+    assert_eq!(status, 200, "{answered}");
+    let error = &answered["errors"][0];
+    assert_eq!(error["extensions"]["code"], "SHAPES_VIOLATED", "{answered}");
+    assert_eq!(error["extensions"]["status"], 422);
+    assert_eq!(error["extensions"]["violations"][0]["value"], 151);
+    assert_eq!(all(&base, "kg"), before);
+
+    // A warning never refuses, nor does what was wrong before.
+    let (status, _, text) = send("PATCH", &ann, &json!({ "email": "ann@elsewhere.org" }));
+    assert_eq!(status, 200, "{text}");
+    let (status, _, text) = send("PATCH", &at("odd"), &json!({ "email": "odd@example.com" }));
+    assert_eq!(status, 200, "{text}");
+}
+
+/// A blank node embedded in a record has the key it is at, and a feature of the OGC API is
+/// refused as its record is (#625).
+#[test]
+fn embedded_objects_and_features_are_refused_by_key() {
+    let dir = tripletrail_testdir::tempdir("on-violation-embedded");
+    let mut data = "@prefix ex: <http://example.com/> . @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n".to_owned();
+    for i in 0..4 {
+        data.push_str(&format!(
+            "ex:s{i} a ex:Station ; ex:tracks {i} ; ex:address [ a ex:Address ; ex:city \"C{i}\" ] ;\n\
+               geo:hasGeometry [ geo:asWKT \"POINT({i} 1)\"^^geo:wktLiteral ] .\n"
+        ));
+    }
+    let base = serve(&dir, &data, false, None);
+    put_shapes(
+        &base,
+        "kg",
+        "@prefix ex: <http://example.com/> . @prefix sh: <http://www.w3.org/ns/shacl#> .
+         ex:AddressShape a sh:NodeShape ; sh:targetClass ex:Address ;
+             sh:property [ sh:path ex:city ; sh:minLength 2 ] .
+         ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ;
+             sh:property [ sh:path ex:tracks ; sh:maxInclusive 30 ] .",
+    );
+    assert_eq!(set(&base, "kg", "refuse").0, 200);
+    let before = all(&base, "kg");
+    let id = "http%3A%2F%2Fexample.com%2Fs1";
+    for (path, body, key) in [
+        (
+            format!("api/v1/Station/{id}"),
+            json!({ "address": { "type": "http://example.com/Address", "city": "X" } }),
+            "address.city",
+        ),
+        (
+            format!("ogc/collections/Station/items/{id}"),
+            json!({ "type": "Feature", "properties": { "tracks": 31 } }),
+            "tracks",
+        ),
+    ] {
+        let (status, kind, text) = answer(
+            ureq::request("PATCH", &format!("{base}/kg/{path}"))
+                .set("Content-Type", "application/merge-patch+json")
+                .send_string(&body.to_string()),
+        );
+        assert_eq!(status, 422, "{path}: {text}");
+        assert_eq!(kind, "application/problem+json", "{path}");
+        let refused: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(refused["resultCount"], 1, "{refused}");
+        assert_eq!(refused["errors"][0]["key"], key, "{refused}");
+        assert_eq!(all(&base, "kg"), before);
+    }
 }
 
 /// A workspace works on a copy that refuses nothing; what it sends back to the dataset, its
@@ -539,7 +751,16 @@ fn a_caller_who_reads_some_graphs_learns_nothing_of_the_others() {
                 .set("Content-Type", "application/sparql-update")
                 .set("Accept", accept)
                 .send_string(&format!("INSERT DATA {{ GRAPH <urn:open> {{ {taken} }} }}"));
-            for (way, r) in [("graph store", gsp), ("update", sparql)] {
+            let mut ways = vec![("graph store", gsp), ("update", sparql)];
+            // Who reads nothing finds no record to change.
+            if key != "blind" {
+                let eve = "kg/api/v1/Person/http%3A%2F%2Fexample.com%2Feve";
+                let record = call(key, "PATCH", eve)
+                    .set("Content-Type", "application/json")
+                    .send_string(r#"{"email": "bob@example.com"}"#);
+                ways.push(("record", record));
+            }
+            for (way, r) in ways {
                 let (status, _, text) = answer(r);
                 assert_eq!(status, 422, "{key} {way}: {text}");
                 assert!(text.contains("example.com/eve"), "{key} {way}: {text}");
