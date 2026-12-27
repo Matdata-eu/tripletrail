@@ -29,6 +29,14 @@ enum Value<'a> {
     Day(GDay),
 }
 
+/// Whether `s` is of `xsd:double` or `xsd:float`: Rust also reads `inf`, `Infinity` and `nan`
+/// (#2562).
+fn is_double(s: &str) -> bool {
+    let digits = |b: u8| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E');
+    matches!(s, "INF" | "+INF" | "-INF" | "NaN")
+        || s.bytes().all(digits) && s.parse::<f64>().is_ok()
+}
+
 fn integer_range(name: &str) -> Option<(i128, i128)> {
     Some(match name {
         "integer" => (i128::MIN, i128::MAX),
@@ -81,8 +89,8 @@ fn value(l: &Literal) -> Option<Value<'_>> {
         "string" => Value::String(v),
         "boolean" => Value::Boolean(bool::from(Boolean::from_str(v).ok()?)),
         "decimal" if is_decimal(v) => Value::Number(v.parse().ok()?),
-        "double" => Value::Number(f64::from(Double::from_str(v).ok()?)),
-        "float" => Value::Number(f32::from(Float::from_str(v).ok()?).into()),
+        "double" if is_double(v) => Value::Number(f64::from(Double::from_str(v).ok()?)),
+        "float" if is_double(v) => Value::Number(f32::from(Float::from_str(v).ok()?).into()),
         "dateTime" | "dateTimeStamp" => Value::DateTime(DateTime::from_str(v).ok()?),
         "date" => Value::Date(Date::from_str(v).ok()?),
         "time" => Value::Time(Time::from_str(v).ok()?),
@@ -156,8 +164,7 @@ pub fn has_datatype(l: &Literal, datatype: &str) -> bool {
     match name {
         "boolean" => Boolean::from_str(v).is_ok(),
         "decimal" => is_decimal(v),
-        "double" => Double::from_str(v).is_ok(),
-        "float" => Float::from_str(v).is_ok(),
+        "double" | "float" => is_double(v),
         "dateTime" => DateTime::from_str(v).is_ok(),
         "dateTimeStamp" => DateTime::from_str(v).is_ok_and(|d| d.timezone().is_some()),
         "date" => Date::from_str(v).is_ok(),

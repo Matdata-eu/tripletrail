@@ -34,6 +34,11 @@ The value ranges (`sh:minInclusive` and the like) and `sh:lessThan` compare as t
 (#1765; SPARQL 1.1 defines no order for those five, and some other validators report them). Values
 that can't be compared are a result.
 
+`sh:pattern` takes the regular expressions of XPath, with `\i` and `\c`
+for the characters of XML names and `[a-z-[aeiou]]` for a range without some. Back-references
+(`(a)\1`) and Unicode blocks (`\p{IsGreek}`) aren't supported: the shapes are then refused, with
+the pattern in the message.
+
 A `LIMIT` or `OFFSET` in the SPARQL of a shape counts the rows of one focus node (#1860), in a
 SPARQL-based constraint, a SPARQL validator and a rule: `ORDER BY ?value LIMIT 1` reports the
 first value of every focus node that has one. A query runs for up to 4,096 focus nodes at once,
