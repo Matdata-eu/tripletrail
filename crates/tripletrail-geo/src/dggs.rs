@@ -56,12 +56,29 @@ fn crosses_meridian(p: &Polygon<f64>) -> bool {
         .any(|l| (l.start.x - l.end.x).to_radians().abs() > std::f64::consts::PI)
 }
 
+/// Whether a polygon that [`crosses_meridian`] by that rule goes all the way round instead, as the
+/// rectangle around the world does: it has a side along −180° and another along 180° (#2551).
+fn goes_round(p: &Polygon<f64>) -> bool {
+    let along = |x: f64| {
+        p.exterior()
+            .lines()
+            .any(|l| l.start.x == x && l.end.x == x && l.start.y != l.end.y)
+    };
+    along(-180.0) && along(180.0)
+}
+
 /// The parts of a polygon that crosses the 180° meridian, west and east of it: the same steps as
-/// the tiler's, so the cells are the same.
+/// the tiler's, so the cells are the same. One that [`goes_round`] is cut at 0° too.
 fn cut_at_meridian(p: &Polygon<f64>) -> Vec<Polygon<f64>> {
-    // The part with negative longitudes comes after 180°, so that the polygon is in one piece.
+    // The part with negative longitudes comes after 180°, so that the polygon is in one piece;
+    // one that goes round is in one piece already.
+    let round = goes_round(p);
     let whole = MultiPolygon(vec![p.map_coords(|c| Coord {
-        x: if c.x < 0.0 { c.x + 360.0 } else { c.x },
+        x: if c.x < 0.0 && !round {
+            c.x + 360.0
+        } else {
+            c.x
+        },
         y: c.y,
     })]);
     let side = |from: f64, shift: f64, meridian: f64| {
@@ -78,7 +95,12 @@ fn cut_at_meridian(p: &Polygon<f64>) -> Vec<Polygon<f64>> {
             Polygon::new(on_meridian(outer, meridian), holes.collect())
         })
     };
-    side(180.0, -360.0, -180.0)
+    let (from, shift) = if round {
+        (-180.0, 0.0)
+    } else {
+        (180.0, -360.0)
+    };
+    side(from, shift, -180.0)
         .chain(side(0.0, 0.0, 180.0))
         .collect()
 }
@@ -339,7 +361,6 @@ mod tests {
                 &[(179.0, 60.0), (-179.0, 60.0), (-179.0, 85.0), (179.0, 85.0)],
                 &[],
             ),
-            Rect::new((-180.0, -90.0), (180.0, 90.0)).to_polygon(),
         ];
         for (n, area) in areas.iter().enumerate() {
             assert!(crosses_meridian(area), "{n}");
@@ -351,14 +372,50 @@ mod tests {
                 let mut expected: Vec<_> = tiler.into_coverage().collect();
                 expected.sort_unstable();
                 expected.dedup();
-                // The rectangle around the world has its two sides on the meridian, so it is taken for
-                // an area without a width.
-                assert_eq!(expected.is_empty(), n == areas.len() - 1, "{n}");
+                assert!(!expected.is_empty(), "{n}");
                 let found = cells(&Geometry::Polygon(area.clone()), resolution).unwrap();
                 assert_eq!(found.len(), expected.len(), "{n} at {resolution}");
                 assert!(found == expected, "{n} at {resolution}");
             }
         }
+    }
+
+    /// An area that goes all the way round has the cells of its two halves (#2551). The tiler takes
+    /// it for one that crosses the meridian, without a width.
+    #[test]
+    fn an_area_around_the_world_has_the_cells_of_its_halves() {
+        let of = |areas: Vec<Polygon<f64>>, resolution| {
+            let areas = Geometry::MultiPolygon(MultiPolygon(areas));
+            cells(&areas, resolution).unwrap()
+        };
+        let world = Rect::new((-180.0, -90.0), (180.0, 90.0)).to_polygon();
+        assert_eq!(of(vec![world.clone()], Resolution::Zero).len(), 122);
+        for (south, north) in [(-90.0, 90.0), (-30.0, 20.0), (40.0, 90.0)] {
+            let part = |west: f64, east: f64| Rect::new((west, south), (east, north)).to_polygon();
+            for resolution in [Resolution::Zero, Resolution::Two] {
+                let whole = of(vec![part(-180.0, 180.0)], resolution);
+                let halves = of(vec![part(-180.0, 0.0), part(0.0, 180.0)], resolution);
+                assert_eq!(
+                    whole.len(),
+                    halves.len(),
+                    "{south} to {north} at {resolution}"
+                );
+                assert!(whole == halves, "{south} to {north} at {resolution}");
+            }
+        }
+        // A hole stays one, and its size is known, so that a fine resolution is refused.
+        let hole = Rect::new((-60.0, -40.0), (70.0, 40.0))
+            .to_polygon()
+            .into_inner()
+            .0;
+        let holed = Polygon::new(world.exterior().clone(), vec![hole]);
+        let inside = LatLng::new(0.0, 5.0).unwrap().to_cell(Resolution::Two);
+        let outside = LatLng::new(0.0, 100.0).unwrap().to_cell(Resolution::Two);
+        let found = of(vec![holed], Resolution::Two);
+        assert!(!found.contains(&inside) && found.contains(&outside));
+        let world = Geometry::Polygon(world);
+        assert!(estimated_cells(&world, Resolution::Nine) > MAX_CELLS);
+        assert!(estimated_cells(&world, Resolution::Zero) < MAX_CELLS);
     }
 
     /// A hole beside the meridian stays where it is. The tiler's own way draws it out to the

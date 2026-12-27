@@ -47,6 +47,8 @@ chain of cells it crosses, and a polygon every cell it touches. The default reso
 of about 0.1 km². Projected geometries are transformed to CRS84 first. `st:ST_H3Cells(?geom
 [, resolution])` is the same without the datatype argument. Cell lists are geometries too: every
 function reads them as the outline of their cells, so `geof:sfContains(?cells, ?point)` works.
+An area with an edge of over 180° of longitude is taken for one that crosses the 180° meridian,
+unless it has a side along −180° and another along 180°, as the rectangle around the world has.
 A geometry whose cover would hold more than 100,000 cells, or with a latitude past ±90°, gives an
 error (unbound) instead.
 
