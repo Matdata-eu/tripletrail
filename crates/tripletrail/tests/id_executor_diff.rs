@@ -74,6 +74,10 @@ const LITERALS: &[&str] = &[
     "\"false\"^^xsd:boolean",
     "\"1\"^^xsd:boolean",
     "\"abc\"^^xsd:integer",
+    "\"PT90M\"^^xsd:dayTimeDuration",
+    "\"P1DT2H\"^^xsd:dayTimeDuration",
+    "\"P1Y6M\"^^xsd:yearMonthDuration",
+    "\"PT1H\"^^xsd:duration",
     "\"x\"^^ex:dt",
 ];
 

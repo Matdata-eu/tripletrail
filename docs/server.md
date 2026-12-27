@@ -207,7 +207,11 @@ for Fuseki or oxigraph-server work unchanged:
   graphs the query doesn't read), `literal-type` and `literal-language` (the same text with
   another datatype or language tag), `object-not-found` (with the predicate's values),
   `swapped` (subject and object), `join-empty` (the shared variables, with the kinds of
-  values on each side) and `filter-never-true`. The probes run as the caller's queries do,
+  values on each side) and `filter-never-true`. A routing call (`SERVICE
+  <http://w3id.org/tripletrail/pgr>`) without rows says why itself (#2235): `edges-empty` (its
+  edges query gives none, and that query is then tried like the rest), `start-not-in-network`,
+  `end-not-in-network` and `via-not-in-network` (a vertex that is not the `?source` or `?target`
+  of any edge, with a few that are), and `no-way-between` (both are in the network). The probes run as the caller's queries do,
   with its graph grants and row rules and the query timeout (`503` past it), so the hints never name what the
   caller may not read. A query to `/{ds}/query` runs none of this. `hasResults` is true, with
   no hints, when the query does have results.
@@ -656,8 +660,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   `SOURCE_DATE_EPOCH` are kept), in a temporary folder, without downloading what a schema
   imports, for at most 120 seconds.
 - The spatial index is built in the background at start, and again after a write that drops
-  it (a bulk load, say), rather than on the first spatial query. A background build that fails,
-  or that writes kept overtaking, is tried again after 1 s, then 2, 4, … up to every 60 s, with
+  it (a bulk load, say), rather than on the first spatial query. What other writes change
+  meanwhile is added to the index before it is used (#2434). A background build that fails,
+  or that such loads kept overtaking, is tried again after 1 s, then 2, 4, … up to every 60 s, with
   a `spatial index build failed` or `not kept` line on standard error, until the index is
   kept (#1082). `/$/ready` answers 200 once every dataset is open and its index built (503
   before), and `/$/status` gives the state per dataset. An index that a write brings up to
@@ -7086,7 +7091,11 @@ give those times their timezone, `ADJUST(?departure, "PT1H"^^xsd:dayTimeDuration
 that has a timezone keeps its instant), or compare with a value that has none either;
 `--time-offset` is for the temporal functions and does not count here. An answer in which such a
 comparison had no value has a `TripleTrail-Warning` header, which the log repeats and the Query
-page shows (#2241). `NaN` sorts after every other number. A division of decimals or integers, `AVG` and `win:avg` give
+page shows (#2241). `NaN` sorts after every other number. Durations add up (#2221): `SUM` and `AVG` of durations give a duration, `?d * 2` and `?d / 2`
+too, and `?d / "PT1H"^^xsd:dayTimeDuration` gives a decimal, here the hours. Durations and numbers
+in one `SUM` are an error, and so is a product or an average of an `xsd:duration` with both months
+and days. So a group with an `xsd:yearMonthDuration` and an `xsd:dayTimeDuration` has a `SUM`, an
+`xsd:duration` such as `P1MT1H`, but no `AVG`. Months are rounded to whole ones. A division of decimals or integers, `AVG` and `win:avg` give
 what Jena's `XSDFuncOp.decimalDivide` gives (#8): the exact quotient when it ends (`1 / 8` is
 `0.125`), else 24 digits after the point rounded half to even (`2 / 3` is
 `0.666666666666666666666667`). A product of decimals is exact, as Jena's `BigDecimal` product

@@ -355,8 +355,8 @@ differ on purpose, or not yet:
   straight on the map, not great circles as those of PostGIS's `geography`.
 - **Simplifying:** `ST_Simplify` keeps a polygon that falls together as a triangle or as it was;
   PostGIS gives NULL.
-- **Cutting:** `ST_ClipByBox2D` keeps what lies on the edge of the box. Where two
-  corners are equally near to the middle, `ST_Subdivide` can cut through another one.
+- **Cutting:** `ST_ClipByBox2D` keeps what lies on the edge of the box. Where two corners are
+  equally near to the middle, `ST_Subdivide` can cut through another one than PostGIS.
 - **Hulls and circles:** `ST_ConcaveHull` of polygons is the hull of their points. Cells of
   `ST_VoronoiPolygons` reach less far around the points. Where several places are as good, such as
   the closest point of two geometries that overlap, the answer may be another one of them.
