@@ -34,6 +34,11 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   In `pgr_dijkstraVia`, `pgr_trspVia` and their forms with points, a leg keeps its number when one
   before it has no path: without a way for the first of two legs, the other one is 2, where it was
   1.
+- A SHACL shape that refers to itself no longer reports valid data: two persons who know each
+  other both conform to "whoever a person knows is a valid person", and so do lists of more than
+  20 items and chains of any length. Before, a node did not conform 64 shapes down. See
+  [shapes that refer to themselves](docs/validation-and-reasoning.md#shapes-that-refer-to-themselves)
+  (#2559).
 
 ### Fixed
 
