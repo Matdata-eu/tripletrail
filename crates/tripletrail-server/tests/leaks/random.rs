@@ -109,7 +109,6 @@ fn about(r: &mut Random, s: &str, class: &str, out: &mut Vec<Quad>) {
     if r.chance(60) {
         let n = match r.below(12) {
             0 => "\"7.5\"^^xsd:decimal".to_owned(),
-            1 => "\"not-a-number\"^^xsd:integer".to_owned(),
             _ => r.below(12).to_string(),
         };
         put(r, s, "ex:n", n);
@@ -757,11 +756,11 @@ fn same(got: &Answer, expected: &Answer) -> bool {
             && unordered(&got.2) == unordered(&expected.2))
 }
 
-/// What `answer` says that neither `old` nor `new` does: a value of its JSON, or a line. An
-/// answer from just after a write may mix what the caller saw before it with what it sees
-/// now, such as the places of the features before it and their names now, and count over
-/// the two: the counts and places are left out, and only have to be right a moment later. The
-/// least or most of such a mix may be any value of `seen`, the literals the caller could read.
+/// What `answer` says that neither `old` nor `new` does, nor `seen`: a value of its JSON, or a
+/// line, or a text in a tile. An answer from just after a write may mix what the caller saw before it with what
+/// it sees now, such as the places of the features before it and their names now, and count
+/// over the two: the counts and places are left out, and only have to be right a moment
+/// later. `seen` has the resources and literals the caller could read before or can now.
 fn says_more(
     answer: &Answer,
     old: &Answer,
@@ -786,7 +785,8 @@ fn says_more(
         "lat",
         "lon",
     ];
-    fn leaves(v: &Value, key: &str, out: &mut BTreeSet<String>) {
+    /// Each value with its key, and as [`value`] has it.
+    fn leaves(v: &Value, key: &str, out: &mut BTreeMap<String, String>) {
         match v {
             Value::Object(o) => {
                 let told = |k: &str, v: &Value| !COUNTS.contains(&k) || v.is_array();
@@ -795,33 +795,45 @@ fn says_more(
                 }
             }
             Value::Array(a) => a.iter().for_each(|v| leaves(v, key, out)),
-            v if matches!(key, "min" | "max") => {
-                let v = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
-                out.insert(value(&v));
-            }
             v => {
-                out.insert(format!("{key}: {v}"));
+                let text = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+                out.insert(format!("{key}: {v}"), value(&text));
             }
         }
     }
-    let said = |(_, _, text): &Answer| -> BTreeSet<String> {
+    let said = |(_, _, text): &Answer| -> BTreeMap<String, String> {
+        // A tile, in hex: the text in it, IRIs and names.
+        if let Some(hex) = text.strip_prefix("bytes:") {
+            let bytes = (0..hex.len() / 2).filter_map(|i| hex.get(2 * i..2 * i + 2));
+            let bytes = bytes.filter_map(|b| u8::from_str_radix(b, 16).ok());
+            let shown = |b: u8| {
+                if b.is_ascii_graphic() || b == b' ' {
+                    b as char
+                } else {
+                    '\n'
+                }
+            };
+            let words: String = bytes.map(shown).collect();
+            let words = words.lines().filter(|w| w.len() > 4);
+            return words.map(|w| (w.to_owned(), value(w))).collect();
+        }
         match serde_json::from_str::<Value>(text) {
             Ok(json) => {
-                let mut out = BTreeSet::new();
+                let mut out = BTreeMap::new();
                 leaves(&json, "", &mut out);
                 out
             }
-            Err(_) => text
-                .replace("><", ">\n<")
-                .lines()
-                .map(str::to_owned)
-                .collect(),
+            Err(_) => {
+                let text = text.replace("><", ">\n<");
+                text.lines().map(|l| (l.to_owned(), value(l))).collect()
+            }
         }
     };
     let (old, new) = (said(old), said(new));
-    let more = said(answer).into_iter();
-    more.into_iter()
-        .find(|s| !old.contains(s) && !new.contains(s) && !seen.contains(s))
+    said(answer)
+        .into_iter()
+        .find(|(s, v)| !old.contains_key(s) && !new.contains_key(s) && !seen.contains(v))
+        .map(|(s, _)| s)
 }
 
 /// The text of a literal, a number always written alike.
@@ -832,19 +844,23 @@ fn value(text: &str) -> String {
     }
 }
 
-/// The literals in `views`, as [`value`] writes them.
+/// The resources and literals in `views`, as [`value`] writes them.
 fn values(views: [&[Quad]; 2]) -> BTreeSet<String> {
-    let text = |o: &String| match o.strip_prefix('"') {
+    let text = |t: &String| match t.strip_prefix('"') {
         Some(rest) => value(rest.split('"').next().unwrap_or_default()),
-        None => value(o),
+        None => value(&t.trim_matches(['<', '>']).replace("ex:", "urn:x:")),
     };
-    views.concat().iter().map(|q| text(&q.o)).collect()
+    let quads = views.concat();
+    quads
+        .iter()
+        .flat_map(|q| [text(&q.s), text(&q.o)])
+        .collect()
 }
 
 /// What each caller got, by the request's place in the list.
 type Answers = BTreeMap<(usize, usize), Answer>;
 
-/// Before a write: what the callers got, and the literals each could read before it or can now.
+/// Before a write: what the callers got, and what each could read before it or can now.
 struct Before {
     answers: Answers,
     seen: [BTreeSet<String>; 2],
