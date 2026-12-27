@@ -207,7 +207,11 @@ for Fuseki or oxigraph-server work unchanged:
   graphs the query doesn't read), `literal-type` and `literal-language` (the same text with
   another datatype or language tag), `object-not-found` (with the predicate's values),
   `swapped` (subject and object), `join-empty` (the shared variables, with the kinds of
-  values on each side) and `filter-never-true`. The probes run as the caller's queries do,
+  values on each side) and `filter-never-true`. A routing call (`SERVICE
+  <http://w3id.org/tripletrail/pgr>`) without rows says why itself (#2235): `edges-empty` (its
+  edges query gives none, and that query is then tried like the rest), `start-not-in-network`,
+  `end-not-in-network` and `via-not-in-network` (a vertex that is not the `?source` or `?target`
+  of any edge, with a few that are), and `no-way-between` (both are in the network). The probes run as the caller's queries do,
   with its graph grants and row rules and the query timeout (`503` past it), so the hints never name what the
   caller may not read. A query to `/{ds}/query` runs none of this. `hasResults` is true, with
   no hints, when the query does have results.

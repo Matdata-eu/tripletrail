@@ -136,6 +136,29 @@ seq,station,km
 far, and the result rows join the rest of the query like any others: here they pick up the
 stations' names.
 
+A route without rows doesn't always mean that there is no way: a misspelt station gives none
+either. `/ds/why-empty`, or **Why empty** on the Query page, says which it is. Here the end is
+`ex:LGG`, which no section has:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/why-empty --data-urlencode 'query=
+  PREFIX ex:  <https://example.org/rail#>
+  PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+  PREFIX tt:  <http://w3id.org/tripletrail/fn#>
+  SELECT ?seq WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function pgr:pgr_dijkstra ;
+       pgr:start_vid ex:OTN ; pgr:end_vid ex:LGG ; pgr:directed false ; pgr:seq ?seq .
+    { SELECT ?id ?source ?target ?cost WHERE {
+        ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost } } } }'
+```
+
+<!-- test: output contains -->
+```text
+"kind":"end-not-in-network"
+"message":"The end <https://example.org/rail#LGG> is not in the network: it is not the ?source or ?target of any edge.
+```
+
 ## The fastest route
 
 Change the cost and you change what "best" means. With the cost in minutes at each section's
