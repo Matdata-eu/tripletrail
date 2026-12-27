@@ -6,8 +6,8 @@
   geof:metricPerimeter geof:metricSize geof:minX geof:minY geof:minZ geof:numGeometries
   geof:spatialDimension st:Box2D st:Box3D st:GeometryType st:ST_3DArea st:ST_3DConvexHull
   st:ST_3DLength st:ST_3DPerimeter st:ST_ApproximateMedialAxis st:ST_Area st:ST_AsBinary
-  st:ST_AsEWKB st:ST_AsEWKT st:ST_AsGeoJSON st:ST_AsGML st:ST_AsHEXEWKB st:ST_AsKML
-  st:ST_AsText st:ST_AsWKB st:ST_Boundary st:ST_BoundingDiagonal st:ST_BuildArea
+  st:ST_AsEWKB st:ST_AsGML st:ST_AsHEXEWKB st:ST_AsKML
+  st:ST_AsWKB st:ST_Boundary st:ST_BoundingDiagonal st:ST_BuildArea
   st:ST_Centroid st:ST_CollectionHomogenize st:ST_ConstrainedDelaunayTriangles
   st:ST_ConvexHull st:ST_CoordDim st:ST_CurveToLine st:ST_Dimension st:ST_EndPoint
   st:ST_Envelope st:ST_ExteriorRing st:ST_FlipCoordinates st:ST_Force2D st:ST_ForceCollection
@@ -34,8 +34,9 @@
   st:ST_Collect st:ST_MakePolygon tt:format tt:iri tt:skolem
 1-2:
   geof:area geof:concaveHull geof:length geof:perimeter geof:size st:srs st:ST_3DDifference
-  st:ST_3DIntersection st:ST_3DUnion st:ST_AsEncodedPolyline st:ST_AsLatLonText st:ST_AsMARC21
-  st:ST_AsTWKB st:ST_AsX3D st:ST_BdMPolyFromText st:ST_BdPolyFromText st:ST_Box2dFromGeoHash
+  st:ST_3DIntersection st:ST_3DUnion st:ST_AsEncodedPolyline st:ST_AsEWKT
+  st:ST_AsGeoJSON st:ST_AsLatLonText st:ST_AsMARC21
+  st:ST_AsText st:ST_AsTWKB st:ST_AsX3D st:ST_BdMPolyFromText st:ST_BdPolyFromText st:ST_Box2dFromGeoHash
   st:ST_ChaikinSmoothing st:ST_CollectionExtract st:ST_ConcaveHull st:ST_Force3D
   st:ST_Force3DM st:ST_Force3DZ st:ST_ForceSFS st:ST_GeogFromText st:ST_GeographyFromText st:ST_GeoHash
   st:ST_GeomCollFromText st:ST_GeometryFromText st:ST_GeomFromEWKB st:ST_GeomFromGeoHash

@@ -8,6 +8,60 @@
 
 use geo::{Coord, Geometry, LineString, Polygon};
 
+/// `text`, WKT or GeoJSON written with [`number`], with at most `decimals` decimals in each number,
+/// as PostGIS writes them (#2440): a half of the digits written goes to the even digit, so with one
+/// decimal 2.45 is 2.4.
+pub(crate) fn with_decimals(text: &str, decimals: usize) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(dot) = rest.find('.') {
+        let is_digit = |b: &u8| b.is_ascii_digit();
+        let bytes = rest.as_bytes();
+        let start = dot
+            - bytes[..dot]
+                .iter()
+                .rev()
+                .take_while(|b| is_digit(b))
+                .count();
+        let end = dot + 1 + bytes[dot + 1..].iter().take_while(|b| is_digit(b)).count();
+        let before = &rest[..start];
+        let number = rounded(&rest[start..dot], &rest[dot + 1..end], decimals);
+        // No negative zero.
+        let sign = before.strip_suffix('-').filter(|_| number == "0");
+        out.push_str(sign.unwrap_or(before));
+        out.push_str(&number);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The number `whole.fraction` with at most `decimals` decimals.
+fn rounded(whole: &str, fraction: &str, decimals: usize) -> String {
+    let Some((kept, dropped)) = fraction.split_at_checked(decimals) else {
+        return format!("{whole}.{fraction}");
+    };
+    let mut digits: Vec<u8> = whole.bytes().chain(kept.bytes()).collect();
+    let is_odd = digits.last().is_some_and(|d| d % 2 == 1);
+    let is_up = match dropped.trim_end_matches('0') {
+        "5" => is_odd,
+        dropped => dropped >= "5",
+    };
+    if is_up {
+        let nines = digits.iter().rev().take_while(|d| **d == b'9').count();
+        let first = digits.len() - nines;
+        digits[first..].fill(b'0');
+        match first.checked_sub(1) {
+            Some(last) => digits[last] += 1,
+            None => digits.insert(0, b'1'),
+        }
+    }
+    let mut number: String = digits.into_iter().map(char::from).collect();
+    number.insert(number.len() - decimals, '.');
+    number.truncate(number.trim_end_matches('0').trim_end_matches('.').len());
+    number
+}
+
 /// Appends `x` as `format!("{x}")` writes it.
 pub fn number(out: &mut String, x: f64) {
     if !x.is_finite() {
@@ -251,6 +305,38 @@ pub fn string(g: &Geometry<f64>) -> String {
 mod tests {
     use super::*;
     use wkt::ToWkt;
+
+    /// What PostGIS 3.4 writes for `ST_AsText(geometry, decimals)`.
+    #[test]
+    fn decimals_are_those_of_postgis() {
+        for (text, decimals, expected) in [
+            ("POINT(1.005 -2.5)", 0, "POINT(1 -2)"),
+            ("POINT(1.005 -2.5)", 2, "POINT(1 -2.5)"),
+            ("POINT(1.005 -2.5)", 15, "POINT(1.005 -2.5)"),
+            ("POINT(-0.001 0.5)", 0, "POINT(0 0)"),
+            ("POINT(-0.001 0.5)", 2, "POINT(0 0.5)"),
+            ("POINT(1.5 -1.5)", 0, "POINT(2 -2)"),
+            ("POINT(2.5 0.125)", 2, "POINT(2.5 0.12)"),
+            ("POINT(1.55 2.45)", 1, "POINT(1.6 2.4)"),
+            ("POINT(9.995 -99.999)", 2, "POINT(10 -100)"),
+            (
+                "POINT(0.12345678901234567 100)",
+                15,
+                "POINT(0.123456789012346 100)",
+            ),
+            ("POINT Z (1.234 20 3.456)", 1, "POINT Z (1.2 20 3.5)"),
+            ("POINT EMPTY", 2, "POINT EMPTY"),
+        ] {
+            assert_eq!(
+                with_decimals(text, decimals),
+                expected,
+                "{text}, {decimals}"
+            );
+        }
+        let json = r#"{"type":"Point","coordinates":[1.26,-0.04]}"#;
+        let short = r#"{"type":"Point","coordinates":[1.3,0]}"#;
+        assert_eq!(with_decimals(json, 1), short);
+    }
 
     #[test]
     fn numbers_are_displays() {

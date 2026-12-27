@@ -119,3 +119,50 @@ test("the describe page names the resources it links to (#1420)", async (t) => {
   await s01.waitFor({ state: "attached" });
   assert.equal(await page.locator(`a:text-is("${EX}S01")`).count(), 0, "no link shows the whole IRI");
 });
+
+test("a reference box says why it has no suggestions (#2511)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await open(base, "/$/ui/records/ds?class=Section");
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  let building = true;
+  await context.route("**/search/labels?*", (route) => (building
+    ? route.fulfill({ status: 503, contentType: "text/plain; charset=utf-8", body: "the full-text index is still being built: try again soon\n" })
+    : route.continue()));
+  const reason = "Search is not available: the full-text index is still being built: try again soon";
+
+  // A cell of the grid.
+  await page.locator(".tabulator-row a[title$='#S01']").waitFor();
+  await page.click("#records-edit-cells");
+  await page.locator("#records-edit-cells[aria-pressed=true]").waitFor();
+  const row = page.locator(".tabulator-row", { has: page.locator(`a[title="${EX}S01"]`) });
+  await row.locator('.tabulator-cell[tabulator-field="from"]').dblclick();
+  const cell = page.locator(".records-cell-editor");
+  await cell.locator("input").fill("Leuv");
+  const why = cell.locator(".records-ref-why");
+  await why.filter({ hasText: reason }).waitFor({ timeout: 5000 });
+  // It is seen whole, not cut off by its cell.
+  assert.ok(await why.evaluate((e) => {
+    const b = e.getBoundingClientRect();
+    return [[b.left + 5, b.top + 5], [b.right - 5, b.bottom - 5]].every(([x, y]) => e.contains(document.elementFromPoint(x, y)));
+  }), "the reason is not covered");
+  // Once the index is built, typing on gives suggestions.
+  building = false;
+  await cell.locator("input").fill("Leuve");
+  await cell.locator("option[value=Leuven]").waitFor({ state: "attached", timeout: 5000 });
+  assert.equal(await why.textContent(), "");
+  await page.keyboard.press("Escape");
+
+  // The record's form.
+  building = true;
+  await page.goto(base + "/$/ui/records/ds?class=Section&iri=" + encodeURIComponent(EX + "S01") + "&field=from");
+  const field = page.locator('.records-edit-field[data-key="from"]');
+  await field.locator("input").first().fill("Leuv");
+  await field.locator(".records-ref-why").filter({ hasText: reason }).waitFor({ timeout: 5000 });
+  building = false;
+  await field.locator("input").first().fill("Leuve");
+  await field.locator("option[value=Leuven]").waitFor({ state: "attached", timeout: 5000 });
+  assert.equal(await field.locator(".records-ref-why").textContent(), "");
+});

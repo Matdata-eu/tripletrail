@@ -3489,8 +3489,8 @@ the API the access pages use:
   lists the node shapes of the dataset's policy files, each as Turtle with the policies whose
   rules use it (`usedBy`) and the row rule builder's fields for it (`form`, enterprise#119:
   `{target, conditions, anyOf, properties}`, the conditions as `{path, op, value, valueKind}`,
-  where `valueKind` is `iri`, `literal`, or `string` for text that reads as a number or
-  boolean, such as `"25"` (#901), and `anyOf` as one list of conditions per `sh:or`; `null` for a shape the builder could not
+  where `valueKind` is `iri`, `literal`, `date`, `dateTime`, or `string` for text that reads as
+  a number or boolean, such as `"25"` (#901), and `anyOf` as one list of conditions per `sh:or`; `null` for a shape the builder could not
   write back as it is, such as one with a label, `sh:minCount 2` or a language-tagged value),
   the policy terms only TripleTrail enforces, not the sparql-guard proxy (`nativeTerms`,
   enterprise#120: `[{term, label, reason}]`, the write terms `sg:editableIf`, `sg:writeAllGraphs`,
@@ -3498,7 +3498,8 @@ the API the access pages use:
   page marks "TripleTrail only"), and the classes of the data with their instances (at most 200); with
   `?class=IRI` also that class's properties, most used first, with a sample value, whether
   values are IRIs or literals (`kind`), and the datatype of the literals when they all have the
-  same one (`datatype`, #901). `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
+  same one (`datatype`, #901), and with `&property=IRI` too the property's `values` on them
+  (`[{value, uses}]`, at most 50, most used first, without text that has a language). `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
   Turtle may use the file's prefixes and must describe only that shape and its blank nodes,
   and is written again from its triples (`sh:` and `sg:` prefixes are added when missing).
   `DELETE …/shapes?id=IRI` removes one; a shape a rule still uses cannot be removed (422,
@@ -3520,7 +3521,10 @@ the API the access pages use:
 - `POST /$/access/keys` with `{"agent": IRI, "label", "groups", "datasets", "expires"}` (all
   but `agent` optional, as in `auth.apiKeys`) creates an API key: a random `mg_…` key that the
   answer (201, `{"id", "key"}`) shows once. Only its SHA-256 hash goes into the configuration's
-  `apiKeys`. An `expires` in the past is a 400. `DELETE /$/access/keys/{id}` revokes the key with
+  `apiKeys`. An `expires` in the past is a 400. A group that no policy, no `admins` or
+  `shapeEditors` list and no part of the server names, and a dataset that is not there, do not
+  stop the key, as they may come later: the answer then has `warnings`, a list with a sentence
+  for each such name (`"No policy names the group planers yet"`). `DELETE /$/access/keys/{id}` revokes the key with
   that id; 409 for a built-in token (`--admin-token`, `--update-token`) or an id that is the start
   of several hashes. Two more are a 409 (#2103): the last key that gives `tripletrail:admin` without a limit to `datasets`, when no
   user with a password and no `--admin-token` gives it either, and the key of the request itself,
@@ -5792,7 +5796,11 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   that IRI gives the coordinates as they are in the data, in the CRS's axis order, and a `PUT` or
   `PATCH` with it in `Content-Crs` stores the numbers given, without a conversion (`422` when they
   lie outside the area of that CRS). A feature with several geometries, or with a 3-D form
-  that GeoJSON can't hold, has no such header.
+  that GeoJSON can't hold, has no such header. A feature without a geometry has the header with
+  the CRS that all the geometries of its class are in (those the caller may read), and an
+  `OPTIONS` on the items gives it for a new feature, to a caller who may add one; a `POST`, `PUT`
+  or `PATCH` with it in `Content-Crs` then stores the numbers given (#2517). There is no header
+  when the class is in CRS84, in several CRSs or without geometries, nor on a CORS preflight.
 - **Extents.** A collection gives `extent.spatial` (the box around its geometries in CRS84, so
   literals in different CRSs add up; a projected geometry's box holds its edges, which are arcs
   in longitude and latitude, and is a little wider, by about 10 cm; empty geometries and ones
@@ -5883,8 +5891,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   cannot hold, or a CRS that TripleTrail cannot convert to, is refused with 422 and the CRS's
   name.
   A geometry the same as the feature's to 1.5e-7 degrees is not written again. `Content-Crs`
-  gives the body's CRS: CRS84 (default), EPSG:4326, EPSG:3857 or, for a feature that is
-  there, the one it is stored in, whose coordinates are then stored as given. A write answers the feature as
+  gives the body's CRS: CRS84 (default), EPSG:4326, EPSG:3857 or the
+  one the feature is stored in (for a new one, or one without a geometry, the one its class is
+  in), whose coordinates are then stored as given. A write answers the feature as
   it is now, in that CRS, with its `ETag`.
 - **`ETag`** (#1087). A feature (`…/items/{id}`) has an `ETag` made from its properties and its
   geometry in CRS84, whatever the representation asked for. `PUT`, `PATCH` and `DELETE` with
@@ -6175,7 +6184,8 @@ Facets (#139) count and filter a collection's features by its property shapes wi
 contain (generated for other plain and language-tagged strings, such as names):
 
 - `/{ds}/tiles/facets/{collection}` answers the number of features the filters keep
-  (`features`; only those with a geometry, which the map draws and the OGC API serves), those
+  (`features`; only those with a geometry, which the map draws and the OGC API serves; one whose
+  geometry is empty or cannot be read counts here too, though nothing is drawn of it), those
   without a geometry under the same filters (`unlocated`, #445; `null` with a `bbox` or `area`
   filter, which keeps only features with a geometry: ask without it to count them), and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
   from `rdfs:label` or `skos:prefLabel`: the one in the request's language, `lang=…` or else
@@ -6243,8 +6253,8 @@ answers the same error at once. Other failures (a memory limit) are tried again 
   It reads every feature of the class (RINF's sections of line: 21 ms).
 - `/{ds}/tiles/features?collection=A&collection=B` lists the features that the facets' filters
   keep (#447): it takes every parameter `/{ds}/tiles/facets?collection=…` takes, read the same
-  way, plus `limit` (100 by default, at most 500; more is `400`), `offset` (0 by default) and
-  `lang`. The answer is `{"total", "bbox", "limit", "offset", "features"}`. `features` holds
+  way, plus `limit` (100 by default, at most 500; more is `400`), `offset` (0 by default),
+  `sort` and `lang`. The answer is `{"total", "bbox", "limit", "offset", "features"}`. `features` holds
   one row per collection a feature is in (a feature of two of the classes is listed under
   each), the collections in the order named and their features by IRI, with `iri`,
   `collection`, `class`, `label` (the label the map shows, as `/{ds}/tiles/search` gives it,
@@ -6265,6 +6275,15 @@ answers the same error at once. Other failures (a memory limit) are tried again 
   `"stale": true` (a box filter keeps features by those boxes too), and is not kept. The first
   page for all of RINF's collections then takes 0.74 s instead of 15.1 s (0.5 s once warm). The same access as
   the facets: a collection the caller cannot see is `404`.
+  With `q`, `sort=match` puts the features whose label matches best first, over all the
+  collections together (#2197): a label that equals `q`, then one that starts with it, then one
+  with all its words, then the features found by another text. Case, accents and punctuation are
+  folded as the search folds them (`Paris Nord` equals `Paris-Nord`), the last word of `q` may be
+  the start of a word, and what `tts:labelStrip` matches is left out. Of a feature with several
+  labels, in several languages say, the best one counts. Features that match as well keep the
+  usual order, and `offset` pages over the whole. Without a word in `q`, `sort=match` changes
+  nothing; another value is `400`, unless a named collection has a facet of the key `sort`, which
+  it then filters by.
 - `/{ds}/tiles/search?q=…` finds the map's features by name, with the
   [full-text index](full-text-search.md): those with a label holding every word of `q` (the
   last as a prefix, so it works while typing; case and accents aside), labels with the
@@ -6878,6 +6897,17 @@ Queries and updates are read as RDF4J's server reads them:
   graph they are kept in (`urn:tripletrail:inferred`) is then not read, not even when the
   request names it. `size` counts the asserted statements only, as RDF4J does (#2263), unless
   `context` names that graph; `contexts` lists it.
+- **Direct classes and properties** (#2292). `?x sesame:directType ?class`,
+  `?class sesame:directSubClassOf ?parent` and `?property sesame:directSubPropertyOf ?parent`
+  (`sesame:` = `http://www.openrdf.org/schema/sesame#`) give the nearest ones: a class is left
+  out when another type of `?x`, or another parent of `?class`, is a proper sub-class of it. They
+  work in every query and update, also on `/{ds}/sparql`, and in a dataset without an
+  entailment: the levels are then read along the `rdfs:subClassOf` and `rdfs:subPropertyOf`
+  statements, and `directType` gives the asserted types that have no more specific one beside
+  them. Classes that are sub-classes of each other (equivalent classes, a cycle) are one level, so
+  each of them is given and neither is the other's parent; in RDF4J's own inferencer such types
+  hide each other from `directType`. A `statements` request with
+  one of the three as its `pred` finds only statements that are stored.
 - **Special graphs.** In `FROM` and `default-graph-uri`, GraphDB's
   `http://www.ontotext.com/explicit` and `http://www.ontotext.com/implicit` read only the asserted
   or only the inferred statements: of the other graphs that the query names, or of every graph

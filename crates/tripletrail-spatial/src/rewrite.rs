@@ -1,4 +1,5 @@
 use crate::cost::{self, Estimator};
+use crate::graphs::joins_out_of_graphs;
 use crate::index::{IndexedPredicates, Search, SpatialIndex};
 use crate::sweep;
 use geo::BoundingRect;
@@ -1769,6 +1770,14 @@ fn joins_two(test: &Expression) -> bool {
         .any(|p| matches!(p.shape(), Some(Shape::Join { .. })))
 }
 
+/// Whether a conjunct of `e` is a test the index can answer between two geometries, stored or
+/// computed.
+pub(crate) fn is_pair_test(e: &Expression) -> bool {
+    let mut conjuncts = Vec::new();
+    split_and(e.clone(), &mut conjuncts);
+    conjuncts.iter().any(|c| joins_two(&with_calls_named(c)))
+}
+
 /// `p` with the `BIND`s among its join operands applied after the join, where that gives the
 /// same rows: `{ ?a … ?b … BIND(f(?a, ?b) AS ?m) ?a ex:name ?n }` binds `?m` last. A `BIND` of
 /// one of `used` stays where it is, and so does one that gives a new value each time, such as
@@ -2464,6 +2473,154 @@ pub fn is_sub_select(p: &GraphPattern) -> bool {
         p,
         G::Project { .. } | G::Distinct { .. } | G::Reduced { .. } | G::Slice { .. }
     )
+}
+
+/// Whether an operand of the joins of `p` is neither triples nor a sub-select.
+fn has_lookup(p: &GraphPattern) -> bool {
+    match p {
+        GraphPattern::Join { left, right } => has_lookup(left) || has_lookup(right),
+        GraphPattern::Bgp { .. } => false,
+        p => !is_sub_select(p),
+    }
+}
+
+/// The most patterns [`branches`] gives.
+const MAX_BRANCHES: usize = 8;
+
+/// `p` as patterns that together give its rows, one for each branch of the `UNION`s among its
+/// join operands: a feature's geometry is looked up in one of several ways (#2439), each of
+/// them triples.
+fn branches(p: &GraphPattern) -> Vec<GraphPattern> {
+    fn expand(p: &GraphPattern) -> Vec<GraphPattern> {
+        match p {
+            GraphPattern::Join { left, right } => {
+                let (left, right) = (expand(left), expand(right));
+                if left.len() * right.len() > MAX_BRANCHES {
+                    return vec![p.clone()];
+                }
+                left.iter()
+                    .flat_map(|l| right.iter().map(|r| join(l.clone(), r.clone())))
+                    .collect()
+            }
+            GraphPattern::Union { left, right } => {
+                let mut out = expand(left);
+                out.extend(expand(right));
+                out
+            }
+            p => vec![p.clone()],
+        }
+    }
+    expand(p)
+}
+
+/// `p` without the `MINUS` that is one of its join operands, when that takes the rows with some
+/// values of one variable away (the features with a default geometry): the variable, and the
+/// triples that give those values.
+fn without_minus(p: &GraphPattern) -> Option<(GraphPattern, Variable, GraphPattern)> {
+    let mut parts = Vec::new();
+    cost::join_parts(p, &mut parts);
+    let at = parts
+        .iter()
+        .position(|p| matches!(p, GraphPattern::Minus { .. }))?;
+    let GraphPattern::Minus { left, right } = parts.remove(at) else {
+        return None;
+    };
+    let kept = certain(&left);
+    let mut shared = in_scope(&right)
+        .into_iter()
+        .filter(|v| in_scope(&left).contains(v));
+    let (v, None) = (shared.next()?, shared.next()) else {
+        return None;
+    };
+    if !kept.contains(&v) || !matches!(*right, GraphPattern::Bgp { .. }) {
+        return None;
+    }
+    cost::join_parts(&left, &mut parts);
+    Some((cost::rejoin(parts)?, v, *right))
+}
+
+/// [`SpatialContext::side_ids_each`] for a side that may look geometries up in several ways: a
+/// part or more for each of its [`branches`], with the same columns, `unread` ones left out.
+/// A branch that is more than triples is read as a sub-select.
+fn side_each(
+    ctx: &dyn SpatialContext,
+    unread: &HashSet<Variable>,
+    (side, var): (&GraphPattern, &Variable),
+    bytes: usize,
+    each: &mut dyn FnMut(IdSide) -> bool,
+) -> Option<bool> {
+    let (tests, inner) = match side {
+        GraphPattern::Filter { expr, inner } => (Some(expr), &**inner),
+        p => (None, p),
+    };
+    if matches!(inner, GraphPattern::Extend { .. }) || !has_lookup(inner) {
+        return ctx.side_ids_each(side, var, bytes, each);
+    }
+    let mut columns: Vec<Variable> = in_scope(inner).difference(unread).cloned().collect();
+    columns.sort_by(|x, y| x.as_str().cmp(y.as_str()));
+    let geometry = columns.iter().position(|v| v == var)?;
+    for branch in branches(inner) {
+        let (branch, without) = match without_minus(&branch) {
+            Some((branch, v, gone)) if columns.contains(&v) => {
+                let mut ids = HashSet::new();
+                ctx.side_ids_each(&gone, &v, bytes, &mut |side| {
+                    ids.extend(side.rows.rows().map(|r| r[side.geometry]));
+                    true
+                })?;
+                (branch, Some((v, ids)))
+            }
+            _ => (branch, None),
+        };
+        let branch = if has_lookup(&branch) {
+            GraphPattern::Project {
+                inner: Box::new(branch),
+                variables: columns.clone(),
+            }
+        } else {
+            branch
+        };
+        let branch = match tests {
+            Some(expr) => GraphPattern::Filter {
+                expr: expr.clone(),
+                inner: Box::new(branch),
+            },
+            None => branch,
+        };
+        let mut other_columns = false;
+        let go_on = ctx.side_ids_each(&branch, var, bytes, &mut |side| {
+            let at: Option<Vec<usize>> = columns
+                .iter()
+                .map(|c| side.variables.iter().position(|v| v == c))
+                .collect();
+            let Some(at) = at else {
+                other_columns = true;
+                return false;
+            };
+            let gone = without
+                .as_ref()
+                .and_then(|(v, ids)| Some((columns.iter().position(|c| c == v)?, ids)));
+            let rows = side
+                .rows
+                .rows()
+                .filter(|r| gone.is_none_or(|(c, ids)| !ids.contains(&r[at[c]])));
+            each(IdSide {
+                variables: columns.clone(),
+                rows: IdRows {
+                    width: at.len(),
+                    ids: rows.flat_map(|r| at.iter().map(|&i| r[i])).collect(),
+                },
+                geometry,
+                ..side
+            })
+        })?;
+        if other_columns {
+            return None;
+        }
+        if !go_on {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// Whether a sub-select is an operand of the joins of `p`.
@@ -3282,6 +3439,9 @@ struct Rewriter<'a> {
     beside: usize,
     /// Inside the right side of a `LATERAL`, which reads the values of each row of the left.
     lateral: usize,
+    /// The variables that the lookups of a relation triple's geometries bind and nothing else
+    /// reads (see [`Rewriter::geometry_of`]).
+    unread: HashSet<Variable>,
 }
 
 /// The most of them: a pattern no join is found for is rewritten once more, at every level.
@@ -3356,6 +3516,12 @@ const MIN_REUSE: usize = 4;
 /// A side with a sub-select this many times smaller than the other probes the index with its
 /// few geometries: reading all of the other side for a join on term ids takes longer.
 const FEW_RATIO: f64 = 50.0;
+/// Estimated rows past which a side that looks its geometries up in several ways is not read as
+/// a sub-select: its rows go through the evaluator, some microseconds each.
+const MAX_LOOKED_UP: f64 = 1_000_000.0;
+/// The part of the larger side's rows a smaller one meets in the index from which reading them
+/// all is faster.
+const LOOKED_UP_RATIO: f64 = 16.0;
 
 impl<'a> Rewriter<'a> {
     /// What was done, once the whole query is rewritten.
@@ -3386,6 +3552,7 @@ impl<'a> Rewriter<'a> {
             injected: 0,
             beside: 0,
             lateral: 0,
+            unread: HashSet::new(),
         }
     }
 
@@ -3977,7 +4144,8 @@ impl<'a> Rewriter<'a> {
         let mut held: Vec<IdSide> = Vec::new();
         let mut held_bytes = 0usize;
         let mut over = false;
-        let read = self.ctx.side_ids_each(held_q, held_var, part, &mut |side| {
+        let unread = self.unread.clone();
+        let read = side_each(self.ctx, &unread, (held_q, held_var), part, &mut |side| {
             held_bytes += side_bytes(&side);
             held.push(side);
             over = budget.is_some_and(|b| held_bytes > b / 2);
@@ -4013,56 +4181,54 @@ impl<'a> Rewriter<'a> {
         let (mut streamed_rows, mut pairs, mut total) = (0usize, 0usize, 0usize);
         // `Some(None)`: cancelled; `None`: given up (the table too large, say).
         let mut outcome: Option<Option<()>> = Some(Some(()));
-        let streamed = self
-            .ctx
-            .side_ids_each(streamed_q, streamed_var, part, &mut |part| {
-                streamed_rows += part.rows.len();
-                for h in &held {
-                    let (side_a, side_b) = if hold_a { (h, &part) } else { (&part, h) };
-                    if variables.is_none() {
-                        let mut v = side_a.variables.clone();
-                        v.extend(side_b.variables.iter().cloned());
-                        variables = Some(v);
+        let side = (streamed_q, streamed_var);
+        let streamed = side_each(self.ctx, &unread, side, part, &mut |part| {
+            streamed_rows += part.rows.len();
+            for h in &held {
+                let (side_a, side_b) = if hold_a { (h, &part) } else { (&part, h) };
+                if variables.is_none() {
+                    let mut v = side_a.variables.clone();
+                    v.extend(side_b.variables.iter().cloned());
+                    variables = Some(v);
+                }
+                // The rows the budget still has room for: the join stops at the first ones
+                // past it, rather than once it holds them all (#1688).
+                let per_row = (side_a.rows.width + side_b.rows.width) * size_of::<TermId>()
+                    + distances.as_ref().map_or(0, |_| DISTANCE_BYTES);
+                let taken = held_bytes + side_bytes(&part) + total * per_row;
+                let room = budget.map_or(usize::MAX, |b| b.saturating_sub(taken) / per_row.max(1));
+                match self.pairs_on_ids(
+                    plan,
+                    (a, b),
+                    (side_a, side_b),
+                    left,
+                    start,
+                    (&mut ids, room),
+                    distances.as_mut(),
+                ) {
+                    Pairs::Found { pairs: p, rows } => {
+                        pairs += p;
+                        total += rows;
                     }
-                    // The rows the budget still has room for: the join stops at the first ones
-                    // past it, rather than once it holds them all (#1688).
-                    let per_row = (side_a.rows.width + side_b.rows.width) * size_of::<TermId>()
-                        + distances.as_ref().map_or(0, |_| DISTANCE_BYTES);
-                    let taken = held_bytes + side_bytes(&part) + total * per_row;
-                    let room =
-                        budget.map_or(usize::MAX, |b| b.saturating_sub(taken) / per_row.max(1));
-                    match self.pairs_on_ids(
-                        plan,
-                        (a, b),
-                        (side_a, side_b),
-                        left,
-                        start,
-                        (&mut ids, room),
-                        distances.as_mut(),
-                    ) {
-                        Pairs::Found { pairs: p, rows } => {
-                            pairs += p;
-                            total += rows;
-                        }
-                        Pairs::PastRoom => {
-                            over = true;
-                            return false;
-                        }
-                        Pairs::Cancelled => {
-                            outcome = Some(None);
-                            return false;
-                        }
-                        Pairs::TooMany => {
-                            // So many as a block of values would pass the budget as well.
-                            let pairs = MAX_TABLE_IDS * size_of::<TermId>() / per_row.max(1);
-                            over = budget.is_some_and(|b| pairs > most_values(b));
-                            outcome = None;
-                            return false;
-                        }
+                    Pairs::PastRoom => {
+                        over = true;
+                        return false;
+                    }
+                    Pairs::Cancelled => {
+                        outcome = Some(None);
+                        return false;
+                    }
+                    Pairs::TooMany => {
+                        // So many as a block of values would pass the budget as well.
+                        let pairs = MAX_TABLE_IDS * size_of::<TermId>() / per_row.max(1);
+                        over = budget.is_some_and(|b| pairs > most_values(b));
+                        outcome = None;
+                        return false;
                     }
                 }
-                true
-            });
+            }
+            true
+        });
         if over {
             return self.over_memory(budget, start);
         }
@@ -4132,6 +4298,25 @@ impl<'a> Rewriter<'a> {
         }
         self.stats.materialized += 1;
         Some(Some((table, vec![pa.clone(), pb.clone()])))
+    }
+
+    /// [`Self::join_on_ids`] of sides that hold more than triples, or `None` past the query
+    /// memory: the index takes less.
+    #[allow(clippy::type_complexity)]
+    fn join_looked_up(
+        &mut self,
+        plan: &Plan,
+        vars: (&Variable, &Variable),
+        (pa, pb): (&GraphPattern, &GraphPattern),
+        left: &[(&Plan, Variable)],
+        conjuncts: &[Expression],
+        start: Instant,
+    ) -> Option<Option<(GraphPattern, Vec<GraphPattern>)>> {
+        let found = self.join_on_ids(plan, vars, (pa, pb), left, conjuncts, start)?;
+        if self.stats.over_memory.take().is_some() {
+            return None;
+        }
+        Some(found)
     }
 
     /// Whether one side has a sub-select (`LIMIT 10`, say) and is far smaller than the other
@@ -4427,6 +4612,8 @@ impl<'a> Rewriter<'a> {
         };
         let mut tried_ids = false;
         if let Some((pa, pb)) = on_ids
+            && !has_lookup(pa)
+            && !has_lookup(pb)
             && !self.few_from_sub_select(pa, pb)
         {
             tried_ids = true;
@@ -4441,6 +4628,22 @@ impl<'a> Rewriter<'a> {
             None => self.rows(side.as_ref()?),
         };
         let (rows_a, rows_b) = (size(a, &side_a), size(b, &side_b));
+        // Two sides that something else joins (`?a ex:nr ?n . ?b ex:nr ?n`) can't be evaluated
+        // apart: their rows are tested as they are, unless they are far more than the geometries,
+        // which would otherwise all be joined with each other (#2439).
+        if side_a.is_none()
+            && side_b.is_none()
+            && rows_a.is_none()
+            && rows_b.is_none()
+            && computed.is_none()
+            && component(inner, a)
+                .0
+                .and_then(|p| self.bound_rows(&p))
+                .is_some_and(|rows| rows <= index.stats().geometries as f64 * cost::CLEAR_RATIO)
+        {
+            self.stats.lookup += start.elapsed();
+            return None;
+        }
         // One side clearly smaller: probe from it, evaluated if need be, without evaluating
         // the other, whose candidates the final join checks anyway.
         let clear = match (rows_a, rows_b) {
@@ -4449,6 +4652,22 @@ impl<'a> Rewriter<'a> {
             (Some(x), Some(y)) if y * cost::CLEAR_RATIO <= x => Some(false),
             _ => None,
         };
+        // The sides of a relation triple look their geometries up in one of several ways, which
+        // a join on term ids reads as a sub-select (#2439): instead of the index, unless a small
+        // side meets few geometries there.
+        let looked_up = on_ids.filter(|(pa, pb)| {
+            computed.is_none()
+                && (has_lookup(pa) || has_lookup(pb))
+                && [rows_a, rows_b]
+                    .iter()
+                    .all(|r| r.is_some_and(|r| r <= MAX_LOOKED_UP))
+        });
+        if clear.is_none()
+            && let Some(sides) = looked_up
+            && let Some(found) = self.join_looked_up(plan, (a, b), sides, left, conjuncts, start)
+        {
+            return found;
+        }
         let evaluated_before = self.stats.sides_evaluated;
         let mut by_estimate = false;
         let mut chosen = None;
@@ -4520,6 +4739,28 @@ impl<'a> Rewriter<'a> {
                 .map(|e| (index.literal(e).clone(), Arc::clone(index.geom(e))))
                 .collect(),
         };
+        if clear.is_some()
+            && let Some(sides) = looked_up
+        {
+            let larger = rows_a.unwrap_or(0.0).max(rows_b.unwrap_or(0.0));
+            let few = (larger / LOOKED_UP_RATIO) as usize;
+            let mut met = 0;
+            let many = probe.iter().any(|(_, geom)| {
+                for search in reach(&index, plan, geom).iter().flatten() {
+                    met += index
+                        .candidates(search)
+                        .take(few + 1 - met.min(few))
+                        .count();
+                }
+                met > few
+            });
+            if many
+                && let Some(found) =
+                    self.join_looked_up(plan, (a, b), sides, left, conjuncts, start)
+            {
+                return found;
+            }
+        }
         // The constant tests left to the FILTER hold in every row too: geometries failing them
         // need not be probed, nor matched.
         let passes = |var: &Variable, g: &Geom| {
@@ -4707,6 +4948,7 @@ impl<'a> Rewriter<'a> {
             // Joined on term ids after all, in far less memory, where that is possible.
             if let Some((pa, pb)) = on_ids
                 && !tried_ids
+                && looked_up.is_none()
                 && let Some(found) =
                     self.join_on_ids(plan, (a, b), (pa, pb), left, conjuncts, start)
             {
@@ -5224,6 +5466,9 @@ impl<'a> Rewriter<'a> {
         let bgp = |patterns| near_bgp(near, patterns);
         let wv = TermPattern::Variable(w.clone());
         let gvar = self.fresh();
+        if !one {
+            self.unread.insert(gvar.clone());
+        }
         let g = TermPattern::Variable(gvar.clone());
         let d = TermPattern::Variable(self.fresh());
         let direct = bgp(vec![triple(node.clone(), AS_WKT, wv.clone())]);
@@ -5236,6 +5481,8 @@ impl<'a> Rewriter<'a> {
             triple(node.clone(), &format!("{GEO}hasGeometry"), g.clone()),
             triple(g, AS_WKT, wv),
         ]);
+        // Without default geometries in the store, any geometry of a feature is one it has.
+        let defaults_given = self.ctx.has_predicate(&format!("{GEO}hasDefaultGeometry"));
         let geometries = match one.then(|| self.chosen(node, &gvar, w)).flatten() {
             Some(better) => GraphPattern::Filter {
                 expr: Expression::Not(Box::new(Expression::Exists(Box::new(better)))),
@@ -5243,6 +5490,9 @@ impl<'a> Rewriter<'a> {
             },
             None => geometries,
         };
+        if !defaults_given {
+            return union(direct, geometries);
+        }
         let defaults = bgp(vec![triple(
             node.clone(),
             &format!("{GEO}hasDefaultGeometry"),
@@ -6203,7 +6453,7 @@ fn has_relation(p: &GraphPattern) -> bool {
 }
 
 /// Whether `p`'s join operands hold a triple that is `wanted`.
-fn has_triple(p: &GraphPattern, wanted: fn(&TriplePattern) -> bool) -> bool {
+pub(crate) fn has_triple(p: &GraphPattern, wanted: fn(&TriplePattern) -> bool) -> bool {
     match p {
         GraphPattern::Join { left, right } => has_triple(left, wanted) || has_triple(right, wanted),
         GraphPattern::Bgp { patterns } => patterns.iter().any(wanted),
@@ -6212,7 +6462,7 @@ fn has_triple(p: &GraphPattern, wanted: fn(&TriplePattern) -> bool) -> bool {
 }
 
 /// Whether the value of `t` is computed from a geometry when the data has none.
-fn is_virtual(t: &TriplePattern) -> bool {
+pub(crate) fn is_virtual(t: &TriplePattern) -> bool {
     virtual_function(t).is_some()
 }
 
@@ -6222,7 +6472,7 @@ fn has_triple_term(t: &TriplePattern) -> bool {
 }
 
 /// Whether `t` is a GeoSPARQL relation triple.
-fn is_relation(t: &TriplePattern) -> bool {
+pub(crate) fn is_relation(t: &TriplePattern) -> bool {
     match &t.predicate {
         NamedNodePattern::NamedNode(p) => p
             .as_str()
@@ -6320,7 +6570,11 @@ pub fn rewrite_query(query: Query, ctx: &dyn SpatialContext) -> (Query, RewriteS
     let walk = |r: &mut Rewriter<'_>, dataset: &Option<spargebra::algebra::QueryDataset>, p| {
         r.scoped = usize::from(dataset.is_some());
         r.from = dataset.as_ref().map(|d| d.default.clone());
-        r.walk(p)
+        r.walk(if dataset.is_some() {
+            p
+        } else {
+            joins_out_of_graphs(p)
+        })
     };
     let query = match query {
         Query::Select {
@@ -6388,8 +6642,13 @@ pub fn rewrite_update(
             } if i == 0 => {
                 r.scoped = usize::from(using.is_some());
                 r.from = using.as_ref().map(|d| d.default.clone());
+                let pattern = if using.is_some() {
+                    *pattern
+                } else {
+                    joins_out_of_graphs(*pattern)
+                };
                 GraphUpdateOperation::DeleteInsert {
-                    pattern: Box::new(r.walk(*pattern)),
+                    pattern: Box::new(r.walk(pattern)),
                     delete,
                     insert,
                     using,

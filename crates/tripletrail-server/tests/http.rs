@@ -1356,6 +1356,82 @@ fn writes_need_the_update_token_and_cors_answers_listed_origins() {
     assert_eq!(other.header("Access-Control-Expose-Headers"), None);
 }
 
+/// A call with a number of arguments that a function does not take: the answer names each once,
+/// also when it comes from the result cache (#2440).
+#[test]
+fn a_wrong_number_of_arguments_is_in_the_warning() {
+    let engine = Engine::new_tripletrail();
+    engine.set_result_cache(1 << 20);
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let ask = |select: &str| {
+        let query = format!(
+            "PREFIX st: <http://w3id.org/tripletrail/st#>
+             PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+             SELECT {select} {{ BIND(\"LINESTRING(0 0.126,-1.005 2)\"^^geo:wktLiteral AS ?g) }}"
+        );
+        let r = ureq::get(&format!("{base}/kg/query")).query("query", &query);
+        let r = r.set("Accept", "text/csv").call().unwrap();
+        let warning = r.header("TripleTrail-Warning").map(str::to_owned);
+        (warning, body(r))
+    };
+    let decimals = "(st:ST_AsText(?g, 2) AS ?a) (st:ST_AsEWKT(?g, 0) AS ?b)";
+    let texts = "a,b\r\n\"LINESTRING(0 0.13,-1 2)\",\"SRID=4326;LINESTRING(0 0,-1 2)\"\r\n";
+    assert_eq!(ask(decimals), (None, texts.to_owned()));
+    let wrong = "(st:ST_Simplify(?g, 1, true) AS ?a) (st:ST_Union(?g, ?g, 1) AS ?b) \
+                 (st:ST_Simplify(?g, 2, true) AS ?c)";
+    let warning = "The function st:ST_Simplify called with 3 arguments, and it takes 2: such a \
+                   call has no value. The function st:ST_Union called with 3 arguments, and it \
+                   takes 2: such a call has no value.";
+    for _ in 0..2 {
+        let answer = (Some(warning.to_owned()), "a,b,c\r\n,,\r\n".to_owned());
+        assert_eq!(ask(wrong), answer);
+    }
+}
+
+/// Many areas around one corner: all of them are in the union, and the server goes on.
+#[test]
+fn the_union_of_areas_around_a_corner_keeps_them() {
+    let base = start(&["kg"], None);
+    let n = 400;
+    let at = |i: f64| {
+        let turn = i / f64::from(n) * std::f64::consts::TAU;
+        format!("{} {}", 1000.0 * turn.cos(), 1000.0 * turn.sin())
+    };
+    let areas: String = (0..n)
+        .map(|i| {
+            let (from, to) = (at(f64::from(i)), at(f64::from(i) + 0.4));
+            format!(
+                "<http://example.com/{i}> <http://www.opengis.net/ont/geosparql#asWKT> \
+                 \"POLYGON((0 0,{from},{to},0 0))\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n"
+            )
+        })
+        .collect();
+    ureq::post(&format!("{base}/kg/data"))
+        .set("Content-Type", "application/n-triples")
+        .send_string(&areas)
+        .unwrap();
+    let ask = |q: &str| {
+        let r = ureq::get(&format!("{base}/kg/query")).query("query", q);
+        body(r.set("Accept", "text/csv").call().unwrap())
+    };
+    let union = "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+        PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+        PREFIX st: <http://w3id.org/tripletrail/st#>
+        SELECT (st:ST_NumGeometries(?u) AS ?n) (st:ST_IsValid(?u) AS ?valid) {
+          { SELECT (geof:aggUnion(?g) AS ?u) { ?s geo:asWKT ?g } }
+        }";
+    assert_eq!(ask(union), "n,valid\r\n400,true\r\n");
+    let count = "SELECT (COUNT(*) AS ?n) { ?s ?p ?o }";
+    assert_eq!(ask(count), "n\r\n400\r\n");
+}
+
 #[test]
 fn repeated_queries_say_when_the_result_cache_answered() {
     let engine = Engine::new_tripletrail();

@@ -462,6 +462,10 @@ pub fn as_geojson(g: &Geom) -> Option<String> {
     ))
 }
 
+pub(crate) fn geojson_literal(text: String) -> Option<Term> {
+    typed(text, GEOJSON_LITERAL)
+}
+
 /// [`as_geojson`] as a JSON value, with coordinates to `decimals` places where given. The same
 /// value as reading that text, in less time: each number is made once, at its size.
 pub fn as_geojson_value(g: &Geom, decimals: Option<i32>) -> Option<Value> {
@@ -963,9 +967,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         "asGeoJSON",
         func(|args| {
             let [a] = args else { return None };
-            let g = geom(a)?;
-            let ll = crs::to_lon_lat(&g.geometry, &g.crs)?;
-            typed(to_geojson(&ll, &Heights::of(&g)), GEOJSON_LITERAL)
+            geojson_literal(as_geojson(&*geom(a)?)?)
         }),
     );
     add(

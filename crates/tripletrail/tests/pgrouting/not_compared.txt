@@ -1,0 +1,20 @@
+# Functions that answers.txt does not compare, with the reason.
+
+bandwidth	only in newer versions than pgRouting 3.6
+kingOrdering	only in newer versions than pgRouting 3.6
+sloanOrdering	only in newer versions than pgRouting 3.6
+
+version	the version of TripleTrail
+full_version	the version of TripleTrail
+
+analyzeGraph	in pgRouting it writes its answer into tables
+createTopology	in pgRouting it writes its answer into tables
+nodeNetwork	in pgRouting it writes its answer into tables
+
+findCloseEdges	needs geometries, which the networks here do not have
+separateCrossing	needs geometries, which the networks here do not have
+separateTouching	needs geometries, which the networks here do not have
+
+pickDeliver	a search for a good plan, not the best one: two right answers differ
+pickDeliverEuclidean	a search for a good plan, not the best one: two right answers differ
+vrpOneDepot	a search for a good plan, not the best one: two right answers differ

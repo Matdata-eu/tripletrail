@@ -1,0 +1,1 @@
+- A JSON-LD term with the container `@type` reads objects that have an `@id`, and `["@type", "@set"]` is a container too. Both were refused (#2558).

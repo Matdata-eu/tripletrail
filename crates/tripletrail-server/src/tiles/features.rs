@@ -7,8 +7,8 @@
 //! a set of filters and kept here, so the next page costs only its labels.
 
 use super::{
-    KEPT_INDEXED_WINDOW, MAX_FACET_COLLECTIONS, PARALLEL, capped, facet_filter, labels_of,
-    scope_filter,
+    KEPT_INDEXED_WINDOW, LABEL_BATCH, MAX_FACET_COLLECTIONS, PARALLEL, SCOPE_WORDS, capped,
+    facet_filter, labels_of, scope_filter,
 };
 use crate::View;
 use crate::admin::Entry;
@@ -16,9 +16,9 @@ use crate::ogc::{Collection, DataVersion};
 use crate::{HttpError, Params};
 use geo::Rect;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tripletrail::oxigraph::model::Term;
+use tripletrail::oxigraph::model::{NamedNode, Term};
 
 /// Features a page has without `limit`.
 const DEFAULT_LIMIT: usize = 100;
@@ -38,6 +38,92 @@ struct Kept {
     /// Read with the boxes of an older data version's index, after a write and until the map
     /// is warmed for it (#559): a feature found in a box by its old box, or not yet found.
     stale: bool,
+    /// How well the label of each of `rows` matches the search (`q=`, part of the list's key),
+    /// once a request asked for that order (#2197).
+    matched: OnceLock<Vec<Matched>>,
+}
+
+/// How well a feature's label matches a search, best first (#2197).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Matched {
+    Equal,
+    Starts,
+    AllWords,
+    /// Not by its label: by another text, say.
+    Other,
+}
+
+impl Matched {
+    const ALL: [Self; 4] = [Self::Equal, Self::Starts, Self::AllWords, Self::Other];
+
+    /// `label` against `words`, the search's words as the text index folds them. The last one
+    /// is the start of a word, as in the search.
+    fn of(label: &str, words: &[String]) -> Self {
+        let has: Vec<String> = tripletrail::text::words(label).collect();
+        if has == words {
+            return Self::Equal;
+        }
+        let Some((last, rest)) = words.split_last() else {
+            return Self::Other;
+        };
+        if has.len() >= words.len()
+            && has[..rest.len()] == *rest
+            && has[rest.len()].starts_with(last.as_str())
+        {
+            return Self::Starts;
+        }
+        if rest.iter().all(|w| has.contains(w)) && has.iter().any(|h| h.starts_with(last.as_str()))
+        {
+            return Self::AllWords;
+        }
+        Self::Other
+    }
+}
+
+/// How well the features of `kept` match `words` by their labels: the best of a feature's
+/// labels, in any language, each without what the collection's `tts:labelStrip` takes off.
+fn matched(
+    entry: &Entry,
+    collection: &Collection,
+    kept: &Kept,
+    words: &[String],
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Vec<Matched>, HttpError> {
+    let deadline = timeout.map(|t| Instant::now() + t);
+    let mut out = vec![Matched::Other; kept.rows.len()];
+    for (batch, out) in kept
+        .rows
+        .chunks(LABEL_BATCH)
+        .zip(out.chunks_mut(LABEL_BATCH))
+    {
+        let left = match deadline.map(|d| d.checked_duration_since(Instant::now())) {
+            None => None,
+            Some(Some(left)) if !left.is_zero() => Some(left),
+            Some(_) => return Err(HttpError(503, crate::TIMED_OUT.to_owned())),
+        };
+        let names: String = batch
+            .iter()
+            .filter(|(iri, _)| NamedNode::new(iri.as_ref()).is_ok())
+            .map(|(iri, _)| format!("<{iri}> "))
+            .collect();
+        crate::ogc::each_row(entry, &super::labels_query(&names), left, view, |row| {
+            let (Some(Some(Term::NamedNode(f))), Some(Some(Term::Literal(l)))) =
+                (row.first(), row.get(1))
+            else {
+                return;
+            };
+            // Sorted by IRI.
+            if let Ok(i) = batch.binary_search_by(|(iri, _)| iri.as_ref().cmp(f.as_str())) {
+                let label = crate::ogc::stripped(l.value(), collection.label_strip.as_ref());
+                let found = Matched::of(&label, words);
+                if (found as u8) < out[i] as u8 {
+                    out[i] = found;
+                }
+            }
+        })?;
+    }
+    Ok(out)
 }
 
 /// A collection's kept features, once read.
@@ -89,6 +175,7 @@ impl FeatureLists {
                         .iter()
                         .map(|(iri, _)| ROW + iri.len())
                         .sum::<usize>()
+                    + kept.matched.get().map_or(0, Vec::len)
             })
             .sum()
     }
@@ -96,7 +183,8 @@ impl FeatureLists {
 
 /// The answer of `GET /{ds}/tiles/features`: the collections named by `collection=`
 /// (repeated, in that order) under the filters of their facets, and `limit` (100 by default,
-/// at most 500) features of them from `offset` on. `now` is the data version as it is, which
+/// at most 500) features of them from `offset` on. With `sort=match`, those whose label matches
+/// `q` best come first, over all the collections together (#2197). `now` is the data version as it is, which
 /// `version` (that the collections were made for) is not yet after a write.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn list(
@@ -149,6 +237,36 @@ pub(super) fn list(
     }
     let offset = number("offset", 0)?;
 
+    // `sort` was a facet's filter before it was an order: any value but `match` still is one,
+    // of a collection that has such a facet.
+    let mut unsorted = None;
+    let by_match = match params.get("sort") {
+        None | Some("") => false,
+        Some("match") => {
+            let rest = params.0.iter().filter(|(k, _)| k != "sort").cloned();
+            unsorted = Some(Params(rest.collect()));
+            true
+        }
+        Some(_)
+            if chosen
+                .iter()
+                .any(|c| c.facets.iter().any(|f| f.key == "sort")) =>
+        {
+            false
+        }
+        Some(other) => {
+            return Err(HttpError::bad_request(format!(
+                "sort is match, the features whose label matches q best first, not {other}"
+            )));
+        }
+    };
+    let params = unsorted.as_ref().unwrap_or(params);
+    // As many words as the search takes; without any, the usual order.
+    let words: Vec<String> = tripletrail::text::words(params.get("q").unwrap_or_default())
+        .take(SCOPE_WORDS)
+        .collect();
+    let by_match = by_match && !words.is_empty();
+
     // One deadline for the whole request, and the collections on as many threads as facets.
     let deadline = timeout.map(|t| Instant::now() + t);
     let left = || -> Result<Option<Duration>, HttpError> {
@@ -175,6 +293,14 @@ pub(super) fn list(
                     let result = left().and_then(|left| {
                         kept(entry, c, collections, params, left, view, version, now)
                     });
+                    let result = result.and_then(|kept| {
+                        if by_match && kept.matched.get().is_none() {
+                            let found = matched(entry, c, &kept, &words, left()?, view)?;
+                            // Another request may have been first, with the same.
+                            let _ = kept.matched.set(found);
+                        }
+                        Ok(kept)
+                    });
                     let failed = result.is_err();
                     *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
                     if failed {
@@ -195,22 +321,32 @@ pub(super) fn list(
 
     let total: usize = each.iter().map(|k| k.rows.len()).sum();
     let bbox = each.iter().filter_map(|k| k.bbox).reduce(union);
-    // The page: a slice of the collections' lists one after the other.
-    let mut page: Vec<Row> = Vec::new();
-    let mut skip = offset;
-    for (c, kept) in chosen.iter().zip(&each) {
-        if page.len() >= limit {
-            break;
-        }
-        if skip >= kept.rows.len() {
-            skip -= kept.rows.len();
-            continue;
-        }
-        for (iri, b) in kept.rows[skip..].iter().take(limit - page.len()) {
-            page.push((c, iri, *b));
-        }
-        skip = 0;
-    }
+    // The page: a slice of the collections' lists one after the other, or of those of each
+    // way to match in turn.
+    let ways: &[Option<Matched>] = if by_match {
+        &Matched::ALL.map(Some)
+    } else {
+        &[None]
+    };
+    let page: Vec<Row> = ways
+        .iter()
+        .flat_map(|way| {
+            chosen
+                .iter()
+                .zip(&each)
+                .map(move |(c, kept)| (way, c, kept))
+        })
+        .flat_map(|(way, c, kept)| {
+            let matched = kept.matched.get().map(Vec::as_slice).unwrap_or_default();
+            kept.rows
+                .iter()
+                .enumerate()
+                .filter(move |(i, _)| way.is_none_or(|way| matched.get(*i) == Some(&way)))
+                .map(move |(_, (iri, b))| (*c, iri, *b))
+        })
+        .skip(offset)
+        .take(limit)
+        .collect();
     // Labels of the page's features only, with each collection's `tts:labelStrip`.
     let mut labels: HashMap<&str, HashMap<String, String>> = HashMap::new();
     for c in &chosen {
@@ -455,7 +591,7 @@ fn kept(
             };
             let base = match &scope.window {
                 Some((window, _)) => index.in_window(window),
-                None => Some(index.drawn_positions()),
+                None => Some(index.located_positions()),
             };
             match (undrawn, base) {
                 (Some(undrawn), Some(base)) => {
@@ -613,7 +749,12 @@ fn kept(
         }
     };
     let bbox = rows.iter().filter_map(|(_, b)| *b).reduce(union);
-    let kept = Arc::new(Kept { rows, bbox, stale });
+    let kept = Arc::new(Kept {
+        rows,
+        bbox,
+        stale,
+        matched: OnceLock::new(),
+    });
     // A list longer than all the lists may hold together is read again for each page.
     if let Some(key) = key.filter(|_| kept.rows.len() <= KEPT_ROWS && !stale) {
         let mut lists = entry.map.features.lock();
