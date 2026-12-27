@@ -116,11 +116,20 @@ pub enum PgrFunction {
     ShaclRules,
     /// `tt:compatibilityReport`: which edge fails which rule of the filter, and why (#952).
     CompatibilityReport,
+    /// [`ROUTE_BLOCKERS`]: the fewest left-out edges to allow for a route to exist (#945).
+    RouteBlockers,
 }
 
 /// The local name of the function that finds alternative routes, in `tt:` only: TripleTrail's
 /// own names go there, not among pgRouting's (decision record 0021).
 const ALTERNATIVE_ROUTES: &str = "alternativeRoutes";
+/// The function that says which edges block a route, in `tt:` only too.
+const ROUTE_BLOCKERS: &str = "routeBlockers";
+/// The functions in `tt:` only.
+const TT_FUNCTIONS: [(&str, PgrFunction); 2] = [
+    (ALTERNATIVE_ROUTES, PgrFunction::AlternativeRoutes),
+    (ROUTE_BLOCKERS, PgrFunction::RouteBlockers),
+];
 
 impl PgrFunction {
     /// Functions on edge geometries, which read the edge sub-select's rows as they are
@@ -322,10 +331,8 @@ impl PgrFunction {
     /// search on the network with the points of `points_sql` added).
     fn from_iri(iri: &str) -> Option<(Self, bool)> {
         let local = local_name(iri)?;
-        if local == ALTERNATIVE_ROUTES {
-            return iri
-                .starts_with(TT)
-                .then_some((Self::AlternativeRoutes, false));
+        if let Some((_, f)) = TT_FUNCTIONS.iter().find(|(name, _)| *name == local) {
+            return iri.starts_with(TT).then_some((*f, false));
         }
         let local = local.strip_prefix("pgr_").unwrap_or(local);
         let with_points = match local {
@@ -1454,9 +1461,9 @@ fn given_once(
     )))
 }
 
-/// The parameters that came after our own names moved to `tt:` (#1934), so that they have no
+/// The parameters and results that came after our own names moved to `tt:` (#1934): they have no
 /// older spelling: they are read in `tt:` only.
-const TT_PARAMETERS: [&str; 3] = ["group_by", "max_shared", "max_stretch"];
+const TT_PARAMETERS: [&str; 4] = ["group_by", "max_shared", "max_stretch", "reason"];
 
 /// The local name of the parameter or result `predicate`. One of [`TT_PARAMETERS`] is known in
 /// `tt:` only, any other in the three namespaces.
@@ -1601,13 +1608,13 @@ impl Request {
                     .into(),
             ));
         }
-        if self.function.takes_penalties() {
+        if self.function.takes_penalties() || self.function == PgrFunction::RouteBlockers {
             return Ok(());
         }
         Err(PgrError::Request(
             "?fail and ?unknown are penalties, for tt:route, pgr_dijkstra, pgr_dijkstraVia, \
-             pgr_KSP, tt:alternativeRoutes and tt:paretoRoutes; without them a rule leaves out \
-             the edges that fail"
+             pgr_KSP, tt:alternativeRoutes, tt:routeBlockers and tt:paretoRoutes; without them a \
+             rule leaves out the edges that fail"
                 .into(),
         ))
     }
@@ -1986,9 +1993,12 @@ fn unknown_function(iri: &str) -> String {
         .iter()
         .chain(OWN_FUNCTIONS)
         .copied()
-        .chain([ALTERNATIVE_ROUTES]);
+        .chain(TT_FUNCTIONS.map(|(name, _)| name));
     match tripletrail_store::names::nearest(bare, names) {
-        Some(near) if near == ALTERNATIVE_ROUTES || OWN_FUNCTIONS.contains(&near) => {
+        Some(near)
+            if TT_FUNCTIONS.iter().any(|(name, _)| *name == near)
+                || OWN_FUNCTIONS.contains(&near) =>
+        {
             format!("unknown function {prefix}{local}; did you mean tt:{near}?")
         }
         Some(near) => {
@@ -2034,9 +2044,11 @@ mod function_names {
                 "{name}"
             );
         }
-        let alternatives = |ns: &str| PgrFunction::from_iri(&format!("{ns}{ALTERNATIVE_ROUTES}"));
-        assert!(alternatives(TT).is_some());
-        assert!(alternatives(PGR).or(alternatives(RAIL)).is_none());
+        for (name, _) in TT_FUNCTIONS {
+            let read = |ns: &str| PgrFunction::from_iri(&format!("{ns}{name}"));
+            assert!(read(TT).is_some());
+            assert!(read(PGR).or(read(RAIL)).is_none());
+        }
         for name in PGROUTING_MISSING {
             assert!(
                 PgrFunction::from_iri(&format!("{PGR}pgr_{name}")).is_none(),
