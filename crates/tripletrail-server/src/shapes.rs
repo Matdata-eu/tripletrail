@@ -1227,6 +1227,29 @@ fn layered_with(folder: Option<&Path>, data: Option<&Graph>) -> Result<Option<Gr
     })))
 }
 
+/// The shapes that someone wrote for the dataset, in its pack, its data and its own set, as they
+/// overlay each other, with the IRIs of the node shapes: what a row rule may copy
+/// (enterprise#330). Those that TripleTrail generates say what the data is, and are left out.
+pub(crate) fn written(
+    state: &State,
+    entry: &Entry,
+) -> Result<Option<(Graph, Vec<NamedNode>)>, HttpError> {
+    let data = data_shapes(entry, &View::default())?;
+    let folder = folder(state, entry).ok();
+    let all = layered_with(folder.as_deref(), data.as_ref().map(|d| &d.graph))?;
+    Ok(all.map(|all| {
+        let mut named: Vec<NamedNode> = edit::node_shapes(&all)
+            .into_iter()
+            .filter_map(|n| match n {
+                NamedOrBlankNode::NamedNode(n) => Some(n),
+                NamedOrBlankNode::BlankNode(_) => None,
+            })
+            .collect();
+        named.sort();
+        (all, named)
+    }))
+}
+
 /// Shape sets and packs this server wrote (own sets and packs of any dataset), for
 /// [`follow_validity`]'s cache.
 static WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
