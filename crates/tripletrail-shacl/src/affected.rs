@@ -12,7 +12,7 @@ use crate::path::Path;
 use crate::rules::{meets, query_reads, triple_key};
 use crate::shapes::{Component, Shape, ShapeId, Shapes, Target};
 use crate::sparql::ShapeQuery;
-use crate::validate::{MAX_DEPTH, Validator};
+use crate::validate::Validator;
 use crate::vocab::{rdf, rdfs, sh};
 use oxigraph::model::{Graph, NamedNode, NamedNodeRef, Term};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -70,24 +70,67 @@ impl Shapes {
             graphs: [before, after],
             changes,
             known: FxHashMap::default(),
-            earlier: FxHashMap::default(),
+            new: FxHashMap::default(),
             active: FxHashSet::default(),
-            recursive: false,
         };
         let mut out = walk.round(&targeted);
-        // Shapes that refer to themselves: until nothing is added, or as deep as validation
-        // follows them. Each round follows every reference once more, so after `MAX_DEPTH`
-        // rounds (and the one for the shape itself, and the one that finds nothing new) no node
-        // is missed whose result validation can reach.
-        for _ in 0..MAX_DEPTH + 2 {
-            if !walk.recursive || walk.settled() {
-                break;
+        // Shapes that refer to themselves: each round walks the nodes that the one before was
+        // the first to find once more around, until there are none, so that a long chain is
+        // walked once.
+        let whole: FxHashSet<ShapeId> = unbounded(&walk.known).collect();
+        let mut all: FxHashMap<ShapeId, FxHashSet<Term>> = FxHashMap::default();
+        loop {
+            // Too many nodes, or any: then so are those of the shapes that hang on them.
+            if unbounded(&walk.known).any(|id| self.links(id).recursive || !whole.contains(&id)) {
+                return targeted.into_iter().map(|id| (id, Foci::All)).collect();
             }
-            walk.earlier = std::mem::take(&mut walk.known);
-            out = walk.round(&targeted);
+            let mut any = false;
+            walk.new.clear();
+            for (id, nodes) in std::mem::take(&mut walk.known) {
+                if !self.links(id).recursive {
+                    continue;
+                }
+                let all = all.entry(id).or_default();
+                let new: FxHashSet<Term> = nodes
+                    .iter()
+                    .flatten()
+                    .filter(|n| all.insert((*n).clone()))
+                    .cloned()
+                    .collect();
+                any |= !new.is_empty();
+                walk.new.insert(id, Rc::new(Some(new)));
+            }
+            if all.values().any(|all| all.len() > MAX_FOCUS_NODES) {
+                return targeted.into_iter().map(|id| (id, Foci::All)).collect();
+            }
+            if !any {
+                return found(out);
+            }
+            for ((_, all), (_, more)) in out.iter_mut().zip(walk.round(&targeted)) {
+                *all = all.take().and_then(|mut all| {
+                    add(&mut all, more?)?;
+                    Some(all)
+                });
+            }
         }
-        out
     }
+}
+
+/// The shapes that any node may conform to differently.
+fn unbounded(known: &FxHashMap<ShapeId, Rc<Nodes>>) -> impl Iterator<Item = ShapeId> {
+    let any = known.iter().filter(|(_, nodes)| nodes.is_none());
+    any.map(|(id, _)| *id)
+}
+
+/// The shapes with nodes to judge again.
+fn found(nodes: Vec<(ShapeId, Nodes)>) -> Vec<(ShapeId, Foci)> {
+    nodes
+        .into_iter()
+        .filter_map(|(id, nodes)| match nodes {
+            None => Some((id, Foci::All)),
+            Some(nodes) => (!nodes.is_empty()).then_some((id, Foci::Nodes(nodes))),
+        })
+        .collect()
 }
 
 /// A set of nodes, or `None` for any node: what cannot be walked back, or too many.
@@ -132,35 +175,20 @@ struct Walk<'a> {
     /// The data graph before and after the change.
     graphs: [&'a dyn DataGraph; 2],
     changes: Changes<'a>,
-    /// Per shape, the nodes whose conformance to it may differ.
+    /// Per shape, the nodes whose conformance to it may differ, as found in this round.
     known: FxHashMap<ShapeId, Rc<Nodes>>,
-    /// `known` of the round before, read where a shape refers to itself.
-    earlier: FxHashMap<ShapeId, Rc<Nodes>>,
+    /// Those that the round before was the first to find, read where a shape refers to itself.
+    new: FxHashMap<ShapeId, Rc<Nodes>>,
     /// The shapes being walked.
     active: FxHashSet<ShapeId>,
-    /// Whether some shape refers to itself.
-    recursive: bool,
 }
 
 impl Walk<'_> {
-    fn round(&mut self, targeted: &[ShapeId]) -> Vec<(ShapeId, Foci)> {
-        let mut out = Vec::new();
-        for &id in targeted {
-            match self.targets_or_results(id) {
-                None => out.push((id, Foci::All)),
-                Some(nodes) if nodes.is_empty() => {}
-                Some(nodes) => out.push((id, Foci::Nodes(nodes))),
-            }
-        }
-        out
-    }
-
-    /// Whether this round found nothing more than the one before.
-    fn settled(&self) -> bool {
-        let size = |nodes: &Rc<Nodes>| nodes.as_ref().as_ref().map_or(usize::MAX, FxHashSet::len);
-        self.known
+    fn round(&mut self, targeted: &[ShapeId]) -> Vec<(ShapeId, Nodes)> {
+        targeted
             .iter()
-            .all(|(id, nodes)| self.earlier.get(id).map_or(0, size) == size(nodes))
+            .map(|&id| (id, self.targets_or_results(id)))
+            .collect()
     }
 
     /// The nodes that may have become or stopped being a target of a shape, or whose
@@ -227,8 +255,7 @@ impl Walk<'_> {
             return Rc::clone(nodes);
         }
         if !self.active.insert(id) {
-            self.recursive = true;
-            let nodes = self.earlier.get(&id).map(Rc::clone);
+            let nodes = self.new.get(&id).map(Rc::clone);
             return nodes.unwrap_or_else(|| Rc::new(Some(FxHashSet::default())));
         }
         let s = self.shapes.get(id);

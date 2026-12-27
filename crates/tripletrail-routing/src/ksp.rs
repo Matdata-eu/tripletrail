@@ -44,12 +44,13 @@ pub fn ksp(
             let spur = prev.steps[i].node;
             let root = &prev.steps[..=i];
             for p in &found {
-                // Every step but the last has an edge.
+                // Every step but the last has an edge. The next vertex tells the two parts of an
+                // edge with a point on it apart, as they have one id.
                 if p.steps.len() > i + 1
                     && same_root(&p.steps, root)
                     && let Some(edge) = p.steps[i].edge
                 {
-                    banned_arc.insert((p.steps[i].node, edge));
+                    banned_arc.insert((p.steps[i].node, edge, p.steps[i + 1].node));
                 }
             }
             for step in &root[..i] {
@@ -145,7 +146,7 @@ fn distances_to(graph: &Graph, t: u32) -> Vec<f64> {
     dist
 }
 
-/// A* towards `t` (heuristic `h`) that skips banned vertices and banned `(tail, edge)` arcs.
+/// A* towards `t` (heuristic `h`) that skips banned vertices and banned `(tail, edge, head)` arcs.
 fn restricted(
     graph: &Graph,
     space: &mut SearchSpace,
@@ -153,7 +154,7 @@ fn restricted(
     s: u32,
     t: u32,
     banned_node: &[bool],
-    banned_arc: &FxSet<(u32, u32)>,
+    banned_arc: &FxSet<(u32, u32, u32)>,
 ) -> Option<Path> {
     if h[s as usize].is_infinite() {
         return None;
@@ -176,7 +177,7 @@ fn restricted(
             let hv = h[v as usize];
             if hv.is_infinite()
                 || banned_node[v as usize]
-                || (!banned_arc.is_empty() && banned_arc.contains(&(u, e)))
+                || (!banned_arc.is_empty() && banned_arc.contains(&(u, e, v)))
             {
                 continue;
             }
