@@ -1171,8 +1171,10 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   file's rows are marked in the same way. What the record broke before stays a warning.
 - A saved record that breaks the shapes says so where it is read, not only while it is edited:
   when you may write it, the record shows "This record breaks the shapes" above its values and
-  the shape's message (its `sh:message`, else "Breaks the shapes") under each value concerned,
-  for a record saved that way and for one loaded so. The page runs the edit form's check with
+  the shape's message under each value concerned, for a record saved that way and for one loaded
+  so. Without an `sh:message` in the shape, it is a sentence with the property's name, such as
+  "Platforms is missing.", "Length must be 0 or more." or "Length: “long” is not a number." The
+  SHACL constraint behind it is in the message's tooltip. The page runs the edit form's check with
   no change for it (`PATCH {}` with `?dry=true`); a record that breaks nothing shows nothing new.
 - A column has the datatype that your shape gives it, also when some of its values are of
   another type: "large" in a column of numbers is shown as it is, in a text box, and the number
@@ -3615,8 +3617,8 @@ A constraint the generated shape only found in the data is greyed out, with the 
 the data*: it follows the data, has no **Remove**, and a save leaves it out of your own shapes
 unless you change it. Writes to records are checked against what your shapes state, never
 against what was only found in the data. A set customised before 0.5.0 holds copies of those
-lists and counts, and a write of a value the data did not have then is flagged *Fails sh:in*:
-**Remove** them here, or customise again.
+lists and counts, and a write of a value the data did not have then is flagged, as in *Line: “99”
+is not one of: 25, 36, 50A.*: **Remove** them here, or customise again.
 
 **Property groups**, under the table, are the groups readers file the properties under (the
 sections of a describe page). Type a name under **New group** to make one, rename one in its
@@ -4052,7 +4054,7 @@ curl -s -X PATCH 'http://localhost:7878/ds/api/v1/Section/https%3A%2F%2Fexample.
 <!-- test: output -->
 ```text
 "id":"Section"
-"key":"electrified","message":"Fails sh:minCount"
+"key":"electrified","message":"electrified is missing."
 ```
 
 ### Show data quality on the map

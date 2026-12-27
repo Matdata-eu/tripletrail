@@ -25,6 +25,7 @@ mod import_geometry;
 pub(crate) mod kept;
 mod refused;
 pub(crate) mod search;
+mod sentence;
 mod shown;
 pub(crate) mod write;
 pub(crate) mod write_graphs;
@@ -157,6 +158,8 @@ struct Field {
     /// The keys of the values' node shape: blank nodes, and IRIs that are no dataset's
     /// records, are embedded objects with these keys.
     embed: Option<Arc<Vec<Field>>>,
+    /// What its property shape asks of the values, for the messages of a refused write (#2244).
+    asks: Vec<(&'static str, Vec<Term>)>,
 }
 
 impl Field {
@@ -240,6 +243,7 @@ fn field_heap(f: &Field) -> usize {
         + crate::memory::json_bytes(&f.schema)
         + f.allowed
             .iter()
+            .chain(f.asks.iter().flat_map(|(_, terms)| terms))
             .map(|t| size_of::<Term>() + term_text(t).len())
             .sum::<usize>()
         + f.embed
@@ -1516,6 +1520,13 @@ fn fields_of(
             iri,
             class,
             embed,
+            asks: sentence::parameters_of(
+                shapes,
+                properties
+                    .iter()
+                    .filter(|other| other.path == properties[at].path)
+                    .map(|other| other.shape),
+            ),
         });
     }
     fields

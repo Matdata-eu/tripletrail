@@ -42,7 +42,7 @@ mod area;
 #[cfg(feature = "enterprise")]
 mod audit;
 pub mod auth;
-mod binary_rdf;
+pub mod binary_rdf;
 pub mod branding;
 mod browser;
 mod class_crs;
@@ -351,7 +351,8 @@ pub struct Options {
     pub examples: examples::Examples,
     /// Write one JSON line per request to standard output.
     pub log_requests: bool,
-    /// `--hide-version`: the `Server` header says `TripleTrail`, without the version.
+    /// `--hide-version`: the `Server` header says `TripleTrail`, without the version, and so do
+    /// the answers to callers without credentials.
     pub hide_version: bool,
     /// `--base-path` (#588): the path a reverse proxy serves the server under, such as `/tt`,
     /// without a trailing slash; empty at the root. The proxy takes it off before passing a
@@ -1937,6 +1938,8 @@ struct Context {
     steps: Option<slow_log::Steps>,
     /// Who is calling, when authentication is configured.
     caller: Option<auth::Caller>,
+    /// The answer leaves the server's version out ([`admin::hides_version`]).
+    hides_version: bool,
     /// With `X-TripleTrail-View-As`, the admin who sent the request: `caller` is then the one
     /// viewed as.
     viewer: Option<auth::Caller>,
@@ -3700,6 +3703,7 @@ fn route(
         }
         context.caller = Some(caller);
     }
+    context.hides_version = admin::hides_version(state, request, context.caller.as_ref());
     // Health checks are never limited, nor are the web UIs' own files: one page is some fifty of
     // them at once, which a limit meant for the API would leave half loaded (#1805).
     let unlimited = match segments.as_slice() {
@@ -3989,6 +3993,7 @@ fn route(
                     tools: state.options.tools,
                     offered: state.options.tools_config.tools_of(&entry.name),
                     brand: &state.options.branding,
+                    scripts: ui::page_scripts(&state.options),
                     dataset: &entry.name,
                     basemap: state.options.map_tiles.as_deref().map(|t| {
                         (
@@ -4457,6 +4462,7 @@ fn route(
                     ogc::Writes::None
                 },
                 api_security::Security::of(state, &[asked, entry.name.as_str()]),
+                context.hides_version,
             ))
             .map(|reply| gzipped(request, reply));
         }
@@ -5077,6 +5083,7 @@ fn dereference(
             tools: state.options.tools,
             offered: state.options.tools_config.tools_of(&entry.name),
             brand: &state.options.branding,
+            scripts: ui::page_scripts(&state.options),
             dataset: &entry.name,
             basemap: state.options.map_tiles.as_deref().map(|t| {
                 (
@@ -7006,7 +7013,7 @@ pub(crate) fn graph_store(
             None => {
                 let format = graph_format(request, params, RdfFormat::NQuads, true)?;
                 if !format.supports_datasets() {
-                    return Err(HttpError(406, "The whole dataset needs a quad format (N-Quads, TriG, TriX); add ?default or ?graph=<iri> for one graph".to_owned()));
+                    return Err(HttpError(406, "The whole dataset needs a quad format (N-Quads, TriG, TriX, binary RDF); add ?default or ?graph=<iri> for one graph".to_owned()));
                 }
                 Reply::stream(format.media_type(), move |out| {
                     let mut serializer = rdf_formats::QuadWriter::new(format, out);
@@ -7098,7 +7105,7 @@ pub(crate) fn graph_store(
             None => {
                 let format = graph_format(request, params, RdfFormat::NQuads, true)?;
                 if !format.supports_datasets() {
-                    return Err(HttpError(406, "The whole dataset needs a quad format (N-Quads, TriG, TriX); add ?default or ?graph=<iri> for one graph".to_owned()));
+                    return Err(HttpError(406, "The whole dataset needs a quad format (N-Quads, TriG, TriX, binary RDF); add ?default or ?graph=<iri> for one graph".to_owned()));
                 }
                 let store = store.clone();
                 Reply::stream(format.media_type(), move |out| {

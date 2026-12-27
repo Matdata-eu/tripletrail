@@ -1598,8 +1598,9 @@ start view as `map-view:`.
 
 For what the options do not cover, `--ui-css FILE` adds your own stylesheet after the web
 UI's; its class names may change between versions, so check it after an upgrade.
-`--hide-version` leaves the version out of the `Server` header, for security scans that flag
-it:
+`--hide-version` leaves the version out of the `Server` header and of all that a caller without
+credentials gets, for security scans that flag it. Whoever signs in or gives a key still finds
+it in the About dialog:
 
 <!-- test: run -->
 ```sh

@@ -809,6 +809,7 @@ pub(crate) fn route(
     lang: &str,
     writes: Writes,
     security: Security,
+    hides_version: bool,
 ) -> Result<Reply, HttpError> {
     let as_html = match params.get("f") {
         Some(f) => f == "html",
@@ -819,7 +820,18 @@ pub(crate) fn route(
         None => fg_first && !html_first,
     };
     let mut reply = answer(
-        state, entry, rest, params, base, timeout, fg, view, lang, writes, security,
+        state,
+        entry,
+        rest,
+        params,
+        base,
+        timeout,
+        fg,
+        view,
+        lang,
+        writes,
+        security,
+        hides_version,
     )?;
     if as_html {
         reply = html::page(rest, params, base, reply, &state.options.branding)?;
@@ -845,6 +857,7 @@ fn answer(
     lang: &str,
     writes: Writes,
     security: Security,
+    hides_version: bool,
 ) -> Result<Reply, HttpError> {
     let format = params.get("f");
     let json_only = |allowed: &[&str]| -> Result<(), HttpError> {
@@ -899,7 +912,15 @@ fn answer(
             }
             Ok(json(
                 OPENAPI,
-                &openapi(entry, base, &collections, writes, &writable, security),
+                &openapi(
+                    entry,
+                    base,
+                    &collections,
+                    writes,
+                    &writable,
+                    security,
+                    hides_version,
+                ),
             ))
         }
         ["collections"] => {
@@ -4507,6 +4528,7 @@ fn openapi(
     writes: Writes,
     writable: &[String],
     security: Security,
+    hides_version: bool,
 ) -> Value {
     let param = |name: &str, place: &str, schema: Value, description: &str| {
         let mut p = json!({ "name": name, "in": place, "required": place == "path", "schema": schema, "description": description });
@@ -4731,7 +4753,8 @@ fn openapi(
         "openapi": "3.0.3",
         "info": {
             "title": format!("{} (OGC API – Features)", entry.name),
-            "version": env!("CARGO_PKG_VERSION"),
+            // OpenAPI asks for a version, also with `--hide-version`.
+            "version": if hides_version { "1" } else { env!("CARGO_PKG_VERSION") },
             "description": if writable.is_empty() {
                 "OGC API – Features (Parts 1, 2 and 3) over the dataset's classes with a geometry."
             } else {

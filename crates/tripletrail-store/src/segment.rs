@@ -698,7 +698,9 @@ impl Builder {
         let run = spill.and_then(|s| match s.writer() {
             Ok(w) => Some(w),
             Err(e) => {
-                eprintln!("tripletrail-store: building a segment on the heap: {e}");
+                tripletrail_geo::messages::warning(format_args!(
+                    "tripletrail-store: building a segment on the heap: {e}"
+                ));
                 None
             }
         });
@@ -745,7 +747,9 @@ impl Builder {
                 self.bytes.clear();
             }
             Err(e) => {
-                eprintln!("tripletrail-store: building a segment on the heap: {e}");
+                tripletrail_geo::messages::warning(format_args!(
+                    "tripletrail-store: building a segment on the heap: {e}"
+                ));
                 // What the file holds comes back to the heap, and the rest stays there.
                 #[allow(clippy::expect_used, reason = "self.run is Some: checked above")]
                 let mut run = self.run.take().expect("checked above");
@@ -809,7 +813,9 @@ impl Builder {
             match run.finish(self.len, &self.firsts, &self.offsets, &self.starts) {
                 Ok(segment) => return segment,
                 Err((e, bytes)) => {
-                    eprintln!("tripletrail-store: building a segment on the heap: {e}");
+                    tripletrail_geo::messages::warning(format_args!(
+                        "tripletrail-store: building a segment on the heap: {e}"
+                    ));
                     self.bytes = bytes;
                 }
             }

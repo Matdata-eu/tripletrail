@@ -13,6 +13,8 @@
 //! - On disk, a store is a checkpoint (dictionary plus segments) and a write-ahead log of
 //!   the transactions since; see [`Store::open`].
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// What a library crate has to say goes through `tripletrail_geo::messages` (#2238).
+#![cfg_attr(not(test), deny(clippy::print_stderr, clippy::print_stdout))]
 
 mod bgp;
 mod buf;
@@ -913,7 +915,9 @@ impl Store {
         };
         let state = Arc::clone(&self.inner.verification);
         let damaged = |e: StoreError| {
-            eprintln!("tripletrail-store: {e}: the store refuses writes");
+            tripletrail_geo::messages::error(format_args!(
+                "tripletrail-store: {e}: the store refuses writes"
+            ));
             Verification::Damaged(match e {
                 StoreError::Corrupt(file) => file,
                 e => e.to_string(),
@@ -1685,7 +1689,7 @@ impl Store {
         }
         if total >= SLOW_COMMIT {
             // Where the time of a slow commit went, for #437.
-            eprintln!(
+            tripletrail_geo::messages::warning(format_args!(
                 "tripletrail-store: slow commit of {} changes: {} ms (waiting for the writer lock {} ms, \
                  changes and term lookups {} ms, write-ahead log {} ms, applying {} ms, \
                  syncing the log {} ms{}{}{})",
@@ -1710,7 +1714,7 @@ impl Store {
                 } else {
                     ""
                 },
-            );
+            ));
         }
         Ok((
             result,
@@ -1852,7 +1856,9 @@ impl Store {
         {
             let start = std::time::Instant::now();
             if let Err(e) = self.checkpoint_with(disk, false) {
-                eprintln!("tripletrail-store: checkpoint failed, keeping the write-ahead log: {e}");
+                tripletrail_geo::messages::warning(format_args!(
+                    "tripletrail-store: checkpoint failed, keeping the write-ahead log: {e}"
+                ));
             }
             applied.checkpoint = start.elapsed();
         }
@@ -2811,7 +2817,9 @@ impl Store {
         match self.checkpoint_with(disk, false) {
             Ok(()) => true,
             Err(e) => {
-                eprintln!("tripletrail-store: checkpoint failed, keeping the write-ahead log: {e}");
+                tripletrail_geo::messages::warning(format_args!(
+                    "tripletrail-store: checkpoint failed, keeping the write-ahead log: {e}"
+                ));
                 false
             }
         }
@@ -3234,7 +3242,9 @@ impl Store {
                 dict.note_compact(self.render_wkt());
                 self.inner.d().quads.write_unpoisoned().use_saved(segments);
             }
-            Err(e) => eprintln!("tripletrail-store: checkpoint written but not mapped: {e}"),
+            Err(e) => tripletrail_geo::messages::warning(format_args!(
+                "tripletrail-store: checkpoint written but not mapped: {e}"
+            )),
         }
         use std::sync::atomic::Ordering::Relaxed;
         let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -3380,7 +3390,9 @@ fn map_dict_tail(dict: &mut Dictionary, spill: Option<&Arc<persist::Spill>>) {
         return;
     }
     if let Err(e) = dict.map_tail(|bytes, ends| spill.map_keys(bytes, ends)) {
-        eprintln!("tripletrail-store: keeping new dictionary keys on the heap: {e}");
+        tripletrail_geo::messages::warning(format_args!(
+            "tripletrail-store: keeping new dictionary keys on the heap: {e}"
+        ));
     }
 }
 

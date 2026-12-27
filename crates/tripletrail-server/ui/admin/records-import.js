@@ -659,7 +659,7 @@
             reasons.length ? reasons.join(" ") : plain({ message: x.r.message }, null))));
         }
         if (breaks(x)) {
-          const v = x.r.violations.map((f) => (f.key ? (prop(f.key) ? prop(f.key).title || f.key : f.key) + ": " : "") + (f.message || "")).join(" ");
+          const v = x.r.violations.map((f) => { const name = f.key ? f.name || (prop(f.key) && prop(f.key).title) || f.key : ""; const m = f.message || ""; return (m.startsWith(name) ? m : name + ": " + m).replace(/([^.!?])$/, "$1."); }).join(" ");
           notes.push(el("tr", { class: "ri-why" }, el("td", {}), el("td", { colspan: String(cols.length + 2 + (geo ? 1 : 0)), class: "ri-why-warn" },
             "Breaks a shape: " + v + " Imported anyway, and listed under Validation.")));
         }
