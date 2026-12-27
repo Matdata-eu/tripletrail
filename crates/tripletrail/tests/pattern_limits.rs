@@ -1,4 +1,4 @@
-//! `REGEX`, `REPLACE` and `sh:pattern` within the limits of a query: a pattern of each row stops
+//! `REGEX`, `REPLACE` and `sh:pattern` within the limits of a query: patterns that take long stop
 //! with the query, one that is kept counts against its memory, and shapes have a limit together.
 
 use oxigraph::io::RdfFormat;
@@ -26,14 +26,19 @@ fn error_or_count(engine: &Engine, query: &str) -> Result<usize, String> {
 }
 
 #[test]
-fn a_pattern_of_each_row_stops_with_the_query() {
+fn patterns_that_take_long_stop_with_the_query() {
     let engine = engine();
     // Each takes long: the rows of one look at the token are far too many.
-    let pattern = format!("CONCAT(\"{}\", STR(?v))", "[ -\u{10FFFF}]".repeat(20));
+    let wide = "[ -\u{10FFFF}]".repeat(20);
+    let pattern = format!("CONCAT(\"{wide}\", STR(?v))");
+    let fixed: Vec<String> = (0..29)
+        .map(|i| format!("REGEX(?l, \"{wide}{i}\", \"i\")"))
+        .collect();
     for expression in [
         format!("FILTER(REGEX(?l, {pattern}, \"i\"))"),
         format!("BIND(REPLACE(?l, {pattern}, \"x\", \"i\") AS ?r)"),
         format!("BIND(IF(REGEX(?l, {pattern}, \"i\"), 1, 2) AS ?r)"),
+        format!("FILTER({})", fixed.join(" || ")),
     ] {
         let token = CancellationToken::new();
         let limited = engine.with_cancellation_token(token.clone());
@@ -62,10 +67,9 @@ fn patterns_of_the_rows_are_theirs() {
 #[test]
 fn a_kept_pattern_counts_against_the_memory() {
     let engine = engine();
-    // `RAND` leaves it to the evaluator.
-    let query = |n: usize| {
+    let query = |n: usize, text: &str| {
         let tests: Vec<String> = (0..n)
-            .map(|i| format!("REGEX(CONCAT(?l, STR(RAND())), \"^\\\\p{{L}}{{8}}{i}$\")"))
+            .map(|i| format!("REGEX({text}, \"^\\\\p{{L}}{{8}}{i}$\")"))
             .collect();
         format!(
             "SELECT ?s {{ ?s <urn:l> ?l FILTER({}) }}",
@@ -74,9 +78,20 @@ fn a_kept_pattern_counts_against_the_memory() {
     };
     let limited =
         engine.with_cancellation_token(CancellationToken::new().with_memory_limit(8 << 20));
-    assert_eq!(error_or_count(&limited, &query(2)), Ok(0));
-    let refused = error_or_count(&limited, &query(30)).unwrap_err();
-    assert!(refused.contains("memory"), "{refused}");
+    // `RAND` leaves it to the evaluator; many patterns are left to it too.
+    let random = "CONCAT(?l, STR(RAND()))";
+    for (few, many, text) in [(2, 30, random), (2, 60, "?l")] {
+        assert_eq!(error_or_count(&limited, &query(few, text)), Ok(0));
+        let refused = error_or_count(&limited, &query(many, text)).unwrap_err();
+        assert!(refused.contains("memory"), "{refused}");
+    }
+    // Small ones are answered, however many.
+    let small: Vec<String> = (0..60).map(|i| format!("REGEX(?l, \"e{i}$\")")).collect();
+    let query = format!(
+        "SELECT ?s {{ ?s <urn:l> ?l FILTER({}) }}",
+        small.join(" || ")
+    );
+    assert_eq!(error_or_count(&engine, &query), Ok(60));
 }
 
 #[test]

@@ -5601,7 +5601,10 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
                     numbers("min").reduce(f64::min).map(bound_json),
                     numbers("max").reduce(f64::max).map(bound_json),
                 )
-            } else if bounds.iter().all(|v| v.is_string()) {
+            } else if bounds
+                .iter()
+                .all(|v| v.is_string() && bound_number(v).is_none())
+            {
                 let texts =
                     |key: &'static str| facets.iter().filter_map(move |(_, f)| f[key].as_str());
                 (
@@ -7382,6 +7385,26 @@ fn iris_of_numbers(
 
 #[cfg(test)]
 mod tests {
+    /// The text of a date is no neighbour of an infinite number.
+    #[test]
+    fn dates_and_infinite_numbers_share_no_range() {
+        let of = |min: &str, max: &str| {
+            serde_json::json!({"collection": min, "features": 1, "facets": [
+                {"key": "k", "title": "K", "range": true, "min": min, "max": max, "count": 1}]})
+        };
+        let shared = |a, b| super::combine_facets(vec![a, b])["shared"].clone();
+        let dates = || of("2024-01-01", "2024-02-01");
+        assert_eq!(shared(dates(), of("INF", "INF")), serde_json::json!([]));
+        assert_eq!(
+            shared(dates(), of("2023-01-01", "2023-01-02"))[0]["min"],
+            "2023-01-01"
+        );
+        assert_eq!(
+            shared(of("-INF", "INF"), of("INF", "INF"))[0]["min"],
+            "-INF"
+        );
+    }
+
     #[test]
     fn a_layer_past_the_limit_keeps_one_feature_per_cell() {
         // 300,000 points over a 512-unit square: 1.1 per unit.
