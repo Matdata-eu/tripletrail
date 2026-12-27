@@ -34,6 +34,8 @@ pub enum Format {
     /// Jena's RDF Thrift and RDF Protobuf ([`crate::jena_binary`]).
     Thrift,
     Protobuf,
+    /// RDF4J's binary RDF ([`crate::binary_rdf`]).
+    BinaryRdf,
 }
 
 const THRIFT: &str = "application/rdf+thrift";
@@ -50,6 +52,7 @@ impl Format {
             TRIX | "application/trix+xml" => Some(Self::TriX),
             THRIFT => Some(Self::Thrift),
             PROTOBUF => Some(Self::Protobuf),
+            crate::binary_rdf::MEDIA_TYPE => Some(Self::BinaryRdf),
             m => RdfFormat::from_media_type(m).map(Self::Rdf),
         }
     }
@@ -61,6 +64,7 @@ impl Format {
             "trix" => Some(Self::TriX),
             "trdf" | "rt" => Some(Self::Thrift),
             "prdf" | "rpb" | "pbrdf" => Some(Self::Protobuf),
+            "brf" => Some(Self::BinaryRdf),
             e => RdfFormat::from_extension(e).map(Self::Rdf),
         }
     }
@@ -72,6 +76,7 @@ impl Format {
             "trix" => Some(Self::TriX),
             "thrift" | "rdf-thrift" | "trdf" => Some(Self::Thrift),
             "protobuf" | "rdf-protobuf" | "proto" | "prdf" => Some(Self::Protobuf),
+            "brf" | "binary-rdf" => Some(Self::BinaryRdf),
             _ => None,
         }
     }
@@ -83,6 +88,7 @@ impl Format {
             Self::TriX => TRIX,
             Self::Thrift => THRIFT,
             Self::Protobuf => PROTOBUF,
+            Self::BinaryRdf => crate::binary_rdf::MEDIA_TYPE,
         }
     }
 
@@ -93,6 +99,7 @@ impl Format {
             Self::TriX => "TriX",
             Self::Thrift => "RDF Thrift",
             Self::Protobuf => "RDF Protobuf",
+            Self::BinaryRdf => "binary RDF",
         }
     }
 
@@ -100,7 +107,7 @@ impl Format {
         match self {
             Self::Rdf(f) => f.supports_datasets(),
             Self::RdfJson => false,
-            Self::TriX | Self::Thrift | Self::Protobuf => true,
+            Self::TriX | Self::Thrift | Self::Protobuf | Self::BinaryRdf => true,
         }
     }
 }
@@ -112,6 +119,7 @@ pub fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Quad>, String> {
         Format::TriX => parse_trix(bytes),
         Format::Thrift => crate::jena_binary::read(crate::jena_binary::Encoding::Thrift, bytes),
         Format::Protobuf => crate::jena_binary::read(crate::jena_binary::Encoding::Protobuf, bytes),
+        Format::BinaryRdf => crate::binary_rdf::parse(bytes).collect(),
         Format::Rdf(f) => Err(format!("{f} is read by Oxigraph's parser")),
     }
 }
@@ -218,6 +226,10 @@ pub fn read_file(
                 .with_document_loader(tripletrail::store::no_remote_context)
                 .map(|q| q.map_err(|e| e.to_string())),
         ),
+        Format::BinaryRdf => Box::new(crate::binary_rdf::read(std::io::BufReader::with_capacity(
+            1 << 20,
+            file,
+        ))),
         extra => {
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes).map_err(open)?;
@@ -256,6 +268,46 @@ pub fn as_oxigraph(
     }
     serializer.finish().map_err(|e| e.to_string())?;
     Ok((RdfFormat::NQuads, std::borrow::Cow::Owned(out)))
+}
+
+/// Quads as N-Quads text that is made as it is read, for the bulk loader. An error of the quads
+/// is one of the reading.
+pub struct AsNQuads<I> {
+    quads: I,
+    text: Vec<u8>,
+    at: usize,
+}
+
+impl<I: Iterator<Item = Result<Quad, String>>> AsNQuads<I> {
+    pub fn new(quads: I) -> Self {
+        Self {
+            quads,
+            text: Vec::new(),
+            at: 0,
+        }
+    }
+}
+
+impl<I: Iterator<Item = Result<Quad, String>>> Read for AsNQuads<I> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::{Error, ErrorKind};
+        if self.at == self.text.len() {
+            self.at = 0;
+            self.text.clear();
+            let mut serializer =
+                RdfSerializer::from_format(RdfFormat::NQuads).for_writer(&mut self.text);
+            for _ in 0..1024 {
+                let Some(quad) = self.quads.next() else { break };
+                let quad = quad.map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+                serializer.serialize_quad(&quad)?;
+            }
+            serializer.finish()?;
+        }
+        let n = buf.len().min(self.text.len() - self.at);
+        buf[..n].copy_from_slice(&self.text[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
 }
 
 // --- RDF/JSON ---
@@ -709,6 +761,7 @@ pub enum QuadWriter<W: Write> {
         out: W,
         encoding: crate::jena_binary::Encoding,
     },
+    BinaryRdf(crate::binary_rdf::Writer<W>),
 }
 
 fn trix_header(out: &mut impl Write) -> std::io::Result<()> {
@@ -749,6 +802,7 @@ impl<W: Write> QuadWriter<W> {
                 out,
                 encoding: Encoding::Protobuf,
             },
+            Format::BinaryRdf => Self::BinaryRdf(crate::binary_rdf::Writer::new(out)),
         }
     }
 
@@ -806,6 +860,7 @@ impl<W: Write> QuadWriter<W> {
                     .map_err(std::io::Error::other)?;
                 out.write_all(&row)
             }
+            Self::BinaryRdf(w) => w.write(q),
         }
     }
 
@@ -843,6 +898,7 @@ impl<W: Write> QuadWriter<W> {
                 out
             }
             Self::Binary { out, .. } => out,
+            Self::BinaryRdf(w) => w.finish()?,
         };
         out.flush()?;
         Ok(out)

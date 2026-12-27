@@ -60,9 +60,9 @@ for Fuseki or oxigraph-server work unchanged:
   is the same parameter);
   CONSTRUCT/DESCRIBE as
   Turtle (default), N-Triples, N-Quads, TriG, RDF/XML, JSON-LD, RDF/JSON (`application/rdf+json`), TriX
-  (`application/trix`), RDF Thrift (`application/rdf+thrift`) or RDF Protobuf
-  (`application/rdf+protobuf`), by `Accept` or
-  `?format=turtle|nt|nq|trig|rdfxml|jsonld|rdfjson|trix|thrift|protobuf`. An `Accept` that names
+  (`application/trix`), RDF Thrift (`application/rdf+thrift`), RDF Protobuf
+  (`application/rdf+protobuf`) or RDF4J's binary RDF (`application/x-binary-rdf`), by `Accept` or
+  `?format=turtle|nt|nq|trig|rdfxml|jsonld|rdfjson|trix|thrift|protobuf|brf`. An `Accept` that names
   only types the server does not write gets the default format, as on Fuseki; with `*/*;q=0` in
   it, and for an unknown `?format=`, the answer is 406. An ASK as CSV is Fuseki's `_askResult`
   header and the value. `DESCRIBE` gives the triples of the resource in the default graph and in
@@ -85,7 +85,7 @@ for Fuseki or oxigraph-server work unchanged:
   `/{ds}` also takes the Graph Store requests of `/{ds}/data` (below), as on Fuseki, whose Java
   client sends everything there: a `POST` of RDF, `PUT`, `DELETE`, and a `GET` with `?default` or
   `?graph=`. A `GET` of `/{ds}` alone is the service description, unless `Accept` names a format
-  of quads first (TriG, N-Quads, TriX, RDF Thrift or RDF Protobuf): that fetches the dataset.
+  of quads first (TriG, N-Quads, TriX, RDF Thrift, RDF Protobuf or binary RDF): that fetches the dataset.
   An update that succeeds answers 200 with Fuseki's page. It says what it changed in the headers
   `TripleTrail-Added` and `TripleTrail-Removed`, the quads added and removed (#1521). With `Accept:
   application/json`, the body is `{"added": n, "removed": m}` instead of the page. The counts are
@@ -115,11 +115,12 @@ for Fuseki or oxigraph-server work unchanged:
   literal (a blank node is refused: its label means nothing to the server). `/{ds}/explain`,
   `/{ds}/why-empty` and RDF Patch take none.
 - `/{ds}/data`: Graph Store Protocol. `?graph=<iri>` or `?default` for one graph, nothing for
-  the whole dataset (N-Quads/TriG/JSON-LD/TriX/Thrift/Protobuf). Besides Oxigraph's formats it reads
+  the whole dataset (N-Quads/TriG/JSON-LD/TriX/Thrift/Protobuf/binary RDF). Besides Oxigraph's formats it reads
   and writes Jena's RDF/JSON (`application/rdf+json`, one graph), TriX (`application/trix`),
-  RDF Thrift (`application/rdf+thrift`) and RDF Protobuf (`application/rdf+protobuf`), the
-  last three for a graph or the dataset, by `Content-Type`, `Accept` or
-  `?format=rdfjson|trix|thrift|protobuf`. Such a document is read whole before it is loaded.
+  RDF Thrift (`application/rdf+thrift`) and RDF Protobuf (`application/rdf+protobuf`), and
+  RDF4J's binary RDF (`application/x-binary-rdf`), the
+  last four for a graph or the dataset, by `Content-Type`, `Accept` or
+  `?format=rdfjson|trix|thrift|protobuf|brf`. Such a document is read whole before it is loaded.
   Relative IRIs in a body are resolved against `?base=<iri>` (#2254), else against the IRI of
   the graph it goes to; without either a body that has them is answered `400`.
   A JSON-LD document must hold its `@context`: one that names a remote context (`"@context":
@@ -127,20 +128,21 @@ for Fuseki or oxigraph-server work unchanged:
   fetch it (#1768). Put the context in the document, or convert it to Turtle or N-Triples first.
   The same holds for every other place that reads JSON-LD, such as `tripletrail load` and
   `convert`.
-  The binary formats are read in every form Jena writes (prefix names, the value forms of
+  Jena's binary formats are read in every form Jena writes (prefix names, the value forms of
   numbers, repeated terms) and written in full terms, one row a triple as it comes: triple
   rows for the default graph, quad rows for a named one. TriX is written as it comes too, a
   `<graph>` each time the graph changes. RDF/JSON groups by subject, so it is built in memory
   and holds at most 1,000,000 triples; a larger graph asks for another format. Decimals in
-  the binary formats are read with a scale of at most 1,000 digits. `GET`, `PUT` (replace), `POST` (append; bulk load, the
+  Jena's binary formats are read with a scale of at most 1,000 digits. `GET`, `PUT` (replace), `POST` (append; bulk load, the
   fastest way to write millions of triples), `DELETE`. `/{ds}/get` is read only. An upload is
   parsed in full before anything is written, so a body with a syntax error is answered with
   400 and changes nothing (`PUT` does not empty the graph). A triple term nested more than 128
-  levels deep is such an error, in every format (in Thrift and Protobuf, more than 64), and so
+  levels deep is such an error, in every format (in Thrift, Protobuf and binary RDF, more than 64), and so
   are other values nested deeper than the parser of the format goes: 128 levels in JSON-LD,
   1,024 elements in RDF/XML, and 65,536 lists or blank nodes in Turtle and TriG.
   A name longer than 256 bytes counts each time it is written out in full, from a prefix, a base
-  address, a JSON-LD context or a subject given once: past 32 MiB and 16 times the size of the
+  address, a JSON-LD context or a subject given once (and so does a value that binary RDF gives
+  once and refers to): past 32 MiB and 16 times the size of the
   body, the body is refused with 400 too. The same holds for the text of a query or an update.
   Files that you load yourself (`tripletrail load`, `query --data`, `serve --load`, a restore) have
   no such limit, except RDF/JSON and TriX files, which are read whole: write one that is refused as
@@ -6844,7 +6846,7 @@ The server speaks protocol 12 (RDF4J 4 and 5) under `/rdf4j-server`, and at the 
 | `/rdf4j-server/protocol` | `12` |
 | `/rdf4j-server/repositories` | the datasets the caller may read, with `readable` and `writable` |
 | `/repositories/{id}` | SPARQL queries (`GET ?query=`, `POST` form or `application/sparql-query`) |
-| `/repositories/{id}/statements` | `GET` by `subj`, `pred`, `obj`, `context`; `POST` adds (any RDF format, also `application/x-binary-rdf`) or runs `update=`; `PUT` replaces; `DELETE` removes by pattern |
+| `/repositories/{id}/statements` | `GET` by `subj`, `pred`, `obj`, `context`, in any RDF format that `/{ds}/data` writes; `POST` adds (the same formats) or runs `update=`; `PUT` replaces; `DELETE` removes by pattern |
 | `/repositories/{id}/contexts`, `/size` | named graphs, and the number of statements (by `context`) |
 | `/repositories/{id}/rdf-graphs/service` | the Graph Store Protocol with `?graph=` or `?default`, as `/{ds}/data` (#2286); `/rdf-graphs/{name}` is the graph whose IRI is that address |
 | `/repositories/{id}/namespaces[/{prefix}]` | prefixes; kept in `namespaces.json` in the dataset directory |
@@ -6914,7 +6916,8 @@ against `HTTPRepository`. The differences:
 - **Speed test.** One test runs about 98,000 requests in a minute.
 
 Not available: creating or deleting repositories through `/repositories/{id}` (use the
-[admin API](#admin-api)), the RDF4J Workbench, and RDF-star statements.
+[admin API](#admin-api)), the RDF4J Workbench, and statements about
+a triple (RDF-star): a triple is taken as the object only, as in RDF 1.2.
 
 ## Federated queries
 
@@ -7023,7 +7026,7 @@ node already stored, give it an IRI, or load its triples in one file.
 
 - `tripletrail query --query Q` runs a query. `Q` is the text, `@file`, or the path of a `.rq`
   file. Rows are written as TSV and graphs as Turtle, unless `--format` (`tsv`, `csv`, `json`,
-  `xml`; `ttl`, `nt`, `nq`, `trig`, `rdf`, `jsonld`, `rj`, `trix`, `trdf`, `prdf`) or the extension of `--output` says
+  `xml`; `ttl`, `nt`, `nq`, `trig`, `rdf`, `jsonld`, `rj`, `trix`, `trdf`, `prdf`, `brf`) or the extension of `--output` says
   otherwise. `--union-default-graph` queries the union of all graphs, as on the server, and
   `--text-properties IRI` (repeated, or a comma-separated list) indexes more properties for
   full-text search, as `serve --text-properties` does for a dataset. What the server says in

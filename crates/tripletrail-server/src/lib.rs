@@ -42,7 +42,7 @@ mod area;
 #[cfg(feature = "enterprise")]
 mod audit;
 pub mod auth;
-mod binary_rdf;
+pub mod binary_rdf;
 pub mod branding;
 mod browser;
 mod class_crs;
@@ -7001,7 +7001,7 @@ pub(crate) fn graph_store(
             None => {
                 let format = graph_format(request, params, RdfFormat::NQuads, true)?;
                 if !format.supports_datasets() {
-                    return Err(HttpError(406, "The whole dataset needs a quad format (N-Quads, TriG, TriX); add ?default or ?graph=<iri> for one graph".to_owned()));
+                    return Err(HttpError(406, "The whole dataset needs a quad format (N-Quads, TriG, TriX, binary RDF); add ?default or ?graph=<iri> for one graph".to_owned()));
                 }
                 Reply::stream(format.media_type(), move |out| {
                     let mut serializer = rdf_formats::QuadWriter::new(format, out);
@@ -7093,7 +7093,7 @@ pub(crate) fn graph_store(
             None => {
                 let format = graph_format(request, params, RdfFormat::NQuads, true)?;
                 if !format.supports_datasets() {
-                    return Err(HttpError(406, "The whole dataset needs a quad format (N-Quads, TriG, TriX); add ?default or ?graph=<iri> for one graph".to_owned()));
+                    return Err(HttpError(406, "The whole dataset needs a quad format (N-Quads, TriG, TriX, binary RDF); add ?default or ?graph=<iri> for one graph".to_owned()));
                 }
                 let store = store.clone();
                 Reply::stream(format.media_type(), move |out| {

@@ -1912,7 +1912,7 @@ const BODIES: [(&str, &str); 6] = [
 ];
 
 /// Bodies for each format of RDF: nested, and long.
-const RDF: [(&str, &str, &str); 9] = [
+const RDF: [(&str, &str, &str); 10] = [
     ("text/turtle", "nested turtle", "long turtle"),
     ("application/trig", "nested turtle", "long turtle"),
     ("text/n3", "nested turtle", "long turtle"),
@@ -1922,10 +1922,15 @@ const RDF: [(&str, &str, &str); 9] = [
     ("application/rdf+xml", "nested xml", "long xml"),
     ("application/trix", "nested trix", "long trix"),
     ("application/rdf+json", "nested rdf/json", "long rdf/json"),
+    (
+        "application/x-binary-rdf",
+        "nested binary rdf",
+        "long binary rdf",
+    ),
 ];
-const RESULT_FORMATS: [&str; 16] = [
+const RESULT_FORMATS: [&str; 17] = [
     "json", "xml", "csv", "tsv", "text", "thrift", "protobuf", "parquet", "turtle", "trig", "nt",
-    "nq", "rdfxml", "jsonld", "rdfjson", "trix",
+    "nq", "rdfxml", "jsonld", "rdfjson", "trix", "brf",
 ];
 
 fn bodies() -> BTreeMap<&'static str, String> {
@@ -1973,6 +1978,23 @@ fn bodies() -> BTreeMap<&'static str, String> {
                 "{{{}\"urn:a\":{{}}}}",
                 many(200_000, &|i| format!(
                     "\"urn:n{i}\":{{\"urn:p\":[{{\"type\":\"literal\",\"value\":\"{i}\"}}]}},"
+                ))
+            ),
+        ),
+        // Binary RDF whose lengths and ids are below 128 is text as well.
+        (
+            "nested binary rdf",
+            format!(
+                "BRDF\0\0\0\x02\x05UTF-8\x03\x01\x01\x05urn:a\x01\x06\x01\x06\x01{}\x06\x01\0\x7f",
+                "\x07\x06\x01\x06\x01".repeat(500_000)
+            ),
+        ),
+        (
+            "long binary rdf",
+            format!(
+                "BRDF\0\0\0\x02\x05UTF-8\x03\x01\x01\x05urn:p{}\x7f",
+                many(300_000, &|i| format!(
+                    "\x01\x01\x0burn:n{i:06}\x06\x01\x03\x06{i:06}\0"
                 ))
             ),
         ),
@@ -2224,6 +2246,7 @@ fn every_format_of_the_server_is_asked() {
         // Read from bytes, which the bodies here are not.
         Format::Thrift => Some((None, "thrift")),
         Format::Protobuf => Some((None, "protobuf")),
+        Format::BinaryRdf => Some((Some("application/x-binary-rdf"), "brf")),
     };
     let dir = tripletrail_testdir::tempdir("heavy-formats");
     let data = dir.join("data.nq");
@@ -2240,6 +2263,7 @@ fn every_format_of_the_server_is_asked() {
         Format::TriX,
         Format::Thrift,
         Format::Protobuf,
+        Format::BinaryRdf,
     ]
     .into_iter()
     .filter_map(own)

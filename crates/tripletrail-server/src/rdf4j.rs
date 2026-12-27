@@ -13,7 +13,7 @@
 //!   see the committed data, not its own pending changes.
 //!
 //! Uploads may also be in RDF4J's binary RDF (`application/x-binary-rdf`, see `binary_rdf`),
-//! the client's default. A transaction `DELETE` reads its statements as patterns, as RDF4J's
+//! the client's default, and statements are read in it too (#2291). A transaction `DELETE` reads its statements as patterns, as RDF4J's
 //! server does: `sesame:wildcard` matches anything, no context means every graph and
 //! `rdf4j:nil` the default graph.
 //!
@@ -24,6 +24,7 @@ use crate::admin::{Entry, Mode, Operation};
 use crate::archive::UnpackError;
 use crate::limits::Limits;
 use crate::on_violation::Refusal;
+use crate::rdf_formats::{Format, QuadWriter};
 use crate::{Context, HttpError, Params, Reply, State};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -35,8 +36,7 @@ use std::time::{Duration, Instant};
 use tiny_http::{Method, Request};
 use tripletrail::Engine;
 use tripletrail::geo::sync::{LockUnpoisoned, RwLockUnpoisoned};
-use tripletrail::language::WriteFormatted as _;
-use tripletrail::oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
+use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
 use tripletrail::oxigraph::model::{
     BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Quad, Term,
     Variable,
@@ -1503,11 +1503,11 @@ fn statements(
     };
     let object = term(params, "obj")?;
     let graphs = contexts(params)?;
-    let format = crate::rdf_format(request, params, RdfFormat::NQuads, true)?;
+    let format = crate::graph_format(request, params, RdfFormat::NQuads, true)?;
     let store = engine.store().clone();
     let hidden = left_out(engine, params).map(GraphName::from);
     Reply::stream(format.media_type(), move |out| {
-        let mut serializer = RdfSerializer::from_format(format).for_writer(out);
+        let mut serializer = QuadWriter::new(format, out);
         let graphs: Vec<Option<GraphName>> = match graphs {
             None => vec![None],
             Some(g) => g.into_iter().map(Some).collect(),
@@ -1536,9 +1536,9 @@ fn statements(
                     continue;
                 }
                 if format.supports_datasets() {
-                    serializer.write_quad(&quad)?;
+                    serializer.serialize_quad(&quad)?;
                 } else {
-                    serializer.write_triple(quad.as_ref())?;
+                    serializer.serialize_triple(quad.as_ref())?;
                 }
             }
         }
@@ -1565,14 +1565,8 @@ fn read_statements(
         )
     })?;
     let body = crate::read_bytes(request, limits.max_upload)?;
-    let format = if media == crate::binary_rdf::MEDIA_TYPE {
-        None
-    } else {
-        Some(
-            RdfFormat::from_media_type(&media)
-                .ok_or_else(|| HttpError(415, format!("UNSUPPORTED FILE FORMAT: {media}")))?,
-        )
-    };
+    let format = Format::from_media_type(&media)
+        .ok_or_else(|| HttpError(415, format!("UNSUPPORTED FILE FORMAT: {media}")))?;
     let malformed = |e: String| HttpError(400, format!("MALFORMED DATA: {e}"));
     // RDF4J's client sends gzip and zip files as they are; a zip entry's extension, if it
     // names a format, wins over the Content-Type.
@@ -1598,11 +1592,15 @@ fn read_statements(
         let format = name
             .as_deref()
             .and_then(|n| n.rsplit_once('.'))
-            .and_then(|(_, ext)| RdfFormat::from_extension(ext))
-            .or(format);
+            .and_then(|(_, ext)| Format::from_extension(ext))
+            .unwrap_or(format);
         match format {
-            None => parsed.extend(crate::binary_rdf::parse(&document).map_err(malformed)?),
-            Some(format) => {
+            Format::BinaryRdf => {
+                for quad in crate::rdf_body::watched(crate::binary_rdf::parse(&document)) {
+                    parsed.push(quad.map_err(|e| e.answer(malformed))?);
+                }
+            }
+            Format::Rdf(format) => {
                 let mut parser = RdfParser::from_format(format);
                 if let Some(base) = params.get("baseURI").filter(|b| !b.is_empty()) {
                     parser = parser
@@ -1612,6 +1610,9 @@ fn read_statements(
                 for quad in crate::rdf_body::quads(parser, &document) {
                     parsed.push(quad.map_err(|e| e.answer(malformed))?);
                 }
+            }
+            other => {
+                parsed.extend(crate::rdf_formats::parse(other, &document).map_err(malformed)?);
             }
         }
     }
@@ -1626,12 +1627,24 @@ fn read_statements(
         NamedOrBlankNode::BlankNode(b) => NamedOrBlankNode::BlankNode(fresh(b)),
         other => other,
     };
+    let renamed_object = |object: Term| {
+        // Of a triple term too, and of those in it.
+        let mut around = Vec::new();
+        let mut term = object;
+        while let Term::Triple(triple) = term {
+            around.push((rename(triple.subject), triple.predicate));
+            term = triple.object;
+        }
+        if let Term::BlankNode(b) = term {
+            term = fresh(b).into();
+        }
+        around.into_iter().rev().fold(term, |object, (s, p)| {
+            tripletrail::oxigraph::model::Triple::new(s, p, object).into()
+        })
+    };
     let mut quads = Vec::new();
     for quad in parsed {
-        let object = match quad.object {
-            Term::BlankNode(b) => Term::BlankNode(fresh(b)),
-            other => other,
-        };
+        let object = renamed_object(quad.object);
         let subject = rename(quad.subject);
         match &graphs {
             None => quads.push(Quad::new(subject, quad.predicate, object, quad.graph_name)),
