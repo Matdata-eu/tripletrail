@@ -191,6 +191,10 @@ version the rest of the workspace uses).
    (`SumAccumulator`, `AvgAccumulator`), a duration times or divided by a number, and a duration
    divided by a duration (`Multiply` and `Divide` in `src/expression.rs`), as XPath and XQuery
    Functions 3.1 has them. They were errors.
+33. **Patterns are XPath's** (#2562, #2567, `src/pattern.rs`): `compile_pattern` turns what
+   `REGEX`, `REPLACE` and `sh:pattern` write otherwise than Rust's `regex` into its syntax:
+   `\i`, `\c`, `[a-z-[b]]`, `&&` within brackets, and `#` and spaces with the flag `x`. The id
+   executor and the SHACL validator use it too.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

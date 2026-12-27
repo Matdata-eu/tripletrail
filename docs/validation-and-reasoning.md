@@ -39,6 +39,7 @@ number of digits; with an `xsd:float` or `xsd:double`, as numbers of that type.
 for the characters of XML names and `[a-z-[aeiou]]` for a range without some. Back-references
 (`(a)\1`) and Unicode blocks (`\p{IsGreek}`) aren't supported: the shapes are then refused, with
 the pattern in the message.
+SPARQL's `REGEX` and `REPLACE` read their patterns the same way.
 
 A `LIMIT` or `OFFSET` in the SPARQL of a shape counts the rows of one focus node (#1860), in a
 SPARQL-based constraint, a SPARQL validator and a rule: `ORDER BY ?value LIMIT 1` reports the
