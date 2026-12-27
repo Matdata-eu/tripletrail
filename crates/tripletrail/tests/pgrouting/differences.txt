@@ -5,35 +5,6 @@
 
 # To correct.
 
-[#2542: U_turn_on_edge]
-*1 dijkstraVia * U_turn_on_edge=false
-oneway1 trspVia * U_turn_on_edge=false
-
-[#2543: a negative cost is a cost here, and a closed direction in pgRouting]
-dag1 bellmanFord *
-multi1 bellmanFord *
-oneway1 bellmanFord *
-split1 bellmanFord *
-dag1 edwardMoore *
-multi1 edwardMoore *
-oneway1 edwardMoore *
-split1 edwardMoore *
-
-[#2544: the paths that leave a point the other way along its edge]
-*1 withPointsKSP *
-
-[#2545: path_id with several pairs, or after a leg that is missing]
-*1 KSP * start=*,* end=*,* K=2*
-dag1 dijkstraVia * via=5,10,16,6
-multi1 dijkstraVia * via=12,11,6,14
-split1 dijkstraVia * via=16,11,2,18*
-dag1 trspVia *
-multi1 trspVia *
-split1 trspVia *
-
-[#2546: vertices in no list. Also, the vertices are taken in another order, which gives other shortcuts, and a vertex with arcs in one direction only is no dead end here]
-*1 contraction *
-
 [#2547: pgr_withPointsDD without the points it passes, names of components, unknown starts]
 *1 withPointsDD *
 *1 connectedComponents *
@@ -52,7 +23,11 @@ multi1 KSP *
 far1 KSP *
 oneway1 KSP * heap_paths=true
 simple1 KSP * heap_paths=true
+ties1 KSP *
 zero1 KSP * heap_paths=true
+
+[the vertices are taken in another order, which gives other shortcuts, and a vertex with arcs in one direction only is no dead end here]
+*1 contraction *
 
 [an edge is one vertex of the line graph here, also for its way back, and its cost is kept]
 *1 lineGraph *
@@ -114,7 +89,6 @@ multi1 trspVia_withPoints *
 
 [another route than was asked, with numbers that are no vertices]
 far1 withPointsVia *
-multi1 withPointsVia *
 
 [paths that use an edge twice, or a direction that is closed]
 *1 edgeDisjointPaths *
