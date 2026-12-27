@@ -42,7 +42,9 @@ pub use network::{
     BuildStats, Constrained, DEFAULT_NETWORK_BUDGET, Extras, FilterReads, Network, NetworkCache,
     NetworkInfo, predicates_read,
 };
-pub use request::{OWN_FUNCTIONS, OWN_NAMES, PgrFunction, Request, takes_limit};
+pub use request::{
+    OWN_FUNCTIONS, OWN_NAMES, PGROUTING_FUNCTIONS, PgrFunction, Request, takes_limit,
+};
 pub use service::{PgrError, PgrService, QueryStats};
 
 /// Vocabulary namespace of the names borrowed from pgRouting: its functions, their parameters

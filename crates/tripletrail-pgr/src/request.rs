@@ -1488,7 +1488,7 @@ pub(crate) const PARAMETERS: [&str; 52] = [
 /// The pgRouting functions TripleTrail runs, by their local name without `pgr_` (written
 /// `pgr:pgr_dijkstra`), for the "did you mean" of a misspelt function (#1440). The
 /// `withPoints` forms are in [`PgrFunction::from_iri`]; a test checks every name here runs.
-const PGROUTING_FUNCTIONS: &[&str] = &[
+pub const PGROUTING_FUNCTIONS: &[&str] = &[
     "analyzeGraph",
     "aStar",
     "aStarCost",
