@@ -1221,11 +1221,14 @@ impl Request {
             ));
         }
         if constraint.is_some()
-            && function != PgrFunction::CompatibilityReport
-            && (function.is_graph_analysis() || function.is_flow() || function.without_edges())
+            && (function.without_edges()
+                || function.is_topology()
+                || function == PgrFunction::NetworkInfo)
         {
             return Err(PgrError::Request(
-                "tt:constraint applies to the path and distance functions".into(),
+                "tt:constraint applies to the functions that run on a network of edges with \
+                 ?source and ?target"
+                    .into(),
             ));
         }
         if function == PgrFunction::ParetoRoutes {
@@ -1376,6 +1379,40 @@ impl Request {
                 return Err(PgrError::Request(
                     "tt:focus and tt:data_graph go with tt:shapes or tt:vehicle".into(),
                 ));
+            }
+        }
+        // The parameters of one function that another would ignore, answering another question
+        // than the one asked (#2477).
+        for (name, taken, by) in [
+            ("departure", function == PgrFunction::RouteAt, "tt:routeAt"),
+            ("wait", function == PgrFunction::RouteAt, "tt:routeAt"),
+            (
+                "concavity",
+                function == PgrFunction::Isochrone,
+                "tt:isochrone",
+            ),
+            (
+                "max_paths",
+                function == PgrFunction::ParetoRoutes,
+                "tt:paretoRoutes",
+            ),
+        ] {
+            if single.contains_key(name) && !taken {
+                return Err(PgrError::Request(format!(
+                    "{} is only for {by}",
+                    written(name)
+                )));
+            }
+        }
+        for (name, vertices) in [
+            ("fine_start_vid", &fine_start_vids),
+            ("fine_end_vid", &fine_end_vids),
+        ] {
+            if !vertices.is_empty() && function != PgrFunction::RouteHierarchical {
+                return Err(PgrError::Request(format!(
+                    "{} is only for tt:routeHierarchical",
+                    written(name)
+                )));
             }
         }
         Ok(Self {

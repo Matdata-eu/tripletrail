@@ -867,8 +867,14 @@ impl PgrService {
             }
             _ => {
                 let (network, cache_hit) = self.network(request)?;
+                let filtered = self.filtered(&network, request)?;
+                if let Some((c, true)) = &filtered {
+                    stats.constraint = c.build;
+                    stats.rules_checked = c.rules_checked;
+                }
+                let left_out = filtered.as_ref().map(|(c, _)| c.disabled.as_slice());
                 let start = Instant::now();
-                let table = tables::graph_table(request, &network)?;
+                let table = tables::graph_table(request, &network, left_out)?;
                 (stats.cache_hit, stats.build, stats.search) =
                     (cache_hit, network.stats, start.elapsed());
                 table
@@ -1277,18 +1283,6 @@ impl PgrService {
             }
             (_, ch) => ch,
         };
-        if constrained.is_some()
-            && matches!(
-                request.function,
-                PgrFunction::EdgeDisjointPaths
-                    | PgrFunction::HawickCircuits
-                    | PgrFunction::ChinesePostman
-            )
-        {
-            return Err(PgrError::Request(
-                "tt:constraint applies to the path and distance functions".into(),
-            ));
-        }
         let periods = match request.function {
             PgrFunction::RouteAt => {
                 let rejected = constrained.as_ref().map(|c| c.disabled.as_slice());
@@ -1534,6 +1528,11 @@ impl PgrService {
                         }
                     }
                     let mut members: Vec<usize> = (0..labels.len()).collect();
+                    if disabled.is_some() {
+                        // A vertex without an edge left is not in the network.
+                        let used = tables::used_vertices(g, disabled);
+                        members.retain(|&v| used[v]);
+                    }
                     members.sort_unstable_by_key(|&v| {
                         (u64::from(rank[name[&labels[v]]]) << 32) | u64::from(rank[v])
                     });
@@ -1835,7 +1834,7 @@ impl PgrService {
                 | PgrFunction::ChinesePostman => {
                     // On the view, so ties break by id as in pgRouting.
                     // Points are not accepted here, so `g` is the network's graph.
-                    let view = View::new(&network, request.directed);
+                    let view = View::new(&network, request.directed, disabled);
                     let paths: Vec<Path> = match request.function {
                         PgrFunction::EdgeDisjointPaths => {
                             let mut paths = Vec::new();
