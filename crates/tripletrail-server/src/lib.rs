@@ -2624,6 +2624,7 @@ fn handle(state: &Arc<State>, mut request: Request) {
         // the full-text index is being built: a turn comes soon.
         let busy = status == 503
             && (message == ogc::QUERIES_BUSY
+                || message == import::FILES_BUSY
                 || message.ends_with(admin::BEING_OPENED)
                 || message == tripletrail::Error::IndexBuilding.to_string());
         let mut reply = if problem_json && (400..500).contains(&status) {
@@ -4287,6 +4288,16 @@ fn route(
                         && view.rows.is_none()
                         && may_write_as(state, request, context).is_ok();
                     return rest::search::classes(state, &entry, &view, writable, &lang);
+                }
+                // Where a new record of a class can go (#2417).
+                "graphs" => {
+                    let writable = !read_only
+                        && view.rows.is_none()
+                        && may_write_as(state, request, context).is_ok();
+                    let granted = context.write_grant.as_ref().and_then(|w| w.insert.as_ref());
+                    return rest::write_graphs::graphs(
+                        state, &entry, &params, &view, granted, writable,
+                    );
                 }
                 // The properties that Meaning searches (#1354).
                 "vectors" => return rest::search::vectors(state, &entry, &params, &view),
