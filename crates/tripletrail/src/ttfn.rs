@@ -68,7 +68,7 @@ pub(crate) fn rewrite(iri: &str, args: &mut Vec<Expression>) -> Option<Expressio
             F::Iri,
             vec![custom(URI_STRING, std::mem::take(args))],
         )),
-        _ => None,
+        _ => crate::graphdb::rewrite(iri, args),
     }
 }
 
@@ -81,6 +81,7 @@ pub fn rewritten() -> Vec<NamedNode> {
     ]
     .into_iter()
     .map(NamedNode::new_unchecked)
+    .chain(crate::graphdb::rewritten())
     .collect()
 }
 
@@ -88,7 +89,7 @@ pub fn rewritten() -> Vec<NamedNode> {
 // Helpers
 // ---------------------------------------------------------------------------------------------
 
-fn func(f: impl Fn(&[Term]) -> Option<Term> + Send + Sync + 'static) -> Func {
+pub(crate) fn func(f: impl Fn(&[Term]) -> Option<Term> + Send + Sync + 'static) -> Func {
     Arc::new(f)
 }
 
@@ -106,7 +107,7 @@ fn str_of(t: &Term) -> Option<&str> {
     }
 }
 
-fn string_term(s: impl Into<String>) -> Option<Term> {
+pub(crate) fn string_term(s: impl Into<String>) -> Option<Term> {
     Some(Literal::new_simple_literal(s).into())
 }
 
@@ -271,17 +272,17 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// The parts of a date, time or dateTime value.
 #[derive(Clone, Debug, Default)]
-struct Parts {
-    year: Option<i64>,
-    month: Option<i64>,
-    day: Option<i64>,
-    hour: Option<i64>,
-    minute: Option<i64>,
+pub(crate) struct Parts {
+    pub(crate) year: Option<i64>,
+    pub(crate) month: Option<i64>,
+    pub(crate) day: Option<i64>,
+    pub(crate) hour: Option<i64>,
+    pub(crate) minute: Option<i64>,
     /// Whole seconds and the fraction digits.
-    second: Option<i64>,
-    fraction: String,
+    pub(crate) second: Option<i64>,
+    pub(crate) fraction: String,
     /// Offset in minutes.
-    tz: Option<i64>,
+    pub(crate) tz: Option<i64>,
 }
 
 impl Parts {
@@ -348,7 +349,7 @@ fn seconds_parts(s: Decimal) -> (i64, String) {
 }
 
 /// The parts of an `xsd:date`, `xsd:dateTime` or `xsd:time` literal.
-fn parts(t: &Term) -> Option<Parts> {
+pub(crate) fn parts(t: &Term) -> Option<Parts> {
     let Term::Literal(l) = t else { return None };
     let dt = l.datatype();
     let v = l.value();
@@ -942,7 +943,7 @@ fn format_picture(p: &Parts, picture: &str) -> Option<String> {
     Some(out)
 }
 
-fn civil_days(p: &Parts) -> Option<i64> {
+pub(crate) fn civil_days(p: &Parts) -> Option<i64> {
     Some(days_from_civil(p.year?, p.month?, p.day?))
 }
 
@@ -1157,7 +1158,7 @@ fn words(s: &str) -> Vec<String> {
     out
 }
 
-fn capitalize(w: &str) -> String {
+pub(crate) fn capitalize(w: &str) -> String {
     let mut c = w.chars();
     match c.next() {
         Some(f) => f
@@ -1278,7 +1279,10 @@ pub fn functions() -> Vec<(NamedNode, Func)> {
         &[URI_STRING.to_owned()],
         func(|a| {
             let (t, args) = a.split_first()?;
-            string_term(fill(str_of(t)?, args, str::to_owned)?)
+            // GraphDB wants the template between `<` and `>`.
+            let t = str_of(t)?;
+            let bare = t.strip_prefix('<').and_then(|t| t.strip_suffix('>'));
+            string_term(fill(bare.unwrap_or(t), args, str::to_owned)?)
         }),
     );
     // R2RML's IRI-safe form of a value in an IRI template (`tripletrail lift --as-sparql`).
@@ -1349,7 +1353,7 @@ pub fn functions() -> Vec<(NamedNode, Func)> {
         );
     }
     add(
-        &[mg("daysBetween"), ofn("daysBetween")],
+        &[mg("daysBetween")],
         func(|a| match a {
             [x, y] => Some(Literal::from(civil_days(&parts(y)?)? - civil_days(&parts(x)?)?).into()),
             _ => None,
@@ -1465,6 +1469,7 @@ pub fn functions() -> Vec<(NamedNode, Func)> {
 
     out.into_iter()
         .map(|(n, f)| (NamedNode::new_unchecked(n), f))
+        .chain(crate::graphdb::functions())
         .collect()
 }
 
