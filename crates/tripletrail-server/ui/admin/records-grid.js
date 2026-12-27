@@ -194,6 +194,7 @@
     let refused = new Map(); // IRI → its problems, after a refused save
     let undo = ctx.undo || null; // { ops, count } of the last save
     let busy = false;
+    let opened = null; // the cell editor that is open: { box, commit, stop, focus }
 
     const count = () => [...pending.values()].reduce((n, keys) => n + Object.keys(keys).length, 0);
     /** The value of a cell now: the pending one, else the one read. */
@@ -232,7 +233,7 @@
       if (refused.size) {
         parts.push(el("ul", { class: "records-refused" }, [...refused].map(([iri, r]) => el("li", {},
           iri ? [el("strong", {}, (read.get(iri) && read.get(iri).label) || iri), ": "] : null,
-          r.errors.length ? r.errors.map((e) => (e.key ? e.key + ": " : "") + window.TripleTrailRecordEdit.said(e, iri)).join("; ") : r.message))));
+          r.errors.length ? r.errors.map((e) => { const m = window.TripleTrailRecordEdit.said(e, iri), name = e.key ? e.name || e.key : ""; return (m.startsWith(name) ? m : name + ": " + m).replace(/([^.!?])$/, "$1."); }).join(" ") : r.message))));
       }
       ctx.bar.replaceChildren(...parts);
       ctx.bar.hidden = false;
@@ -353,12 +354,38 @@
         box.addEventListener("focusout", (e) => { if (!swapping && !box.contains(e.relatedTarget)) setTimeout(commit, 0); });
         // Focused once the table is done with the key or click that opened the editor: it
         // focuses itself after Enter.
-        onRendered(() => setTimeout(() => {
-          const focus = box.querySelector("input, select, textarea");
-          if (focus && !done) { focus.focus(); if (focus.select && focus.type !== "checkbox") focus.select(); }
-        }, 0));
+        const focus = () => {
+          const first = box.querySelector("input, select, textarea");
+          if (!first || done || box.contains(document.activeElement)) return;
+          first.focus();
+          if (first.select && first.type !== "checkbox") first.select();
+        };
+        onRendered(() => setTimeout(focus, 0));
+        opened = { box, commit, stop, focus };
         return box;
       };
+    }
+
+    /** The open editor when `target` lies outside it. */
+    const besides = (target) => (opened && opened.box.isConnected && !opened.box.contains(target) ? opened : null);
+
+    /** The mouse goes down in the table: an open editor elsewhere is kept first. The table opens
+     *  no cell while another is open: it drops that one's value, and stops there (#2506). */
+    function pressed(e) {
+      const other = besides(e.target);
+      if (other) other.commit();
+    }
+
+    /** A key in the table while an editor is open that has not got the focus yet, as on a slow
+     *  page: it is the editor's (#2506). */
+    function typed(e) {
+      const other = besides(e.target);
+      if (!other) return;
+      e.stopPropagation();
+      if (e.key === "Enter" || e.key === "Escape") {
+        e.preventDefault();
+        if (e.key === "Enter") other.commit(); else other.stop();
+      } else other.focus(); // the text goes where the focus is after this event
     }
 
     /** A reference: a box that finds records of the target class, or of any, by label, or takes an IRI. */
@@ -578,7 +605,7 @@
     }
 
     drawBar();
-    return { column, label, canEdit, explain, loaded, edited, hasChanges: () => pending.size > 0 };
+    return { column, label, canEdit, explain, loaded, edited, pressed, typed, hasChanges: () => pending.size > 0 };
   }
 
   const api = { setup, editable, normal, text, same, some, body, operations, inverse, refusals, listText, listValues, MAX_LIST };

@@ -238,6 +238,9 @@ fn record_writes_say_why_they_are_refused() {
     assert_eq!(status, 200, "{answered}");
     let (_, _, dry) = send("PATCH", &format!("{ann}?dry=true"), &json!({ "age": 152 }));
     assert_eq!(dry["violations"].as_array().unwrap().len(), 1, "{dry}");
+    // Without an `sh:message`, in a sentence (#2244).
+    let sentence = json!("age must be 150 or less.");
+    assert_eq!(dry["violations"][0]["message"], sentence, "{dry}");
     assert_eq!(dry.get("refused"), None, "{dry}");
     assert_eq!(send("PATCH", &ann, &json!({ "age": 40 })).0, 200);
 
@@ -266,7 +269,7 @@ fn record_writes_say_why_they_are_refused() {
     assert_eq!(
         error,
         json!({ "key": "name", "focusNode": "http://example.com/cat", "constraint": "sh:minCount",
-                "message": "A person has a name", "shape": null })
+                "name": "name", "message": "A person has a name", "shape": null })
     );
     let (status, _, refused) = send("PUT", &ann, &json!({ "age": 41 }));
     assert_eq!(
@@ -281,6 +284,10 @@ fn record_writes_say_why_they_are_refused() {
     assert_eq!(
         (&error["key"], &error["value"], &error["constraint"]),
         (&json!("age"), &json!(151), &json!("sh:maxInclusive"))
+    );
+    assert_eq!(
+        (&error["message"], &error["name"]),
+        (&sentence, &json!("age"))
     );
     // In the reader's language.
     let dutch = ureq::request("PATCH", &format!("{base}/kg/{ann}"))

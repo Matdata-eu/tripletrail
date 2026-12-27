@@ -209,7 +209,7 @@ fn check_pattern(
     // Such a call has no value, as a call with an argument of the wrong kind; the log says so
     // once for each query that has one, as for an unknown function (#2242).
     for message in wrong_counts {
-        eprintln!("tripletrail: {message}");
+        tripletrail_geo::messages::warning(format_args!("tripletrail: {message}"));
     }
     found.map_or(Ok(()), Err)
 }

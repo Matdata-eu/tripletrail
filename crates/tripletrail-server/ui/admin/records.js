@@ -566,6 +566,8 @@ window.TripleTrailRecords = (function () {
     }, true);
     if (cells) {
       table.on("cellEdited", (cell) => cells.edited(cell));
+      holder.addEventListener("mousedown", cells.pressed, true);
+      holder.addEventListener("keydown", cells.typed, true);
       holder.addEventListener("keydown", (e) => {
         if (e.key !== "Enter" || e.target.closest(".records-cell-editor") || e.target.closest(".tabulator-header")) return;
         const range = table.getRanges()[0];
@@ -1160,9 +1162,9 @@ window.TripleTrailRecords = (function () {
       if (!flags) { said.textContent = "The record could not be checked."; return; }
       const unchecked = flags[window.TripleTrailRecordEdit.NOT_CHECKED];
       if (unchecked) { said.textContent = unchecked.join("; "); return; }
-      const all = Object.values(flags).flat();
+      const all = Object.entries(flags).flatMap(([k, list]) => list.map((m) => window.TripleTrailRecordEdit.withName(k, m)));
       said.textContent = all.length
-        ? "It still breaks the shapes: " + all.join("; ") + "."
+        ? "It still breaks the shapes: " + sentences(all)
         : "It conforms to its shapes now.";
     } }, "Check it against its shapes again");
     const bar = el("p", { class: "records-recheck" }, "Saved. ", go, " ", said);
@@ -1190,18 +1192,21 @@ window.TripleTrailRecords = (function () {
       for (const k of keys) {
         // A row is a key of the class, or its path when a shape's group shows it under that.
         if (!k || !(r.key === k || (paths[k] && (r.key === paths[k] || "<" + r.property + ">" === paths[k])))) continue;
-        node.lastChild.append(...flags[k].map((m) => flagged(m)));
+        node.lastChild.append(...flags[k].map((m) => flagged(m, window.TripleTrailRecordEdit.term(k, m))));
         node.classList.add("records-field-flagged");
         placed.add(k);
       }
     }
-    const rest = keys.filter((k) => !placed.has(k)).flatMap((k) => flags[k].map((m) => (k ? k + ": " : "") + m));
+    const rest = keys.filter((k) => !placed.has(k)).flatMap((k) => flags[k].map((m) => ({ text: window.TripleTrailRecordEdit.withName(k, m), title: window.TripleTrailRecordEdit.term(k, m) })));
     note.replaceChildren(el("span", { class: "records-flag-icon", "aria-hidden": "true" }, "⚠"),
-      " This record breaks the shapes" + (rest.length ? ": " + rest.join("; ") : placed.size ? ", as marked below." : "."));
+      " This record breaks the shapes" + (rest.length ? ": " : placed.size ? ", as marked below." : "."),
+      ...rest.flatMap((x, i) => [el("span", { title: x.title }, x.text), i < rest.length - 1 ? (/[.!?]$/.test(x.text) ? " " : "; ") : ""]));
     note.hidden = false;
   }
+  /** Messages after each other: those that are sentences as they are, others with a full stop. */
+  const sentences = (list) => list.map((m) => (/[.!?]$/.test(m) ? m : m + ".")).join(" ");
   /** One shape's message under a value: an icon and text, read out as a warning. */
-  const flagged = (message) => el("span", { class: "records-flag" },
+  const flagged = (message, title) => el("span", { class: "records-flag", title: title || null },
     el("span", { class: "records-flag-icon", "aria-hidden": "true" }, "⚠"),
     el("span", { class: "visually-hidden" }, "Breaks the shapes: "), message);
 

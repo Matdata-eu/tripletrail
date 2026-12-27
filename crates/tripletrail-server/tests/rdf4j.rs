@@ -74,6 +74,82 @@ fn binary_rdf(statements: &[[Option<&str>; 4]]) -> Vec<u8> {
     d
 }
 
+/// The client asks for binary RDF first (#2291), and TriX and RDF/JSON when it is told to.
+#[test]
+fn statements_come_and_go_in_every_format() {
+    let repo = format!("{}/repositories/kg", start(None));
+    let wire: &[u8] = include_bytes!("rdf4j-fixtures/version-1.brf");
+    let send = |media: &str, body: &[u8], query: &str| {
+        write("PUT", &format!("{repo}/statements{query}"))
+            .set("Content-Type", media)
+            .send_bytes(body)
+            .map_err(Box::new)
+    };
+    send("application/x-binary-rdf", wire, "?preserveNodeId=true").unwrap();
+    let read = |accept: &str, query: &str| {
+        let answer = ureq::get(&format!("{repo}/statements{query}"))
+            .set("Accept", accept)
+            .call()?;
+        let media = answer.header("Content-Type").unwrap().to_owned();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut answer.into_reader(), &mut bytes).unwrap();
+        Ok::<_, Box<ureq::Error>>((media, bytes))
+    };
+    let lines = || {
+        let (_, text) = read("application/n-quads", "").unwrap();
+        let text = String::from_utf8(text).unwrap();
+        let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
+        lines.sort_unstable();
+        lines
+    };
+    // A `PUT` gives the blank nodes new labels.
+    let unlabelled = || {
+        let hidden = |line: String| {
+            let word = |w: &str| if w.starts_with("_:") { "_:" } else { w }.to_owned();
+            line.split(' ').map(word).collect::<Vec<_>>().join(" ")
+        };
+        lines().into_iter().map(hidden).collect::<Vec<_>>()
+    };
+    let before = unlabelled();
+    assert_eq!(before.len(), 6);
+    for media in [
+        "application/x-binary-rdf",
+        "application/trix",
+        "application/rdf+thrift",
+    ] {
+        // As RDF4J's client asks for the one it prefers.
+        let accept = format!("application/n-triples;q=0.8, {media}, text/turtle;q=0.8");
+        let (answered, bytes) = read(&accept, "").unwrap();
+        assert_eq!(answered, media);
+        send(media, &bytes, "?preserveNodeId=true").unwrap();
+        assert_eq!(unlabelled(), before, "{media}");
+        // One graph alone.
+        let (_, one) = read(media, "?context=%3Curn%3Ag%3E").unwrap();
+        assert!(one.len() < bytes.len(), "{media}");
+    }
+    // RDF/JSON has no graphs.
+    let (media, json) = read("application/rdf+json", "?context=%3Curn%3Ag%3E").unwrap();
+    assert_eq!(media, "application/rdf+json");
+    send("application/rdf+json", &json, "?context=%3Curn%3Ag%3E").unwrap();
+    assert_eq!(unlabelled(), before);
+
+    let e = read("application/pdf, */*;q=0", "").unwrap_err();
+    assert!(matches!(*e, ureq::Error::Status(406, _)), "{e}");
+    let e = send("application/x-binary-rdf", &wire[..wire.len() - 1], "").unwrap_err();
+    assert!(matches!(*e, ureq::Error::Status(400, _)), "{e}");
+    assert_eq!(unlabelled(), before);
+    // The blank nodes in a triple term are new ones too.
+    send(
+        "text/turtle",
+        b"_:b <urn:says> <<( _:b <urn:p> _:b )>> .",
+        "",
+    )
+    .unwrap();
+    let now = lines();
+    assert_eq!(now.len(), 1);
+    assert!(!now[0].contains("_:b "), "{now:?}");
+}
+
 #[test]
 fn statements_contexts_queries_and_namespaces() {
     let base = start(None);
@@ -526,6 +602,34 @@ fn an_update_s_bindings_are_bound() {
         .unwrap();
     commit(&transaction);
     assert_eq!(triples(), ["urn:e urn:q 5"]);
+}
+
+/// The blank nodes in a triple term are those of the statements around it (#2520).
+#[test]
+fn a_triple_term_shares_the_blank_nodes_of_its_upload() {
+    let repo = format!("{}/repositories/kg", start(None));
+    for query in ["", "?preserveNodeId=true"] {
+        for _ in 0..2 {
+            write("POST", &format!("{repo}/statements{query}"))
+                .set("Content-Type", "text/turtle")
+                .send_string("_:b <urn:says> <<( _:b <urn:p> <<( <urn:a> <urn:p> _:b )>> )>> .")
+                .unwrap();
+        }
+    }
+    let text = get(&format!("{repo}/statements"));
+    let mut labels: Vec<&str> = text
+        .lines()
+        .map(|line| {
+            let label = line.split(' ').next().unwrap();
+            assert_eq!(line.matches(label).count(), 3, "{line}");
+            label
+        })
+        .collect();
+    labels.sort_unstable();
+    labels.dedup();
+    // New ones each time, and the one that was to be kept.
+    assert_eq!(labels.len(), 3, "{text}");
+    assert!(labels.contains(&"_:b"), "{text}");
 }
 
 #[test]

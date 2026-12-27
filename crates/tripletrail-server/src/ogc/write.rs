@@ -21,7 +21,9 @@
 //! A feature's `ETag` is made from its properties and geometry; `If-Match` with an older one
 //! is refused (412).
 
-use super::{Chosen, Collection, OutCrs, feature_url, features, find, geometries, map_coordinates};
+use super::{
+    Chosen, Collection, OutCrs, Stored, feature_url, features, find, geometries, map_coordinates,
+};
 use crate::View;
 use crate::admin::Entry;
 use crate::rest::{GeometryEdit, WriteMethod, WriteRequest};
@@ -282,7 +284,19 @@ pub(crate) fn write(
         ),
         None => None,
     };
-    let crs = content_crs(edit.content_crs)?;
+    // The CRS that the feature is stored in is one of its own (#2220).
+    let stored = match (&iri, edit.content_crs) {
+        (Some(iri), Some(_)) => Stored::of(entry, &collection, iri, timeout, view)?,
+        _ => None,
+    };
+    let as_stored = stored
+        .as_ref()
+        .filter(|s| edit.content_crs.is_some_and(|given| s.is_named(given)));
+    let crs = if as_stored.is_some() {
+        OutCrs::Crs84
+    } else {
+        content_crs(edit.content_crs).map_err(|e| super::or_as_stored(e, stored.as_ref()))?
+    };
     let feature = if edit.method == WriteMethod::Delete {
         Map::new()
     } else {
@@ -409,11 +423,25 @@ pub(crate) fn write(
         (WriteMethod::Delete, _) | (WriteMethod::Change, None) => None,
         (_, given) => {
             let given = given.cloned().unwrap_or(Value::Null);
-            let parsed = parse_geometry(&given, crs)?;
-            let same = match (&parsed, now.as_ref().map(|f| &f["geometry"])) {
-                (None, None | Some(Value::Null)) => true,
-                (Some((json, _)), Some(old)) => same_geometry(json, old),
-                _ => false,
+            let (parsed, same) = match as_stored {
+                Some(stored) if !given.is_null() => {
+                    let geom = stored.read(&given).ok_or_else(|| not_geojson(&given))?;
+                    if let Some(why) = crate::rest::misplaced(&geom) {
+                        return Err(HttpError(422, format!("The geometry {why}")));
+                    }
+                    let same = geom.geometry == stored.0.geometry
+                        && (geom.zm.is_none() || geom.zm == stored.0.zm);
+                    (Some(geom), same)
+                }
+                _ => {
+                    let parsed = parse_geometry(&given, crs)?;
+                    let same = match (&parsed, now.as_ref().map(|f| &f["geometry"])) {
+                        (None, None | Some(Value::Null)) => true,
+                        (Some((json, _)), Some(old)) => same_geometry(json, old),
+                        _ => false,
+                    };
+                    (parsed.map(|(_, g)| g), same)
+                }
             };
             if same {
                 None
@@ -430,7 +458,7 @@ pub(crate) fn write(
                 })?;
                 Some(GeometryEdit {
                     steps,
-                    geometry: parsed.map(|(_, g)| g),
+                    geometry: parsed,
                 })
             }
         }
@@ -508,14 +536,22 @@ pub(crate) fn write(
     let feature = current(entry, &collection, &written, timeout, view)?
         .ok_or_else(|| crate::internal("a written feature not read back"))?;
     let mut out = feature.clone();
-    if let Some(geometry) = out.get_mut("geometry") {
+    // In the CRS of the request, also as the feature is stored.
+    let stored = match as_stored {
+        Some(before) => Stored::of(entry, &collection, &written, timeout, view)?
+            .filter(|s| s.0.crs == before.0.crs),
+        None => None,
+    };
+    if let Some(stored) = &stored {
+        out["geometry"] = stored.json();
+    } else if let Some(geometry) = out.get_mut("geometry") {
         super::reproject(geometry, crs);
     }
     let url = feature_url(base, &collection, &written);
     out["links"] = json!([super::link(&url, "self", super::GEOJSON, "This feature")]);
     let mut answer = super::with_crs(
         Reply::bytes(reply.status, super::GEOJSON, out.to_string().into_bytes()),
-        crs,
+        stored.as_ref().map_or(crs.iri(), |s| s.0.crs.iri()),
     );
     answer.headers.push(("ETag", tag_of(&feature)));
     for (name, value) in &reply.headers {
@@ -558,13 +594,21 @@ fn parse_geometry(
     if crs != OutCrs::Crs84 {
         map_coordinates(&mut lon_lat, &|a, b| crs.unproject(a, b));
     }
+    let geom = geojson(&lon_lat).ok_or_else(|| not_geojson(given))?;
+    Ok(Some((lon_lat, geom)))
+}
+
+/// A GeoJSON geometry, its coordinates taken for longitude and latitude.
+pub(super) fn geojson(given: &Value) -> Option<tripletrail::geo::Geom> {
     let literal = Term::Literal(tripletrail::oxigraph::model::Literal::new_typed_literal(
-        lon_lat.to_string(),
+        given.to_string(),
         tripletrail::geo::GEOJSON_LITERAL,
     ));
-    let geom = tripletrail::geo::parse_wkt_literal_uncached(&literal)
-        .ok_or_else(|| HttpError(422, format!("Not a GeoJSON geometry: {given}")))?;
-    Ok(Some((lon_lat, (*geom).clone())))
+    tripletrail::geo::parse_wkt_literal_uncached(&literal).map(|g| (*g).clone())
+}
+
+fn not_geojson(given: &Value) -> HttpError {
+    HttpError(422, format!("Not a GeoJSON geometry: {given}"))
 }
 
 /// Whether two GeoJSON geometries in CRS84 are the same to about a centimetre (the features'

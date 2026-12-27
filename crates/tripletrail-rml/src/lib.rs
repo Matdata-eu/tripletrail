@@ -67,6 +67,8 @@
 //! reference) the members of every record naming the same collection in the same graph are
 //! gathered into it. An empty one is made only with `rml:allowEmptyListAndContainer`.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// What a library crate has to say goes through `tripletrail_geo::messages` (#2238).
+#![cfg_attr(not(test), deny(clippy::print_stderr, clippy::print_stdout))]
 
 #[cfg(feature = "postgres")]
 mod database;

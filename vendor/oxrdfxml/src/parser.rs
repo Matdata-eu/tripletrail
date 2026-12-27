@@ -701,6 +701,14 @@ const RDF_VERSION: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#version";
 const RDF_ANNOTATION: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#annotation";
 const RDF_ANNOTATION_NODE_ID: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#annotationNodeID";
 
+static WARNING_HANDLER: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// tripletrail (#2238): from now on, in this process, `handler` gets the parser's warnings in
+/// place of standard error. Only the first handler set is kept.
+pub fn set_warning_handler(handler: fn(&str)) {
+    let _first_kept = WARNING_HANDLER.set(handler);
+}
+
 /// tripletrail: how many unknown values of `rdf:parseType` a document is warned about (#2272).
 const MAX_WARNINGS: usize = 10;
 
@@ -1274,10 +1282,15 @@ impl<R> InternalRdfXmlParser<R> {
                             if self.unknown_parse_types.len() < MAX_WARNINGS
                                 && self.unknown_parse_types.insert(other.to_owned())
                             {
-                                eprintln!(
+                                let warning = format!(
                                     "warning: RDF/XML: rdf:parseType={:?} is not a standard value: what is in it is read as an XML literal",
                                     other.chars().take(100).collect::<String>()
                                 );
+                                if let Some(handler) = WARNING_HANDLER.get() {
+                                    handler(&warning);
+                                } else {
+                                    eprintln!("{warning}");
+                                }
                             }
                             RdfXmlParseType::Literal
                         }

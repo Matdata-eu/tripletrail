@@ -4,6 +4,9 @@
 use oxigraph::model::{Literal, NamedNode, Term};
 
 const DATE_TIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
+/// A little more than the seconds of the largest year that is read, 2,147,483,647: past them a
+/// time is written as a number.
+const MOST_SECONDS: f64 = 1e17;
 const DATE_TIME_STAMP: &str = "http://www.w3.org/2001/XMLSchema#dateTimeStamp";
 
 /// The time a term gives, and whether it was a date-time.
@@ -47,7 +50,7 @@ fn parse_date_time(s: &str) -> Option<f64> {
         None => (false, date),
     };
     let mut parts = date.splitn(3, '-');
-    let y: i64 = parts.next()?.parse().ok()?;
+    let y = i64::from(parts.next()?.parse::<i32>().ok()?);
     let y = if neg { -y } else { y };
     let m: i64 = parts.next()?.parse().ok()?;
     let d: i64 = parts.next()?.parse().ok()?;
@@ -65,8 +68,8 @@ fn parse_date_time(s: &str) -> Option<f64> {
         (rest, 0)
     };
     let mut hms = time.splitn(3, ':');
-    let h: i64 = hms.next()?.parse().ok()?;
-    let mi: i64 = hms.next()?.parse().ok()?;
+    let h = i64::from(hms.next()?.parse::<i32>().ok()?);
+    let mi = i64::from(hms.next()?.parse::<i32>().ok()?);
     let sec: f64 = hms.next()?.parse().ok()?;
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
@@ -77,7 +80,7 @@ fn parse_date_time(s: &str) -> Option<f64> {
 
 /// A time as a literal: an `xsd:dateTime` in UTC when `date_time`, else a number.
 pub(crate) fn literal(seconds: f64, date_time: bool) -> Term {
-    if !date_time || !seconds.is_finite() {
+    if !date_time || seconds.is_nan() || seconds.abs() > MOST_SECONDS {
         return Literal::from(seconds).into();
     }
     let whole = seconds.floor();
@@ -126,5 +129,25 @@ mod tests {
         assert_eq!(literal(0.0, true), dt("1970-01-01T00:00:00Z"));
         let t = seconds(&dt("2000-02-29T23:59:59Z")).unwrap().0;
         assert_eq!(literal(t, true), dt("2000-02-29T23:59:59Z"));
+    }
+
+    /// Years, hours and seconds too large to count with (#2496).
+    #[test]
+    fn times_out_of_range() {
+        for s in [
+            "9223372036854775807-01-01T00:00:00Z",
+            "-9223372036854775807-01-01T00:00:00Z",
+            "2024-01-01T9223372036854775807:00:00Z",
+            "2024-01-01T00:9223372036854775807:00Z",
+        ] {
+            assert_eq!(seconds(&dt(s)), None, "{s}");
+        }
+        let far = seconds(&dt("2147483647-12-31T23:59:59Z")).unwrap().0;
+        assert!(far < MOST_SECONDS);
+        let far = seconds(&dt("2000000-12-31T23:59:59Z")).unwrap().0;
+        assert_eq!(literal(far, true), dt("2000000-12-31T23:59:59Z"));
+        for s in [1e300, -1e300, f64::INFINITY] {
+            assert_eq!(literal(s, true), Literal::from(s).into());
+        }
     }
 }
