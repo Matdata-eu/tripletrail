@@ -4839,6 +4839,19 @@ dataset answers 405.
   Records, Search, Explore and Map pages and the REST and OGC APIs read. The upload's answer has
   `namedGraphs`, whether the dataset has any, and `unionDefaultGraph`, whether its default graph is
   all of them: the Import page offers the default graph first when both are false.
+  Adding leaves the values that the graph has. With `&replace=true` the file's values come in their
+  place (#2416), in the same single update: for each resource and property in the file, the values
+  that the graph had go. A value with a language replaces only those in its language. `rdf:type` and
+  `prov:wasDerivedFrom` are always added to. A nested object without an IRI goes with the link to it
+  when nothing else links to it. Resources and properties that the file does not have, or leaves
+  empty, stay as they are. Needs a dataset in the tripletrail store (400 otherwise).
+- `POST /{ds}/import/{id}/compare?graph=IRI`: the same `CONSTRUCT`, writing nothing. It answers
+  `{"complete", "differing", "existing", "graph", "replaces", "unnamed"}`: how many records of the
+  file (resources it gives a class) the graph has already, how many of its values would come beside
+  another one, and how many properties lead to nested objects without an IRI, which can't be
+  compared. `replaces` is whether `replace=true` can be used. It compares for at most 10 seconds,
+  and of a CSV file at most the first 4 MiB: `complete` is false when the file is longer than that,
+  and the counts are then of its first part.
 - `POST /{ds}/import/{id}/schema`: `{"kind", "namespace", "write"}` as the body, all optional.
   Runs the schema tool of `kind` (from `schemaTool` by default) on the file, as
   `tripletrail schema KIND` does, in a temporary folder, without downloading what a schema

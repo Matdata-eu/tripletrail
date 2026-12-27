@@ -481,20 +481,64 @@ window.TripleTrailImport = (function () {
     if (!await settled()) return;
     const graph = target(), whole = graph === "default";
     if (!whole && !/^[a-z][a-z0-9+.-]*:\S+$/i.test(graph)) { ui.toast("The graph needs an IRI, such as urn:import:stations.", "bad"); return; }
-    status("Adding…");
+    const button = $("imp-run"), of = upload.id, text = query();
+    button.disabled = true;
     try {
-      const r = JSON.parse(await send("POST", base() + "/" + upload.id + "/run?graph=" + encodeURIComponent(graph), query()));
-      status("");
-      const out = $("imp-out");
-      const added = "Added to " + (whole ? "the dataset" : r.graph);
-      fill(out, el("h2", {}, added),
-        el("p", {}, (whole ? "The dataset had " : "The graph had ") + ui.fmtNum(r.before) + " triples and now has " + ui.fmtNum(r.after) + ". ",
-          el("a", { href: UI + "query/" + encodeURIComponent(ds) + "?query=" + encodeURIComponent(whole ? "SELECT * WHERE { ?s ?p ?o } LIMIT 100" : "SELECT * WHERE { GRAPH <" + r.graph + "> { ?s ?p ?o } } LIMIT 100") }, "Look at it"),
-          whole ? [", or see its ", el("a", { href: UI + "records/" + encodeURIComponent(ds), "data-route": "" }, "records"), "."] : null),
-        next());
-      out.hidden = false;
-      ui.toast(added);
-    } catch (e) { status(""); fail(e); }
+      // A file imported before (#2416): adding would leave the old values beside the new ones.
+      status("Comparing with what is there…");
+      const found = JSON.parse(await send("POST", base() + "/" + of + "/compare?graph=" + encodeURIComponent(graph), text));
+      if (!upload || upload.id !== of) return;
+      if (found.differing || found.unnamed || !found.complete) { status(""); ask(found, graph, text); } else await write(graph, text, false, found);
+    } catch (e) { status(""); fail(e); } finally { button.disabled = false; }
+  }
+
+  const count = (n, one, many) => ui.fmtNum(n) + " " + (n === 1 ? one : many);
+
+  /** Asks what to do with the values that differ from those that are there. */
+  function ask(found, graph, text) {
+    const whole = graph === "default", where = whole ? "the dataset" : "the graph";
+    const least = found.complete ? "" : "At least ";
+    const said = [];
+    if (!found.complete) said.push("The file is long, so only its first part was compared. ");
+    const records = count(found.existing, "record of the file is", "records of the file are");
+    said.push(found.existing || found.complete ? least + records + " in " + where + " already. " : "No record of that part is in " + where + " yet. ");
+    if (found.differing) said.push(least + count(found.differing, "value differs", "values differ") + " from what is there. ");
+    if (found.unnamed) said.push(least + count(found.unnamed, "property leads", "properties lead") + " to a nested record without an id, which can't be compared. ");
+    const go = (replace) => async (e) => {
+      for (const b of e.target.parentNode.querySelectorAll("button")) b.disabled = true;
+      try { await write(graph, text, replace, null); } catch (err) { status(""); fail(err); }
+    };
+    const out = $("imp-out");
+    fill(out,
+      el("h2", { tabindex: "-1" }, found.existing || found.differing ? "Some of these records are there already" : "Not all of the file was compared"),
+      el("p", { id: "imp-found" }, said),
+      el("ul", {},
+        el("li", {}, el("b", {}, "Add"), " keeps the values that are there and puts the file's beside them, so a changed property has two values."),
+        found.replaces ? el("li", {}, el("b", {}, "Replace the values"), " removes them first, for the records and properties in the file. Records and properties that the file does not have stay as they are.") : null),
+      el("div", { class: "sb-actions" },
+        el("button", { class: "btn primary", type: "button", id: "imp-add", onclick: go(false) }, "Add"),
+        found.replaces ? el("button", { class: "btn", type: "button", id: "imp-replace", onclick: go(true) }, "Replace the values") : null,
+        el("button", { class: "btn", type: "button", onclick: () => { out.hidden = true; $("imp-run").focus(); } }, "Cancel")));
+    out.hidden = false;
+    out.querySelector("h2").focus();
+  }
+
+  /** Writes the file into `graph`. `found`: what was there already, when that is worth a line. */
+  async function write(graph, text, replace, found) {
+    const whole = graph === "default";
+    status(replace ? "Replacing…" : "Adding…");
+    const r = JSON.parse(await send("POST", base() + "/" + upload.id + "/run?graph=" + encodeURIComponent(graph) + (replace ? "&replace=true" : ""), text));
+    status("");
+    const out = $("imp-out");
+    const added = (replace ? "Values replaced in " : "Added to ") + (whole ? "the dataset" : r.graph);
+    fill(out, el("h2", {}, added),
+      el("p", {}, (whole ? "The dataset had " : "The graph had ") + ui.fmtNum(r.before) + " triples and now has " + ui.fmtNum(r.after) + ". ",
+        found && found.existing ? count(found.existing, "record of the file was", "records of the file were") + " there already, with no other values. " : null,
+        el("a", { href: UI + "query/" + encodeURIComponent(ds) + "?query=" + encodeURIComponent(whole ? "SELECT * WHERE { ?s ?p ?o } LIMIT 100" : "SELECT * WHERE { GRAPH <" + r.graph + "> { ?s ?p ?o } } LIMIT 100") }, "Look at it"),
+        whole ? [", or see its ", el("a", { href: UI + "records/" + encodeURIComponent(ds), "data-route": "" }, "records"), "."] : null),
+      next());
+    out.hidden = false;
+    ui.toast(added);
   }
 
   function fail(e) {
