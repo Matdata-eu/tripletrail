@@ -21,6 +21,7 @@ mod cosine_order;
 pub mod data_shapes;
 mod direct;
 mod graph_use;
+mod graphdb;
 pub use cache::{CacheStatus, ResultCacheStats};
 pub use direct::IdSolutions;
 #[doc(hidden)]

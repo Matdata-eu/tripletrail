@@ -289,11 +289,35 @@ need rows: use the property function `apf:strSplit` (D.3).
 | `tt:format(template, args...)`, `spif:buildString`, `spif:buildURI` | ✅ | The same templates, not encoded; SPIF's `{?1}` placeholders work too. `afn:sprintf` is in D.1. |
 | `tt:parseDate(text, pattern [, timezone])`, `spif:parseDate` | ✅ | Java patterns (`dd.MM.yyyy`, `yyyy-MM-dd HH:mm`, `d MMM yyyy h:mm a`, `yyyyMMdd'T'HHmmssX`). `xsd:date` without time fields, `xsd:dateTime` with them. English month and day names; the timezone is an offset (`+01:00`, `Z`, `UTC`). |
 | `tt:formatDate(value, pattern)`, `spif:dateFormat` | ✅ | Java patterns on `xsd:date`, `xsd:dateTime` and `xsd:time`. |
-| `tt:daysBetween`, `monthsBetween`, `yearsBetween` (and `ofn:`) | ✅ | Whole days, months, years from the first date to the second (negative when earlier). |
+| `tt:daysBetween`, `monthsBetween`, `yearsBetween`, `ofn:monthsBetween`, `ofn:yearsBetween` | ✅ | Whole days, months, years from the first date to the second (negative when earlier). `ofn:daysBetween` is in D.2a. |
 | `tt:levenshtein`, `jaroWinkler`, `ngramSimilarity(a, b [, n])` | ✅ | Code points; n-gram similarity is the Jaccard index of the n-gram sets (n = 2 by default). |
 | `tt:colognePhonetic` | ✅ | Kölner Phonetik, as Apache Commons Codec. |
 | `tt:doubleMetaphone` | ⬜ | Not yet. |
 | `tt:leftPad`, `rightPad`, `titleCase` (and `spif:`), `camelCase`, `snakeCase`, `trim`, `normalizeWhitespace` | ✅ | |
+
+### D.2a GraphDB's functions (#2293)
+
+Every `ofn:` and `spif:` function that works; the answers are those of GraphDB 10.8.5, except where
+the notes say otherwise. A call that makes GraphDB's query fail (a division by zero, a pattern that
+is no regular expression) has no value here.
+
+| Function | Status | Notes |
+|---|---|---|
+| `ofn:acos`, `asin`, `atan`, `atan2`, `cbrt`, `copySign`, `cos`, `cosh`, `e`, `exp`, `expm1`, `floorDiv`, `floorMod`, `getExponent`, `hypot`, `IEEEremainder`, `log`, `log10`, `log1p`, `max`, `min`, `nextAfter`, `nextDown`, `nextUp`, `pi`, `pow`, `rint`, `scalb`, `signum`, `sin`, `sinh`, `sqrt`, `tan`, `tanh`, `toDegrees`, `toRadians`, `ulp` | ✅ | Java's `Math`, with `xsd:double` results. The last digit may differ. |
+| `ofn:years-`/`months-`/`days-`/`hours-`/`minutes-`/`seconds-`/`millis-from-duration` | ✅ | The field as the duration is written (`PT36H` has 36 hours and no day), without its sign. `fn:hours-from-duration` and the others in D.1 follow XPath. |
+| `ofn:asWeeks`, `asDays`, `asHours`, `asMinutes`, `asSeconds`, `asMillis` | ✅ | The whole duration in that unit, cut to a whole number. A duration with years or months has no value: GraphDB counts them from today. |
+| `ofn:weeksBetween`, `daysBetween`, `hoursBetween`, `minutesBetween`, `secondsBetween`, `millisBetween` | ✅ | Whole units of time between two dates or times, never negative. 23 hours are 0 days, where `tt:daysBetween` counts the dates. |
+| `ofn:monthsBetween`, `yearsBetween` | ✅ | As `tt:` (D.2). GraphDB 10.8 has none. |
+| `spif:buildString`, `buildURI`, `parseDate`, `dateFormat` | ✅ | As `tt:format`, `parseDate` and `formatDate` (D.2). The template of `buildURI` may stand between `<` and `>`, as GraphDB wants it. |
+| `spif:indexOf`, `lastIndexOf` | ✅ | From 0, and no value if the text is not there; a third argument is where to start. Characters, as in `SUBSTR`, where GraphDB counts UTF-16 units. |
+| `spif:trim`, `upperCase`, `lowerCase`, `unCamelCase` | ✅ | Of any literal; the result has no language. |
+| `spif:titleCase`, `lowerTitleCase` | ✅ | What GraphDB's reference says (`Gent Zuid`, `gent Zuid`); GraphDB 10.8.5 gives `GENT ZUID` and the text as it was. |
+| `spif:replaceAll` | ✅ | `REPLACE` on any literal, so without Java's look-ahead and look-behind. |
+| `spif:encodeURL`, `decodeURL`, `isValidURI` | ✅ | A space is `+`. `isValidURI` asks for a scheme and something after it, no more. |
+| `spif:cast` | ✅ | To an XML Schema datatype a cast, to another the literal as it is. |
+| `spif:mod`, `random`, `generateUUID`, `timeMillis`, `currentTimeMillis` | ✅ | `fn:numeric-mod`, `RAND()`, `STRUUID()`; milliseconds since 1970, in UTC when there is no timezone. |
+| `spif:decimalFormat` | ✅ | The patterns `fn:format-number` has too: no exponent (`0.0E0`), quoted text or currency sign. |
+| `spif:leftPad`, `rightPad`, `invoke`, `canInvoke`; `spif:split`, `for`, `foreach` as predicates | ⬜ | `tt:leftPad`, `tt:rightPad`; `apf:strSplit` splits a text. |
 
 ### D.2b Vectors (#236)
 
