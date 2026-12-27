@@ -1350,6 +1350,9 @@ for this version by name. No change to the store format is planned between this 
 - After an upgrade, a browser loads the new version's query editor, map and table libraries at once.
   It could keep those of the old version for up to 24 hours, and the Query page then showed the
   result of an update as raw HTML (#2430).
+- A number at the end of its range no longer overflows (#2496): `st:ST_InteriorRingN` has no value
+  for the smallest integer, and routing refuses a start time whose year or hour is too large to count
+  with, where it computed with a wrong time.
 
 ## 0.7.0 - 2026-12-23
 
