@@ -74,9 +74,9 @@ async function open(t, args = []) {
   return { page, base };
 }
 
-async function send(page, base, name = "stops.csv") {
+async function send(page, base, name = "stops.csv", csv = CSV) {
   await page.goto(base + "/$/ui/import/ds");
-  await page.setInputFiles("#imp-file", { name, mimeType: "text/csv", buffer: Buffer.from(CSV) });
+  await page.setInputFiles("#imp-file", { name, mimeType: "text/csv", buffer: Buffer.from(csv) });
   await page.locator("#imp-into").waitFor();
 }
 
@@ -151,4 +151,42 @@ test("the lift step of a workspace adds to the default graph too", async (t) => 
   const yaml = await (await fetch(base + "/$/workspaces/" + ws.id + "/files/pipeline.yaml")).text();
   assert.match(yaml, /lift: lift\/stops\.rq/);
   assert.doesNotMatch(yaml, /graph:|clear:/);
+});
+
+test("a new version of a file: the page says what differs before it writes (#2416)", async (t) => {
+  const { page, base } = await open(t);
+  const names = async () => {
+    const r = await fetch(base + "/ds/query?query=" + encodeURIComponent('SELECT ?n { ?s ?p ?n FILTER(STRENDS(STR(?p), "/name")) } ORDER BY ?n'), { headers: { Accept: "text/csv" } });
+    return (await r.text()).trim().split(/\r?\n/).slice(1);
+  };
+  await send(page, base);
+  await page.click("#imp-run");
+  await page.locator("#imp-out h2", { hasText: "Added to the dataset" }).waitFor();
+
+  // The same file again changes nothing, so nothing is asked.
+  await send(page, base);
+  await page.click("#imp-run");
+  await page.locator("#imp-out", { hasText: "2 records of the file were there already, with no other values." }).waitFor();
+
+  const changed = CSV.replace("Gent", "Ghent").replace("Brugge", "Bruges") + "S3,Aalst,50.94,4.04\n";
+  await send(page, base, "stops.csv", changed);
+  await page.click("#imp-run");
+  await page.locator("#imp-found").waitFor();
+  assert.equal((await page.textContent("#imp-found")).trim(), "2 records of the file are in the dataset already. 2 values differ from what is there.");
+  assert.deepEqual(await names(), ["Brugge", "Gent"]);
+  await page.click("#imp-out button:text-is('Cancel')");
+  assert.equal(await page.locator("#imp-out").isVisible(), false);
+  assert.deepEqual(await names(), ["Brugge", "Gent"]);
+
+  await page.click("#imp-run");
+  await page.click("#imp-replace");
+  await page.locator("#imp-out h2", { hasText: "Values replaced in the dataset" }).waitFor();
+  assert.deepEqual(await names(), ["Aalst", "Bruges", "Ghent"]);
+
+  // Adding stays the first choice, and keeps both.
+  await send(page, base);
+  await page.click("#imp-run");
+  await page.click("#imp-add.primary");
+  await page.locator("#imp-out h2", { hasText: "Added to the dataset" }).waitFor();
+  assert.deepEqual(await names(), ["Aalst", "Bruges", "Brugge", "Gent", "Ghent"]);
 });

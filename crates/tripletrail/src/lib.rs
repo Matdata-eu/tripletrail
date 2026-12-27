@@ -2038,12 +2038,21 @@ impl Engine {
             evaluator = evaluator
                 .with_custom_function(f.iri.clone(), move |args| udf::call(&engine, &f, args));
         }
+        // They may be called while the results are read, when the tables that the spatial
+        // rewrite put in their sub-selects are no longer registered.
+        let tables = tripletrail_store::HeldTables::of_thread();
         let evaluator = evaluator
-            .with_service_handler(NamedNode::new_unchecked(PGR_SERVICE), self.pgr_service())
-            .with_service_handler(NamedNode::new_unchecked(ST_SERVICE), self.st_service())
+            .with_service_handler(
+                NamedNode::new_unchecked(PGR_SERVICE),
+                WithTables(self.pgr_service(), tables.clone()),
+            )
+            .with_service_handler(
+                NamedNode::new_unchecked(ST_SERVICE),
+                WithTables(self.st_service(), tables.clone()),
+            )
             .with_service_handler(
                 NamedNode::new_unchecked(WINDOW_SERVICE),
-                self.window_service(),
+                WithTables(self.window_service(), tables.clone()),
             )
             .with_service_handler(NamedNode::new_unchecked(PATH_SERVICE), {
                 let path = PathService::new(
@@ -2056,10 +2065,11 @@ impl Engine {
                     Some(d) => path.with_dataset(d.clone()),
                     None => path,
                 };
-                match &self.service_rows {
+                let path = match &self.service_rows {
                     Some(r) => path.with_rows(r.clone()),
                     None => path,
-                }
+                };
+                WithTables(path, tables)
             })
             .with_default_service_handler(services);
         // `#pragma tt.optimizer off` (#238): the joins in the written order.
@@ -4747,6 +4757,15 @@ impl Engine {
         &self,
         changes: impl IntoIterator<Item = (bool, Quad)>,
     ) -> Result<(), Error> {
+        self.try_change_quads(changes.into_iter().map(Ok))
+    }
+
+    /// [`Engine::change_quads`] for changes that are made as they are written, such as the
+    /// triples of a query's results: an error among them writes nothing, and is the answer.
+    pub fn try_change_quads(
+        &self,
+        changes: impl IntoIterator<Item = Result<(bool, Quad), Error>>,
+    ) -> Result<(), Error> {
         let Dataset::TripleTrail(store) = &self.store else {
             return Err(Error::Request(
                 "Changing quads one by one needs the tripletrail store".to_owned(),
@@ -4754,12 +4773,25 @@ impl Engine {
         };
         let _limit = self.limit_check();
         let mut _reading = None;
-        let ((), applied) = store
-            .transaction_with_changes(|t| {
-                _reading = self.reading();
-                apply_changes(t, changes.into_iter().map(Ok))
-            })
-            .map_err(DatasetError::from)?;
+        let mut failed = None;
+        let written = store.transaction_with_changes(|t| {
+            _reading = self.reading();
+            apply_changes(
+                t,
+                changes.into_iter().map(|c| {
+                    c.map_err(|e| {
+                        failed = Some(e);
+                        tripletrail_store::StoreError::Unsupported(
+                            "the changes could not be read".to_owned(),
+                        )
+                    })
+                }),
+            )
+        });
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        let ((), applied) = written.map_err(DatasetError::from)?;
         self.refresh_changes(&applied);
         Ok(())
     }
@@ -6941,6 +6973,21 @@ struct Services {
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 struct ServiceError(String);
+
+/// A built-in service, called with the tables of the query it was made for.
+struct WithTables<S>(S, tripletrail_store::HeldTables);
+
+impl<S: oxigraph::sparql::ServiceHandler> oxigraph::sparql::ServiceHandler for WithTables<S> {
+    type Error = S::Error;
+
+    fn handle(
+        &self,
+        pattern: &spargebra::algebra::GraphPattern,
+        base_iri: Option<&oxiri::Iri<String>>,
+    ) -> Result<oxigraph::sparql::QuerySolutionIter<'static>, S::Error> {
+        self.1.scope(|| self.0.handle(pattern, base_iri))
+    }
+}
 
 impl oxigraph::sparql::DefaultServiceHandler for Services {
     type Error = ServiceError;

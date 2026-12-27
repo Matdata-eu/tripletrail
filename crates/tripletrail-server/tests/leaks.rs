@@ -1007,6 +1007,11 @@ fn compare(pair: &Pair) {
             "/ds/import",
             Some(("text/turtle", "<urn:x:new> <urn:x:p> 1 .")),
         ),
+        (
+            "POST",
+            "/ds/import/none/compare?graph=default",
+            Some(("application/sparql-query", "CONSTRUCT WHERE { ?s ?p ?o }")),
+        ),
         ("GET", "/$/ready", None),
         ("GET", "/$/role/ds", None),
         ("GET", "/$/status", None),
