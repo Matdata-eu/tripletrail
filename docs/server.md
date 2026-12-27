@@ -3499,7 +3499,20 @@ the API the access pages use:
   `?class=IRI` also that class's properties, most used first, with a sample value, whether
   values are IRIs or literals (`kind`), and the datatype of the literals when they all have the
   same one (`datatype`, #901), and with `&property=IRI` too the property's `values` on them
-  (`[{value, uses}]`, at most 50, most used first, without text that has a language). `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
+  (`[{value, uses}]`, at most 50, most used first, without text that has a language). Without `class`, each shape also has its
+  `label` and `classes`, and the answer lists the dataset's own shapes (`datasetShapes`,
+  enterprise#330: those of its pack, its data and its own set, not the generated ones), each as
+  `{shape, label, classes, refused}`, where `refused` gives by kind of rule (`visibleIf`,
+  `editableIf`, `hideProperties`) why it cannot have the shape; `datasetShapesError` says why they cannot be
+  read. A rule uses a copy of such a shape: `?copy=IRI&id=IRI` answers the dataset's shape `copy`
+  as the policy shape `id`, `{id, copyOf, turtle, withoutValue}`, to preview and `PUT` as any other. The copy has
+  what the shape refers to written in place, a `prov:wasDerivedFrom` to its source, and no names,
+  messages or display settings; `withoutValue` names the properties that a resource may lack and
+  still conform. It is 404 for no such shape, and 422 for one that cannot be copied (deactivated, without
+  conditions, with `tts:orderedPeriod` or a constraint component of its own, named by the data with `sh:shape`, referring to itself or to a shape that is not there, or over 2,000 triples). The
+  listing gives a copy's `copyOf`, `{shape, state}`: `same`, `changed` (with both versions as Turtle, `was`
+  and `turtle`, and `withoutValue` and `refused` of the new one), `gone`, or `unknown` with the `error`.
+  A change of the source never changes a rule. `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
   Turtle may use the file's prefixes and must describe only that shape and its blank nodes,
   and is written again from its triples (`sh:` and `sg:` prefixes are added when missing).
   `DELETE …/shapes?id=IRI` removes one; a shape a rule still uses cannot be removed (422,

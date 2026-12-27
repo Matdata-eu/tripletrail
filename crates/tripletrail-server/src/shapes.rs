@@ -1227,6 +1227,49 @@ fn layered_with(folder: Option<&Path>, data: Option<&Graph>) -> Result<Option<Gr
     })))
 }
 
+/// The shapes that someone wrote for the dataset, in its pack, its data and its own set, as they
+/// overlay each other, with the IRIs of the node shapes: what a row rule may copy
+/// (enterprise#330). Those that TripleTrail generates say what the data is, and are left out.
+pub(crate) fn written(
+    state: &State,
+    entry: &Entry,
+) -> Result<Option<(Graph, Vec<NamedNode>)>, HttpError> {
+    let data = data_shapes(entry, &View::default())?;
+    let folder = folder(state, entry).ok();
+    let all = layered_with(folder.as_deref(), data.as_ref().map(|d| &d.graph))?;
+    let Some(mut all) = all else {
+        return Ok(None);
+    };
+    // The shapes that resources of the data name as theirs (`sh:shape`, SHACL 1.2).
+    let timeout = crate::limits::Limits::of(state, &entry.name).timeout(None);
+    let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
+    let named_by_data = engine.query(
+        "PREFIX sh: <http://www.w3.org/ns/shacl#> SELECT DISTINCT ?s \
+         WHERE { { ?x sh:shape ?s } UNION { GRAPH ?g { ?x sh:shape ?s } } }",
+    )?;
+    if let tripletrail::oxigraph::sparql::QueryResults::Solutions(rows) = named_by_data {
+        for row in rows {
+            let row = row.map_err(|e| HttpError(500, e.to_string()))?;
+            if let Some(s) = row.get("s") {
+                all.insert(&Triple::new(
+                    tripletrail::oxigraph::model::BlankNode::default(),
+                    edit::sh("shape"),
+                    s.clone(),
+                ));
+            }
+        }
+    }
+    let mut named: Vec<NamedNode> = edit::node_shapes(&all)
+        .into_iter()
+        .filter_map(|n| match n {
+            NamedOrBlankNode::NamedNode(n) => Some(n),
+            NamedOrBlankNode::BlankNode(_) => None,
+        })
+        .collect();
+    named.sort();
+    Ok(Some((all, named)))
+}
+
 /// Shape sets and packs this server wrote (own sets and packs of any dataset), for
 /// [`follow_validity`]'s cache.
 static WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
