@@ -545,6 +545,57 @@ So Market is where the train has to stop. No rows mean that there is a route, an
 `tt:reason` means that no rule is to blame: the network itself
 [does not connect the two](../routing.md#why-there-is-no-route-ttrouteblockers).
 
+The cargo can go on from there in another train. `tt:routeStaged` finds one route over several
+vehicles: `?vehicle` names each of them next to its values, and a second table says where to change
+and what that costs, here as many kilometres as it is worth. The standard gauge train alone went
+through Junction, 27 km. A change at Market is better:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:    <https://example.org/rail#>
+PREFIX era:   <http://data.europa.eu/949/>
+PREFIX gauge: <http://data.europa.eu/949/concepts/nominal-track-gauges/>
+PREFIX pgr:   <http://w3id.org/tripletrail/pgr#>
+PREFIX tt:    <http://w3id.org/tripletrail/fn#>
+SELECT ?seq ?leg ?train ?at ?section ?km WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:routeStaged ;
+       pgr:start_vid ex:Harbour ; pgr:end_vid ex:Mill ; pgr:directed false ;
+       tt:rules ex:rinf ; tt:focus "c_track" ;
+       pgr:seq ?seq ; tt:leg ?leg ; tt:vehicle ?vehicle ;
+       pgr:node ?node ; pgr:edge ?edge ; pgr:agg_cost ?km .
+    VALUES (?vehicle ?v_property ?v_value) {
+      (ex:broadTrain era:wheelSetGauge gauge:1668)
+      (ex:standardTrain era:wheelSetGauge gauge:1435)
+    }
+    VALUES (?h_node ?h_from ?h_to ?h_cost) {
+      (ex:Market ex:broadTrain ex:standardTrain 3)
+    }
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?vehicle), "#") AS ?train)
+  BIND(STRAFTER(STR(?node), "#") AS ?at)
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+ORDER BY ?seq
+```
+
+<!-- test: output -->
+```text
+seq,leg,train,at,section,km
+1,1,broadTrain,Harbour,HarbourMarket,0
+2,1,broadTrain,Market,,15
+3,2,standardTrain,Market,MarketMill,18
+4,2,standardTrain,Mill,,23
+```
+
+The second row is the change of trains. A route changes at most twice, or as often as
+`tt:max_handovers` says; the reference has [the rest](../routing.md#one-route-over-several-vehicles-ttroutestaged).
+
 Data has gaps too. Say the line goes on from Mill to a Quarry, and nobody has recorded the gauge
 of its track. A track without a value passes, unless the rule says otherwise: with
 `compat:whenMissing compat:Fail` it fails, and with `compat:Unknown` the report says that it
