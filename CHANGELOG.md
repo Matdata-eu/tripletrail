@@ -20,6 +20,11 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   20 items and chains of any length. Before, a node did not conform 64 shapes down. See
   [shapes that refer to themselves](docs/validation-and-reasoning.md#shapes-that-refer-to-themselves)
   (#2559).
+- SHACL compares integers and decimals exactly, as SPARQL does, and no longer as doubles (#2560).
+  With `sh:maxInclusive 9007199254740992`, the value 9007199254740993 is now a violation; before,
+  the two were taken as equal. A decimal and an `xsd:float` are compared as floats, so
+  `"0.1"^^xsd:float` is within `sh:maxInclusive 0.1`. An `xsd:integer` may have any number of
+  digits.
 
 ### Fixed
 

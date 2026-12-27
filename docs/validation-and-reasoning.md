@@ -28,6 +28,13 @@ as results, and stop at about 1,000 per focus node and targeted shape. The serve
 (`/$/datasets/NAME/validate`) give them as `details`. SHACL-AF rules of the shapes graph run
 first, in memory.
 
+The value ranges (`sh:minInclusive` and the like) and `sh:lessThan` compare as the query engine's
+`<` does: numbers, strings, booleans, dates, times and durations, and `xsd:gYear`,
+`xsd:gYearMonth`, `xsd:gMonthDay`, `xsd:gMonth` and `xsd:gDay`, each with values of its own type
+(#1765; SPARQL 1.1 defines no order for those five, and some other validators report them). Values
+that can't be compared are a result. Integers and decimals are compared exactly, whatever their
+number of digits; with an `xsd:float` or `xsd:double`, as numbers of that type.
+
 A `LIMIT` or `OFFSET` in the SPARQL of a shape counts the rows of one focus node (#1860), in a
 SPARQL-based constraint, a SPARQL validator and a rule: `ORDER BY ?value LIMIT 1` reports the
 first value of every focus node that has one. A query runs for up to 4,096 focus nodes at once,
