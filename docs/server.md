@@ -5394,7 +5394,7 @@ reader's shapes, and a limited caller sees only what it can read.
   `writable` (its path is one predicate or the inverse of one there); `iriTemplate` is the
   class's `tts:iriTemplate`. `collection` (#1156) is the OGC API collection of the same class
   when that API can write its geometry (its first geometry way is one predicate or two): the
-  **Records** page then edits the geometry as WKT in CRS84 with a map to draw on, reads it from
+  **Records** page then edits the geometry as WKT, in CRS84 or in the CRS it is stored in (#2220), with a map to draw on, reads it from
   the feature and writes it with a `PATCH` of the feature (`?dry=true` while it is edited,
   `If-Match` with the feature's ETag), after the keys. The **Records** page edits a record through these: `+ New` and
   `Edit` only for a `writable` class, a field for each `writable` key, checked with
@@ -5762,7 +5762,12 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   refused with `400`. `storageCrs` names the system the collection's geometries are kept in when
   they are all in one of these three; it is left out when they are in another (Part 2 allows
   only the CRSs of `crs` there) or in several, and until the geometries were read (as
-  `extent`).
+  `extent`). One feature (`…/items/{id}`) is also given in the CRS that its geometry is stored in
+  (#2220): a `GET` names it in the header `TripleTrail-Stored-Crs` when it is not CRS84, `crs` with
+  that IRI gives the coordinates as they are in the data, in the CRS's axis order, and a `PUT` or
+  `PATCH` with it in `Content-Crs` stores the numbers given, without a conversion (`422` when they
+  lie outside the area of that CRS). A feature with several geometries, or with a 3-D form
+  that GeoJSON can't hold, has no such header.
 - **Extents.** A collection gives `extent.spatial` (the box around its geometries in CRS84, so
   literals in different CRSs add up; a projected geometry's box holds its edges, which are arcs
   in longitude and latitude, and is a little wider, by about 10 cm; empty geometries and ones
@@ -5853,7 +5858,8 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   cannot hold, or a CRS that TripleTrail cannot convert to, is refused with 422 and the CRS's
   name.
   A geometry the same as the feature's to 1.5e-7 degrees is not written again. `Content-Crs`
-  gives the body's CRS: CRS84 (default), EPSG:4326 or EPSG:3857. A write answers the feature as
+  gives the body's CRS: CRS84 (default), EPSG:4326, EPSG:3857 or, for a feature that is
+  there, the one it is stored in, whose coordinates are then stored as given. A write answers the feature as
   it is now, in that CRS, with its `ETag`.
 - **`ETag`** (#1087). A feature (`…/items/{id}`) has an `ETag` made from its properties and its
   geometry in CRS84, whatever the representation asked for. `PUT`, `PATCH` and `DELETE` with
