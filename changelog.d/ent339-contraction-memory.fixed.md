@@ -1,0 +1,1 @@
+- `pgr_contraction` needs less memory and time.
