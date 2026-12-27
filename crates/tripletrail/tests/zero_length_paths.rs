@@ -94,3 +94,92 @@ fn zero_length_paths_from_terms_that_are_no_node() {
         );
     }
 }
+
+/// In a graph that the dataset doesn't have, a zero-length path matches nothing (#2577).
+#[test]
+fn zero_length_paths_in_a_graph_that_does_not_exist() {
+    for e in [Engine::new_tripletrail(), Engine::new_oxigraph().unwrap()] {
+        e.load(
+            RdfFormat::TriG,
+            "@prefix ex: <http://example.org/> . ex:a ex:p ex:b . ex:g { ex:b ex:p ex:c . }"
+                .as_bytes(),
+        )
+        .unwrap();
+        for path in ["ex:p*", "ex:p?", "(ex:q|ex:p*)", "^(ex:p*)", "(ex:p*)*"] {
+            for term in ["ex:a", "ex:nope"] {
+                for pattern in [
+                    format!("GRAPH ex:none {{ {term} {path} ?x }}"),
+                    format!("GRAPH ex:none {{ ?x {path} {term} }}"),
+                    format!("GRAPH ex:none {{ {term} {path} {term} }}"),
+                    format!("VALUES ?g {{ ex:none }} GRAPH ?g {{ {term} {path} ?x }}"),
+                ] {
+                    let none: [&str; 0] = [];
+                    assert_eq!(
+                        rows(&e, &format!("SELECT * {{ {pattern} }}")),
+                        none,
+                        "{pattern}"
+                    );
+                }
+                // `ex:g` is no named graph of the query's dataset.
+                let from = format!("SELECT ?x FROM ex:g {{ GRAPH ex:g {{ {term} {path} ?x }} }}");
+                assert!(rows(&e, &from).is_empty(), "{from}");
+            }
+            // A graph that exists.
+            assert_eq!(
+                rows(
+                    &e,
+                    &format!("SELECT ?x {{ GRAPH ex:g {{ ex:nope {path} ?x }} }}")
+                ),
+                ["x=ex:nope"],
+                "{path}"
+            );
+        }
+        e.update(
+            "PREFIX ex: <http://example.org/> \
+             INSERT { ex:found ex:q ?x } WHERE { GRAPH ex:none { ex:a ex:p* ?x } }",
+        )
+        .unwrap();
+        assert!(rows(&e, "SELECT ?x { ex:found ex:q ?x }").is_empty());
+    }
+}
+
+/// In an `EXISTS`, a variable that the row outside binds stands for its value, so a zero-length
+/// path from it matches as from a constant (#2577).
+#[test]
+fn zero_length_paths_in_exists_from_a_value_of_the_row() {
+    for e in [Engine::new_tripletrail(), Engine::new_oxigraph().unwrap()] {
+        e.load(
+            RdfFormat::TriG,
+            "@prefix ex: <http://example.org/> . ex:a ex:p ex:b . ex:g { ex:b ex:p ex:c . }"
+                .as_bytes(),
+        )
+        .unwrap();
+        for (exists, holds) in [
+            ("?v ex:p* ?x", true),
+            ("?x ex:p? ?v", true),
+            ("?v (ex:q|ex:p*) ?x", true),
+            ("?v ex:p+ ?x", false),
+            ("GRAPH ex:g { ?v ex:p* ?x }", true),
+            ("GRAPH ex:none { ?v ex:p* ?x }", false),
+            ("{ SELECT ?v { ?v ex:p* ?x } }", true),
+            // This `?v` is the sub-select's own.
+            (
+                "{ SELECT ?x { VALUES ?v { ex:other } ?v ex:p* ?x } }",
+                false,
+            ),
+            ("FILTER EXISTS { ?v ex:p* ?x }", true),
+            ("VALUES ?w { ex:other } ?w ex:p* ?x", false),
+        ] {
+            let found = |not: &str| {
+                rows(
+                    &e,
+                    &format!(
+                        "SELECT * {{ VALUES ?v {{ ex:nope }} FILTER {not} EXISTS {{ {exists} }} }}"
+                    ),
+                )
+            };
+            assert_eq!(found("").len(), usize::from(holds), "{exists}");
+            assert_eq!(found("NOT").len(), usize::from(!holds), "{exists}");
+        }
+    }
+}

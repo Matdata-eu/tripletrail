@@ -191,6 +191,13 @@ version the rest of the workspace uses).
    (`SumAccumulator`, `AvgAccumulator`), a duration times or divided by a number, and a duration
    divided by a duration (`Multiply` and `Divide` in `src/expression.rs`), as XPath and XQuery
    Functions 3.1 has them. They were errors.
+33. **A literal in a triple term is kept as written** (#2576, `src/dataset.rs`, `src/eval.rs`,
+    `src/expression.rs`): it was read as a value, so `<<( :a :len 1.50 )>>` became
+    `<<( :a :len 1.5 )>>` and matched nothing. `=`, `<` and `ORDER BY` read the value of the
+    object.
+34. **Zero-length paths as in Jena** (#2577, `src/eval.rs`): none in a graph that the dataset
+    doesn't have, and in an `EXISTS` a variable that the row outside binds
+    (`SimpleEvaluator::outer`) is a constant end.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`
