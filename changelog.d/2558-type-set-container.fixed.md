@@ -1,0 +1,1 @@
+- A JSON-LD context may give a term the container `["@type", "@set"]`. It was refused as not supported (#2558).

@@ -31,6 +31,9 @@ take in bounds:
    `@list` as the value of a term with `"@container": "@graph"` was a panic, and so it was in
    `@included` when lenient. The nodes in it are read as those of an array.
 
+6. **`["@type", "@set"]` is a container** (`ALLOWED_CONTAINER_MAPPINGS` in `src/context.rs`): its
+   entry was not in the sorted order in which it is looked up, so it was refused.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxjsonld: copy it over `src/`, apply the `tripletrail:` changes again, and run
