@@ -146,14 +146,15 @@ fn a_buffer_written_in_the_filter_probes_the_index() {
             ),
             1,
         ),
-        // Calls on both sides, and under a NOT or an OR, are left to the FILTER.
+        // Calls on both sides (#2438).
         (
             format!(
                 "SELECT ?r ?s {{ {RIVERS} {SPOTS} \
                  FILTER(geof:sfIntersects(geof:buffer(?w, 20, uom:metre), {CALL})) }}"
             ),
-            0,
+            1,
         ),
+        // Under a NOT or an OR, left to the FILTER.
         (
             format!(
                 "SELECT ?r ?s {{ {RIVERS} {SPOTS} FILTER(!geof:sfWithin(?w, {CALL}) || ?row = 3) }}"
@@ -181,7 +182,7 @@ fn rows_whose_buffer_fails_do_not_join() {
     for q in [q, written] {
         let (rows, joins) = check(&e, &q);
         assert!(rows > 50);
-        assert_eq!(joins, 0);
+        assert_eq!(joins, 1);
     }
 }
 
@@ -229,5 +230,174 @@ fn the_other_shapes_keep_their_answers() {
         ),
     ] {
         check(&e, &q);
+    }
+}
+
+/// Rows past which a side was left to the evaluator, by the estimate; the join on term ids
+/// takes any number of them (#2438). Here small sides go that way too: nothing reads the
+/// computed geometry but the test, or both sides compute theirs.
+#[test]
+fn a_computed_side_is_joined_on_term_ids() {
+    let e =
+        engine("ex:x a ex:River ; ex:width 9 ; geo:hasGeometry [ geo:asWKT \"no geometry\" ] .\n");
+    let near = "st:ST_Buffer(?rw, 0.0005)";
+    for (q, joins) in [
+        (
+            format!(
+                "SELECT ?r ?s {{ {RIVERS} {SPOTS} BIND({near} AS ?b) FILTER(geof:sfWithin(?w, ?b)) }}"
+            ),
+            1,
+        ),
+        (
+            format!("SELECT ?r ?s {{ {RIVERS} {SPOTS} FILTER(geof:sfWithin(?w, {near})) }}"),
+            1,
+        ),
+        // The BIND between the triples of its side, and tests of either side.
+        (
+            format!(
+                "SELECT ?r ?s {{ ?r geo:hasGeometry/geo:asWKT ?rw . BIND({near} AS ?b) ?r a ex:River ; ex:width ?width . {SPOTS} \
+                  FILTER(geof:sfWithin(?w, ?b) && ?width > 1 && ?row < 20) }}"
+            ),
+            1,
+        ),
+        // A call that reads two variables of the row, and one of a call.
+        (
+            format!(
+                "SELECT ?r ?s {{ {RIVERS} {SPOTS} FILTER(geof:sfWithin(?w, st:ST_Buffer(?rw, ?width))) }}"
+            ),
+            1,
+        ),
+        (
+            format!(
+                "SELECT ?r ?s {{ {RIVERS} {SPOTS} FILTER(geof:sfContains(st:ST_Envelope(st:ST_Buffer(?rw, 0.0003)), ?w)) }}"
+            ),
+            1,
+        ),
+        // Both sides computed, by a BIND, in the test, and read by the SELECT.
+        (
+            format!(
+                "SELECT ?r ?s {{ {RIVERS} {SPOTS} FILTER(geof:sfIntersects({near}, st:ST_Buffer(?w, 0.0001))) }}"
+            ),
+            1,
+        ),
+        (
+            format!(
+                "SELECT * {{ {RIVERS} {SPOTS} BIND({near} AS ?b) BIND(st:ST_Buffer(?w, 0.0001) AS ?c) FILTER(geof:sfIntersects(?b, ?c)) }}"
+            ),
+            1,
+        ),
+        (
+            format!(
+                "SELECT ?r ?s {{ {RIVERS} {SPOTS} FILTER(geof:distance(st:ST_Centroid(?rw), st:ST_Centroid(?w), uom:metre) < 200) }}"
+            ),
+            1,
+        ),
+        // A BIND that another one reads.
+        (
+            format!(
+                "SELECT ?r ?s {{ {RIVERS} {SPOTS} BIND(st:ST_Transform(?rw, 31370) AS ?t) BIND(st:ST_Buffer(?t, 50) AS ?b) \
+                  FILTER(geof:sfIntersects(?b, st:ST_Transform(?w, 31370))) }}"
+            ),
+            1,
+        ),
+        // Another coordinate system.
+        (
+            format!(
+                "SELECT ?r ?s {{ {RIVERS} {SPOTS} FILTER(geof:sfIntersects(st:ST_Transform(?w, 31370), st:ST_Buffer(st:ST_Transform(?rw, 31370), 50))) }}"
+            ),
+            1,
+        ),
+    ] {
+        let (rows, answered) = check(&e, &q);
+        assert!(rows > 0, "{q}");
+        assert_eq!(answered, joins, "{q}");
+    }
+}
+
+/// A chain of `BIND`s, also where something else reads a geometry of its middle (#2438).
+#[test]
+fn a_chain_of_binds_keeps_what_else_is_read() {
+    let e = engine("");
+    let (en, m) = (
+        "BIND(st:ST_Envelope(?rw) AS ?en)",
+        "BIND(st:ST_Buffer(?en, 0.0005) AS ?m)",
+    );
+    let three = "BIND(st:ST_Centroid(?en) AS ?c) BIND(st:ST_Buffer(?c, 0.002) AS ?m)";
+    let within = "FILTER(geof:sfWithin(?w, ?m))";
+    for q in [
+        format!("SELECT ?r ?s {{ {RIVERS} {en} {m} {SPOTS} {within} }}"),
+        format!("SELECT ?r ?s ?en {{ {RIVERS} {en} {m} {SPOTS} {within} }}"),
+        format!("SELECT ?r ?s ?en ?m {{ {RIVERS} {en} {m} {SPOTS} {within} }}"),
+        format!("SELECT * {{ {RIVERS} {en} {m} {SPOTS} {within} }}"),
+        format!(
+            "SELECT ?r ?s {{ {RIVERS} {en} {m} {SPOTS} FILTER(geof:sfWithin(?w, ?m) && st:ST_XMin(?en) > 0) }}"
+        ),
+        format!("SELECT ?r ?s ?en {{ {RIVERS} {en} {three} {SPOTS} {within} }}"),
+        format!("SELECT ?r ?s ?c {{ {RIVERS} {en} {three} {SPOTS} {within} }}"),
+        format!("SELECT ?r ?s ?en ?c ?m {{ {RIVERS} {en} {three} {SPOTS} {within} }}"),
+        // The middle of either side's chain, where both sides are computed: on term ids.
+        format!(
+            "SELECT ?r ?s ?en ?sc {{ {RIVERS} {en} {m} {SPOTS} BIND(st:ST_Centroid(?w) AS ?sc) \
+             BIND(st:ST_Buffer(?sc, 0.0001) AS ?sb) FILTER(geof:sfIntersects(?sb, ?m)) }}"
+        ),
+        format!(
+            "SELECT ?r ?s ?en ?c ?sc ?sb {{ {RIVERS} {en} {three} {SPOTS} BIND(st:ST_Centroid(?w) AS ?sc) \
+             BIND(st:ST_Buffer(?sc, 0.0001) AS ?sb) FILTER(geof:sfIntersects(?sb, ?m)) }}"
+        ),
+    ] {
+        let (rows, joins) = check(&e, &q);
+        assert!(rows > 0, "{q}");
+        assert_eq!(joins, 1, "{q}");
+    }
+}
+
+/// A geometry that a sub-select computes, or a service gives (#2438), probes the index too.
+#[test]
+fn a_geometry_of_a_sub_select_or_a_service_probes_the_index() {
+    let e = engine("");
+    for (q, joins) in [
+        (
+            format!(
+                "SELECT ?r ?s {{ {{ SELECT ?r (st:ST_Buffer(?rw, 0.0005) AS ?b) {{ {RIVERS} }} }} {SPOTS} FILTER(geof:sfWithin(?w, ?b)) }}"
+            ),
+            1,
+        ),
+        (
+            format!(
+                "SELECT ?s ?b {{ {{ SELECT (st:ST_Envelope(st:ST_Union(?rw)) AS ?b) {{ {RIVERS} FILTER(?width < 3) }} }} {SPOTS} FILTER(geof:sfWithin(?w, ?b)) }}"
+            ),
+            1,
+        ),
+        (
+            format!(
+                "SELECT ?r ?s ?width {{ {{ SELECT ?r (st:ST_Buffer(?rw, 0.0005) AS ?b) {{ {RIVERS} }} ORDER BY ?r LIMIT 2 }} ?r ex:width ?width . {SPOTS} FILTER(geof:sfWithin(?w, ?b)) }}"
+            ),
+            1,
+        ),
+        (
+            format!(
+                "SELECT ?cell (COUNT(*) AS ?n) {{ SERVICE <http://w3id.org/tripletrail/st> {{ [] st:function st:ST_SquareGrid ; st:size 0.005 ; \
+                  st:bounds \"POLYGON((4.4 50.8, 4.43 50.8, 4.43 50.82, 4.4 50.82, 4.4 50.8))\"^^geo:wktLiteral ; st:geom ?cell }} \
+                  {SPOTS} FILTER(geof:sfWithin(?w, ?cell)) }} GROUP BY ?cell"
+            ),
+            1,
+        ),
+        // Sub-selects without rows, and one that a LATERAL gives the values of each row.
+        (
+            format!(
+                "SELECT ?r ?s {{ {{ SELECT ?r (st:ST_Buffer(?rw, 0.0005) AS ?b) {{ {RIVERS} FILTER(?width > 99) }} }} {SPOTS} FILTER(geof:sfWithin(?w, ?b)) }}"
+            ),
+            1,
+        ),
+        (
+            format!(
+                "SELECT ?r ?s {{ ?r a ex:River LATERAL {{ {{ SELECT ?r (st:ST_Buffer(?rw, 0.0005) AS ?b) {{ {RIVERS} }} LIMIT 1 }} {SPOTS} FILTER(geof:sfWithin(?w, ?b)) }} }}"
+            ),
+            0,
+        ),
+    ] {
+        let (rows, answered) = check(&e, &q);
+        assert!(rows > 0 || q.contains("> 99"), "{q}");
+        assert_eq!(answered, joins, "{q}");
     }
 }

@@ -19,5 +19,6 @@ pub use index::{
 };
 pub use rewrite::{
     BUILT_IN_SERVICES, Bounded, Decision, GEOMETRY_BYTES, IdSide, Knn, RewriteStats, SideGeometry,
-    SpatialContext, binds_through, is_sub_select, knn, rewrite_query, rewrite_update,
+    SpatialContext, binds_through, box_of, expression_variables, is_sub_select, knn, rewrite_query,
+    rewrite_update,
 };

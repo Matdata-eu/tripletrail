@@ -126,12 +126,30 @@ for (const filtered of [false, true]) {
     const n = filtered ? 2 : 3;
     assert.equal(await page.locator("#records-import-rows .ri-pill-same").count(), n);
     assert.equal(await page.locator("#records-import-rows .ri-changed").count(), 0);
-    await page.click("#records-import-next");
-    await page.locator("#records-import-done").waitFor();
-    assert.match(await page.innerText(".ri-done"), new RegExp(`0 new and 0 changed.*${n} records stayed as they were`));
+    // Nothing is written, not even as it was (#2420).
+    assert.equal(await page.innerText("#records-import-next"), "Nothing to import");
+    assert.equal(await page.isDisabled("#records-import-next"), true);
+    assert.match(await page.innerText(".records-import"), new RegExp(`${n} records stay as they are`));
     assert.deepEqual(await roads(base), before);
   });
 }
+
+test("of a file with one corrected cell only that row is a change, and only it is sent (#2420)", async (t) => {
+  const { base, dir } = await serve();
+  const page = await open(t, base, false);
+  const csv = (await download(page)).replace(/N100 \| N101 \| N102(?! \|)/, "N100 | N101 | N109");
+  await review(page, dir, csv);
+  await page.getByRole("group", { name: "Show rows" }).getByRole("button", { name: /^Changed 1$/ }).click();
+  assert.equal(await page.locator("#records-import-rows tr.ri-row").count(), 1);
+  assert.match(await page.innerText("#records-import-rows .ri-changed"), /N100, N101, N102 → N100, N101, N109/);
+  assert.equal(await page.innerText("#records-import-next"), "Import 1 record");
+  const sent = page.waitForRequest((r) => r.method() === "POST" && /\/api\/import(\?|$)/.test(r.url()));
+  await page.click("#records-import-next");
+  assert.equal(JSON.parse((await sent).postData()).csv.trim().split(/\r?\n/).length, 2);
+  await page.locator("#records-import-done").waitFor();
+  assert.equal(await page.innerText("#records-import-done"), "1 record imported");
+  assert.match(await page.innerText(".ri-done"), /0 new and 1 changed.*2 records stayed as they were/);
+});
 
 test("the review shows every value that an import deletes (#2419)", async (t) => {
   const { base, dir } = await serve();

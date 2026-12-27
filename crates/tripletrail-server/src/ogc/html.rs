@@ -250,7 +250,8 @@ fn api(doc: &Value) -> String {
 fn collections(doc: &Value, nav: &dyn Fn(&str) -> String) -> String {
     let list = doc["collections"].as_array().cloned().unwrap_or_default();
     if list.is_empty() {
-        return "<p>No collections: the dataset's shapes give no class with a geometry.</p>"
+        return "<p>No collections: the dataset's shapes give no class with a geometry, or none \
+                of them has a feature.</p>"
             .to_owned();
     }
     let mut out = String::from(

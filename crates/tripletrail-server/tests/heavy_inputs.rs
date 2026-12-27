@@ -268,8 +268,22 @@ impl Heavy {
         Ok(stream)
     }
 
-    /// Asks `probe` with `body`: how it ended, or what limit it passed.
+    /// Asks `probe` with `body`: how it ended, or what limit it passed. A task that runs one at
+    /// a time, such as a digest, may still have the one of the request before: then it asks
+    /// again, for a minute at most.
     fn ask(&mut self, probe: &Probe, body: &str) -> Result<(Ended, String), String> {
+        let asked = Instant::now();
+        loop {
+            let ended = self.ask_once(probe, body)?;
+            let busy = ended.1.starts_with("409") && ended.1.contains("already running");
+            if !busy || asked.elapsed() > Duration::from_secs(60) {
+                return Ok(ended);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn ask_once(&mut self, probe: &Probe, body: &str) -> Result<(Ended, String), String> {
         let id = self.started.child.id();
         let base = resident_mb(id);
         let (done, most) = (AtomicBool::new(false), AtomicU64::new(base));
@@ -1744,6 +1758,7 @@ const NO_INPUT: &[(&str, &str)] = &[
         "an administrator's copy of the store's files",
     ),
     ("/$/datasets/{}/swap", "exchanges the names of two datasets"),
+    ("/$/datasets/{}/empty-collections", "a setting"),
     ("/$/datasets/{}/generated-shapes", "a setting"),
     ("/$/datasets/{}/on-violation", "a setting"),
     (

@@ -10,6 +10,7 @@ mod aggregate;
 mod argument_counts;
 mod bind;
 mod bindings;
+mod computed_side;
 pub use bind::{ParallelBindStats, parallel_bind_stats};
 mod cache;
 pub mod canon;
@@ -4746,6 +4747,15 @@ impl Engine {
         &self,
         changes: impl IntoIterator<Item = (bool, Quad)>,
     ) -> Result<(), Error> {
+        self.try_change_quads(changes.into_iter().map(Ok))
+    }
+
+    /// [`Engine::change_quads`] for changes that are made as they are written, such as the
+    /// triples of a query's results: an error among them writes nothing, and is the answer.
+    pub fn try_change_quads(
+        &self,
+        changes: impl IntoIterator<Item = Result<(bool, Quad), Error>>,
+    ) -> Result<(), Error> {
         let Dataset::TripleTrail(store) = &self.store else {
             return Err(Error::Request(
                 "Changing quads one by one needs the tripletrail store".to_owned(),
@@ -4753,12 +4763,25 @@ impl Engine {
         };
         let _limit = self.limit_check();
         let mut _reading = None;
-        let ((), applied) = store
-            .transaction_with_changes(|t| {
-                _reading = self.reading();
-                apply_changes(t, changes.into_iter().map(Ok))
-            })
-            .map_err(DatasetError::from)?;
+        let mut failed = None;
+        let written = store.transaction_with_changes(|t| {
+            _reading = self.reading();
+            apply_changes(
+                t,
+                changes.into_iter().map(|c| {
+                    c.map_err(|e| {
+                        failed = Some(e);
+                        tripletrail_store::StoreError::Unsupported(
+                            "the changes could not be read".to_owned(),
+                        )
+                    })
+                }),
+            )
+        });
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        let ((), applied) = written.map_err(DatasetError::from)?;
         self.refresh_changes(&applied);
         Ok(())
     }
@@ -6448,6 +6471,32 @@ impl SpatialContext for Engine {
         let Dataset::TripleTrail(store) = &self.store else {
             return None;
         };
+        // A geometry computed from the side's rows (#2438): the rows, then the geometry of each.
+        if let Some(side) = computed_side::Computed::of(pattern, var) {
+            // The ids of a computed geometry are read in its own side only: a call on one can't
+            // be computed from them, and the rewrite writes such a chain as one call.
+            if computed_side::Computed::of(&side.pattern, &side.reads).is_some() {
+                return None;
+            }
+            let source = self.geometry_source();
+            let token = self.cancellation.clone();
+            let stopped: tripletrail_geo::cancel::Check =
+                Arc::new(move || token.as_ref().is_some_and(CancellationToken::is_cancelled));
+            let mut failed = false;
+            let done = self.side_ids_each(&side.pattern, &side.reads, bytes, &mut |rows| {
+                let computed = computed_side::computed(
+                    rows,
+                    var,
+                    side.call,
+                    store.snapshot(),
+                    source.clone(),
+                    Arc::clone(&stopped),
+                );
+                failed = computed.is_none();
+                computed.is_some_and(&mut *each)
+            })?;
+            return (!failed).then_some(done);
+        }
         // Under the union default graph (#784) the side reads every graph, and its rows are
         // made distinct below: a triple in several graphs is one triple of the union.
         let union = self.union_default_graph();
