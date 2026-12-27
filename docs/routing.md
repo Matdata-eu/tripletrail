@@ -1073,6 +1073,36 @@ decrease with departure times (FIFO) and the time-dependent Dijkstra is exact. W
 it is exact only when no period lowers a cost. Costs then count time, waits included, and
 `tt:time` gives the time each vertex is reached, as a date-time when the departure is one.
 
+Where periods of an edge overlap, the one that starts latest wins: a peak from 07:00 to 09:00
+counts over a period of the whole day, in whatever order they are given. Give an edge no two
+periods with the same start.
+
+#### Timetables
+
+A train that leaves at 23:30 is an edge that exists only then (#2250). Give it the cost `-1`,
+"no edge", and one period per departure with the time the ride takes as its `?t_cost`:
+
+| Sub-select | Row | Meaning |
+|---|---|---|
+| edges | `(ex:ride ex:a ex:b -1)` | no way from a to b by itself |
+| periods | `(ex:ride 100 101 60)` | leaves at 100, arrives at 160 |
+| periods | `(ex:ride 200 201 60)` | leaves at 200, arrives at 260 |
+
+- The period says when the edge can be entered, so a short one, such as a second, from the
+  departure on. A departure at 100 catches the ride above, one at 101 waits for the next.
+- Waiting for the departure is in the edge's `pgr:cost`, and after the last one the edge is
+  closed.
+- Such an edge runs from `?source` to `?target`. It can also be used the other way when a period
+  has a `?t_reverse_cost`, or with `pgr:directed false`. An edge with a cost of its own in one
+  direction stays one-way.
+- A walk between two platforms is an ordinary edge, with its time as the cost.
+- Write times as date-times, or as seconds from the start of the service day: ten past one in the
+  night after it is 90600 (25:10).
+
+One edge per ride lets `pgr:edge` name the trip to take. One edge per pair of stations, with a
+period for every departure, keeps the network small when only the times matter. The guide has
+[a journey by timetable](guide/05-routing.md#a-journey-by-timetable).
+
 ### Hierarchical routing
 
 `tt:routeHierarchical` routes on a coarse network (the edge

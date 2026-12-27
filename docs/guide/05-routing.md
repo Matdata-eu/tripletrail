@@ -954,6 +954,72 @@ https://example.org/rail#P9,90
 Without `FROM` the route takes `P1` and `P2`, the sections of the default graph. In an update,
 `USING` and `WITH` say the same.
 
+## A journey by timetable
+
+A traveller can't leave when they like: a train runs at its time. `tt:routeAt` finds the
+earliest arrival over edges that exist only at their departures. Here are the last trains of an
+evening, in a graph of their own, and the walk between two stations:
+
+<!-- test: update -->
+```sparql
+PREFIX ex:  <https://example.org/rail#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+INSERT DATA { GRAPH ex:timetable {
+  ex:IC2330 ex:from ex:OTN ; ex:to ex:BXC ; ex:minutes 22 ; ex:leaves "2026-06-01T23:30:00Z"^^xsd:dateTime .
+  ex:L2335  ex:from ex:OTN ; ex:to ex:LV ; ex:minutes 95 ; ex:leaves "2026-06-01T23:35:00Z"^^xsd:dateTime .
+  ex:IC0010 ex:from ex:BXN ; ex:to ex:LV ; ex:minutes 18 ; ex:leaves "2026-06-02T00:10:00Z"^^xsd:dateTime .
+  ex:IC0025 ex:from ex:BXN ; ex:to ex:LV ; ex:minutes 18 ; ex:leaves "2026-06-02T00:25:00Z"^^xsd:dateTime .
+  ex:walk   ex:from ex:BXC ; ex:to ex:BXN ; ex:minutes 25 .
+} }
+```
+
+A train gets the cost `-1`, "no edge", and a period that opens it for the second in which it
+leaves, with the time of the ride as its cost. The walk is an ordinary edge. Times are in seconds:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX tt:   <http://w3id.org/tripletrail/fn#>
+PREFIX xsd:  <http://www.w3.org/2001/XMLSchema#>
+SELECT ?station ?time ?take WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function tt:routeAt ;
+       pgr:start_vid ex:OTN ; pgr:end_vid ex:LV ;
+       tt:departure "2026-06-01T23:20:00Z"^^xsd:dateTime ;
+       pgr:seq ?seq ; pgr:node ?node ; tt:time ?time ; pgr:edge ?take .
+    { SELECT ?id ?source ?target ?cost WHERE {
+        GRAPH ex:timetable {
+          ?id ex:from ?source ; ex:to ?target ; ex:minutes ?minutes .
+          OPTIONAL { ?id ex:leaves ?leaves }
+        }
+        BIND(IF(BOUND(?leaves), -1, ?minutes * 60) AS ?cost)
+    } }
+    { SELECT ?edge ?t_from ?t_to ?t_cost WHERE {
+        GRAPH ex:timetable { ?edge ex:leaves ?t_from ; ex:minutes ?minutes }
+        BIND(?t_from + "PT1S"^^xsd:dayTimeDuration AS ?t_to)
+        BIND(?minutes * 60 AS ?t_cost)
+    } }
+  }
+  ?node rdfs:label ?station .
+}
+ORDER BY ?seq
+```
+
+<!-- test: output -->
+```text
+station,time,take
+Ottignies,2026-06-01T23:20:00Z,https://example.org/rail#IC2330
+Brussels-Central,2026-06-01T23:52:00Z,https://example.org/rail#walk
+Brussels-North,2026-06-02T00:17:00Z,https://example.org/rail#IC0025
+Leuven,2026-06-02T00:43:00Z,
+```
+
+The traveller misses the train of 00:10, as the walk ends at 00:17, and takes the next. The slow
+direct train would arrive at 01:10. The rules for periods are in
+[time-dependent routing](../routing.md#time-dependent-routing).
+
 ## How far can you get
 
 `pgr_drivingDistance` gives every station reachable within a cost, here 30 km of
