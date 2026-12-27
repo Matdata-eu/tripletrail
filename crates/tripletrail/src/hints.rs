@@ -35,6 +35,7 @@
 use spargebra::algebra::{AggregateExpression, Expression, GraphPattern, OrderExpression};
 use spargebra::term::{NamedNodePattern, TermPattern};
 use spargebra::{GraphUpdateOperation, Query, Update};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt;
 use std::time::Duration;
@@ -50,7 +51,7 @@ const MOST_PATTERNS: usize = 30;
 /// How many `REGEX` and `REPLACE` are in `text`, by the names of `fn:` too, and those in comments
 /// and texts.
 fn pattern_calls(text: &str) -> usize {
-    let text = spargebra::unescape_unicode_codepoints(text);
+    let text = unescaped(text);
     let bytes = text.as_bytes();
     let starts = |i: usize, name: &[u8]| {
         bytes
@@ -64,6 +65,33 @@ fn pattern_calls(text: &str) -> usize {
             _ => false,
         })
         .count()
+}
+
+/// `text` with its `\u0041` and `\U00000041` read, which the name of a function may hold.
+fn unescaped(text: &str) -> Cow<'_, str> {
+    if !(text.contains(r"\u") || text.contains(r"\U")) {
+        return text.into();
+    }
+    let mut parts = text.split('\\');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let digits = match part.as_bytes().first() {
+            Some(b'u') => 1..5,
+            Some(b'U') => 1..9,
+            _ => 0..0,
+        };
+        let read = part
+            .get(digits.clone())
+            .and_then(|d| char::from_u32(u32::from_str_radix(d, 16).ok()?));
+        if let Some(c) = read {
+            out.push(c);
+            out.push_str(&part[digits.end..]);
+        } else {
+            out.push('\\');
+            out.push_str(part);
+        }
+    }
+    out.into()
 }
 
 /// The hints of one request.
@@ -587,7 +615,7 @@ mod tests {
                 .optimizer_off
         );
         assert!(Hints::parse("SELECT * { ?s ?p ?o }").unwrap().is_empty());
-        for call in ["regex", "fn:matches", "fn:replace", r"REG\u0045X"] {
+        for call in ["regex", "fn:matches", "fn:replace", r"<urn:match\u0065s>"] {
             let many =
                 |n: usize| Hints::parse(&format!("FILTER({call}(?a, 'b'))").repeat(n)).unwrap();
             assert!(many(30).is_empty(), "{call}");

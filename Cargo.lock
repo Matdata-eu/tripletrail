@@ -4797,6 +4797,7 @@ dependencies = [
  "tripletrail-oxjsonld",
  "tripletrail-oxttl",
  "tripletrail-rml",
+ "tripletrail-spareval",
  "tripletrail-spargebra",
  "tripletrail-testdir",
  "ureq 2.12.1",
