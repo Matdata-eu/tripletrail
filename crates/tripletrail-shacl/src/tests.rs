@@ -1469,3 +1469,76 @@ fn numbers_of_many_digits_are_compared_exactly() {
         assert_eq!(conforms(&s, &data, nodes), expected, "{s}");
     }
 }
+
+/// Each of the two counts has a result of its own (#2561).
+#[test]
+fn both_qualified_counts_can_fail() {
+    let shapes = graph(
+        "ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ;
+            sh:qualifiedValueShape [ sh:nodeKind sh:IRI ] ;
+            sh:qualifiedMinCount 2 ; sh:qualifiedMaxCount 0 ] .",
+    );
+    let shapes = Shapes::compile(&shapes).unwrap();
+    for (data, expected) in [
+        ("ex:a ex:p 1 .", vec!["QualifiedMinCount"]),
+        (
+            "ex:a ex:p ex:b .",
+            vec!["QualifiedMinCount", "QualifiedMaxCount"],
+        ),
+        ("ex:a ex:p ex:b , ex:c .", vec!["QualifiedMaxCount"]),
+    ] {
+        let data = graph(data);
+        let mut found = Vec::new();
+        Validator::new(&shapes, &data).report(&mut |r| {
+            let component = r.source_constraint_component.to_string();
+            let name = component.rsplit('#').next().unwrap_or_default();
+            found.push(name.trim_end_matches("ConstraintComponent>").to_owned());
+        });
+        assert_eq!(found, expected, "{data}");
+    }
+}
+
+#[test]
+fn doubles_are_written_as_xsd_writes_them() {
+    for (value, valid) in [
+        ("INF", true),
+        ("-INF", true),
+        ("NaN", true),
+        ("1", true),
+        (".5e-3", true),
+        ("1.E+3", true),
+        ("Infinity", false),
+        ("-inf", false),
+        ("nan", false),
+        ("1e", false),
+        ("", false),
+    ] {
+        for datatype in ["xsd:double", "xsd:float"] {
+            let data = format!("ex:a ex:p \"{value}\"^^{datatype} .");
+            let s = format!("sh:path ex:p ; sh:datatype {datatype}");
+            assert_eq!(conforms(&s, &data, &["a"]), [valid], "{value} {datatype}");
+        }
+    }
+}
+
+/// What XPath's regular expressions write otherwise than Rust's (#2562).
+#[test]
+fn patterns_of_xpath() {
+    for (pattern, matches, fails) in [
+        (r"^\\i\\c*$", "a:b-1.é", "1a"),
+        (r"^[\\i-[:]][\\c-[:]]*$", "ab-1", "a:b"),
+        (r"^\\I\\C$", "1 ", "a "),
+        (r"^[a-z-[aeiou]]+$", "xyz", "xaz"),
+        (r"^[^a-z-[x]]$", "A", "b"),
+        (r"^[a&&b]$", "&", "c"),
+        (r"^[\\]\\[a]+$", "[a]", "b"),
+        (r"^\\\\i$", r"\\i", "a"),
+        (r"^a-[b]$", "a-b", "a"),
+    ] {
+        let data = format!("ex:a ex:p \"{matches}\" . ex:b ex:p \"{fails}\" .");
+        let s = format!("sh:path ex:p ; sh:pattern \"{pattern}\"");
+        assert_eq!(conforms(&s, &data, &["a", "b"]), [true, false], "{pattern}");
+    }
+    let refused = graph("ex:S a sh:NodeShape ; sh:pattern \"(a)\\\\1\" .");
+    assert!(Shapes::compile(&refused).is_err());
+}

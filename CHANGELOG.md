@@ -152,6 +152,13 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   smallest number, as pgRouting does: one with 3 and 10 is 3. It was 10, the first as text. The
   rows of these functions, `pgr_floydWarshall` and `pgr_johnson` come in that order too. IRIs are
   compared by their text, as before (#2547).
+- A SHACL report has a result for `sh:qualifiedMinCount` and one for `sh:qualifiedMaxCount` when a
+  property breaks both, which it can when the minimum is above the maximum (#2561). It had the
+  first only.
+- `sh:datatype xsd:double` and `xsd:float` report `"Infinity"`, `"inf"` and `"nan"`, which are not
+  valid: XSD writes `INF` and `NaN` (#2562).
+- `sh:pattern` takes `\i` and `\c`, the characters of XML names, and `[a-z-[aeiou]]` leaves the
+  vowels out; it kept them in (#2562).
 
 ## 1.0.0-rc.1 - 2026-12-27
 
