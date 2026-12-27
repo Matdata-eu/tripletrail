@@ -105,7 +105,7 @@ use tripletrail_pgr::{NetworkCache, PGR_SERVICE, PgrService};
 use tripletrail_spatial::{
     IndexedPredicates, RewriteStats, SavedIndex, SpatialContext, SpatialIndex, rewrite_query,
 };
-use tripletrail_store::{Dataset, DatasetError, GraphSelector, Snapshot};
+use tripletrail_store::{Dataset, DatasetError, GraphSelector, Planned, Snapshot, SubSelects};
 
 const AS_WKT: NamedNodeRef<'static> =
     NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#asWKT");
@@ -2046,18 +2046,28 @@ impl Engine {
         // They may be called while the results are read, when the tables that the spatial
         // rewrite put in their sub-selects are no longer registered.
         let tables = tripletrail_store::HeldTables::of_thread();
+        let sub_selects = self.sub_selects();
         let evaluator = evaluator
             .with_service_handler(
                 NamedNode::new_unchecked(PGR_SERVICE),
-                WithTables(self.pgr_service(), tables.clone()),
+                WithTables(
+                    self.pgr_service().with_sub_selects(sub_selects.clone()),
+                    tables.clone(),
+                ),
             )
             .with_service_handler(
                 NamedNode::new_unchecked(ST_SERVICE),
-                WithTables(self.st_service(), tables.clone()),
+                WithTables(
+                    self.st_service().with_sub_selects(sub_selects.clone()),
+                    tables.clone(),
+                ),
             )
             .with_service_handler(
                 NamedNode::new_unchecked(WINDOW_SERVICE),
-                WithTables(self.window_service(), tables.clone()),
+                WithTables(
+                    self.window_service().with_sub_selects(sub_selects.clone()),
+                    tables.clone(),
+                ),
             )
             .with_service_handler(NamedNode::new_unchecked(PATH_SERVICE), {
                 let path = PathService::new(
@@ -2065,7 +2075,8 @@ impl Engine {
                     geo_evaluator,
                     self.union_default_graph(),
                     self.cancellation.clone(),
-                );
+                )
+                .with_sub_selects(sub_selects);
                 let path = match &self.service_dataset {
                     Some(d) => path.with_dataset(d.clone()),
                     None => path,
@@ -2087,6 +2098,39 @@ impl Engine {
             Some(token) => evaluator.with_cancellation_token(token.clone()),
             None => evaluator,
         }
+    }
+
+    /// The planning of the sub-selects inside the built-in services: as that of a query on its
+    /// own, but for the spatial rewrite, which took them with the query around them. The hints
+    /// of the query being prepared hold for them.
+    fn sub_selects(&self) -> SubSelects {
+        if self.store.kind() != "tripletrail" {
+            return SubSelects::default();
+        }
+        // They are evaluated while the results are read, maybe on another thread.
+        let (engine, hints) = (self.clone(), Hints::current());
+        SubSelects::new(move |query, base, rows, dataset| {
+            engine.scope(hints, || {
+                // The stored default graph by its name: the evaluator alone reads it (#706).
+                if names_stored_default_graph(&query, dataset) {
+                    return Ok(Planned::Query(query));
+                }
+                let shown = match rows {
+                    Some(rows) => base.clone().with_rows(Some(Arc::clone(rows))),
+                    None => base.clone(),
+                };
+                let query = zero_length::rewrite(query, &shown, dataset);
+                let query = equality::rewrite_query(query, &resources(&shown));
+                let planned = engine.view_shortcuts(query, base, rows, dataset);
+                if engine.is_cancelled() {
+                    return Err(oxigraph::sparql::QueryEvaluationError::Cancelled);
+                }
+                Ok(match planned {
+                    Viewed::Query(query) => Planned::Query(plan::plan_query(query)),
+                    Viewed::Answer(answer) => Planned::Answer(answer),
+                })
+            })
+        })
     }
 
     /// Whether the spatial rewrite runs: switched on, and not turned off by

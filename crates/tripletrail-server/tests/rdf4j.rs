@@ -1008,6 +1008,14 @@ fn infer_false_reads_the_asserted_statements_only() {
     assert_eq!(ask("kg", count, &no), "2");
     assert_eq!(ask("plain", count, &no), "1");
 
+    // The nearest class and the children of a class (#2292), whatever is read.
+    for params in [&[][..], &no] {
+        let class = "SELECT ?t { <urn:p1> sesame:directType ?t }";
+        assert_eq!(ask("kg", class, params), "urn:Painting");
+        let children = "SELECT ?c { ?c sesame:directSubClassOf <urn:Object> }";
+        assert_eq!(ask("kg", children, params), "urn:Painting");
+    }
+
     // The named graphs too, whether the query names them or not.
     let graphs = "SELECT DISTINCT ?g { GRAPH ?g { <urn:p1> ?p ?o } } ORDER BY ?g";
     assert_eq!(ask("kg", graphs, &[]), "urn:g urn:tripletrail:inferred");
