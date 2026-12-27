@@ -588,7 +588,6 @@
     /** What a row does: `bad` (also what the dataset refuses for its shapes, #1662), `new`, `chg`, or `same` for a record that stays as it is. */
     const kind = (x) => (x.r.action === "reject" || x.r.refused ? "bad" : x.r.action !== "update" ? "new"
       : x.r.geometry || !x.r.before || changed(x.r, x.row, s.chosen, prop, s.commas).length ? "chg" : "same");
-    const Edit = window.TripleTrailRecordEdit;
     const notChecked = (r) => Edit.notChecked(r.violations);
     const breaks = (x) => (x.r.violations || []).length > 0 && !notChecked(x.r) && !x.r.refused;
     const FILTERS = [["all", "All", () => true], ["new", "New", (x) => kind(x) === "new"], ["chg", "Changed", (x) => kind(x) === "chg"],
