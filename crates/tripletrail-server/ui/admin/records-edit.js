@@ -75,6 +75,25 @@
     return out;
   }
 
+  /** The property's name and the SHACL term of each message given out, by its key and text: the
+   *  lists by key hold the text alone. */
+  const about = new Map();
+  function remember(e, message) {
+    if (about.size > 5000) about.clear();
+    about.set((e.key || "") + "\n" + message, { name: e.name, constraint: e.constraint });
+  }
+  /** A message where its property is not beside it: with the property's name in front, unless it
+   *  begins with it, as the server's own sentences do (#2244). */
+  function withName(k, message) {
+    const name = (about.get(k + "\n" + message) || {}).name || k;
+    return !name || message.startsWith(name) ? message : name + ": " + message;
+  }
+  /** The SHACL constraint behind a message, for a tooltip; null when there is none. */
+  function term(k, message) {
+    const c = (about.get(k + "\n" + message) || {}).constraint;
+    return c && c !== "notChecked" ? "SHACL: " + c : null;
+  }
+
   /** One problem in words. A refused write (#1662) also breaks the shapes at other records:
    *  those are named, with the property and the value, unless the record is `own`. */
   function said(e, own) {
@@ -93,6 +112,7 @@
     for (const e of (problem && (problem.errors || problem.violations)) || []) {
       const list = (out[e.key || ""] ||= []);
       const message = said(e, own);
+      remember(e, message);
       if (!list.includes(message)) list.push(message);
     }
     if (problem && problem.resultCount > (problem.errors || []).length) {
@@ -129,6 +149,7 @@
     for (const v of (answer && answer.violations) || []) {
       const list = (out[v.constraint === "notChecked" ? NOT_CHECKED : v.key || ""] ||= []);
       const message = v.message || "Breaks the shapes";
+      remember(v, message);
       if (!list.includes(message)) list.push(message);
     }
     return out;
@@ -394,17 +415,17 @@
       if (errors) { answered = errors; warnings = kept || {}; }
       // Each message with whether it is a warning (a shape's violation) or an error.
       const byKey = {};
-      for (const [k, list] of Object.entries(answered)) byKey[k] = list.map((m) => [m, false]);
-      for (const [k, list] of Object.entries(warnings)) (byKey[k] ||= []).push(...list.map((m) => [m, true]));
+      for (const [k, list] of Object.entries(answered)) byKey[k] = list.map((m) => [m, false, term(k, m)]);
+      for (const [k, list] of Object.entries(warnings)) (byKey[k] ||= []).push(...list.map((m) => [m, true, term(k, m)]));
       for (const k of new Set(unpicked.values())) (byKey[k] ||= []).unshift(["Pick a record from the list, or give an IRI.", false]);
       for (const [k, message] of misread.values()) (byKey[k] ||= []).unshift([message, false]);
       const draw = (node, list) => {
-        node.replaceChildren(...list.map(([m, w]) => el("span", w ? { class: "warn" } : {}, m)));
+        node.replaceChildren(...list.map(([m, w, title]) => el("span", { class: w ? "warn" : null, title: title || null }, m)));
         node.hidden = !list.length;
         node.classList.toggle("warn", list.length > 0 && list.every(([, w]) => w));
       };
       for (const [k, node] of Object.entries(problems)) if (k) draw(node, byKey[k] || []);
-      draw(problems[""], Object.entries(byKey).filter(([k]) => !(k in problems) || !k).flatMap(([k, list]) => list.map(([m, w]) => [(k ? k + ": " : "") + m, w])));
+      draw(problems[""], Object.entries(byKey).filter(([k]) => !(k in problems) || !k).flatMap(([k, list]) => list.map(([m, w, title]) => [withName(k, m), w, title])));
     }
 
     /** The control for one value of field `f` at `i`. */
@@ -740,7 +761,7 @@
     ].filter(Boolean).join(" ");
   }
 
-  const api = { open, graphsFor, graphName, graphParam, graphPicker, staysText, recordStays, violations, said, refusedByKey, isRefusal, REFUSED, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField, listed, unlisted, shortName, noSuggestions };
+  const api = { open, graphsFor, graphName, graphParam, graphPicker, staysText, recordStays, violations, said, refusedByKey, isRefusal, REFUSED, flagsByKey, withName, term, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField, listed, unlisted, shortName, noSuggestions };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);

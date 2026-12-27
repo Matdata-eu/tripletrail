@@ -132,6 +132,30 @@ test("a record that breaks the shapes is marked where it is read, also after a s
   assert.deepEqual(m.marks, ["⚠Breaks the shapes: A section's maximum speed is at most 250 km/h"]);
 });
 
+test("without a message in the shape, a sentence with the property's name says what is wrong (#2244)", async (t) => {
+  const base = await serve();
+  assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
+  const put = await fetch(base + "/$/datasets/ds/shapes/files/speed.ttl", { method: "PUT", headers: { "Content-Type": "text/turtle" },
+    body: `@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <https://example.org/rail#> .
+ex:SpeedShape a sh:NodeShape ; sh:targetClass ex:Section ;
+  sh:property [ sh:path ex:maxSpeed ; sh:name "Top speed" ; sh:maxInclusive 250 ] ;
+  sh:property [ sh:path ex:owner ; sh:name "Owner" ; sh:minCount 1 ] .` });
+  assert.ok(put.ok, `the shape file: ${put.status}`);
+  const { context, page, errors } = await open(base, section("S07"));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.locator("#records-record .records-flags", { hasText: "breaks the shapes" }).waitFor();
+  const flag = page.locator("#records-record .records-flag");
+  assert.equal(await flag.textContent(), "⚠Breaks the shapes: Top speed must be 250 or less.");
+  assert.equal(await flag.getAttribute("title"), "SHACL: sh:maxInclusive");
+  const missing = page.locator("#records-record .records-flags [title='SHACL: sh:minCount']");
+  assert.equal(await missing.textContent(), "Owner is missing.");
+  assert.match(await page.textContent("#records-record .records-flags"), /This record breaks the shapes: Owner is missing\.$/);
+});
+
 test("shapes that can't be used: the record says that it was not checked (#1723)", async (t) => {
   const base = await serve();
   // A SPARQL constraint in the data whose prefix nothing declares, beside the speed limit.

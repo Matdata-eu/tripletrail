@@ -4944,7 +4944,7 @@ URLs, never HTML.
 | `--ui-theme auto\|light\|dark` | `TRIPLETRAIL_UI_THEME` | The theme of a viewer's first visit; `auto` (the default) follows the system. The viewer's own choice is kept over it. |
 | `--map-view [DATASET=]ZOOM/LAT/LON` | `TRIPLETRAIL_MAP_VIEW` (one per line) | Where the Map page starts, as in a map link's `#zoom/lat/lon` (such as `7/50.8/4.4`), when the dataset's extent is unknown or spans half the world or more. `DATASET=ZOOM/LAT/LON` gives one dataset's, which wins over the one for all. A link with a place still opens there. |
 | `--ui-css FILE` | `TRIPLETRAIL_UI_CSS` | A stylesheet of at most 256 KB, read at start, that the web UI loads after its own from `/$/ui/brand/custom.css`, for what the options above do not cover. Its class names are not a stable interface: they may change between versions. |
-| `--hide-version` | `TRIPLETRAIL_HIDE_VERSION` | The `Server` header of every answer says `TripleTrail` instead of `TripleTrail/VERSION`, for security scans that flag a version. The product token stays, because MatGUI recognises the engine by it; the About dialog and `/$/server` still give the version. |
+| `--hide-version` | `TRIPLETRAIL_HIDE_VERSION` | The `Server` header of every answer says `TripleTrail` instead of `TripleTrail/VERSION`, for security scans that flag a version. The product token stays, because MatGUI recognises the engine by it. A caller without credentials does not find the version elsewhere either: the web UI's pages, files and settings, What's new, `/$/server`, `/$/metrics`, the OGC API's OpenAPI definition and the MCP endpoint leave it out. Who signs in, gives a key, or sends the admin or update token sees it as before, such as in the About dialog; without any of those on the server, nobody does. Two ways remain: a caller who may query can ask the function `pgr:pgr_version`, and the web UI's files can be compared with those of a release. The pages of `--docs-dir` say what you put in them. |
 | `--examples [DATASET=]DIR` | `TRIPLETRAIL_EXAMPLES` (one per line) | Example queries for the Query page: the `.rq` files of a directory, by file name, each titled by its first line when that is a `#` comment (else its file name). The page lists them under **Examples…**, and a viewer's first visit opens up to five as tabs. `DATASET=DIR` gives one dataset's, listed before every dataset's. Repeatable; at most 200 files of 64 KB each per directory. |
 | `--default-query [DATASET=]FILE` | `TRIPLETRAIL_DEFAULT_QUERY` (one per line) | The text of a new tab in the Query page, such as the dataset's prefixes, in place of MatGUI's. `DATASET=FILE` gives one dataset's. At most 64 KB. |
 
@@ -6615,9 +6615,11 @@ curl http://localhost:7878/kg/api/openapi.json
   with a violation is written all the same, and flagged (#624): the write's answer has
   `TripleTrail-Violations` with the number of violations (exposed to other origins by CORS),
   and a dry run lists them in `violations`, each with its `key`, `value`, `constraint`
-  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one; of several languages,
-  the one for the first of `Accept-Language` it has, else English, then one without a language, then
-  the first by language tag) and `shape`. When the
+  (`sh:minCount`), `name` (the property's name in the reader's language, when it is of a property),
+  `message` (the shape's `sh:message`: of several languages, the one for the first of
+  `Accept-Language` it has, else English, then one without a language, then the first by language
+  tag; without one, a sentence in English that begins with the name, such as `Speed must be 0 or
+  more.`, #2244) and `shape`. When the
   shapes can't be used, such as for a SPARQL constraint with a prefix that nothing declares,
   the record is not checked, and the answer says so in place of an empty list (#1723): one
   item with `constraint` `notChecked` and the reason in `message`.

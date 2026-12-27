@@ -871,9 +871,9 @@ impl Store {
                 dict.note_compact(render_wkt);
                 new.quads.write_unpoisoned().use_saved(segments);
             }
-            Err(e) => {
-                eprintln!("tripletrail-store: compacted checkpoint written but not mapped: {e}")
-            }
+            Err(e) => tripletrail_geo::messages::warning(format_args!(
+                "tripletrail-store: compacted checkpoint written but not mapped: {e}"
+            )),
         }
         let epoch = inner.epoch.load(SeqCst) + 1;
         new.epoch.store(epoch, SeqCst);

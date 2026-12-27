@@ -36,8 +36,8 @@ itself (#1444); these changes are what it still lacks:
    class without such a name is written as an `rdf:type` property.
 
 7. **An unknown `rdf:parseType` is read as `Literal`** (#2272), as section 7.2.20 of RDF/XML
-   says, with a warning on standard error for each value (10 at most). Upstream leaves the
-   property out without a word.
+   says, with a warning on standard error for each value (10 at most), or to the handler of
+   `set_warning_handler` (#2238). Upstream leaves the property out without a word.
 
 8. **An XML literal may be empty** (#2251), and **`xml:lang=""` switches the language off**
    (#2259). Upstream refuses both.

@@ -99,7 +99,11 @@ fn initialize(call: &Call<'_>, params: &Value) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
-        "serverInfo": { "name": "TripleTrail", "version": env!("CARGO_PKG_VERSION") },
+        // The protocol asks for a version, also with `--hide-version`.
+        "serverInfo": {
+            "name": "TripleTrail",
+            "version": if call.context.hides_version { "hidden" } else { env!("CARGO_PKG_VERSION") },
+        },
         "instructions": format!(
             "The RDF dataset {name}, read with SPARQL. To find your way in it: \
              1. dataset_summary: what it holds (counts, classes, properties, vocabularies, \
