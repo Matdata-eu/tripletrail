@@ -495,7 +495,8 @@ window.TripleTrailAccess = (function () {
           rows.push(el("tr", {},
             el("th", { scope: "row" }, who(p)),
             el("td", {}, ruleLabel(r.rule), nativeMarks([RULES().nativeRule(r.rule.replace(/^sg:/, ""), offered.nativeTerms)].filter(Boolean))),
-            el("td", {}, shape ? el("details", {}, el("summary", { title: r.shape }, short(r.shape)), el("pre", { class: "access-turtle" }, shape.turtle)) : el("span", { title: r.shape }, short(r.shape))),
+            el("td", {}, shape ? el("details", {}, el("summary", { title: r.shape }, short(r.shape)), el("pre", { class: "access-turtle" }, shape.turtle)) : el("span", { title: r.shape }, short(r.shape)),
+              shape && shape.copyOf ? copyNote(shape, r.rule.replace(/^sg:/, ""), p.id) : null),
             el("td", {}, editable && shape && shape.form ? el("button", { type: "button", class: "btn small", title: "Open this rule's shape in the builder",
               onclick: () => openInBuilder(shape, r.rule.replace(/^sg:/, ""), p.id) }, "Edit") : null,
             editable ? el("button", { type: "button", class: "btn small", onclick: async () => {
@@ -515,10 +516,90 @@ window.TripleTrailAccess = (function () {
         : el("p", { class: "muted" }, "No policy of this dataset has row rules: whoever reads a graph sees all of it.");
     };
 
+    // ---- copies of the dataset's own shapes (enterprise#330) ----
+    // A rule never uses the dataset's shape itself: whoever changes that one to validate the
+    // data would change who sees it. The page says what became of the source of a copy.
+    const nameOf = (iri) => { const s = (offered.datasetShapes || []).find((x) => x.shape === iri); return (s && s.label) || short(iri); };
+    const copyNote = (shape, kind, policy) => {
+      const c = shape.copyOf, source = el("span", { title: c.shape }, nameOf(c.shape));
+      const why = (c.refused || {})[kind];
+      if (c.state === "same") return el("p", { class: "muted small" }, "A copy of the dataset's shape ", source, ", the same as it is now.");
+      if (c.state === "gone") return el("p", { class: "access-about small" }, "A copy of ", source, ", which the dataset's shapes no longer have. The rule goes on with the copy.");
+      if (c.state !== "changed") return el("p", { class: "access-about small" }, "A copy of ", source, ". The dataset's shapes cannot be read now: " + (c.error || "unknown") + ".");
+      return el("div", { class: "access-about small" }, el("p", {}, "A copy of ", source, ". The dataset's shape and the copy now differ; the rule uses the copy."),
+        c.turtle && c.was != null ? el("details", {}, el("summary", {}, "Show the difference"), diffView(diffLines(c.was, c.turtle))) : null,
+        why ? el("p", {}, "The dataset's version cannot be used for this rule: " + why + ".")
+          : editable && c.turtle ? el("button", { type: "button", class: "btn small", onclick: () => takeOver(shape, kind, policy) }, "Take the dataset's version over") : null);
+    };
+    /** Opens the builder with the dataset's version of a copy, to preview and save. */
+    const takeOver = (shape, kind, policy) => {
+      Object.assign(state, { kind, policy, from: null, existing: "", id: shape.id, editing: shape.id, edited: false, open: true, picking: false, template: "", filled: "",
+        turtle: shape.copyOf.turtle, error: "", copy: { shape: shape.copyOf.shape, withoutValue: shape.copyOf.withoutValue || [] } });
+      callerFromPolicy();
+      draw();
+      builder.scrollIntoView({ block: "nearest" });
+      refocus("Preview as agent");
+    };
+    /** Fills the builder with a copy of the dataset's shape `s`. */
+    const useCopy = async (s) => {
+      const same = offered.shapes.find((x) => x.copyOf && x.copyOf.shape === s.shape && x.copyOf.state === "same");
+      if (same) { pick({ existing: same.id }); return; }
+      const id = RULES().shapeId(name, "copy", s.shape, offered.shapes.map((x) => x.id));
+      try {
+        const c = await ui.api("GET", `/$/access/datasets/${ds}/shapes`, { params: { copy: s.shape, id } });
+        pick({ id, turtle: c.turtle, copy: { shape: s.shape, withoutValue: c.withoutValue || [] } });
+      } catch (e) { ui.fail(e); }
+    };
+    /** The builder with another shape: an existing one, a copy, or with nothing given a new one. */
+    const pick = (chosen) => {
+      Object.assign(state, { existing: "", id: "", editing: "", from: null, edited: false, copy: null, picking: false, error: "" }, chosen);
+      drawBuilder();
+      const at = builder.querySelector(".access-pick summary");
+      if (at) at.focus();
+    };
+    /** "Use an existing shape": the policy file's shapes and the dataset's, by name. */
+    const picker = () => {
+      const about = (classes) => el("span", { class: "muted small" }, classes && classes.length ? " about " + classes.map(short).join(", ") : " names no class");
+      const fits = (text) => !state.sought || text.join(" ").toLowerCase().includes(state.sought.toLowerCase());
+      const lists = el("div", { class: "access-shapes", role: "region", "aria-label": "Shapes to use", tabindex: "0" });
+      const group = (title, all, shown, none) => el("section", {}, el("h4", {}, title),
+        shown.length ? el("ul", {}, shown) : el("p", { class: "muted small" }, all.length ? "No shape here has that in its name." : none));
+      const drawLists = () => {
+        const own = offered.shapes, theirs = offered.datasetShapes || [];
+        fill(lists,
+          group("In the policy file", own, own.filter((x) => fits([x.label || "", x.id, ...(x.classes || [])])).map((x) => el("li", {},
+            el("button", { type: "button", class: "btn small", title: x.id, "aria-pressed": String(state.existing === x.id), onclick: () => pick({ existing: x.id }) }, x.label || short(x.id)), about(x.classes))),
+            "The policy file has no shapes yet."),
+          group("The dataset's shapes", theirs, theirs.filter((x) => fits([x.label || "", x.shape, ...x.classes])).map((x) => {
+            const why = x.refused[state.kind], label = x.label || short(x.shape);
+            return el("li", {}, why ? el("span", { title: x.shape }, label)
+              : el("button", { type: "button", class: "btn small", title: x.shape, "aria-pressed": String(!!state.copy && state.copy.shape === x.shape), onclick: () => useCopy(x) }, label), about(x.classes),
+              why ? el("p", { class: "muted small" }, "Not for this rule: " + why + ".") : null);
+          }), offered.datasetShapesError ? "They cannot be read now: " + offered.datasetShapesError
+            : "The dataset has no shapes of its own. Those written on the Shapes page, or loaded with the data, are listed here."));
+      };
+      drawLists();
+      return el("details", { class: "access-pick", open: state.picking, ontoggle: (e) => { state.picking = e.target.open; } }, el("summary", {}, "Use an existing shape"),
+        el("p", { class: "muted small" }, "A shape of the dataset is copied into the policy file. Later changes to it do not change the rule; this page then shows the difference."),
+        el("input", { type: "search", "aria-label": "Search the shapes by name", placeholder: "name or class", value: state.sought, oninput: (e) => { state.sought = e.target.value.trim(); drawLists(); } }),
+        lists);
+    };
+    /** The copy that is about to be saved: what it is, and what validation lets pass. */
+    const copyView = () => {
+      const c = state.copy, why = ((offered.datasetShapes || []).find((x) => x.shape === c.shape) || { refused: {} }).refused[state.kind];
+      return [
+        why ? el("p", { class: "error small", role: "alert" }, "This shape cannot be used for this rule: " + why + ".") : null,
+        el("p", { class: "access-about", role: "note" }, "A copy of the dataset's shape ", el("span", { title: c.shape }, nameOf(c.shape)), ", as it will be kept in the policy file. Later changes to the dataset's shape do not change the rule."),
+        !/sh:target/.test(state.turtle) ? el("p", { class: "access-about small", role: "note" }, "The shape names no class, so the rule is about every resource.") : null,
+        state.kind !== "hideProperties" && c.withoutValue.length ? el("p", { class: "access-about small", role: "note" },
+          `A resource with no ${c.withoutValue.map(short).join(", no ")} at all also meets this shape: validation lets a missing value pass. To leave those out, the shape needs sh:minCount 1 there.`) : null,
+        el("pre", { class: "access-turtle" }, state.turtle)];
+    };
+
     // ---- the builder ----
     // `anyOf`: the "any of" groups (sh:or, enterprise#119). `editing`: the IRI of the saved
     // shape opened in the builder, which saving rewrites; "" for a new shape.
-    const state = { policy: (policies.find((p) => p.id) || {}).id || "", kind: "visibleIf", target: "", conditions: [], anyOf: [], properties: [], existing: "", editing: "", turtle: "", edited: false, open: false, template: "", filled: "" };
+    const state = { policy: (policies.find((p) => p.id) || {}).id || "", kind: "visibleIf", target: "", conditions: [], anyOf: [], properties: [], existing: "", editing: "", turtle: "", edited: false, open: false, template: "", filled: "", copy: null, picking: false, sought: "" };
     let props = [];
     const kindOf = (path) => RULES().valueKind(props.find((p) => p.path === path[path.length - 1]));
     const loadProps = async () => {
@@ -530,7 +611,7 @@ window.TripleTrailAccess = (function () {
       } catch { props = []; }
     };
     const regenerate = () => {
-      if (state.edited || state.existing) return;
+      if (state.edited || state.existing || state.copy) return;
       try {
         const taken = offered.shapes.map((s) => s.id);
         state.id = state.id || RULES().shapeId(name, state.kind, state.target, taken);
@@ -551,7 +632,7 @@ window.TripleTrailAccess = (function () {
         kind = used || (state.kind === "hideProperties" ? "visibleIf" : state.kind);
       }
       Object.assign(state, { kind, target: f.target, conditions: f.conditions.map(copy), anyOf: f.anyOf.map((g) => g.map(copy)), properties: [...f.properties],
-        existing: "", id: shape.id, editing: shape.id, edited: false, open: true, template: "", filled: "" });
+        existing: "", id: shape.id, editing: shape.id, edited: false, open: true, template: "", filled: "", copy: null });
       if (policy) { state.policy = policy; callerFromPolicy(); }
       await loadProps();
       draw();
@@ -608,7 +689,7 @@ window.TripleTrailAccess = (function () {
         }
         if (await saveRules(p, c.policy.rowRules)) ui.toast("Row rule saved.", "good");
         offered = await ui.api("GET", `/$/access/datasets/${ds}/shapes`);
-        Object.assign(state, { conditions: [], anyOf: [], properties: [], existing: "", id: "", editing: "", from: null, edited: false, filled: "" });
+        Object.assign(state, { conditions: [], anyOf: [], properties: [], existing: "", id: "", editing: "", from: null, edited: false, filled: "", copy: null });
         draw();
       } catch (e) { ui.fail(e); }
     };
@@ -631,7 +712,7 @@ window.TripleTrailAccess = (function () {
     let given = {};
     const startTemplate = (id) => {
       given = { path: "", chosen: new Set(), other: "", date: new Date().toISOString().slice(0, 10) };
-      Object.assign(state, { template: id, filled: "", existing: "", id: "", editing: "", from: null, edited: false });
+      Object.assign(state, { template: id, filled: "", existing: "", id: "", editing: "", from: null, edited: false, copy: null });
       offerFor(id);
     };
     /** Fills in what the data suggests for template `id`: its likely property. */
@@ -748,16 +829,19 @@ window.TripleTrailAccess = (function () {
         state.filled ? el("p", { class: "access-about", role: "status" }, `Filled in from "${state.filled}". Check the rule, preview it for a caller, then save it.`,
           readsNothing ? " The policy reads no graph yet: choose what it reads in the table above." : "") : null,
         el("div", { class: "access-row" },
-          el("label", {}, "Rule ", select("Rule", state.kind, RULES().KINDS.map((k) => [k.kind, RULES().nativeRule(k.kind, offered.nativeTerms) ? `${k.label} (TripleTrail only)` : k.label]), (v) => { state.kind = v; if (!state.editing) state.id = ""; drawBuilder(); }))),
+          el("label", {}, "Rule ", select("Rule", state.kind, RULES().KINDS.map((k) => [k.kind, RULES().nativeRule(k.kind, offered.nativeTerms) ? `${k.label} (TripleTrail only)` : k.label]), (v) => { state.kind = v; if (!state.editing && !state.copy) state.id = ""; drawBuilder(); }))),
         el("p", { class: "muted small" }, kind.help),
         nativeMarks([RULES().nativeRule(state.kind, offered.nativeTerms)].filter(Boolean)),
-        offered.shapes.length ? el("div", { class: "access-row" }, el("label", {}, "Shape ", select("Shape", state.existing,
-          [["", state.editing ? `${short(state.editing)}, changed here` : "a new shape, built here"], ...offered.shapes.map((x) => [x.id, short(x.id)])], (v) => { state.existing = v; drawBuilder(); })),
+        el("div", { class: "access-row" },
+          el("span", {}, "Shape: ", el("strong", { class: "access-shape", title: state.existing || (state.copy && state.copy.shape) || state.editing || "" }, state.existing ? (shapeOf(state.existing) || {}).label || short(state.existing)
+            : state.copy ? `a copy of ${nameOf(state.copy.shape)}` : state.editing ? `${short(state.editing)}, changed here` : "a new shape, built here")),
           state.existing && (shapeOf(state.existing) || {}).form && editable ? el("button", { type: "button", class: "btn small", onclick: () => openInBuilder(shapeOf(state.existing), state.kind) }, "Open in the builder") : null,
-          state.editing && !state.existing ? el("button", { type: "button", class: "btn small", onclick: () => { Object.assign(state, { id: "", editing: "", from: null }); drawBuilder(); } }, "Save as a new shape instead") : null) : null,
+          state.existing || state.copy ? el("button", { type: "button", class: "btn small", onclick: () => pick({}) }, "Build a new shape instead")
+            : state.editing ? el("button", { type: "button", class: "btn small", onclick: () => { Object.assign(state, { id: "", editing: "", from: null }); drawBuilder(); } }, "Save as a new shape instead") : null),
+        picker(),
         state.editing && !state.existing ? el("p", { class: "muted small", role: "note" },
           `Saving rewrites the shape ${short(state.editing)} for every rule that uses it (${((shapeOf(state.editing) || {}).usedBy || []).length}).`) : null,
-        state.existing ? el("pre", { class: "access-turtle" }, (shapeOf(state.existing) || {}).turtle || "") : [
+        state.existing ? el("pre", { class: "access-turtle" }, (shapeOf(state.existing) || {}).turtle || "") : state.copy ? copyView() : [
           el("div", { class: "access-row" }, el("label", {}, state.kind === "hideProperties" ? "On resources of " : "Resources of ",
             select("Class", state.target, [["", state.kind === "hideProperties" ? "every class" : "choose a class"], ...classOptions()],
               async (v) => { state.target = v; if (!state.editing) state.id = ""; await loadProps(); drawBuilder(); }))),

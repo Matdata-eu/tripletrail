@@ -29,6 +29,7 @@ const { describe } = require(join(ui, "test", "turtle-graph.js"));
 const north = examples.find((e) => e.name === "NorthStaffOrMyself");
 
 const RAIL = "https://example.org/rail#";
+const SHAPES = "https://example.org/rail/shapes#";
 const dir = mkdtempSync(join(tmpdir(), "tt-row-rules-"));
 const policies = join(dir, "policies.ttl");
 let server;
@@ -48,7 +49,18 @@ pol:InNorth a sh:NodeShape ; sh:targetClass rv:Asset ;
     auth: { anonymous: true, apiKeys: [{ sha256: "16175223c8ddce5ace0493c948569c211b03c4c6bb3d3e484434999448cffe01", agent: "https://example.org/people/admin", groups: ["tripletrail:admin"] }] },
     datasets: { ds: { policies: ["policies.ttl"] } },
   }));
-  server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", network, "--auth-config", join(dir, "auth.json")], { stdio: ["ignore", "pipe", "pipe"] });
+  // Shapes in the data, written to validate it (enterprise#330).
+  const shapes = join(dir, "shapes.ttl");
+  writeFileSync(shapes, `@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rail: <${RAIL}> . @prefix ex: <${SHAPES}> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:KnownLines a sh:NodeShape ; rdfs:label "Sections of a known line" ; sh:targetClass rail:Section ;
+  sh:property ex:line .
+ex:line a sh:PropertyShape ; sh:path rail:line ; sh:in ( "25" "36" ) ; sh:message "An unknown line" .
+ex:Resting a sh:NodeShape ; sh:targetClass rail:Section ; sh:deactivated true ;
+  sh:property [ sh:path rail:line ; sh:minCount 1 ] .
+`);
+  server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", network, "--load", shapes, "--auth-config", join(dir, "auth.json")], { stdio: ["ignore", "pipe", "pipe"] });
   base = await new Promise((resolve, reject) => {
     let seen = "";
     const look = (chunk) => {
@@ -97,12 +109,19 @@ async function open(t) {
   return page;
 }
 
+/** Chooses a shape by its name in "Use an existing shape". */
+async function useShape(rows, name) {
+  const summary = rows.locator(".access-pick summary");
+  if (!(await rows.getByLabel("Search the shapes by name").isVisible())) await summary.click();
+  await rows.locator(".access-shapes").getByRole("button", { name, exact: true }).click();
+}
+
 test("a saved shape with sh:or opens in the builder with its \"any of\" group", async (t) => {
   const page = await open(t);
   await page.goto(base + "/$/ui/access/ds");
   const rows = page.locator(".access-rows");
   await rows.getByText("Add or change a row rule").click();
-  await rows.getByLabel("Shape", { exact: true }).selectOption(north.id);
+  await useShape(rows, "NorthStaffOrMyself");
   await rows.getByRole("button", { name: "Open in the builder" }).click();
 
   // The class, no "all of" condition, and one group of two conditions.
@@ -148,7 +167,7 @@ test("terms only TripleTrail enforces are marked, and read-only rules are not", 
   const marks = rows.locator(".access-native");
 
   // A read-only rule built from sparql-guard's example: no mark.
-  await rows.getByLabel("Shape", { exact: true }).selectOption(north.id);
+  await useShape(rows, "NorthStaffOrMyself");
   await rows.getByRole("button", { name: "Open in the builder" }).click();
   await rows.getByRole("group", { name: "Any of these (group 1)" }).waitFor();
   assert.equal(await marks.count(), 0);
@@ -169,7 +188,7 @@ test("terms only TripleTrail enforces are marked, and read-only rules are not", 
   assert.equal(await marks.count(), 0);
 
   // A saved shape with a transitive path is plain sparql-guard too: no mark.
-  await rows.getByLabel("Shape", { exact: true }).selectOption("https://example.org/rail/policy/InNorth");
+  await useShape(rows, "InNorth");
   await rows.locator("pre", { hasText: "sh:zeroOrMorePath" }).waitFor();
   assert.equal(await marks.count(), 0);
 });
@@ -263,6 +282,125 @@ test("a template says when no property of the class fits, and works on a phone",
   await rows.getByLabel("Start from").selectOption("own");
   await rows.getByRole("button", { name: "Cancel" }).click();
   await rows.getByLabel("Rule", { exact: true }).waitFor();
+});
+
+/** The shapes answer as an enterprise server gives it: the open build has no rules, so it says of
+ *  every shape that it needs one. Its other reasons stay. */
+async function enterpriseShapes(page) {
+  await page.route("**/$/access/datasets/ds/shapes*", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    const body = await response.json();
+    const clear = (refused) => Object.fromEntries(Object.entries(refused || {}).filter(([, why]) => !/Enterprise/.test(why)));
+    for (const s of body.datasetShapes || []) s.refused = clear(s.refused);
+    for (const s of body.shapes || []) if (s.copyOf) s.copyOf.refused = clear(s.copyOf.refused);
+    return route.fulfill({ response, json: body });
+  });
+}
+const update = async (text) => {
+  const r = await fetch(`${base}/ds/update`, { method: "POST", body: `PREFIX sh: <http://www.w3.org/ns/shacl#> PREFIX ex: <${SHAPES}> ${text}`,
+    headers: { "Content-Type": "application/sparql-update", Authorization: "Bearer admin-secret" } });
+  assert.ok(r.ok, await r.text());
+};
+
+test("a shape of the dataset is found by name, copied, and compared with its source (enterprise#330)", async (t) => {
+  const page = await open(t);
+  await enterpriseShapes(page);
+  const sent = [];
+  // The policy's rule, which the open build would refuse to load.
+  const rules = [];
+  await page.route("**/$/access", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const d of body.datasets) for (const p of d.policies) if (/Planners$/.test(p.id || "")) p.rowRules = [...rules];
+    return route.fulfill({ response, json: body });
+  });
+  await page.route("**/$/access/datasets/ds/policies", (route) => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    rules.splice(0, rules.length, ...body.rowRules);
+    return route.fulfill({ json: { policy: body } });
+  });
+  await page.goto(base + "/$/ui/access/ds");
+  const rows = page.locator(".access-rows");
+  await rows.getByText("Add or change a row rule").click();
+
+  // With the keyboard: open the list, search, and choose.
+  await rows.locator(".access-pick summary").focus();
+  await page.keyboard.press("Enter");
+  const theirs = rows.locator(".access-shapes section", { has: page.getByRole("heading", { name: "The dataset's shapes" }) });
+  const own = rows.locator(".access-shapes section", { has: page.getByRole("heading", { name: "In the policy file" }) });
+  await own.getByRole("button", { name: "InNorth" }).waitFor();
+  // One that cannot be a rule is there with the reason, and nothing to press.
+  await theirs.getByText("Not for this rule: It is deactivated.").waitFor();
+  assert.equal(await theirs.getByRole("button", { name: "Resting" }).count(), 0);
+  await rows.getByLabel("Search the shapes by name").focus();
+  await page.keyboard.type("known li");
+  assert.equal(await theirs.getByRole("listitem").count(), 1);
+  await own.getByText("No shape here has that in its name.").waitFor();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+
+  // The page says that it is a copy, and what validation lets pass.
+  await rows.getByText("a copy of Sections of a known line", { exact: true }).waitFor();
+  await rows.getByText("Later changes to the dataset's shape do not change the rule.").waitFor();
+  await rows.getByText("A resource with no line at all also meets this shape").waitFor();
+  assert.equal(await rows.locator(".access-pick summary").evaluate((e) => e === document.activeElement), true, "the focus stays in the builder");
+  await rows.getByRole("button", { name: "Save rule" }).click();
+  await page.getByText("Row rule saved.").waitFor();
+  const [rule] = sent[0].rowRules;
+  assert.equal(rule.rule, "sg:visibleIf");
+  const file = () => readFileSync(policies, "utf8");
+  assert.ok(file().includes(`wasDerivedFrom> <${SHAPES}KnownLines>`), file());
+
+  // The rule is listed as a copy that is the same, then the source changes.
+  await rows.getByText("the same as it is now.").waitFor();
+  const before = file();
+  await update("DELETE { ?l <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> \"36\" } INSERT { ?l <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> \"99\" } WHERE { ?l <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> \"36\" }");
+  await page.reload();
+  await rows.getByText("The dataset's shape and the copy now differ; the rule uses the copy.").waitFor();
+  await rows.getByText("Show the difference").click();
+  assert.match(await rows.locator(".access-diff .add").textContent(), /"25" "99"/);
+  assert.match(await rows.locator(".access-diff .del").textContent(), /"25" "36"/);
+  assert.equal(file(), before, "nothing changes by itself");
+
+  // Taking it over is a change to preview and save.
+  let previewed;
+  await page.route("**/$/access/datasets/ds/preview", (route) => {
+    previewed = route.request().postDataJSON();
+    return route.fulfill({ json: { read: true, classes: [] } });
+  });
+  await rows.getByRole("button", { name: "Take the dataset's version over" }).click();
+  await rows.getByText(/^Saving rewrites the shape/).waitFor();
+  assert.equal(file(), before);
+  await rows.getByRole("button", { name: "Preview" }).click();
+  await rows.getByText("Nothing this caller sees would change.").waitFor();
+  assert.match(previewed.shapes[0].turtle, /"99"/);
+  await rows.getByRole("button", { name: "Save rule" }).click();
+  await rows.getByText("the same as it is now.").waitFor();
+  assert.match(file(), /"25" "99"/);
+  assert.deepEqual(rules, [rule], "the same rule, with the shape's new version");
+
+  // And without the source, the rule goes on.
+  await update("DELETE WHERE { ex:KnownLines ?p ?o }");
+  await page.reload();
+  await rows.getByText("which the dataset's shapes no longer have. The rule goes on with the copy.").waitFor();
+});
+
+test("the list of shapes says when the dataset has none, on a phone", async (t) => {
+  const page = await open(t);
+  await page.route("**/$/access/datasets/ds/shapes*", async (route) => {
+    const response = await route.fetch();
+    return route.fulfill({ response, json: { ...(await response.json()), datasetShapes: [] } });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(base + "/$/ui/access/ds");
+  const rows = page.locator(".access-rows");
+  await rows.getByText("Add or change a row rule").click();
+  await rows.locator(".access-pick summary").click();
+  await rows.getByText("The dataset has no shapes of its own.").waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "the page scrolls sideways");
 });
 
 test("the Access pages say what they are for, with the guide's chapter (#1222)", async (t) => {

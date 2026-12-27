@@ -956,10 +956,12 @@ fn shapes(
             // `form`: the builder's fields for it (enterprise#119), or null when the
             // builder could not write it back as it is.
             let mut shape = json!({ "id": id, "turtle": turtle, "form": form, "usedBy": used });
-            if let (true, Ok(iri)) = (listed, NamedNode::new(&id))
-                && let Some(source) = shape_copies::source(&iri, &triples)
-            {
-                shape["copyOf"] = copy_of(&iri, &triples, &source, written.as_ref());
+            if let (true, Ok(iri)) = (listed, NamedNode::new(&id)) {
+                shape["label"] = json!(shape_copies::label(&triples.iter().collect(), &iri));
+                shape["classes"] = json!(shape_copies::classes(&iri, &triples));
+                if let Some(source) = shape_copies::source(&iri, &triples) {
+                    shape["copyOf"] = copy_of(&iri, &triples, &source, written.as_ref());
+                }
             }
             shapes.push(shape);
         }

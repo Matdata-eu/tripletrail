@@ -749,6 +749,11 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .access-ticks { display: flex; flex-wrap: wrap; gap: 4px 16px; max-height: 220px; overflow-y: auto; }
 .access-ticks label { white-space: nowrap; }
 .access-about { max-width: 70ch; margin: 0; }
+.access-shapes { max-height: 320px; overflow-y: auto; margin-top: 8px; }
+.access-shapes ul { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+.access-shapes h4 { margin: 8px 0 6px; }
+.access-shapes p { margin: 2px 0 0; }
+.access-shapes button { max-width: 100%; overflow-wrap: anywhere; white-space: normal; text-align: left; }
 .access-other { display: grid; gap: 4px; max-width: 640px; }
 .access-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
 .access-num { text-align: right; font-variant-numeric: tabular-nums; }
