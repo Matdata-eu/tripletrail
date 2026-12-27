@@ -4,7 +4,8 @@ Base: oxjsonld 0.2.8
 
 This is [oxjsonld](https://crates.io/crates/oxjsonld) 0.2.8, Oxigraph's JSON-LD parser and
 serializer (MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`),
-used through `[patch.crates-io]` in the workspace, `python/Cargo.toml` and `fuzz/Cargo.toml`.
+built as
+`tripletrail-oxjsonld`, a name of its own (#1879).
 Every change is marked with a `tripletrail:` comment. All of them keep what a document can take
 in bounds:
 

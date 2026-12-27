@@ -10,7 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-oxigraph = { version = "0.5.14", default-features = false }
+oxigraph = { package = "tripletrail-oxigraph", path = "../vendor/oxigraph", version = "0.5.14", default-features = false }
 tripletrail = { path = "../crates/tripletrail" }
 tripletrail-geo = { path = "../crates/tripletrail-geo" }
 tripletrail-routing = { path = "../crates/tripletrail-routing" }
@@ -57,15 +57,6 @@ test = false
 doc = false
 bench = false
 
-# The optimizer the store installs its estimates in (see vendor/sparopt/TRIPLETRAIL.md), and the
-# evaluator (see vendor/spareval/TRIPLETRAIL.md).
 [patch.crates-io]
-spargebra = { path = "../vendor/spargebra" }
-sparopt = { path = "../vendor/sparopt" }
-spareval = { path = "../vendor/spareval" }
-oxjsonld = { path = "../vendor/oxjsonld" }
-oxrdfxml = { path = "../vendor/oxrdfxml" }
-oxttl = { path = "../vendor/oxttl" }
-sparesults = { path = "../vendor/sparesults" }
 # i_overlay 4.5.2, the overlays behind `geo`: see vendor/i_overlay/TRIPLETRAIL.md.
 i_overlay = { path = "../vendor/i_overlay" }

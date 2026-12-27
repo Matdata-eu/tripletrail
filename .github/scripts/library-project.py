@@ -10,6 +10,9 @@ A block after `<!-- library-example: NAME -->` is the body of a function that ge
 with an empty store in memory and `dir`, an empty folder. They are built as one more program,
 which runs them one after another: an example says with `assert!` what it does.
 
+Then the project gets an `oxigraph` of its own next to `tripletrail`, on the line that the page
+gives, and a program that passes a term of the one to the other (#1879).
+
 Usage: .github/scripts/library-project.py
 """
 
@@ -33,6 +36,21 @@ fn {name}(engine: &tripletrail::Engine, dir: &std::path::Path) -> Result<(), Box
 CALL = '''    let dir = std::path::Path::new("{name}");
     std::fs::create_dir(dir)?;
     {name}(&tripletrail::Engine::new_tripletrail(), dir).map_err(|e| format!("{name}: {{e}}"))?;
+'''
+OWN_OXIGRAPH = '''
+use oxigraph::model::{GraphName, NamedNode, Quad};
+use oxigraph::store::Store;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let node = NamedNode::new("urn:station")?;
+    let quad = Quad::new(node.clone(), node.clone(), node, GraphName::DefaultGraph);
+    let own = Store::new()?;
+    own.insert(&quad)?;
+    let engine = tripletrail::Engine::new_tripletrail();
+    engine.insert(&own.iter().next().ok_or("no quad")??)?;
+    println!("{}", quad.subject);
+    Ok(())
+}
 '''
 PACKAGE = '[package]\nname = "library-project"\nversion = "0.1.0"\nedition = "2024"\n\n'
 
@@ -66,6 +84,9 @@ def main():
         sys.exit(f"{PAGE}: expected the blocks Cargo.toml and src/main.rs, found {sorted(blocks)}")
     manifest = tomllib.loads(blocks["Cargo.toml"])
     crates = {**manifest["dependencies"], **manifest["patch"]["crates-io"]}
+    own = re.search(r"^ *(oxigraph = .*)$", PAGE.read_text(), re.M)
+    if not own:
+        sys.exit(f"{PAGE}: no line for an `oxigraph` of the project's own")
     if len({(c["git"], c["tag"]) for c in crates.values()}) != 1:
         sys.exit(f"{PAGE}: the crates are not all of one repository and tag")
 
@@ -85,6 +106,10 @@ def main():
         (project / "Cargo.lock").write_bytes((ROOT / "Cargo.lock").read_bytes())
         printed = run(project, "library-project")
         run(project, "page_examples")
+        with_own = cargo_toml.replace("[dependencies]\n", f"[dependencies]\n{own[1]}\n", 1)
+        (project / "Cargo.toml").write_text(PACKAGE + with_own)
+        (project / "src" / "bin" / "own_oxigraph.rs").write_text(OWN_OXIGRAPH)
+        run(project, "own_oxigraph")
     if printed != EXPECTED:
         sys.exit(f"The program of docs/library.md printed {printed!r}, not {EXPECTED}")
     print("The project of docs/library.md and its examples build and run.")

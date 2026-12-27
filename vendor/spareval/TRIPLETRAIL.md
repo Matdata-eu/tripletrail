@@ -3,8 +3,8 @@
 Base: spareval 0.2.10
 
 This is [spareval](https://crates.io/crates/spareval) 0.2.10 (#1340, #1444), Oxigraph's SPARQL evaluator
-(MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`), used through
-`[patch.crates-io]` in the workspace, `python/Cargo.toml` and `fuzz/Cargo.toml`. Every change
+(MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`), built as
+`tripletrail-spareval`, a name of its own (#1879). Every change
 is marked with a `tripletrail:` comment. Besides those, `Cargo.toml` asks for `thiserror` 2 (the
 version the rest of the workspace uses).
 
