@@ -2357,6 +2357,19 @@ fn label_values(
     Ok(())
 }
 
+/// The query for the labels `?l` of the IRIs `values`, as `?v`, for [`labels_of`].
+///
+/// The label properties as `VALUES`, not a path: the path `a|b` reads every label of the store
+/// before the values join it (on 300,000 labels, 35 ms against 3 ms; seconds on RINF).
+fn labels_query(values: &str) -> String {
+    format!(
+        "SELECT ?v ?l WHERE {{ VALUES ?v {{ {values} }} \
+           VALUES ?p {{ <http://www.w3.org/2000/01/rdf-schema#label> \
+           <http://www.w3.org/2004/02/skos/core#prefLabel> }} \
+           ?v ?p ?l FILTER(isLiteral(?l)) }}"
+    )
+}
+
 /// The labels of those of `iris` that are IRIs and have one: the `rdfs:label` or
 /// `skos:prefLabel` that suits a reader of `lang` best ([`label_rank`]), without what `strip`
 /// matches (#260). Kept for the data version and language, those without a label too, so
@@ -2399,21 +2412,7 @@ pub(crate) fn labels_of(
     let mut best: HashMap<String, (u8, String)> = HashMap::new();
     for batch in iris.chunks(LABEL_BATCH) {
         let values: Vec<String> = batch.iter().map(|i| format!("<{i}>")).collect();
-        let rows = run(
-            entry,
-            &format!(
-                // The label properties as `VALUES`, not a path: the path `a|b` reads every
-                // label of the store before the values join it (on 300,000 labels, 35 ms
-                // against 3 ms; seconds on RINF).
-                "SELECT ?v ?l WHERE {{ VALUES ?v {{ {} }} \
-                   VALUES ?p {{ <http://www.w3.org/2000/01/rdf-schema#label> \
-                   <http://www.w3.org/2004/02/skos/core#prefLabel> }} \
-                   ?v ?p ?l FILTER(isLiteral(?l)) }}",
-                values.join(" ")
-            ),
-            timeout,
-            view,
-        )?;
+        let rows = run(entry, &labels_query(&values.join(" ")), timeout, view)?;
         for row in rows {
             let (Some(Term::NamedNode(v)), Some(Term::Literal(l))) = (&row[0], &row[1]) else {
                 continue;

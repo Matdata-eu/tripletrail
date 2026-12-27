@@ -2130,6 +2130,20 @@ curl -s 'http://localhost:7878/ds/tiles/features?collection=Station&bbox=4.3,50.
 "total":3
 ```
 
+A search by name lists the best matches first with `sort=match`: the features whose label is
+the text itself, then the labels that start with it, then those with all its words. Accents
+and punctuation don't matter, so this finds Liège-Guillemins as an equal name:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/features?collection=Station&q=liege+guillemins&sort=match' | grep -o '"label":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"label":"Liège-Guillemins"
+```
+
 ### Draw an area, measure and read coordinates
 
 The Map page's **Tools** button opens a panel with three parts.
