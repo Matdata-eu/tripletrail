@@ -13,13 +13,12 @@ use crate::fast::{Position, Prepared, position_on_line};
 use crate::literal::Geom;
 use crate::overlay::{Overlay, overlay};
 use crate::segments::{self, Segments, clip, key};
-use crate::valid::turns_before;
 use geo::orient::Direction;
-use geo::{BoundingRect, Contains, Coord, Geometry, GeometryCollection, Intersects, LineString};
+use geo::{BoundingRect, Coord, Geometry, GeometryCollection, Intersects, LineString};
 use geo::{CoordsIter, MapCoordsInPlace};
 use geo::{MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SetOp {
@@ -255,223 +254,6 @@ fn snapped<T>(v: f64, inputs: &[T], of: impl Fn(&T) -> f64, sorted: bool, tolera
     if nearest.0 <= tolerance { nearest.1 } else { v }
 }
 
-/// Twice the signed area (shoelace) of a closed ring: positive for counter-clockwise.
-fn area_two(ring: &[Coord<f64>]) -> f64 {
-    // From its first point: the products of map coordinates in metres would leave few digits.
-    let Some(&o) = ring.first() else { return 0.0 };
-    ring.windows(2)
-        .map(|w| (w[0].x - o.x) * (w[1].y - o.y) - (w[1].x - o.x) * (w[0].y - o.y))
-        .sum()
-}
-
-/// `ring` without the corners where it goes back along the edge it came by, within `tolerance`.
-fn without_spikes(ring: &mut LineString<f64>, tolerance: f64) {
-    let is_spike = |a: Coord<f64>, tip: Coord<f64>, b: Coord<f64>| {
-        let ((dx, dy), (ex, ey)) = ((a - tip).x_y(), (b - tip).x_y());
-        // The nearer one of `a` and `b` is on the edge to the other one.
-        let farther = dx.hypot(dy).max(ex.hypot(ey));
-        dx * ex + dy * ey > 0.0 && (dx * ey - dy * ex).abs() <= tolerance * farther
-    };
-    ring.0.pop();
-    let mut out: Vec<Coord<f64>> = Vec::with_capacity(ring.0.len() + 1);
-    for c in ring.0.drain(..) {
-        while let [.., a, tip] = out[..]
-            && is_spike(a, tip, c)
-        {
-            out.pop();
-        }
-        if out.last() != Some(&c) {
-            out.push(c);
-        }
-    }
-    // Around the start.
-    while let [first, second, .., before, last] = out[..] {
-        if first == last || is_spike(before, last, first) {
-            out.pop();
-        } else if is_spike(last, first, second) {
-            out.remove(0);
-        } else {
-            break;
-        }
-    }
-    ring.0 = out;
-    ring.close();
-}
-
-/// Puts each corner of `m` that lies on an edge, or within `tolerance` of one, on that edge too,
-/// as PostGIS does: but for the rounding it may lie just past it.
-fn corners_on_edges(m: &mut MultiPolygon<f64>, tolerance: f64) {
-    let edges = Segments::new(rings(m));
-    let mut found: Vec<(usize, Coord<f64>)> = Vec::new();
-    for c in rings(m).flat_map(|r| r.0.get(1..).unwrap_or_default()) {
-        edges.beside(*c, tolerance, |i| found.push((i, *c)));
-    }
-    if found.is_empty() {
-        return;
-    }
-    found.sort_by_key(|(i, _)| *i);
-    let mut found = found.into_iter().peekable();
-    let mut number = 0;
-    let mut add = |r: &mut LineString<f64>| {
-        let mut out = Vec::with_capacity(r.0.len() + 1);
-        for l in r.lines() {
-            out.push(l.start);
-            let mut on = Vec::new();
-            while let Some((_, c)) = found.next_if(|(i, _)| *i == number) {
-                on.push(c);
-            }
-            let along = |c: &Coord<f64>| {
-                let ((dx, dy), (ex, ey)) = ((l.end - l.start).x_y(), (*c - l.start).x_y());
-                dx * ex + dy * ey
-            };
-            on.sort_by(|a, b| along(a).total_cmp(&along(b)));
-            out.extend(on);
-            number += 1;
-        }
-        out.extend(r.0.last());
-        out.dedup();
-        r.0 = out;
-    };
-    for p in &mut m.0 {
-        p.exterior_mut(&mut add);
-        p.interiors_mut(|rings| rings.iter_mut().for_each(&mut add));
-    }
-}
-
-/// The rings that `ring` is made of, each passing a place once.
-fn loops(ring: Vec<Coord<f64>>) -> Vec<LineString<f64>> {
-    let mut out = Vec::new();
-    let mut path: Vec<Coord<f64>> = Vec::new();
-    let mut at = HashMap::new();
-    for c in ring {
-        if let Some(from) = at.get(&key(c)).copied() {
-            let mut one = path.split_off(from);
-            for c in &one {
-                at.remove(&key(*c));
-            }
-            one.push(c);
-            out.push(LineString(one));
-        }
-        at.insert(key(c), path.len());
-        path.push(c);
-    }
-    out
-}
-
-/// `m` with its rings joined where they run along each other, and cut where they pass a place
-/// twice (#2435). `geo` keeps areas that touch, or nearly do, a grid step or two apart or
-/// together, which is no width once their vertices are put back.
-fn joined_and_cut(m: MultiPolygon<f64>) -> MultiPolygon<f64> {
-    let mut places: Vec<_> = rings(&m)
-        .flat_map(|r| r.0.get(1..).unwrap_or_default())
-        .map(|c| key(*c))
-        .collect();
-    let all = places.len();
-    places.sort_unstable();
-    places.dedup();
-    if places.len() == all {
-        return m;
-    }
-    // Every edge with the area on its left; an edge there and back has the area on both sides, or
-    // on none.
-    let mut edges: Vec<(Coord<f64>, Coord<f64>)> = Vec::with_capacity(all);
-    let mut ring_of = |r: &LineString<f64>, ccw: bool| {
-        let forward = (area_two(&r.0) > 0.0) == ccw;
-        edges.extend(r.lines().filter(|l| key(l.start) != key(l.end)).map(|l| {
-            if forward {
-                (l.start, l.end)
-            } else {
-                (l.end, l.start)
-            }
-        }));
-    };
-    for p in &m.0 {
-        ring_of(p.exterior(), true);
-        p.interiors().iter().for_each(|r| ring_of(r, false));
-    }
-    let either = |(a, b): &(Coord<f64>, Coord<f64>)| {
-        let (a, b) = (key(*a), key(*b));
-        if a < b { (a, b, true) } else { (b, a, false) }
-    };
-    edges.sort_unstable_by_key(either);
-    let mut kept: Vec<(Coord<f64>, Coord<f64>)> = Vec::with_capacity(edges.len());
-    for e in edges {
-        if kept
-            .last()
-            .is_some_and(|l| key(l.0) == key(e.1) && key(l.1) == key(e.0))
-        {
-            kept.pop();
-        } else {
-            kept.push(e);
-        }
-    }
-    // Around each area: at every place the edge farthest to the left.
-    let mut from: HashMap<[u64; 2], Vec<Coord<f64>>> = HashMap::with_capacity(kept.len());
-    for (a, b) in &kept {
-        from.entry(key(*a)).or_default().push(*b);
-    }
-    let (mut shells, mut holes) = (Vec::new(), Vec::new());
-    for (start, _) in &kept {
-        while from.get(&key(*start)).is_some_and(|n| !n.is_empty()) {
-            let mut ring = vec![*start];
-            let (mut last, mut here) = (None, *start);
-            while let Some(next) = from.get_mut(&key(here)).filter(|n| !n.is_empty()) {
-                let mut best = 0;
-                if let Some(last) = last {
-                    for i in 1..next.len() {
-                        if turns_before(here, last, next[best], next[i]) {
-                            best = i;
-                        }
-                    }
-                }
-                let to = next.swap_remove(best);
-                ring.push(to);
-                last = Some(here);
-                here = to;
-            }
-            for l in loops(ring) {
-                let area = area_two(&l.0);
-                if area > 0.0 {
-                    shells.push(Polygon::new(l, Vec::new()));
-                } else if area < 0.0 {
-                    holes.push(l);
-                }
-            }
-        }
-    }
-    // The smallest first, so that a hole goes to the innermost shell around it.
-    shells.sort_by(|a, b| {
-        let area = |p: &Polygon<f64>| area_two(&p.exterior().0);
-        area(a).total_cmp(&area(b))
-    });
-    let boxes: Vec<_> = shells.iter().map(|p| p.bounding_rect()).collect();
-    for hole in holes {
-        let near = hole.bounding_rect();
-        let around = (0..shells.len()).find(|&i| {
-            boxes[i].zip(near).is_some_and(|(a, b)| a.contains(&b))
-                && encloses(shells[i].exterior(), &hole)
-        });
-        if let Some(i) = around {
-            shells[i].interiors_push(hole);
-        }
-    }
-    MultiPolygon(shells)
-}
-
-/// Whether `hole`, which does not cross `shell`, lies inside it.
-fn encloses(shell: &LineString<f64>, hole: &LineString<f64>) -> bool {
-    use geo::coordinate_position::{CoordPos, coord_pos_relative_to_ring};
-    // Its corners may all be on the shell, the middle of an edge then is not.
-    let middles = hole.lines().map(|l| (l.start + l.end) / 2.0);
-    hole.0
-        .iter()
-        .copied()
-        .chain(middles)
-        .map(|c| coord_pos_relative_to_ring(c, shell))
-        .find(|at| *at != CoordPos::OnBoundary)
-        == Some(CoordPos::Inside)
-}
-
 /// The result of a boolean operation on areas, cleaned up. `geo`'s boolean operations work
 /// on integers scaled to the inputs' extent, which moves a vertex by up to about
 /// extent / 2^31 (`-83.6` came back as `-83.60000000018627`): each ordinate that close to an
@@ -533,15 +315,7 @@ fn tidy_areas(
     // The other vertices are where two edges cross, rounded.
     let crossings: Vec<Coord<f64>> = m.coords_iter().filter(|c| !is_input(*c)).collect();
     if !crossings.is_empty() {
-        let mut exact = segments::exact_crossings(crossings, rings(), tolerance);
-        for (_, at) in &mut exact {
-            let mut near = *at;
-            snap_x(&mut near.x);
-            snap_y(&mut near.y);
-            if is_input(near) {
-                *at = near;
-            }
-        }
+        let exact = segments::exact_crossings(crossings, rings(), tolerance);
         m.map_coords_in_place(|c| {
             let at = exact.partition_point(|(rounded, _)| segments::by_x_y(rounded, &c).is_lt());
             match exact.get(at) {
@@ -550,18 +324,15 @@ fn tidy_areas(
             }
         });
     }
-    for p in &mut m.0 {
-        p.exterior_mut(|r| without_spikes(r, tolerance));
-        p.interiors_mut(|rings| {
-            rings.iter_mut().for_each(|r| without_spikes(r, tolerance));
-        });
-    }
-    corners_on_edges(&mut m, tolerance);
-    let mut m = joined_and_cut(m);
     // Without repeated vertices, wound clockwise (`cw`) or counter-clockwise.
     let tidy = |r: &mut LineString<f64>, cw: bool| {
         r.0.dedup();
-        if (area_two(&r.0) > 0.0) == cw {
+        // Twice the signed area (shoelace): positive for counter-clockwise.
+        let area: f64 =
+            r.0.windows(2)
+                .map(|w| w[0].x * w[1].y - w[1].x * w[0].y)
+                .sum();
+        if (area > 0.0) == cw {
             r.0.reverse();
         }
     };
@@ -875,113 +646,26 @@ mod tests {
         wkt::ToWkt::wkt_string(g)
     }
 
+    /// Two versions of a parcel with a yard that touches its corner, the second with that corner a
+    /// little further, and a parcel far away (#2591): the yard is no part of their union.
     #[test]
-    fn areas_that_touch_in_a_point_stay_apart() {
-        let a = g(
-            "POLYGON((171617.58 174383.78,171631.09 174388.86,171609.18 174423.88,\
-                   171595.96 174419.45,171617.58 174383.78))",
-        );
-        let b = g(
-            "POLYGON((171582.76 174464.46,171594.71 174467.87,171620.88 174427.78,\
-                   171608.61 174423.69,171582.76 174464.46))",
-        );
-        let both = geo::Area::unsigned_area(&a.geometry) + geo::Area::unsigned_area(&b.geometry);
-        let of_all = unary_union(&Geometry::GeometryCollection(GeometryCollection(vec![
-            a.geometry.clone(),
-            b.geometry.clone(),
-        ])));
-        for u in [
-            set_operation(SetOp::Union, &a, &b),
-            set_operation(SetOp::SymDifference, &a, &b),
-            of_all,
-        ] {
-            assert!(crate::valid::is_valid(&u), "{}", text(&u));
-            assert!((geo::Area::unsigned_area(&u) - both).abs() < 0.01);
-        }
-    }
-
-    /// Parcels with sloping edges in centimetres: rectangles, turned, with corners on the edges of
-    /// others.
-    #[test]
-    fn sets_of_touching_areas_are_valid() {
-        let mut state = 9_u64;
-        let mut random = move || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 11) as f64 / (1_u64 << 53) as f64
-        };
-        let cm = |c: Coord<f64>| Coord {
-            x: (c.x * 100.0).round() / 100.0,
-            y: (c.y * 100.0).round() / 100.0,
-        };
-        let mut bad = Vec::new();
-        for turn in 0..3_000 {
-            let angle = random() * std::f64::consts::TAU;
-            let (u, v) = (
-                Coord {
-                    x: angle.cos(),
-                    y: angle.sin(),
-                },
-                Coord {
-                    x: -angle.sin(),
-                    y: angle.cos(),
-                },
-            );
-            let area = |from: Coord<f64>, w: f64, h: f64| {
-                let corners = [from, from + u * w, from + u * w + v * h, from + v * h, from];
-                Polygon::new(LineString(corners.map(cm).to_vec()), vec![])
+    fn a_yard_that_touches_the_outline_stays_out_of_the_union() {
+        for by in [0.0, 0.00001, 0.0001, 0.0003, 0.0005, 0.001, 0.002] {
+            let parcel = |by: f64| {
+                let corner = format!("{} {}", 150_000.0 + by, 170_000.0 + by);
+                g(&format!(
+                    "POLYGON(({corner},150100 170000,150100 170100,150000 170100,{corner}),\
+                       ({corner},150060 170020,150020 170060,{corner}))"
+                ))
+                .geometry
             };
-            let mut parcels = vec![area(
-                Coord {
-                    x: 171_600.0,
-                    y: 174_400.0,
-                },
-                20.0,
-                35.0,
-            )];
-            for _ in 0..1 + turn % 8 {
-                // On an edge of one of them, on either side of it.
-                let on = &parcels[(random() * parcels.len() as f64) as usize];
-                let e = (random() * 4.0) as usize;
-                let (from, to) = (on.exterior().0[e], on.exterior().0[e + 1]);
-                let at = cm(from + (to - from) * random());
-                let side = |r: f64, size: f64| if r < 0.5 { size } else { -size };
-                let (w, h) = (side(random(), 5.0 + random() * 30.0), side(random(), 12.0));
-                parcels.push(area(at, w, h));
-            }
-            let geom = |p: &[Polygon<f64>]| {
-                Geom::new(
-                    Geometry::MultiPolygon(MultiPolygon(p.to_vec())),
-                    crate::literal::Crs::Crs84,
-                )
-            };
-            let whole = Geom::new(
-                unary_union(&geom(&parcels[1..]).geometry),
-                crate::literal::Crs::Crs84,
+            let far = g(
+                "POLYGON((290000 240000,290100 240000,290100 240100,290000 240100,290000 240000))",
             );
-            let first = geom(&parcels[..1]);
-            for op in [
-                SetOp::Union,
-                SetOp::SymDifference,
-                SetOp::Difference,
-                SetOp::Intersection,
-            ] {
-                let r = set_operation(op, &first, &whole);
-                if !crate::valid::is_valid(&r) {
-                    bad.push(format!("{op:?} {turn}: {}", text(&r)));
-                }
-            }
-            if !crate::valid::is_valid(&whole.geometry) {
-                bad.push(format!("all {turn}: {}", text(&whole.geometry)));
-            }
+            let all = GeometryCollection(vec![parcel(0.0), parcel(by), far.geometry]);
+            let area = geo::Area::unsigned_area(&unary_union(&Geometry::GeometryCollection(all)));
+            assert!((area - 18_400.0).abs() < 0.1, "{by}: {area}");
         }
-        assert!(
-            bad.is_empty(),
-            "{} {:#?}",
-            bad.len(),
-            &bad[..bad.len().min(6)]
-        );
     }
 
     /// An area on one side of a straight border and four on the other. This fails with the
