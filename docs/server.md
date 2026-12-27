@@ -6231,7 +6231,7 @@ answers the same error at once. Other failures (a memory limit) are tried again 
 - `combinations=true` on `/{ds}/tiles/facets` (#2369; another value is `400`) adds to each values
   facet `combinations`: the sets of values its features have together, so that each feature with a
   value counts once. Each has `value` (the text that a tile with `combinations=true` carries),
-  `values` (each with its `value` and `label`, sorted), `count` and, with `measure=length`, `km`;
+  `values` (each with its `value` and `label`, sorted), `count` and what `measure=` adds;
   the most frequent 50, and `moreCombinations`. The features whose values can't be one text are
   counted together, as the `value` `__mixed__` with `values` null. They are counted under the same
   filters as the facet's values, from the collection's facet index: a collection without one (a
@@ -6240,8 +6240,8 @@ answers the same error at once. Other failures (a memory limit) are tried again 
 - `missing=true` on `/{ds}/tiles/facets` (#591; another value is `400`) adds to each values
   and range facet `missing`: `count`, the features its own filters keep that have no value of
   it (in the facet index: none; in a query: none bound by its pattern). `measure=` takes a
-  comma-separated list of measures, today only `length` (another is `400`, naming the valid
-  ones). `measure=length` adds `km`: to each value, to `missing` when asked and to the answer
+  comma-separated list of measures: `length` and `sum:{key}`, below (another is `400`, naming the
+  valid ones). `measure=length` adds `km`: to each value, to `missing` when asked and to the answer
   beside `features`, the sum of the geodesic lengths on the WGS 84 ellipsoid of the lines of
   the features counted (each feature's drawn geometry, #598; points and polygons add 0), as
   `geof:metricLength` measures them, to the metre. They match PostGIS's
@@ -6252,6 +6252,18 @@ answers the same error at once. Other failures (a memory limit) are tried again 
   differ from the others' reads its features once more (one query). Without `measure` and
   `missing` the answer is unchanged. Several collections sum each value's `km`, `missing` and the answer's
   `km` in `shared`, as the counts (`null` when one collection has none).
+- `measure=sum:{key}` on `/{ds}/tiles/facets` (#2163) adds up the numbers of the range facet `key`,
+  such as a declared length, wherever `measure=length` gives `km`: in `sums`, as
+  `"sums": {"{key}": {"sum": 5338.2, "none": {"count": 12}, "zero": {"count": 3}}}`. `sum` takes each
+  feature's highest number, as the map colours it, once per feature, in the facet's own `unit`, to
+  12 significant digits. `none` counts the features without a finite number and `zero` those whose
+  number is 0; with `length` in the same `measure` each has its `km`, so that a client can add the
+  drawn length of just those features. Several sums may be asked for (at most 16):
+  `measure=length,sum:a,sum:b`. A sum is `null` when it is not known: without a facet index, or when
+  the index has not the facet. A collection without the facet has no `sums`, and is left out of those
+  of `shared` and of the answer; collections that have the facet in different units give `null`
+  there. `400`, with the keys that can be added up, when no collection asked for has a range facet
+  `key`, or its values are dates or years.
 - `/{ds}/tiles/iris/{collection}?id=N&id=M` (up to 1,000 `id`s) answers the IRIs of the
   collection's features with those numbers, the ids of a generalised low-zoom tile's features,
   as `{"N": [IRI, …]}`; a number no feature has is left out. Two IRIs of a class of a million

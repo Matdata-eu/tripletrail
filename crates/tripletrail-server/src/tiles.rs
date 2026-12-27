@@ -12,6 +12,7 @@ use crate::{HttpError, Params, Reply, State};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
+pub(crate) use sums::{Adding, Tally};
 use tripletrail::geo::mvt::{Feature, as_mvt_geom_simplified, encode_tile};
 use tripletrail::geo::parse_wkt_literal;
 use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
@@ -19,6 +20,7 @@ use tripletrail::shapes::{PALETTE, Reader};
 
 pub(crate) mod features;
 pub(crate) mod matches;
+mod sums;
 
 const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
@@ -1315,6 +1317,7 @@ pub(crate) fn route(
                 "More than {MAX_FACET_COLLECTIONS} collections"
             )));
         }
+        sums::check(params, &chosen)?;
         // One deadline for the whole request, not a timeout per collection.
         let deadline = timeout.map(|t| std::time::Instant::now() + t);
         // The collections on as many threads as tiles use (#483): with their facets counted
@@ -1483,6 +1486,7 @@ pub(crate) fn route(
             .iter()
             .find(|c| c.id == *id)
             .ok_or_else(|| HttpError(404, format!("No collection {id}")))?;
+        sums::check(params, &[collection])?;
         let (_, made_for) = shown()?;
         let now = data_version(state, entry);
         let version = made_for.filter(|v| Some(*v) == now);
@@ -3702,30 +3706,33 @@ struct Kept {
 }
 
 /// What `measure=` and `missing=true` add to the facets (#591, decision record 0010).
-#[derive(Clone, Copy, PartialEq)]
 struct Measure {
     /// `missing=true`: each facet's `missing`, the features without a value of it.
     missing: bool,
     /// `measure=length`: `km` beside every count, the length of the features' lines.
     length: bool,
+    /// `measure=sum:{key}`: `sums` beside every count, the numbers of these range facets (#2163).
+    sums: Vec<String>,
     /// `combinations=true`: each values facet's `combinations`, as the tiles carry them (#2369).
     combinations: bool,
 }
 
 /// The measures `measure=` takes, a comma-separated list of them.
-const MEASURES: [&str; 1] = ["length"];
+const MEASURES: [&str; 2] = ["length", "sum:KEY"];
 
 /// Reads `measure=` and `missing=`, and refuses another `filtered=` than `true`.
 fn measure_of(params: &Params) -> Result<Option<Measure>, HttpError> {
     let mut out = Measure {
         missing: false,
         length: false,
+        sums: Vec::new(),
         combinations: combinations_of(params)?,
     };
     if let Some(list) = params.get("measure") {
         for m in list.split(',').map(str::trim) {
             match m {
                 "length" => out.length = true,
+                sum if sum.starts_with("sum:") => {}
                 other => {
                     return Err(HttpError::bad_request(format!(
                         "measure: {other} is none of {}",
@@ -3734,6 +3741,7 @@ fn measure_of(params: &Params) -> Result<Option<Measure>, HttpError> {
                 }
             }
         }
+        out.sums = sums::keys_of(list);
     }
     if let Some(other) = params.get("filtered").filter(|v| *v != "true") {
         return Err(HttpError::bad_request(format!(
@@ -3749,7 +3757,7 @@ fn measure_of(params: &Params) -> Result<Option<Measure>, HttpError> {
             )));
         }
     }
-    Ok((out.missing || out.length || out.combinations).then_some(out))
+    Ok((out.missing || out.length || !out.sums.is_empty() || out.combinations).then_some(out))
 }
 
 /// The `combinations` of a values facet with the part `out` of the answer (#2369): the
@@ -3760,53 +3768,60 @@ fn combinations(
     index: &crate::facet_index::Index,
     key: &str,
     positions: &[u32],
-    lengths: bool,
+    adding: &Adding,
+    of_values: Option<&[Tally]>,
     current: bool,
 ) -> Option<(Vec<serde_json::Value>, bool)> {
-    use serde_json::json;
+    let entry = |text: &str, n: u64, tally: Option<&Tally>| {
+        let mut c = serde_json::json!({ "value": text, "values": values_in(text), "count": n });
+        if adding.any() {
+            adding.write(&mut c, tally);
+        }
+        c
+    };
     // With one value each at most, the combinations are the values, which are counted already:
     // most of RINF's facets, each a pass over the running tracks otherwise.
     if current && out["more"] == false && index.one_value_each(key) {
-        let of_values: Option<Vec<serde_json::Value>> = out["values"].as_array().and_then(|vs| {
+        let found: Option<Vec<serde_json::Value>> = out["values"].as_array().and_then(|vs| {
             vs.iter()
-                .map(|v| {
+                .enumerate()
+                .map(|(i, v)| {
                     let value = v["value"].as_str()?;
                     let text = together(&[value.into()]).filter(|t| t != MIXED)?;
-                    let mut c =
-                        json!({ "value": text, "values": values_in(&text), "count": v["count"] });
-                    if lengths {
-                        c["km"] = v["km"].clone();
-                    }
-                    Some(c)
+                    let tally = of_values.and_then(|t| t.get(i));
+                    Some(entry(&text, v["count"].as_u64()?, tally))
                 })
                 .collect()
         });
-        if let Some(found) = of_values {
+        if let Some(found) = found {
             return Some((found, false));
         }
     }
     // By their text: two terms can have one, such as `160` and `"160"`.
-    let mut by_text: HashMap<String, (u64, f64)> = HashMap::new();
-    for (values, (n, metres)) in index.sets(key, positions, lengths)? {
+    let mut by_text: HashMap<String, (u64, Vec<u32>)> = HashMap::new();
+    for (set, values, n) in index.sets(key, positions)? {
         if let Some(text) = combination(values) {
             let at = by_text.entry(text).or_default();
             at.0 += n;
-            at.1 += metres;
+            at.1.push(set);
         }
     }
-    let mut found: Vec<(String, (u64, f64))> = by_text.into_iter().collect();
+    let mut found: Vec<(String, (u64, Vec<u32>))> = by_text.into_iter().collect();
     found.sort_unstable_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
     let more = found.len() > FACET_VALUES;
+    found.truncate(FACET_VALUES);
+    let tallies = adding.any().then(|| {
+        let places = found
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (_, (_, sets)))| sets.iter().map(move |&set| (set, i)))
+            .collect();
+        index.tally_sets(key, positions, &places, found.len(), adding)
+    });
     let found = found
-        .into_iter()
-        .take(FACET_VALUES)
-        .map(|(text, (n, metres))| {
-            let mut c = json!({ "value": text, "values": values_in(&text), "count": n });
-            if lengths {
-                c["km"] = km(metres);
-            }
-            c
-        })
+        .iter()
+        .enumerate()
+        .map(|(i, (text, (n, _)))| entry(text, *n, tallies.as_ref().map(|t| &t[i])))
         .collect();
     Some((found, more))
 }
@@ -3911,12 +3926,13 @@ fn measure_facets(
                 view.fingerprint(),
                 v,
                 format!(
-                    "{}\n{}\n{}",
+                    "{}\n{}\n{}{:?}",
                     collection.id,
                     scope.signature,
                     u8::from(measure.missing)
                         + 2 * u8::from(measure.length)
-                        + 4 * u8::from(measure.combinations)
+                        + 4 * u8::from(measure.combinations),
+                    measure.sums
                 ),
             )
         });
@@ -4009,9 +4025,9 @@ fn measure_answer(
             crate::facet_index::of(entry, view, version, &collection.id)
         })
         .filter(|i| i.has_boxes());
-    let lengths = measure.length;
+    let adding = Adding::new(measure.length, &measure.sums, collection, index.as_deref());
     let Some(index) = index else {
-        // Counted by a query each, without lengths.
+        // Counted by a query each, without anything added up.
         let drawn = format!(
             " FILTER EXISTS {{ {} }}",
             collection.geometry.pattern("?f", "?w")
@@ -4058,21 +4074,11 @@ fn measure_answer(
             }
             if measure.missing {
                 out["missing"] = json!({ "count": n });
+                adding.write(&mut out["missing"], None);
             }
-            if lengths {
-                if measure.missing {
-                    out["missing"]["km"] = serde_json::Value::Null;
-                }
-                if let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
-                    for v in values {
-                        v["km"] = serde_json::Value::Null;
-                    }
-                }
-            }
+            write_values(out, &adding, None);
         }
-        if lengths {
-            answer["km"] = serde_json::Value::Null;
-        }
+        adding.write(answer, None);
         return Ok(());
     };
     // Not on an index of the data before a write: the filters are tested on the data as it is.
@@ -4148,15 +4154,14 @@ fn measure_answer(
         ),
         None => (kept(all)?, Vec::new()),
     };
-    if lengths {
-        answer["km"] = km(index.metres(&kept_all));
+    if adding.any() {
+        adding.write(answer, Some(&index.tally(&kept_all, &adding)));
     }
-    // The features of the facets with filters of their own, and the facets to combine: each its
-    // place in the answer, its key and which of those features (None for `kept_all`).
+    // The features of the facets with filters of their own, and the facets to measure.
     let mut own: Vec<Vec<u32>> = Vec::new();
-    let mut combined: Vec<(usize, &str, Option<usize>)> = Vec::new();
+    let mut facets: Vec<Measuring> = Vec::new();
     for facet in collection.facets.iter().filter(|f| !f.text) {
-        if facet.range && !lengths && !measure.missing {
+        if facet.range && !measure.missing {
             continue;
         }
         let Some(at) = answer["facets"].as_array().and_then(|fs| {
@@ -4175,105 +4180,105 @@ fn measure_answer(
                 },
             );
         }
-        let positions = among.map_or(&kept_all, |i| &own[i]);
-        if measure.combinations && !facet.range {
-            combined.push((at, &facet.key, among));
-        }
-        let out = &mut answer["facets"][at];
-        if !lengths && !measure.missing {
-            continue;
-        }
-        let Some(measured) = index.measured(&facet.key, positions) else {
-            // A computed facet the index could not read: its own query, and no lengths.
-            if lengths && let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
-                for v in values {
-                    v["km"] = serde_json::Value::Null;
-                }
-            }
-            if !measure.missing {
-                continue;
-            }
-            let rows = run(
-                entry,
-                &format!(
-                    "SELECT (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {members}{} FILTER EXISTS {{ {} }} FILTER NOT EXISTS {{{} FILTER(BOUND(?ttMissing)) }} }}",
-                    other.sparql,
-                    collection.geometry.pattern("?f", "?w"),
-                    facet.bind("?f", "?ttMissing"),
-                ),
-                capped(timeout, facet.select.is_some() || other.computed),
-                view,
-            )?;
-            let n: u64 = match rows.first().and_then(|r| r.first()) {
-                Some(Some(Term::Literal(l))) => l.value().parse().unwrap_or(0),
-                _ => 0,
-            };
-            out["missing"] = json!({ "count": n });
-            if lengths {
-                out["missing"]["km"] = serde_json::Value::Null;
-            }
-            continue;
-        };
-        if measure.missing {
-            out["missing"] = json!({ "count": measured.missing.0 });
-            if lengths {
-                out["missing"]["km"] = km(measured.missing.1);
-            }
-        }
-        if lengths {
-            // By the value's text, as the answer lists it: only the values it lists.
-            let mut metres: HashMap<String, f64> = out
-                .get("values")
-                .and_then(|v| v.as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(|v| Some((v["value"].as_str()?.to_owned(), 0.0)))
-                .collect();
-            for (term, (_, m)) in &measured.values {
-                let Some(text) = crate::numbers::value_text(term) else {
-                    continue;
-                };
-                if let Some(at) = metres.get_mut(text.as_ref()) {
-                    *at += m;
-                }
-            }
-            if let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
-                for v in values {
-                    let m = v["value"].as_str().and_then(|t| metres.get(t)).copied();
-                    v["km"] = km(m.unwrap_or(0.0));
-                }
-            }
-        }
+        facets.push(Measuring {
+            facet,
+            at,
+            other,
+            among,
+        });
     }
-    // Once the values have their lengths, on a few threads as the counts: they are a pass over
-    // the features for each facet with several values.
+    // Each a pass over the features, on a few threads as the counts.
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let found = Mutex::new(Vec::new());
+    let found = Mutex::new(Vec::with_capacity(facets.len()));
     std::thread::scope(|threads| {
-        for _ in 0..combined.len().min(PARALLEL) {
+        for _ in 0..facets.len().min(PARALLEL) {
             threads.spawn(|| {
-                while let Some(&(at, key, among)) =
-                    combined.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                while let Some(m) =
+                    facets.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                 {
-                    let positions = among.map_or(&kept_all, |i| &own[i]);
-                    let out = &answer["facets"][at];
-                    let of = combinations(out, &index, key, positions, lengths, current);
-                    lock(&found).push((at, of));
+                    let key = m.facet.key.as_str();
+                    let positions = m.among.map_or(&kept_all, |i| &own[i]);
+                    let out = &answer["facets"][m.at];
+                    let listed: Vec<&str> = out["values"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|v| v["value"].as_str().unwrap_or_default())
+                        .collect();
+                    let measured = (adding.any() || measure.missing)
+                        .then(|| index.measured(key, positions, &listed, &adding))
+                        .flatten();
+                    let combined = (measure.combinations && !m.facet.range).then(|| {
+                        let of_values = measured.as_ref().map(|(each, _)| each.as_slice());
+                        combinations(out, &index, key, positions, &adding, of_values, current)
+                    });
+                    lock(&found).push((m, measured, combined));
                 }
             });
         }
     });
-    for (at, of) in found.into_inner().unwrap_or_else(|e| e.into_inner()) {
-        let out = &mut answer["facets"][at];
-        match of {
-            Some((of, more)) => {
-                out["combinations"] = of.into();
+    for (m, measured, combined) in found.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        let (facet, other) = (m.facet, &m.other);
+        let out = &mut answer["facets"][m.at];
+        match combined {
+            Some(Some((combined, more))) => {
+                out["combinations"] = combined.into();
                 out["moreCombinations"] = more.into();
             }
-            None => out["combinations"] = serde_json::Value::Null,
+            Some(None) => out["combinations"] = serde_json::Value::Null,
+            None => {}
         }
+        write_values(out, &adding, measured.as_ref().map(|(each, _)| each));
+        if !measure.missing {
+            continue;
+        }
+        let missing = measured.map(|(_, missing)| missing);
+        let n = match &missing {
+            Some(missing) => missing.count,
+            // A computed facet the index could not read: its own query, and nothing added up.
+            None => {
+                let rows = run(
+                    entry,
+                    &format!(
+                        "SELECT (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {members}{} FILTER EXISTS {{ {} }} FILTER NOT EXISTS {{{} FILTER(BOUND(?ttMissing)) }} }}",
+                        other.sparql,
+                        collection.geometry.pattern("?f", "?w"),
+                        facet.bind("?f", "?ttMissing"),
+                    ),
+                    capped(timeout, facet.select.is_some() || other.computed),
+                    view,
+                )?;
+                match rows.first().and_then(|r| r.first()) {
+                    Some(Some(Term::Literal(l))) => l.value().parse().unwrap_or(0),
+                    _ => 0,
+                }
+            }
+        };
+        out["missing"] = json!({ "count": n });
+        adding.write(&mut out["missing"], missing.as_ref());
     }
     Ok(())
+}
+
+/// A facet that [`measure_answer`] measures.
+struct Measuring<'a> {
+    facet: &'a Facet,
+    /// Its place in the answer's `facets`.
+    at: usize,
+    /// The filters of its counts.
+    other: Filter,
+    /// Which of the features kept for a facet with filters of its own are counted; None for
+    /// those that all the filters keep.
+    among: Option<usize>,
+}
+
+/// Writes the measures of a facet's listed values, `each` in their order, into its part `out` of
+/// the answer; null without them.
+fn write_values(out: &mut serde_json::Value, adding: &Adding, each: Option<&Vec<Tally>>) {
+    let values = out.get_mut("values").and_then(|v| v.as_array_mut());
+    for (i, value) in values.into_iter().flatten().enumerate() {
+        adding.write(value, each.and_then(|each| each.get(i)));
+    }
 }
 
 /// `GET /{ds}/tiles/facets/{collection}`: the features of the collection that the facet
@@ -5388,10 +5393,12 @@ fn uncounted(collection: &Collection, e: &HttpError) -> serde_json::Value {
 /// The `combinations` of one facet of several collections, added up by their text into `out`
 /// (#2369): null when one of them has none counted. As for the values, a count is a lower bound
 /// where a collection has more than it lists.
+#[allow(clippy::type_complexity)]
 fn share_combinations(
     out: &mut serde_json::Value,
     facets: &[(&str, &serde_json::Value)],
     lengths: bool,
+    mixed: &HashSet<String>,
 ) {
     use serde_json::{Value, json};
     let Some(lists) = facets
@@ -5402,7 +5409,7 @@ fn share_combinations(
         out["combinations"] = Value::Null;
         return;
     };
-    let mut by_text: HashMap<&str, (u64, Option<f64>, &Value)> = HashMap::new();
+    let mut by_text: HashMap<&str, (u64, Option<f64>, &Value, Vec<&Value>)> = HashMap::new();
     for c in lists.into_iter().flatten() {
         let (n, km) = (c["count"].as_u64().unwrap_or(0), c["km"].as_f64());
         by_text
@@ -5410,8 +5417,9 @@ fn share_combinations(
             .and_modify(|at| {
                 at.0 += n;
                 at.1 = at.1.zip(km).map(|(a, b)| a + b);
+                at.3.push(c);
             })
-            .or_insert((n, km, &c["values"]));
+            .or_insert_with(|| (n, km, &c["values"], vec![c]));
     }
     let mut found: Vec<_> = by_text.into_iter().collect();
     found.sort_unstable_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(b.0)));
@@ -5421,11 +5429,12 @@ fn share_combinations(
     out["combinations"] = found
         .into_iter()
         .take(FACET_VALUES)
-        .map(|(text, (n, km, values))| {
+        .map(|(text, (n, km, values, parts))| {
             let mut c = json!({ "value": text, "values": values, "count": n });
             if lengths {
                 c["km"] = km.map(|k| (k * 1000.0).round() / 1000.0).into();
             }
+            sums::share(&mut c, parts.into_iter(), mixed);
             c
         })
         .collect();
@@ -5439,6 +5448,7 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
         .iter()
         .filter_map(|c| c["unlocated"].as_u64())
         .reduce(|a, b| a + b);
+    let mixed = sums::mixed_units(&each);
     // Facets by key, in the order they first come.
     let mut keys: Vec<String> = Vec::new();
     let mut by_key: HashMap<String, Vec<(&str, &Value)>> = HashMap::new();
@@ -5537,21 +5547,23 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
                     .flatten()
                     .any(|v| v.get("km").is_some())
             });
-            let mut values: Vec<(String, Value, u64, Option<f64>)> = Vec::new();
+            type Shared<'a> = (String, Value, u64, Option<f64>, Vec<&'a Value>);
+            let mut values: Vec<Shared> = Vec::new();
             for (_, f) in facets {
                 for v in f["values"].as_array().into_iter().flatten() {
                     let value = v["value"].as_str().unwrap_or_default().to_owned();
                     let n = v["count"].as_u64().unwrap_or(0);
                     let km = v["km"].as_f64();
-                    match values.iter_mut().find(|(x, _, _, _)| *x == value) {
+                    match values.iter_mut().find(|(x, ..)| *x == value) {
                         Some(found) => {
                             found.2 += n;
+                            found.4.push(v);
                             found.3 = found.3.zip(km).map(|(a, b)| a + b);
                             if found.1.is_null() {
                                 found.1 = v["label"].clone();
                             }
                         }
-                        None => values.push((value, v["label"].clone(), n, km)),
+                        None => values.push((value, v["label"].clone(), n, km, vec![v])),
                     }
                 }
             }
@@ -5560,17 +5572,18 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
             values.truncate(FACET_VALUES);
             out["values"] = values
                 .into_iter()
-                .map(|(value, label, count, km)| {
+                .map(|(value, label, count, km, parts)| {
                     let mut v = json!({ "value": value, "label": label, "count": count });
                     if measured {
                         v["km"] = km.map(|k| (k * 1000.0).round() / 1000.0).into();
                     }
+                    sums::share(&mut v, parts.into_iter(), &mixed);
                     v
                 })
                 .collect();
             out["more"] = more.into();
             if facets.iter().any(|(_, f)| f.get("combinations").is_some()) {
-                share_combinations(&mut out, facets, measured);
+                share_combinations(&mut out, facets, measured, &mixed);
             }
         } else {
             // Of different kinds in different collections: not summed.
@@ -5587,6 +5600,8 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
             if facets.iter().any(|(_, f)| f["missing"].get("km").is_some()) {
                 out["missing"]["km"] = sum_km(facets.iter().map(|(_, f)| &f["missing"]["km"]));
             }
+            let parts = facets.iter().map(|(_, f)| &f["missing"]);
+            sums::share(&mut out["missing"], parts, &mixed);
         }
         shared.push(out);
     }
@@ -5595,6 +5610,7 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
     if each.iter().any(|c| c.get("km").is_some()) {
         out["km"] = sum_km(each.iter().map(|c| &c["km"]));
     }
+    sums::share(&mut out, each.iter(), &mixed);
     // The collections not counted within the query memory (#994): `features` leaves them out.
     let uncounted: Vec<&Value> = each
         .iter()
