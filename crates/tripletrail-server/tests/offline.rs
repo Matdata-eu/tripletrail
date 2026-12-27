@@ -579,6 +579,73 @@ fn rdf_json_and_trix_on_the_command_line() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("not an object"));
 }
 
+/// Files that RDF4J 5.1.3 wrote, in both versions of its format (#2291).
+#[test]
+fn binary_rdf_of_rdf4j_on_the_command_line() {
+    const WRITTEN: &str = "\
+        <urn:s> <urn:p> \"é😀\" .\n\
+        <urn:s> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <urn:C> <urn:g> .\n\
+        <urn:s> <urn:p> \"4\"^^<http://www.w3.org/2001/XMLSchema#integer> <urn:g> .\n\
+        <urn:s> <http://www.opengis.net/ont/geosparql#asWKT> \"POINT(4.5 50.8)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> <urn:g> .\n\
+        _:b1 <urn:p> \"hallo\"@nl .\n\
+        _:b1 <urn:p> _:b2 <urn:h> .\n";
+    let dir = scratch("binary-rdf");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rdf4j-fixtures");
+    for version in ["version-1.brf", "version-2.brf"] {
+        std::fs::copy(fixtures.join(version), dir.join(version)).unwrap();
+        assert_eq!(ok(tripletrail(&dir, &["convert", version])), WRITTEN);
+    }
+    ok(tripletrail(
+        &dir,
+        &["convert", "version-1.brf", "--output", "ours.brf"],
+    ));
+    assert_eq!(ok(tripletrail(&dir, &["convert", "ours.brf"])), WRITTEN);
+    ok(tripletrail(
+        &dir,
+        &["load", "--location", "db", "version-2.brf"],
+    ));
+    // Triples without a graph go to the one that is named.
+    ok(tripletrail(
+        &dir,
+        &["load", "--location", "db", "--graph", "urn:new", "ours.brf"],
+    ));
+    let count = |graph: &str| {
+        let query = format!("SELECT (COUNT(*) AS ?n) {{ {graph} }}");
+        ok(tripletrail(
+            &dir,
+            &[
+                "query",
+                "--location",
+                "db",
+                "--format",
+                "csv",
+                "--query",
+                &query,
+            ],
+        ))
+    };
+    assert_eq!(count("?s ?p ?o"), "n\r\n2\r\n");
+    assert_eq!(count("GRAPH <urn:new> { ?s ?p ?o }"), "n\r\n2\r\n");
+    let dump = ["dump", "--location", "db", "--output", "all.brf"];
+    ok(tripletrail(&dir, &dump));
+    let counted = ok(tripletrail(&dir, &["convert", "--count", "all.brf"]));
+    assert!(counted.contains(": 9 "), "{counted}");
+    // A file that was cut off is an error, and nothing of it is loaded.
+    let whole = std::fs::read(dir.join("ours.brf")).unwrap();
+    std::fs::write(dir.join("cut.brf"), &whole[..whole.len() - 1]).unwrap();
+    for command in [
+        &["convert", "--validate", "cut.brf"][..],
+        &["load", "--location", "db", "--graph", "urn:cut", "cut.brf"],
+    ] {
+        let out = tripletrail(&dir, command);
+        assert!(!out.status.success());
+        let said = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert!(said.contains("Truncated binary RDF"), "{said}");
+    }
+    assert_eq!(count("GRAPH <urn:cut> { ?s ?p ?o }"), "n\r\n0\r\n");
+}
+
 #[test]
 fn jena_rules_become_shacl_rules_that_infer_runs() {
     let dir = scratch("jena-rules");

@@ -1207,6 +1207,14 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   takes the geometry away. What you draw is written into the box. Several parts of one type are a
   MULTI geometry. The geometry keeps the CRS it is stored in: one in Belgian Lambert 72 is shown in
   WGS 84 and written back in Lambert 72.
+
+  For a geometry stored in such a grid, a list above the box offers **EPSG:31370 (as stored)** next
+  to **WGS 84**. As stored, the box shows the grid's own coordinates, and what you type there is
+  written digit for digit, without a conversion; the map still shows the place. A WKT that starts
+  with that CRS (`<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(147500 219010)`, or
+  `SRID=31370;POINT(147500 219010)`) is taken whatever the list says; any other CRS is refused,
+  and so are coordinates outside the area of the grid. What you draw on the map appears in the grid
+  to the millimetre, and vertices you leave alone keep their digits. The page remembers your choice.
 - **Import CSV…** in the grid's **⋯** menu creates or changes records of the class from a CSV file (`,` or
   `;` between cells, up to 1,000 rows), in three steps. Nothing is written before the last.
   - **File**: drop the file or choose it. The dialog says what it read (rows, columns, the
@@ -1775,7 +1783,10 @@ curl -s -X PATCH -H 'Content-Type: application/geo+json' \
   feature, and in the CRS of the literal it replaces, so data kept in a projected CRS stays in
   it. A feature without a geometry gets the CRS that all the geometries of its class are in, or
   CRS84 when they are in several; one that CRS cannot hold is refused with 422. A geometry sent back unchanged (to the centimetre) is not written again. `Content-Crs`
-  says the CRS of the coordinates you send: CRS84 (the default), EPSG:4326 or EPSG:3857.
+  says the CRS of the coordinates you send: CRS84 (the default), EPSG:4326, EPSG:3857, or for a
+  `PUT` or `PATCH` the CRS that the feature's geometry is stored in. A `GET` of the feature names
+  that one in the header `TripleTrail-Stored-Crs` when it is not CRS84, and gives the stored
+  coordinates with `crs=` and its IRI. Coordinates sent in it are stored digit for digit.
 - Each feature has an `ETag`; a write with `If-Match` and an older tag is refused with 412, so
   two editors do not silently overwrite each other.
 
@@ -2130,6 +2141,20 @@ curl -s 'http://localhost:7878/ds/tiles/features?collection=Station&bbox=4.3,50.
 ```text
 "bbox":[4.3357,50.8355,4.3606,50.8603]
 "total":3
+```
+
+A search by name lists the best matches first with `sort=match`: the features whose label is
+the text itself, then the labels that start with it, then those with all its words. Accents
+and punctuation don't matter, so this finds Liège-Guillemins as an equal name:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/features?collection=Station&q=liege+guillemins&sort=match' | grep -o '"label":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"label":"Liège-Guillemins"
 ```
 
 ### Draw an area, measure and read coordinates

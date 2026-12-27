@@ -163,6 +163,76 @@ WHERE { <${EX}BXC> geo:hasGeometry ?g . ?g geo:asWKT ?w }`;
   assert.match(literal, /^<http:\/\/www\.opengis\.net\/def\/crs\/EPSG\/0\/31370> LINESTRING/, literal);
 });
 
+test("a geometry is typed in the CRS it is stored in, and saved digit for digit (#2220)", async (t) => {
+  const base = await serve();
+  const GRID = "<http://www.opengis.net/def/crs/EPSG/0/31370>";
+  const update = `PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+DELETE { ?g geo:asWKT ?w } INSERT { ?g geo:asWKT "${GRID} LINESTRING(148105.501 170012.123456, 148205.75 170112.25)"^^geo:wktLiteral }
+WHERE { <${EX}BXC> geo:hasGeometry ?g . ?g geo:asWKT ?w }`;
+  const u = await fetch(base + "/ds/update", { method: "POST", headers: { "Content-Type": "application/sparql-update" }, body: update });
+  assert.ok(u.ok, `update: ${u.status}`);
+  const { context, page, errors } = await open(base, station("BXC"));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  let wkt = await edit(page, base, "BXC");
+  const system = page.getByLabel("Coordinate system of");
+  const ready = page.locator(".records-edit-status", { hasText: "Ready to save" });
+  const save = async () => {
+    await ready.waitFor();
+    await page.click("#records-save");
+    await page.locator(".toast", { hasText: "Saved" }).first().waitFor();
+  };
+  assert.equal(await system.inputValue(), "wgs84");
+  assert.match(await wkt.inputValue(), /^LINESTRING \(4\.\d+ 50\.\d+, /);
+  // The stored coordinates, as they are.
+  await system.selectOption({ label: "EPSG:31370 (as stored)" });
+  assert.equal(await wkt.inputValue(), "LINESTRING (148105.501 170012.123456, 148205.75 170112.25)");
+  // Another CRS is refused, with the two that are taken.
+  await wkt.fill("SRID=28992;POINT(1 2)");
+  assert.match(await page.locator("#records-edit-hasGeometry-error").textContent(), /EPSG:31370.*WGS 84.*not in EPSG:28992/);
+  // Longitude and latitude are no place in the grid.
+  await wkt.fill("POINT (4.33 51.28)");
+  await page.locator(".records-edit-problem", { hasText: "outside the area of EPSG:31370" }).waitFor();
+  // Typed in the grid: seen in WGS 84 on the map's side, and stored as typed.
+  await wkt.fill("LINESTRING (148105.501 170012.123456, 148300.0005 170200.1)");
+  await system.selectOption("wgs84");
+  await page.waitForFunction(() => /^LINESTRING \(4\.\d+ 50\.\d+, 4\./.test(document.getElementById("records-edit-hasGeometry").value));
+  await save();
+  assert.deepEqual(await stored(base, "BXC"), [GRID + " LINESTRING(148105.501 170012.123456,148300.0005 170200.1)"]);
+
+  // The choice is kept for the next record; a WKT that names the CRS chooses it too.
+  wkt = await edit(page, base, "BXC");
+  assert.equal(await system.inputValue(), "wgs84");
+  await wkt.fill(GRID + " POINT(149500.5 170500.25)");
+  assert.equal(await system.inputValue(), "stored");
+  await save();
+  assert.deepEqual(await stored(base, "BXC"), [GRID + " POINT(149500.5 170500.25)"]);
+
+  // Drawn on the map: the box says it in the grid, to the millimetre, and that is stored.
+  wkt = await edit(page, base, "BXC");
+  await system.selectOption("stored");
+  assert.equal(await wkt.inputValue(), "POINT (149500.5 170500.25)");
+  await page.getByRole("button", { name: "Draw a point" }).click();
+  const box = await page.locator("#records-edit-hasGeometry-map").boundingBox();
+  await page.mouse.click(box.x + box.width / 4, box.y + box.height / 4);
+  await page.waitForFunction(() => /^MULTIPOINT \(\(\d{6}/.test(document.getElementById("records-edit-hasGeometry").value));
+  const drawn = await wkt.inputValue();
+  assert.match(drawn, /^MULTIPOINT \(\(\d{6}(\.\d{1,3})? \d{6}(\.\d{1,3})?\), \(/);
+  // The point that was there keeps its digits.
+  assert.ok(drawn.includes("(149500.5 170500.25)"), drawn);
+  await page.waitForTimeout(700); // the check of what the box says now
+  await save();
+  const [literal] = await stored(base, "BXC");
+  const digits = (s) => s.replace(GRID, "").match(/[\d.]+/g);
+  assert.ok(literal.startsWith(GRID + " MULTIPOINT"), literal);
+  assert.deepEqual(digits(literal), digits(drawn));
+  // The next record starts with the grid.
+  wkt = await edit(page, base, "BXC");
+  assert.equal(await system.inputValue(), "stored");
+});
+
 test("a new record is saved with a geometry, and a record without one is given one", async (t) => {
   const base = await serve();
   // A station without a geometry, made through the REST API.
