@@ -6254,13 +6254,13 @@ fn tuple_bytes<T>(tuple: &InternalTuple<T>) -> usize {
 struct Meter {
     bytes: usize,
     limit: usize,
-    held: Arc<atomic::AtomicUsize>,
+    query: Arc<QueryState>,
 }
 
 impl Drop for Meter {
     fn drop(&mut self) {
         if self.bytes > 0 {
-            self.held.fetch_sub(self.bytes, atomic::Ordering::Relaxed);
+            self.query.held.fetch_sub(self.bytes, atomic::Ordering::Relaxed);
         }
     }
 }
@@ -6300,7 +6300,7 @@ impl Meter {
         Self {
             bytes: 0,
             limit: memory_limit(token),
-            held: Arc::clone(&token.held),
+            query: Arc::clone(&token.query),
         }
     }
 
@@ -6308,7 +6308,7 @@ impl Meter {
     fn release(&mut self, bytes: usize) {
         let bytes = bytes.min(self.bytes);
         self.bytes -= bytes;
-        self.held.fetch_sub(bytes, atomic::Ordering::Relaxed);
+        self.query.held.fetch_sub(bytes, atomic::Ordering::Relaxed);
     }
 
     /// Counts `bytes` more, or the error once the query's operators together hold more than
@@ -6316,7 +6316,7 @@ impl Meter {
     fn charge(&mut self, bytes: usize) -> Result<(), QueryEvaluationError> {
         if self.limit > 0 {
             self.bytes += bytes;
-            let total = self.held.fetch_add(bytes, atomic::Ordering::Relaxed) + bytes;
+            let total = self.query.held.fetch_add(bytes, atomic::Ordering::Relaxed) + bytes;
             if total > self.limit {
                 return Err(QueryEvaluationError::MemoryLimit(self.limit));
             }
@@ -6742,48 +6742,54 @@ impl Timer {
 /// To cancel run [`CancellationToken::cancel`] and to check if the token is canceled run [`CancellationToken::is_cancelled`].
 #[derive(Clone, Default)]
 pub struct CancellationToken {
-    value: Arc<AtomicBool>,
+    /// tripletrail (#878): whether this token, or one it was made from, is cancelled.
+    flag: Arc<Flag>,
     /// tripletrail (#189): the memory in bytes the rows one hash join of this query holds may
     /// take, below the process's [`set_build_memory`]; 0 is that limit alone.
     memory: usize,
-    /// tripletrail (#874): the bytes the operators of one query hold together, counted against
-    /// the limit as one total. Fresh for each query ([`CancellationToken::for_query`]).
-    held: Arc<atomic::AtomicUsize>,
-    /// tripletrail (#878): the flags of the tokens this one was made from
-    /// ([`CancellationToken::child`]): cancelling any of them cancels this one too.
-    parents: Arc<[Arc<AtomicBool>]>,
-    /// tripletrail: the limit that a value of this query was past ([`CancellationToken::fits`]),
-    /// 0 while there was none. Fresh for each query, like `texts`.
-    too_long: Arc<atomic::AtomicUsize>,
-    /// tripletrail (#2342): the error that ends this query, of an `EXISTS`, which has no rows to
-    /// pass it on with. Fresh for each query.
-    failed: Arc<Failure>,
-    /// tripletrail: the hashes of the long texts counted in `held`.
-    texts: Arc<Mutex<FxHashSet<u64>>>,
+    /// tripletrail: what the parts of one query share, in one allocation: every lookup copies
+    /// the token, and each `Arc` in it is two atomic operations more. Fresh for each query
+    /// ([`CancellationToken::for_query`]).
+    query: Arc<QueryState>,
     /// tripletrail: the bytes of the longest value, in place of the limit that follows from the
     /// memory limit (0).
     longest: usize,
 }
 
-/// tripletrail: see [`CancellationToken::fail`].
-#[derive(Debug, Default)]
-struct Failure {
-    any: AtomicBool,
-    /// Until [`CancellationToken::stopped`] gives it.
+/// tripletrail: see [`CancellationToken::flag`].
+#[derive(Default)]
+struct Flag {
+    cancelled: AtomicBool,
+    /// The flags of the tokens this one was made from ([`CancellationToken::child`]):
+    /// cancelling any of them cancels this one too.
+    parents: Vec<Arc<Flag>>,
+}
+
+/// tripletrail: see [`CancellationToken::query`].
+#[derive(Default)]
+struct QueryState {
+    /// The bytes the operators of the query hold together, counted against the limit as one
+    /// total (#874).
+    held: atomic::AtomicUsize,
+    /// The limit that a value of this query was past ([`CancellationToken::fits`]), 0 while
+    /// there was none.
+    too_long: atomic::AtomicUsize,
+    /// Whether [`CancellationToken::fail`] ended the query.
+    failed: AtomicBool,
+    /// The error that ends this query, of an `EXISTS`, which has no rows to pass it on with
+    /// (#2342), until [`CancellationToken::stopped`] gives it.
     error: Mutex<Option<QueryEvaluationError>>,
+    /// The hashes of the long texts counted in `held`.
+    texts: Mutex<FxHashSet<u64>>,
 }
 
 impl CancellationToken {
     #[inline]
     pub fn new() -> Self {
         Self {
-            value: Arc::new(AtomicBool::new(false)),
+            flag: Arc::default(),
             memory: 0,
-            held: Arc::default(),
-            parents: Arc::new([]),
-            too_long: Arc::default(),
-            failed: Arc::default(),
-            texts: Arc::default(),
+            query: Arc::default(),
             longest: 0,
         }
     }
@@ -6794,18 +6800,18 @@ impl CancellationToken {
     #[must_use]
     pub fn child(&self) -> Self {
         Self {
-            value: Arc::new(AtomicBool::new(false)),
+            flag: Arc::new(Flag {
+                cancelled: AtomicBool::new(false),
+                parents: self
+                    .flag
+                    .parents
+                    .iter()
+                    .chain(once(&self.flag))
+                    .cloned()
+                    .collect(),
+            }),
             memory: self.memory,
-            held: Arc::default(),
-            parents: self
-                .parents
-                .iter()
-                .cloned()
-                .chain(once(Arc::clone(&self.value)))
-                .collect(),
-            too_long: Arc::default(),
-            failed: Arc::default(),
-            texts: Arc::default(),
+            query: Arc::default(),
             longest: self.longest,
         }
     }
@@ -6815,10 +6821,7 @@ impl CancellationToken {
     #[must_use]
     fn for_query(&self) -> Self {
         Self {
-            held: Arc::default(),
-            too_long: Arc::default(),
-            failed: Arc::default(),
-            texts: Arc::default(),
+            query: Arc::default(),
             ..self.clone()
         }
     }
@@ -6839,16 +6842,17 @@ impl CancellationToken {
 
     #[inline]
     pub fn cancel(&self) {
-        self.value.store(true, atomic::Ordering::Relaxed);
+        self.flag.cancelled.store(true, atomic::Ordering::Relaxed);
     }
 
     #[inline]
     pub fn is_cancelled(&self) -> bool {
-        self.value.load(atomic::Ordering::Relaxed)
+        self.flag.cancelled.load(atomic::Ordering::Relaxed)
             || self
+                .flag
                 .parents
                 .iter()
-                .any(|p| p.load(atomic::Ordering::Relaxed))
+                .any(|p| p.cancelled.load(atomic::Ordering::Relaxed))
             || self.refused_a_value()
     }
 
@@ -6862,9 +6866,9 @@ impl CancellationToken {
 
     /// tripletrail: the error of a query that [`CancellationToken::is_cancelled`] ends.
     fn stopped(&self) -> QueryEvaluationError {
-        match self.too_long.load(atomic::Ordering::Relaxed) {
+        match self.query.too_long.load(atomic::Ordering::Relaxed) {
             0 => self
-                .failed
+                .query
                 .error
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -6886,25 +6890,25 @@ impl CancellationToken {
         if bytes <= limit {
             return true;
         }
-        self.too_long.store(limit, atomic::Ordering::Relaxed);
+        self.query.too_long.store(limit, atomic::Ordering::Relaxed);
         false
     }
 
     /// tripletrail (#2342): ends the query with `error`, or with an earlier one.
     fn fail(&self, error: QueryEvaluationError) {
-        self.failed
+        self.query
             .error
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert(error);
-        self.failed.any.store(true, atomic::Ordering::Release);
+        self.query.failed.store(true, atomic::Ordering::Release);
     }
 
     /// tripletrail: whether [`CancellationToken::fits`] refused a value of this query, or
     /// [`CancellationToken::fail`] ended it.
     pub(crate) fn refused_a_value(&self) -> bool {
-        self.too_long.load(atomic::Ordering::Relaxed) != 0
-            || self.failed.any.load(atomic::Ordering::Acquire)
+        self.query.too_long.load(atomic::Ordering::Relaxed) != 0
+            || self.query.failed.load(atomic::Ordering::Acquire)
     }
 
     /// tripletrail: a token whose values have at most `longest` bytes, for an evaluation that
@@ -6920,7 +6924,7 @@ impl CancellationToken {
     /// which ends it.
     pub(crate) fn keep_bytes(&self, bytes: usize) {
         let limit = memory_limit(self);
-        if limit != 0 && self.held.fetch_add(bytes, atomic::Ordering::Relaxed) + bytes > limit {
+        if limit != 0 && self.query.held.fetch_add(bytes, atomic::Ordering::Relaxed) + bytes > limit {
             self.fail(QueryEvaluationError::MemoryLimit(limit));
         }
     }
@@ -6948,11 +6952,12 @@ impl CancellationToken {
         }
         let hash = FxBuildHasher.hash_one(text);
         let new = self
+            .query
             .texts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(hash);
-        if new && self.held.fetch_add(text.len(), atomic::Ordering::Relaxed) + text.len() > limit {
+        if new && self.query.held.fetch_add(text.len(), atomic::Ordering::Relaxed) + text.len() > limit {
             return Err(QueryEvaluationError::MemoryLimit(limit));
         }
         Ok(())
@@ -7039,7 +7044,7 @@ pub fn custom_function_call_memory() -> usize {
         let token = t.take();
         let left = token.as_ref().map_or(usize::MAX, |token| match memory_limit(token) {
             0 => usize::MAX,
-            limit => limit.saturating_sub(token.held.load(atomic::Ordering::Relaxed)),
+            limit => limit.saturating_sub(token.query.held.load(atomic::Ordering::Relaxed)),
         });
         t.set(token);
         left
