@@ -403,7 +403,7 @@ fn replication(out: &mut Out, state: &State, entries: &[std::sync::Arc<Entry>]) 
 }
 
 /// The exposition of every attached dataset and the server.
-pub(crate) fn render(state: &State) -> Reply {
+pub(crate) fn render(state: &State, hides_version: bool) -> Reply {
     let entries: Vec<std::sync::Arc<Entry>> = state
         .registry
         .read_unpoisoned()
@@ -853,7 +853,14 @@ pub(crate) fn render(state: &State) -> Reply {
     );
     out.sample(
         "tripletrail_build_info",
-        &[("version", env!("CARGO_PKG_VERSION"))],
+        &[(
+            "version",
+            if hides_version {
+                "hidden"
+            } else {
+                env!("CARGO_PKG_VERSION")
+            },
+        )],
         1,
     );
     Reply::bytes(

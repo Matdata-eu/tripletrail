@@ -746,6 +746,25 @@ pub(crate) fn administers(
     }
 }
 
+/// Whether the answer leaves the version out (`--hide-version`): the request names nobody, by a
+/// key or a session with access control, else by the update or the admin token. Without any of
+/// them, nobody can be told apart, and it is left out for all.
+pub(crate) fn hides_version(
+    state: &State,
+    request: &Request,
+    caller: Option<&crate::auth::Caller>,
+) -> bool {
+    let options = &state.options;
+    options.hide_version
+        && !match &state.auth {
+            Some(_) => caller.is_some_and(|c| c.agent.is_some()),
+            None => [&options.admin_token, &options.update_token]
+                .into_iter()
+                .flatten()
+                .any(|token| bearer_is(request, token)),
+        }
+}
+
 /// Whether the request carries `Authorization: Bearer <token>`.
 pub(crate) fn bearer_is(request: &Request, token: &str) -> bool {
     let given = crate::request_header(request, "Authorization")
@@ -976,7 +995,11 @@ pub(crate) fn route(
         ["replication", name, more @ ..] => {
             crate::replication::route(state, request, name, more, params, caller)
         }
-        ["server"] if get => Ok(server_info(state, administers(state, request, caller))),
+        ["server"] if get => Ok(server_info(
+            state,
+            administers(state, request, caller),
+            hides_version(state, request, caller),
+        )),
         #[cfg(feature = "enterprise")]
         ["license"] if get => {
             Ok(json_reply(200, &license_info(state)))
@@ -986,7 +1009,10 @@ pub(crate) fn route(
             let changed = &mut context.access_change;
             crate::access::route(state, request, more, params, caller, viewing_as, changed)
         }
-        ["metrics"] if get => Ok(crate::metrics::render(state)),
+        ["metrics"] if get => Ok(crate::metrics::render(
+            state,
+            hides_version(state, request, caller),
+        )),
         ["limits"] if get => {
             let file = limits_file(state)?;
             Ok(json_reply(200, &file.raw()))
@@ -1452,7 +1478,7 @@ fn status(state: &State) -> Reply {
 }
 
 #[cfg_attr(not(feature = "enterprise"), allow(unused_variables))]
-fn server_info(state: &State, admin: bool) -> Reply {
+fn server_info(state: &State, admin: bool, hides_version: bool) -> Reply {
     let registry = state.registry.read_unpoisoned();
     let datasets: Vec<Value> = registry
         .datasets
@@ -1460,7 +1486,6 @@ fn server_info(state: &State, admin: bool) -> Reply {
         .chain(registry.aliases.keys())
         .filter_map(|n| describe(state, &registry, n, false))
         .collect();
-    #[allow(unused_mut)]
     let mut info = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "built": "tripletrail",
@@ -1489,6 +1514,9 @@ fn server_info(state: &State, admin: bool) -> Reply {
         "datasets": datasets,
     });
     // Whether the audit log is written, for monitoring.
+    if hides_version {
+        info.as_object_mut().map(|i| i.remove("version"));
+    }
     #[cfg(feature = "enterprise")]
     if let Some(log) = &state.audit {
         info["auditLog"] = audit_log_info(state, log);
