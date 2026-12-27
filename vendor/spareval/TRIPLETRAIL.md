@@ -187,6 +187,13 @@ version the rest of the workspace uses).
    and `custom_function_call_holds_too_much` ends the query with `MemoryLimit` for it.
    The last step of a custom aggregate is such a call too. A stopped query makes no more
    calls, and `VALUES` asks whether to stop each time it is read.
+32. **A literal in a triple term is kept as written** (#2576, `src/dataset.rs`, `src/eval.rs`,
+    `src/expression.rs`): it was read as a value, so `<<( :a :len 1.50 )>>` became
+    `<<( :a :len 1.5 )>>` and matched nothing. `=`, `<` and `ORDER BY` read the value of the
+    object.
+33. **Zero-length paths as in Jena** (#2577, `src/eval.rs`): none in a graph that the dataset
+    doesn't have, and in an `EXISTS` a variable that the row outside binds
+    (`SimpleEvaluator::outer`) is a constant end.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`
