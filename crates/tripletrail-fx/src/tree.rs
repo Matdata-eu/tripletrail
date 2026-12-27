@@ -7,6 +7,11 @@ use oxigraph::model::vocab::{rdf, xsd};
 use oxigraph::model::{
     BlankNode, GraphName, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, Quad, Term,
 };
+use tripletrail_geo::cancel;
+
+/// The memory a triple takes, besides its texts: the quad, and its place in the maps of those who
+/// read the graph.
+const QUAD: usize = 2 * size_of::<Quad>();
 
 /// Options common to every format.
 #[derive(Debug, Clone)]
@@ -111,7 +116,23 @@ impl<'a> Sink<'a> {
         }
     }
 
+    /// The triples after which a slice of the source ends ([`Needs::slice_quads`]).
+    pub(crate) fn slice_quads(&self) -> Option<usize> {
+        self.needs.slice_quads
+    }
+
     fn push(&mut self, subject: &NamedOrBlankNode, predicate: NamedNode, object: Term) {
+        // Those of a part are let go after it. Once the work stops, for its memory too, no more
+        // are kept, and `FxService::triplify` fails.
+        if self.needs.slice_quads.is_none() {
+            let text = match &object {
+                Term::Literal(l) => l.value().len(),
+                _ => 0,
+            };
+            if !cancel::hold(QUAD + predicate.as_str().len() + text) || cancel::stopped() {
+                return;
+            }
+        }
         if self.needs.named_graph {
             self.quads.push(Quad::new(
                 subject.clone(),

@@ -8,6 +8,7 @@
 
 mod alternatives;
 mod analysis;
+mod blockers;
 pub mod cancel;
 mod cch;
 mod ch;
@@ -25,6 +26,7 @@ pub use persist::SavedHierarchy;
 mod planar;
 mod search;
 mod spanning;
+mod staged;
 mod timedep;
 mod trsp;
 mod tsp;
@@ -35,6 +37,7 @@ pub use analysis::{
     biconnected_components, circuits, dominator_tree, make_connected, max_cardinality_matching,
     stoer_wagner, transitive_closure,
 };
+pub use blockers::{Crossed, fewest_left_out};
 pub use cch::{Cch, CchSpace, cch_dijkstra};
 pub use ch::{ChSpace, ContractionHierarchy, ch_dijkstra};
 pub use components::{connected_components, cut_vertices_and_edges, strong_components};
@@ -59,6 +62,7 @@ pub use search::{
     dijkstra_between, dijkstra_nearest, driving_distance,
 };
 pub use spanning::{minimum_spanning_forest, minimum_spanning_forest_arcs};
+pub use staged::{Handover, StagedPath, staged_routes};
 pub use timedep::{Period, TimeTable, td_dijkstra};
 pub use trsp::{Restriction, Restrictions, trsp, trsp_avoiding, turn_restricted_path};
 pub use tsp::{CostMatrix, tsp};

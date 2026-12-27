@@ -3597,6 +3597,12 @@ fn read_facet(
     None
 }
 
+/// The facet whose own filters its counts leave out: itself, or with `filtered=true` none, so
+/// that the counts are those of the features drawn (#2423).
+fn left_out<'a>(facet: &'a Facet, params: &Params) -> Option<&'a str> {
+    (params.get("filtered") != Some("true")).then_some(facet.key.as_str())
+}
+
 /// The index a facets answer was counted in, and the positions of the features its filters
 /// keep (#591).
 type Kept = (Arc<crate::facet_index::Index>, Vec<u32>);
@@ -3613,6 +3619,7 @@ struct Measure {
 /// The measures `measure=` takes, a comma-separated list of them.
 const MEASURES: [&str; 1] = ["length"];
 
+/// Reads `measure=` and `missing=`, and refuses another `filtered=` than `true`.
 fn measure_of(params: &Params) -> Result<Option<Measure>, HttpError> {
     let mut out = Measure {
         missing: false,
@@ -3630,6 +3637,11 @@ fn measure_of(params: &Params) -> Result<Option<Measure>, HttpError> {
                 }
             }
         }
+    }
+    if let Some(other) = params.get("filtered").filter(|v| *v != "true") {
+        return Err(HttpError::bad_request(format!(
+            "filtered: {other} is not true"
+        )));
     }
     match params.get("missing") {
         None => {}
@@ -3842,7 +3854,7 @@ fn measure_answer(
                 missing.push(Some(0));
                 continue;
             }
-            let other = facet_filter(collection, params, true, Some(&facet.key), scope)?;
+            let other = facet_filter(collection, params, true, left_out(facet, params), scope)?;
             let rows = run(
                 entry,
                 &format!(
@@ -3948,7 +3960,7 @@ fn measure_answer(
         }) else {
             continue;
         };
-        let other = facet_filter(collection, params, true, Some(&facet.key), scope)?;
+        let other = facet_filter(collection, params, true, left_out(facet, params), scope)?;
         let own;
         let positions = if other.signature == all.signature {
             &kept_all
@@ -4025,7 +4037,8 @@ fn measure_answer(
 /// `GET /{ds}/tiles/facets/{collection}`: the features of the collection that the facet
 /// filters in `params` keep, and per `tts:Facet-Values` facet its most frequent values with
 /// how many of those features have each, under the filters of the other facets (so a facet
-/// shows what choosing another of its values would give). A computed facet (`tts:select`)
+/// shows what choosing another of its values would give), or under all of them with
+/// `filtered=true`. A computed facet (`tts:select`)
 /// gets at most [`COMPUTED_TIMEOUT`], and its failure is remembered for the data version
 /// (`version`, None for a preview or while collections are made again): the map asks again
 /// on every filter change, and would otherwise wait the whole time again each time.
@@ -4688,7 +4701,7 @@ fn counted_facets(
             // Searched, not counted: its values are too many to list.
             return Ok(json!({ "key": facet.key, "title": facet.title, "text": true }));
         }
-        let other = facet_filter(collection, params, true, Some(&facet.key), &scope)?;
+        let other = facet_filter(collection, params, true, left_out(facet, params), &scope)?;
         let timeout = capped(timeout, facet.select.is_some() || other.computed);
         let failed_key = version.filter(|_| facet.select.is_some()).map(|v| {
             (
@@ -4883,7 +4896,7 @@ fn counted_facets(
         let quick = if facet.text {
             None
         } else {
-            match facet_filter(collection, params, true, Some(&facet.key), &scope) {
+            match facet_filter(collection, params, true, left_out(facet, params), &scope) {
                 Err(e) => Some(Err(e)),
                 // A computed facet's remembered failure is answered by `one`.
                 Ok(other)
@@ -8964,7 +8977,7 @@ mod tests {
             let kind = ["a", "b", "c"][i as usize % 3];
             let owner = ["x", "y"][i as usize % 2];
             ttl.push_str(&format!(
-                "ex:t{i} a ex:Track ; ex:kind \"{kind}\" ; ex:owner ex:{owner} ; geo:hasGeometry \
+                "ex:t{i} a ex:Track ; ex:kind \"{kind}\" ; ex:owner ex:{owner} ; ex:nr {i} ; geo:hasGeometry \
                  [ geo:asWKT \"LINESTRING({x} 50.0, {x} 50.01)\"^^geo:wktLiteral ] .\n"
             ));
         }
@@ -8994,7 +9007,8 @@ mod tests {
              <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
                tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
                sh:property [ sh:path ex:kind ; tts:key \"kind\" ; tts:facet tts:Facet-Values ] ;\n\
-               sh:property [ sh:path ex:owner ; tts:key \"owner\" ; tts:facet tts:Facet-Values ] .\n";
+               sh:property [ sh:path ex:owner ; tts:key \"owner\" ; tts:facet tts:Facet-Values ] ;\n\
+               sh:property [ sh:path ex:nr ; tts:key \"nr\" ; tts:facet tts:Facet-Range ] .\n";
         let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
             .set("Authorization", "Bearer t")
             .send_string(shapes)
@@ -9017,6 +9031,8 @@ mod tests {
             "bbox=4.2,49.9,5.0,50.1&kind=a".to_owned(),
             format!("bbox=4.2,49.9,5.0,50.1&kind=a&kind=b&{owner_x}"),
             "bbox=4.2,49.9,5.0,50.1&kind=c&kind.missing=true".to_owned(),
+            "kind=a&nr.min=8&nr.max=20&filtered=true".to_owned(),
+            "bbox=4.2,49.9,5.0,50.1&kind=a&nr.min=8&filtered=true".to_owned(),
         ];
         // Counted with queries before the facet indexes are made.
         let by_queries: Vec<serde_json::Value> = queries.iter().map(|q| facets(q)).collect();
@@ -9024,6 +9040,30 @@ mod tests {
         // owner x i even.
         assert_eq!(by_queries[0]["features"], 14);
         assert_eq!(by_queries[2]["features"], 5, "t6, t9, t12, t15 and t18");
+        // Without `filtered`, a facet's counts leave out its own filter (#2423).
+        let kinds = |answer: &serde_json::Value| -> Vec<(String, u64)> {
+            let mut facets = answer["facets"].as_array().unwrap().iter();
+            let kind = facets.find(|f| f["key"] == "kind").unwrap();
+            let values = kind["values"].as_array().unwrap();
+            let one = |v: &serde_json::Value| {
+                (
+                    v["value"].as_str().unwrap().to_owned(),
+                    v["count"].as_u64().unwrap(),
+                )
+            };
+            values.iter().map(one).collect()
+        };
+        assert_eq!(kinds(&by_queries[2]).len(), 3);
+        // t9, t12, t15 and t18, with nothing of what the filters leave out.
+        for filtered in &by_queries[5..] {
+            assert_eq!(filtered["features"], 4);
+            assert_eq!(kinds(filtered), [("a".to_owned(), 4)]);
+            let mut facets = filtered["facets"].as_array().unwrap().iter();
+            let nr = facets.find(|f| f["key"] == "nr").unwrap();
+            assert_eq!((&nr["min"], &nr["max"]), (&9.0.into(), &18.0.into()));
+        }
+        let refused = ureq::get(&format!("{base}/kg/tiles/facets/track?filtered=1")).call();
+        assert!(matches!(refused, Err(ureq::Error::Status(400, _))));
         warm(&state, &entry, Duration::from_secs(60)).unwrap();
         // No warm-up in the background while the queries are counted.
         let _slot = warm_slot(&entry).expect("no warm-up runs");
@@ -9233,6 +9273,23 @@ mod tests {
         let past = std::time::Instant::now();
         let error = index.related(&test, Some(past)).unwrap_err();
         assert_eq!((error.0, error.1.as_str()), (503, crate::TIMED_OUT));
+
+        // A line that crosses each track thousands of times is refused.
+        let zigzag: Vec<_> = (0..6000_u32)
+            .map(|i| {
+                let x = if i % 2 == 0 { 3.95 } else { 4.35 };
+                format!("{x} {}", 50.0 + f64::from(i) / 6e5)
+            })
+            .collect();
+        let test = crate::area::AreaTest {
+            wkt: format!("LINESTRING({})", zigzag.join(", ")),
+            function: "http://www.opengis.net/def/function/geosparql/sfCrosses".to_owned(),
+            dist: None,
+            ..test
+        };
+        let memory = tripletrail::store::with_join_memory;
+        let error = memory(1 << 19, || index.related(&test, Some(far))).unwrap_err();
+        assert!(super::out_of_memory(&error), "{}", error.1);
     }
 
     /// A text filter's features are found once for the data version and shared by the

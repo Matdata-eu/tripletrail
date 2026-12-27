@@ -13,6 +13,7 @@ use crate::options::Options;
 use crate::sources::{CsvOptions, CsvRows};
 use crate::tree::Sink;
 use oxigraph::model::{BlankNode, Literal, NamedNode, NamedOrBlankNode};
+use tripletrail_geo::cancel;
 
 pub(crate) fn triplify(
     bytes: &[u8],
@@ -30,6 +31,7 @@ pub(crate) fn triplify(
     // then are dropped.
     let header = sink.quads.len();
     let slice_rows = slice_rows(options)?;
+    let slice_quads = sink.slice_quads().unwrap_or(usize::MAX);
     let mut in_slice = 0;
     let row_prefix = {
         let r = &sink.common.root;
@@ -64,6 +66,10 @@ pub(crate) fn triplify(
     let mut n = 0;
     while let Some(row) = rows.next_row()? {
         n += 1;
+        // A row costs far more than what the check counts as one.
+        if cancel::stopped_after(16 + columns.len()) {
+            return Err(crate::stopped());
+        }
         let c: NamedOrBlankNode = if sink.common.blank_nodes {
             BlankNode::default().into()
         } else {
@@ -90,8 +96,8 @@ pub(crate) fn triplify(
         }
         if let Some(each) = each.as_mut() {
             in_slice += 1;
-            if in_slice == slice_rows {
-                each(&sink.quads)?;
+            if in_slice == slice_rows || sink.quads.len() >= slice_quads {
+                each(&mut sink.quads)?;
                 sink.quads.truncate(header);
                 in_slice = 0;
             }
@@ -100,7 +106,7 @@ pub(crate) fn triplify(
     if let Some(each) = each.as_mut()
         && in_slice > 0
     {
-        each(&sink.quads)?;
+        each(&mut sink.quads)?;
         sink.quads.truncate(header);
     }
     Ok(())

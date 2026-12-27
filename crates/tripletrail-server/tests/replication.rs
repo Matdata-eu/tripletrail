@@ -2040,3 +2040,70 @@ fn no_port_is_given_twice() {
     let distinct: std::collections::HashSet<u16> = ports.iter().copied().collect();
     assert_eq!(distinct.len(), ports.len());
 }
+
+/// A replica that is restarted while its leader takes writes without a pause is ready soon
+/// (#2434): what is written while it builds its spatial index is added to that index.
+#[test]
+fn a_replica_restarted_under_steady_writes_gets_ready() {
+    const POINTS: usize = 20_000;
+    let point = |i: usize| {
+        format!(
+            "<urn:p{i}> <http://www.opengis.net/ont/geosparql#asWKT> \
+             \"POINT({} 1)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n",
+            i as f64 / 1e6
+        )
+    };
+    let (leader_dir, follower_dir) = (temp_dir("steady-leader"), temp_dir("steady-follower"));
+    let (leader, _leader) = start(&leader_dir);
+    create(&leader, "ds");
+    let points: String = (0..POINTS).map(point).collect();
+    assert_eq!(
+        update(&leader, "ds", &format!("INSERT DATA {{ {points} }}")),
+        200
+    );
+    let (follower, running) = sync_follower(&follower_dir, &leader);
+    wait_for(&follower, "rep", POINTS as u64);
+    drop(running);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let (leader, stop) = (leader.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut i = POINTS;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let data = format!("INSERT DATA {{ {} }}", point(i));
+                assert_eq!(update(&leader, "ds", &data), 200);
+                i += 1;
+            }
+            i as u64
+        })
+    };
+    let (follower, _running) = sync_follower(&follower_dir, &leader);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let ready = loop {
+        let ready = ureq::get(&format!("{follower}/$/ready")).call().is_ok();
+        if ready || Instant::now() > deadline {
+            break ready;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let written = writer.join().unwrap();
+    assert!(ready, "not ready under steady writes");
+    // Its index has them all.
+    wait_for(&follower, "rep", written);
+    let r = ureq::get(&format!("{follower}/rep/query"))
+        .query(
+            "query",
+            "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+             PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+             SELECT (COUNT(*) AS ?n) WHERE { ?s geo:asWKT ?w FILTER(geof:sfWithin(?w,
+               \"POLYGON((-1 0, 0.99 0, 0.99 2, -1 2, -1 0))\"^^geo:wktLiteral)) }",
+        )
+        .call()
+        .unwrap();
+    let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+    assert_eq!(
+        v["results"]["bindings"][0]["n"]["value"],
+        written.to_string()
+    );
+}

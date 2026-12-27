@@ -120,6 +120,32 @@
     }
   }
 
+  /** Where a new record of `cls` can go (#2417): `{graphs, proposed}` of `/search/graphs`;
+   *  no graphs when there is nothing to choose or to say. */
+  async function graphsFor(shared, ds, cls) {
+    const none = { graphs: [] };
+    try {
+      const r = await shared.api("GET", "/" + encodeURIComponent(ds) + "/search/graphs", { params: { class: cls.class } });
+      return Array.isArray(r && r.graphs) ? r : none;
+    } catch (e) {
+      return none;
+    }
+  }
+  /** A graph as the pages name it. */
+  const graphName = (g) => (g === "default" ? "the default graph" : g);
+  /** The graph as the REST API's `graph` takes it: null for the default graph. */
+  const graphParam = (g) => (g && g !== "default" ? g : null);
+  /** The control that names the graph a new record goes to: a choice among `where.graphs`, or
+   *  the only one as text. `set(graph)` on a change; `id` of the select. */
+  function graphPicker(el, where, value, id, set) {
+    if (where.graphs.length === 1) return el("span", { id, class: "mono" }, graphName(where.graphs[0]));
+    const pick = el("select", { id, onchange: () => set(pick.value) },
+      value ? null : el("option", { value: "" }, "Choose a graph…"),
+      where.graphs.map((g) => el("option", { value: g }, g === "default" ? "Default graph" : g)));
+    pick.value = value || "";
+    return pick;
+  }
+
   /** forms.js's field for a key of `/search/classes`: its label, datatype's local name, … */
   function formField(p) {
     const datatype = p.datatype ? p.datatype.replace(/^.*[#/]/, "") : null;
@@ -212,6 +238,7 @@
         geo.etag = r.etag;
       }
     }
+    const where = ctx.iri ? { graphs: [] } : await graphsFor(ui, ctx.ds, ctx.cls);
     const view = await named;
     const inferred = await derived;
     if (!ctx.current()) return;
@@ -236,6 +263,13 @@
       return out;
     };
     let original = ctx.iri ? bodyOf(true) : {};
+    let graph = where.proposed || "";
+    // A new record's address, with the graph it goes to and `dry`.
+    const createUrl = (dry) => {
+      const q = [dry ? "dry=true" : "", graphParam(graph) ? "graph=" + enc(graph) : ""].filter(Boolean);
+      return api + (q.length ? "?" + q.join("&") : "");
+    };
+    const noGraph = () => where.graphs.length > 0 && !graph;
     let iriBox = null;
     /** What a save sends: the keys that changed, or a new record's values and its IRI if given. */
     const payload = () => {
@@ -258,12 +292,13 @@
     /** Asks the server whether the record as edited would be written (`?dry=true`). */
     async function check() {
       const body = payload();
-      const text = JSON.stringify(body) + (geo ? "|" + (geo.error ? "!" : Geometry.toWkt(geo.now)) : "");
+      if (noGraph()) { status.textContent = "Choose the graph that the record goes to."; return; }
+      const text = graph + JSON.stringify(body) + (geo ? "|" + (geo.error ? "!" : Geometry.toWkt(geo.now)) : "");
       if (text === checkedFor) return;
       checkedFor = text;
       const r = ctx.iri
         ? await call("PATCH", api + "/" + enc(ctx.iri) + "?dry=true", body, etag ? { "If-Match": etag } : {})
-        : await call("POST", api + "?dry=true", body);
+        : await call("POST", createUrl(true), body);
       if (text !== checkedFor) return;
       // The geometry: the text's error, or what the OGC API says of it (a record not made yet
       // has no feature to ask about).
@@ -460,6 +495,8 @@
     box.replaceChildren(...[head,
       iriBox ? el("label", { class: "small records-edit-iri" }, "IRI ", iriBox) : null,
       ctx.cls.iriTemplate && !ctx.iri ? el("p", { class: "muted small" }, "The IRI is made from ", el("code", {}, ctx.cls.iriTemplate), ".") : null,
+      where.graphs.length ? el("p", { class: "small records-edit-graph" },
+        el("label", { for: "records-edit-graph" }, "Stored in "), graphPicker(el, where, graph, "records-edit-graph", (g) => { graph = g; later(); })) : null,
       el("fieldset", { class: "records-group" }, el("legend", {}, "Values"), ...fields.map(field), geoKey ? geometryField() : null,
         fields.length ? null : el("p", { class: "muted small" }, "No key of this class can be written here: its paths are not one property.")),
       others.length ? el("p", { class: "muted small" }, "Not edited here: ", others.map((p) => p.title || p.key).join(", "), ".") : null,
@@ -471,6 +508,7 @@
       if (pending.size) await Promise.all([...pending]);
       if (unpicked.size) { show(); status.textContent = "Not saved: pick the records marked below."; return; }
       if (misread.size) { show(); status.textContent = "Not saved: fix the fields marked below."; return; }
+      if (noGraph()) { status.textContent = "Not saved: choose the graph that the record goes to."; return; }
       const body = payload();
       if (geo && geo.error) { show(); status.textContent = "Not saved: fix the geometry."; return; }
       const geometry = geoChanged();
@@ -482,9 +520,9 @@
         const keys = !ctx.iri || Object.keys(body).length > 0;
         const r = !keys ? null : ctx.iri
           ? await call("PATCH", api + "/" + enc(ctx.iri), body, etag ? { "If-Match": etag } : {})
-          : await call("POST", api, body);
+          : await call("POST", createUrl(false), body);
         if (!r || r.status === 200 || r.status === 201) {
-          const done = ctx.iri ? "Saved" : "Created";
+          const done = ctx.iri ? "Saved" : where.graphs.length ? "Created in " + graphName(graph) : "Created";
           const iri = (r && r.json && r.json.id) || ctx.iri;
           let flagged = r ? r.flagged : 0;
           if (geometry) {
@@ -578,7 +616,7 @@
         // Counted under the caller's view: links they cannot read are not in it.
         (stays ? stays + " " : "")
           + (!links ? "No link you can see from another resource points to this record."
-            : stays ? `${linked} will stay.` : `${linked} will be left pointing at nothing.`));
+            : recordStays(dry.json.stays) ? `${linked} will stay.` : `${linked} will be left pointing at nothing.`));
       if (!answer.ok) return;
       const r = await call("DELETE", api + "/" + enc(ctx.iri), undefined, etag ? { "If-Match": etag } : {});
       if (r.status === 204) { ui.toast("Deleted", "ok"); ctx.deleted(); return; }
@@ -598,6 +636,9 @@
     if (!ctx.iri) later();
   }
 
+  /** Whether a delete leaves the record itself, in another class or with values. */
+  const recordStays = (stays) => !!stays && ((stays.classes || []).length > 0 || stays.values > 0);
+
   /** What a delete leaves of a record (#2212), from its dry run's `stays`; "" when nothing. */
   function staysText(stays) {
     if (!stays) return "";
@@ -606,10 +647,14 @@
     const as = last == null ? "" : `stays in ${classes.length ? classes.join(", ") + " and " : ""}${last}`;
     const n = stays.values || 0;
     const values = n ? `${n} value${n === 1 ? "" : "s"} that this form does not show` : "";
-    return `Part of the record is not deleted: it ${as && values ? `${as}, with ${values}` : as || `keeps ${values}`}.`;
+    const m = stays.nested || 0;
+    return [
+      recordStays(stays) ? `Part of the record is not deleted: it ${as && values ? `${as}, with ${values}` : as || `keeps ${values}`}.` : "",
+      m ? `${m} nested object${m === 1 ? "" : "s"} of the record ${m === 1 ? "is" : "are"} not deleted: something else links to ${m === 1 ? "it" : "them"}, or you may not change all of ${m === 1 ? "it" : "them"}.` : "",
+    ].filter(Boolean).join(" ");
   }
 
-  const api = { open, staysText, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
+  const api = { open, graphsFor, graphName, graphParam, graphPicker, staysText, recordStays, violations, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);

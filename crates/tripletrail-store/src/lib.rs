@@ -158,6 +158,13 @@ pub enum StoreError {
     Corrupt(String),
     #[error("{0}")]
     Unsupported(String),
+    /// The directory holds a store of Oxigraph, in RocksDB.
+    #[error(
+        "{0} is a store of Oxigraph or pyoxigraph (RocksDB), not of TripleTrail. It was left as \
+         it is. To move its data, dump it to N-Quads with the program that made it, and load that \
+         file into a new dataset"
+    )]
+    OxigraphStore(String),
     #[error("the dataset is read-only")]
     ReadOnly,
     /// A write from inside a [`Store::transaction`] of the same store, on its thread: it would
@@ -4315,19 +4322,11 @@ impl<'a> Transaction<'a> {
     }
 
     pub fn view(&self) -> Snapshot {
-        let mut quads = self.base.clone();
-        for (q, present) in self.pending.iter() {
-            if present {
-                quads.insert(q);
-            } else {
-                quads.remove(q);
-            }
-        }
         Snapshot {
             inner: Arc::clone(&self.store().inner),
             // The writer lock the transaction holds keeps the data.
             data: self.store().inner.d_full(),
-            quads,
+            quads: self.pending.applied(&self.base),
             ephemeral: Arc::default(),
             stored_default: Arc::default(),
             all_graphs: false,

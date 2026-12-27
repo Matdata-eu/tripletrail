@@ -1,7 +1,7 @@
 //! The dataset profile (#137): classes, their properties and their paths to a geometry.
 
 use oxigraph::io::RdfFormat;
-use oxigraph::model::{NamedNode, NamedNodeRef};
+use oxigraph::model::{NamedNode, NamedNodeRef, Term};
 use tripletrail::{Engine, ProfileOptions, ReadableGraphs};
 
 const EX: &str = "http://example.org/";
@@ -242,6 +242,88 @@ fn one_value_per_instance_is_known_past_the_sample() {
             Some("\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>")
         );
         assert_eq!(max_count("code"), None);
+    }
+}
+
+/// The code list of a class larger than the sample has the codes that only other instances use
+/// (#2421): in `sh:in` they are no violation. Of another class or a graph the caller may not
+/// read, no value is listed; and a list with too many values in the whole class is none.
+#[test]
+fn a_code_list_has_the_codes_past_the_sample() {
+    let mut nq = String::new();
+    let a = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
+    for i in 0..1000 {
+        let s = format!("<{EX}valve{i:04}>");
+        let status = match i {
+            700 | 800 | 900 => "broken",
+            _ => ["used", "unused", "planned"][i % 3],
+        };
+        nq.push_str(&format!("{s} {a} <{EX}Valve> .\n"));
+        nq.push_str(&format!("{s} <{EX}status> \"{status}\" .\n"));
+        nq.push_str(&format!("{s} <{EX}shared> <{EX}k{}> .\n", i / 400));
+        // Two values in the first 200, a hundred in all.
+        nq.push_str(&format!("{s} <{EX}batch> \"b{}\" .\n", i / 100));
+        nq.push_str(&format!("{s} <{EX}lot> \"l{}\" .\n", i / 10));
+    }
+    // A code in a graph of its own, and a code of a resource of another class.
+    nq.push_str(&format!(
+        "<{EX}valve0950> <{EX}status> \"secret\" <{EX}hidden> .\n\
+         <{EX}pump> {a} <{EX}Pump> .\n<{EX}pump> <{EX}status> \"leaking\" .\n"
+    ));
+    // A much larger class with the property `shared`, so it is looked up per valve.
+    let mut larger = nq.clone();
+    for i in 0..5000 {
+        larger.push_str(&format!(
+            "<{EX}pipe{i}> {a} <{EX}Pipe> .\n<{EX}pipe{i}> <{EX}shared> <{EX}p{i}> .\n"
+        ));
+    }
+    for (data, engine) in [
+        (&nq, Engine::new_tripletrail()),
+        (&larger, Engine::new_tripletrail()),
+        (&nq, Engine::new_oxigraph().unwrap()),
+    ] {
+        engine.load(RdfFormat::NQuads, data.as_bytes()).unwrap();
+        let readable = ReadableGraphs {
+            default_graph: true,
+            ..ReadableGraphs::default()
+        };
+        for (readable, codes) in [
+            (None, vec!["broken", "planned", "secret", "unused", "used"]),
+            (Some(&readable), vec!["broken", "planned", "unused", "used"]),
+        ] {
+            let profile = engine
+                .dataset_profile_of(ProfileOptions::default(), readable, None)
+                .unwrap();
+            let valve = profile
+                .classes
+                .iter()
+                .find(|c| c.class.as_str() == format!("{EX}Valve"))
+                .unwrap();
+            assert_eq!((valve.instances, valve.sampled), (1000, 200));
+            let values = |name: &str| {
+                let p = valve
+                    .properties
+                    .iter()
+                    .find(|p| p.property.as_str() == format!("{EX}{name}"))
+                    .unwrap();
+                assert_eq!(p.distinct_values_all, p.distinct_values.is_some());
+                p.distinct_values.as_ref().map(|values| {
+                    values
+                        .iter()
+                        .map(|v| match v {
+                            Term::Literal(l) => l.value().to_owned(),
+                            v => v.to_string(),
+                        })
+                        .collect::<Vec<_>>()
+                })
+            };
+            assert_eq!(values("status").unwrap(), codes);
+            assert_eq!(values("shared").unwrap().len(), 3);
+            assert_eq!(values("batch").unwrap().len(), 10);
+            assert_eq!(values("lot"), None);
+            let shapes = tripletrail::shapes::generate(&profile).to_string();
+            assert!(shapes.contains("\"broken\""), "{shapes}");
+        }
     }
 }
 
