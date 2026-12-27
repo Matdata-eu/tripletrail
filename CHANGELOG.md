@@ -173,6 +173,11 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   whatever the path looks like, also with `FROM` and in an update. In `EXISTS`, such a path from a
   variable that the row outside binds matches its value, also when the value is in no triple. Both
   are as in Fuseki ([#2577](https://github.com/Matdata-eu/tripletrail/issues/2577)).
+- `xsd:decimal()` of an `xsd:int`, an `xsd:long` or another type derived from `xsd:integer` gives
+  the number, as Fuseki does. It gave no value, so a `FILTER` on it dropped the row. The casts to
+  integer types and the numeric `fn:`, `math:` and `afn:` functions also read integers of up to 128
+  bits, and those functions give no value for a literal outside its type, such as
+  `"300"^^xsd:byte` (#2573).
 
 ## 1.0.0-rc.1 - 2026-12-27
 
