@@ -134,9 +134,8 @@ for this version by name. No change to the store format is planned between this 
   - **Validation:** a shape that refers to itself no longer reports valid data (#2559), integers and
     decimals are compared exactly (#2560), and `"Infinity"` or `"nan"` is no valid `xsd:double`
     (#2562). So a report on the same data can have other results.
-  - **Queries as in Fuseki:** `GROUP_CONCAT` keeps the order of its sub-select (#2575), a literal in a
-    triple term is found as it was written (#2576), and `REGEX` and `REPLACE` read `\i`, `\c` and
-    `[a-z-[b]]` as XPath does (#2567).
+  - **Queries as in Fuseki:** `GROUP_CONCAT` keeps the order of its sub-select (#2575), and a literal
+    in a triple term is found as it was written (#2576).
   - `ofn:daysBetween` counts whole days of 24 hours and is never negative; `tt:daysBetween` counts
     from date to date (#2293).
 - `expires` of a key or user in the access configuration must be a date that exists: `2027-02-30` was read
@@ -162,6 +161,10 @@ for this version by name. No change to the store format is planned between this 
 - Unions, intersections, differences and buffers of large or detailed shapes, with thousands of
   corners or tens of thousands of polygons in one union, can take 1.3 to 2.5 times as long as in
   0.7.1. Most of it is work that makes the answers right. 1.1 makes the unions faster (#2476).
+- `REGEX` and `REPLACE` do not read a few parts of XPath's patterns as Fuseki does: `\i` and `\c`
+  are not known, `[a-z-[b]]` does not leave the b out, `&&` within brackets means "in both", and
+  with the flag `x`, `#` starts a comment. `sh:pattern` reads all of them, but
+  the form that edits a shape refuses `\i` and `\c` (#2567).
 
 ### Changed
 
@@ -370,11 +373,6 @@ for this version by name. No change to the store format is planned between this 
   integer types and the numeric `fn:`, `math:` and `afn:` functions also read integers of up to 128
   bits, and those functions give no value for a literal outside its type, such as
   `"300"^^xsd:byte` (#2573).
-- `REGEX` and `REPLACE` read their patterns as XPath does, as `sh:pattern` does (#2567).
-  `REGEX("b", "^[a-z-[b]]$")` is false now, since `-[b]` leaves the b out; `\i` and `\c` are the
-  characters of XML names; and `&&` within brackets is two times the character. With the flag `x`,
-  `#` is a character and starts no comment, and spaces within brackets count.
-- The form that edits a shape takes these patterns too; it refused `\i` and `\c` (#2567).
 - **`ASK`, `EXISTS` and a query with `LIMIT` no longer find a row in `GRAPH ?g { … }` that the query
   without them doesn't have.** It took an `OPTIONAL` and another pattern that share a variable, such as
   `GRAPH ?g { OPTIONAL { ?g ex:next ?e } ?e ex:name ?n }`

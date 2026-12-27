@@ -3552,8 +3552,31 @@ pub(crate) fn text_test_on(e: &Expression) -> Option<(&Expression, TextTest)> {
                 [f] => simple(f)?,
                 _ => "",
             };
-            let regex = spareval::compile_pattern(simple(p)?, Some(flags)).ok()?;
-            Some((v, TextTest::Regex(regex)))
+            let mut pattern = std::borrow::Cow::Borrowed(simple(p)?);
+            if flags.contains('q') {
+                pattern = regex::escape(&pattern).into();
+            }
+            let mut builder = regex::RegexBuilder::new(&pattern);
+            builder.size_limit(1_000_000);
+            for flag in flags.chars() {
+                match flag {
+                    's' => {
+                        builder.dot_matches_new_line(true);
+                    }
+                    'm' => {
+                        builder.multi_line(true);
+                    }
+                    'i' => {
+                        builder.case_insensitive(true);
+                    }
+                    'x' => {
+                        builder.ignore_whitespace(true);
+                    }
+                    'q' => {}
+                    _ => return None,
+                }
+            }
+            Some((v, TextTest::Regex(builder.build().ok()?)))
         }
         _ => None,
     }

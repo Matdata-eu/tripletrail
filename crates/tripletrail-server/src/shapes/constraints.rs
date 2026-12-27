@@ -185,7 +185,7 @@ pub(crate) fn objects(
         },
         Form::Pattern => {
             let p = value.as_str().ok_or_else(|| bad("a regular expression"))?;
-            tripletrail::shacl::compile_pattern(p, "").map_err(|e| {
+            regex::Regex::new(p).map_err(|e| {
                 HttpError::bad_request(format!("edit: pattern {p} is no regular expression: {e}"))
             })?;
             one(Literal::new_simple_literal(p).into())
@@ -596,8 +596,6 @@ mod tests {
             set("severity", json!(format!("{SH}Warning"))).unwrap().0,
             vec![Term::from(sh("Warning"))]
         );
-        let pattern = Term::from(Literal::new_simple_literal(r"^\i\c*$"));
-        assert_eq!(set("pattern", json!(r"^\i\c*$")).unwrap().0, vec![pattern]);
         // null, "", [] and false remove.
         for (name, v) in [
             ("minCount", Value::Null),

@@ -14,6 +14,7 @@
 
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{BaseDirection, Literal, NamedNode, NamedNodeRef, Term};
+use regex::{Regex, RegexBuilder};
 use spargebra::algebra::{Expression, Function};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -339,7 +340,7 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
                     None => None,
                 },
             );
-            let regex = spareval::compile_pattern(&pattern, flags.as_deref()).ok()?;
+            let regex = compile_pattern(&pattern, flags.as_deref())?;
             let a = compile(&args[0], t, snapshot)?;
             let replacement = compile(&args[2], t, snapshot)?;
             Box::new(move |row| {
@@ -922,4 +923,36 @@ fn simple(t: Result<Term, ()>) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// A `REPLACE` pattern with its flags, as the evaluator compiles it
+/// (`spareval::expression::compile_pattern`): `None` for flags or a pattern it refuses.
+fn compile_pattern(pattern: &str, flags: Option<&str>) -> Option<Regex> {
+    let flags = flags.unwrap_or_default();
+    let pattern = if flags.contains('q') {
+        regex::escape(pattern)
+    } else {
+        pattern.to_owned()
+    };
+    let mut builder = RegexBuilder::new(&pattern);
+    builder.size_limit(1_000_000);
+    for flag in flags.chars() {
+        match flag {
+            's' => {
+                builder.dot_matches_new_line(true);
+            }
+            'm' => {
+                builder.multi_line(true);
+            }
+            'i' => {
+                builder.case_insensitive(true);
+            }
+            'x' => {
+                builder.ignore_whitespace(true);
+            }
+            'q' => {}
+            _ => return None,
+        }
+    }
+    builder.build().ok()
 }
