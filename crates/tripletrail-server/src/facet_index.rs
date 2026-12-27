@@ -139,8 +139,11 @@ struct Column {
     values: Vec<Option<Term>>,
     offsets: Vec<u32>,
     ids: Vec<u32>,
-    /// Every literal value is an XSD number: a range is then read here too.
+    /// Every literal value is of an XSD numeric datatype: a range is then read here, also when
+    /// none of them is a number.
     numeric: bool,
+    /// The number each value holds, NaN for one that is none, read when first asked for.
+    numbers: std::sync::OnceLock<Vec<f64>>,
 }
 
 /// A values facet as the per-facet query answers it: its values with how many of the features
@@ -156,8 +159,8 @@ pub(crate) struct Measured {
     pub(crate) missing: (u64, f64),
 }
 
-/// A range facet over the features: the lowest and highest number and how many features have
-/// a literal value.
+/// A range facet over the features: the lowest and highest number, infinity too, and how many
+/// features have a literal value.
 pub(crate) struct Span {
     pub(crate) min: Option<f64>,
     pub(crate) max: Option<f64>,
@@ -218,10 +221,12 @@ impl Index {
     }
 
     /// The span of the range facet `key` over the features at `positions`, as its query
-    /// reads it (`MIN`, `MAX` and `COUNT(DISTINCT ?f)` of its literal values). None when the
-    /// index does not hold the facet, or its values are not all numbers.
+    /// reads it: `MIN` and `MAX` of its numbers, and `COUNT(DISTINCT ?f)` of its literal values.
+    /// None when the index does not hold the facet, or when it finds no number and there may be
+    /// dates.
     pub(crate) fn span(&self, key: &str, positions: &[u32]) -> Option<Span> {
-        let column = self.columns.get(key).filter(|c| c.numeric)?;
+        let column = self.columns.get(key)?;
+        let numbers = column.numbers();
         let mut out = Span {
             min: None,
             max: None,
@@ -231,41 +236,33 @@ impl Index {
             let (from, to) = column.span(f);
             let mut literal = false;
             for &v in &column.ids[from..to] {
-                let Some(Term::Literal(l)) = &column.values[v as usize] else {
-                    continue;
-                };
-                literal = true;
-                if let Ok(n) = l.value().parse::<f64>()
-                    && n.is_finite()
-                {
+                literal |= matches!(column.values[v as usize], Some(Term::Literal(_)));
+                let n = numbers[v as usize];
+                if !n.is_nan() {
                     out.min = Some(out.min.map_or(n, |m| m.min(n)));
                     out.max = Some(out.max.map_or(n, |m| m.max(n)));
                 }
             }
             out.count += u64::from(literal);
         }
-        Some(out)
+        (column.numeric || out.count == 0 || out.min.is_some()).then_some(out)
     }
 
     /// The highest number of the facet `key` of each feature at `positions` that has one, as a
     /// tile coloured by it takes it (#590): None when the index does not hold the facet.
     pub(crate) fn maxima(&self, key: &str, positions: &[u32]) -> Option<Vec<f64>> {
         let column = self.columns.get(key)?;
-        let mut out = Vec::new();
-        for &f in positions {
+        let numbers = column.numbers();
+        let highest = |&f: &u32| {
             let (from, to) = column.span(f);
-            let highest = column.ids[from..to]
+            // `max` leaves a NaN out.
+            column.ids[from..to]
                 .iter()
-                .filter_map(|&v| match &column.values[v as usize] {
-                    Some(Term::Literal(l)) if is_numeric(l.datatype().as_str()) => {
-                        l.value().parse::<f64>().ok().filter(|n| !n.is_nan())
-                    }
-                    _ => None,
-                })
-                .reduce(f64::max);
-            out.extend(highest);
-        }
-        Some(out)
+                .map(|&v| numbers[v as usize])
+                .fold(f64::NAN, f64::max)
+        };
+        let highest = positions.iter().map(highest);
+        Some(highest.filter(|n| !n.is_nan()).collect())
     }
 
     /// The features whose geometries meet `window` (CRS84 WKT), read from the boxes and, on
@@ -699,6 +696,7 @@ impl Index {
             .map(|(k, c)| {
                 k.capacity()
                     + 4 * (c.offsets.capacity() + c.ids.capacity())
+                    + 8 * c.numbers.get().map_or(0, Vec::capacity)
                     + c.values.capacity() * size_of::<Option<Term>>()
                     + c.values
                         .iter()
@@ -788,7 +786,17 @@ impl Column {
             offsets,
             ids,
             numeric,
+            numbers: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The number each of the values holds, as the queries read it; NaN for one that is none.
+    fn numbers(&self) -> &[f64] {
+        self.numbers.get_or_init(|| {
+            let number = |v: &Option<Term>| v.as_ref().and_then(crate::tiles::number);
+            let numbers = self.values.iter().map(number);
+            numbers.map(|n| n.unwrap_or(f64::NAN)).collect()
+        })
     }
 
     fn span(&self, f: u32) -> (usize, usize) {

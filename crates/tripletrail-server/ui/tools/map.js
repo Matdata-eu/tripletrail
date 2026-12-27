@@ -1103,7 +1103,9 @@ function legend(target, collections, ds, tiles, state) {
         refilter();
         load();
       };
-      const numeric = (f) => typeof f.min === "number" && typeof f.max === "number";
+      // An end without a limit is the text INF.
+      const isNumber = (v) => typeof v === "number" || v === "INF" || v === "-INF";
+      const numeric = (f) => isNumber(f.min) && isNumber(f.max);
       const valuesBox = (f) => {
         const set = (chosen[c.id] || {})[f.key] || new Set();
         return el("details", { class: "map-facet", open: set.size > 0 || choice.length <= 3 },
@@ -1155,7 +1157,7 @@ function legend(target, collections, ds, tiles, state) {
       // Colour by: the facets with a choice of values, and the ranges of numbers; those the
       // shapes suggest (tts:colorBy) first, lowest first.
       const suggested = (f) => (f.colorBy == null ? Infinity : f.colorBy);
-      const colourable = [...choice, ...ranges.filter((f) => numeric(f) && f.min < f.max)]
+      const colourable = [...choice, ...ranges.filter((f) => typeof f.min === "number" && typeof f.max === "number" && f.min < f.max)]
         .map((f, i) => [f, i]).sort((a, b) => suggested(a[0]) - suggested(b[0]) || a[1] - b[1]).map(([f]) => f);
       const by = colors[c.id] ? colourable.find((f) => f.key === colors[c.id]) || null : null;
       const coloured = paint(c, by);
