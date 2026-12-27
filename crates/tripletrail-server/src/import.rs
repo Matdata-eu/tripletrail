@@ -13,8 +13,13 @@
 //! - `POST /{ds}/import/{id}/run?graph=IRI` (`graph=default`: the default graph) with a CONSTRUCT as the body: adds its triples to
 //!   the named graph, as `INSERT { GRAPH <graph> { … } } WHERE { … }`, and answers
 //!   `{graph, before, after}` (the graph's triples before and after).
+//!   With `&replace=true` the file's values come in the place of those the graph has of the same
+//!   resources and properties (#2416, see `import_again`).
+//! - `POST /{ds}/import/{id}/compare?graph=IRI` with a CONSTRUCT as the body: how many of its
+//!   records the graph has already, and how many of their values differ.
 //! - `DELETE /{ds}/import/{id}`: forgets the file.
 
+use crate::import_again;
 use crate::{Context, HttpError, Params, Reply};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -577,14 +582,23 @@ pub(crate) fn route(
             }
             Ok(Reply::empty(204))
         }
-        (Method::Post, [id, step @ ("preview" | "run")]) => {
+        (Method::Post, [id, step @ ("preview" | "compare" | "run")]) => {
             let upload = find(id, entry.id)?;
             let query = reads_upload(
                 &crate::read_body(request, state.options.max_body)?,
                 &upload.name,
             );
+            let part = if *step == "compare" {
+                first_rows(&upload)
+            } else {
+                None
+            };
+            let whole = part.is_none();
             let reading = engine
-                .with_upload(&upload.name, Arc::clone(&upload.bytes))
+                .with_upload(
+                    &upload.name,
+                    part.unwrap_or_else(|| Arc::clone(&upload.bytes)),
+                )
                 .map_err(|e| HttpError::bad_request(e.to_string()))?;
             let base_iri = format!("{}/{}/import", crate::origin(state, request), entry.name);
             let parsed = spargebra::SparqlParser::new()
@@ -592,6 +606,7 @@ pub(crate) fn route(
                 .map_err(|e| HttpError(500, e.to_string()))?
                 .parse_query(&query)
                 .map_err(|e| HttpError::bad_request(format!("The query: {e}")))?;
+            let construct = parsed.to_string();
             let spargebra::Query::Construct {
                 template,
                 pattern,
@@ -617,7 +632,12 @@ pub(crate) fn route(
                 )
                 .map_err(caller_error);
             }
-            context.operation = Some(crate::Operation::Update);
+            let compares = *step == "compare";
+            context.operation = Some(if compares {
+                crate::Operation::Query
+            } else {
+                crate::Operation::Update
+            });
             let graph = match crate::target_graph(params)? {
                 Some(GraphName::NamedNode(n)) => Some(n),
                 Some(GraphName::DefaultGraph) => None,
@@ -627,6 +647,48 @@ pub(crate) fn route(
                     ));
                 }
             };
+            let target = graph
+                .clone()
+                .map_or(GraphName::DefaultGraph, GraphName::NamedNode);
+            // Values are replaced one by one, blank nodes among them, which only this store does.
+            let replaces = matches!(engine.store(), tripletrail::store::Dataset::TripleTrail(_));
+            if compares {
+                let typed = template.iter().any(|t| {
+                    matches!(&t.predicate, spargebra::term::NamedNodePattern::NamedNode(p)
+                        if *p == tripletrail::oxigraph::model::vocab::rdf::TYPE)
+                });
+                let at_most =
+                    timeout.map_or(import_again::AT_MOST, |t| t.min(import_again::AT_MOST));
+                let found = import_again::compare(&reading, &construct, typed, &target, at_most)
+                    .map_err(caller_error)?;
+                let body = serde_json::json!({
+                    "graph": graph.as_ref().map_or("default", |g| g.as_str()),
+                    "existing": found.existing,
+                    "differing": found.differing,
+                    "unnamed": found.unnamed,
+                    "complete": found.complete && (whole || found.empty),
+                    "replaces": replaces,
+                });
+                return Ok(Reply::bytes(
+                    200,
+                    "application/json",
+                    body.to_string().into_bytes(),
+                ));
+            }
+            let replace = match params.get("replace") {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(other) => {
+                    return Err(HttpError::bad_request(format!(
+                        "replace={other}: give true or false"
+                    )));
+                }
+            };
+            if replace && !replaces {
+                return Err(HttpError::bad_request(
+                    "Replacing values needs a dataset in the tripletrail store",
+                ));
+            }
             crate::update_within_quota(context, || false)?;
             let insert = template
                 .into_iter()
@@ -669,19 +731,23 @@ pub(crate) fn route(
             };
             let before = count(engine)?;
             let (reading, _deadline) = crate::with_deadline(&reading, timeout);
-            let written = reading.update_with_options(
-                &update.to_string(),
-                &tripletrail::UpdateOptions {
-                    base_iri: None,
-                    using: None,
-                    readable: context.readable.clone(),
-                    writable: context.writable.clone(),
-                    deletable: context.deletable.clone(),
-                    row_rules: context.row_rules.clone(),
-                    substitutions: Vec::new(),
-                    substitute_in_sub_selects: false,
-                },
-            );
+            let written = if replace {
+                import_again::replace(&reading, &construct, &target)
+            } else {
+                reading.update_with_options(
+                    &update.to_string(),
+                    &tripletrail::UpdateOptions {
+                        base_iri: None,
+                        using: None,
+                        readable: context.readable.clone(),
+                        writable: context.writable.clone(),
+                        deletable: context.deletable.clone(),
+                        row_rules: context.row_rules.clone(),
+                        substitutions: Vec::new(),
+                        substitute_in_sub_selects: false,
+                    },
+                )
+            };
             if let Err(e) = written {
                 // By resource and rule when the shapes refuse it (#1662).
                 return if e.write_refused().is_some() {
@@ -711,6 +777,25 @@ pub(crate) fn route(
             format!("{method} is not answered here"),
         )),
     }
+}
+
+/// The most bytes of a CSV file that are compared with the dataset (#2416). Reading a file into
+/// triples takes about a second for 5 MB, before the first record can be looked at.
+const COMPARED: usize = 4 << 20;
+
+/// The first rows of a CSV file that is longer than [`COMPARED`].
+fn first_rows(upload: &Upload) -> Option<Arc<[u8]>> {
+    let rows = upload.options.contains("csv.") && !upload.options.contains("charset=utf-16");
+    let start = upload.bytes.get(..COMPARED).filter(|_| rows)?;
+    let (mut quoted, mut end) = (false, None);
+    for (i, b) in start.iter().enumerate() {
+        match b {
+            b'"' => quoted = !quoted,
+            b'\n' if !quoted => end = Some(i + 1),
+            _ => {}
+        }
+    }
+    Some(Arc::from(&start[..end?]))
 }
 
 /// The query with `location=NAME` and `from-archive=NAME` of the upload's own name read from

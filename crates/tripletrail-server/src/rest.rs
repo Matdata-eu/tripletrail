@@ -26,7 +26,7 @@ pub(crate) mod kept;
 mod refused;
 pub(crate) mod search;
 mod shown;
-mod write;
+pub(crate) mod write;
 pub(crate) mod write_graphs;
 pub(crate) use batch::{batch, batch_with};
 pub(crate) use import::import;

@@ -907,8 +907,14 @@ fn answer(
             json_only(&["json"])?;
             let (collections, version) = versioned(state, entry, view)?;
             let extents = extents(entry, version, &collections, view);
+            let empty = if crate::shapes::lists_empty_collections(state, entry) {
+                Arc::default()
+            } else {
+                empty_collections(state, entry, version, &collections, view)
+            };
             let list: Vec<Value> = collections
                 .iter()
+                .filter(|c| !empty.contains(&c.id))
                 .map(|c| describe(c, base, extents.get(&c.id)))
                 .collect();
             Ok(json(
@@ -1348,6 +1354,9 @@ pub(crate) struct OgcCaches {
     /// The number of features of each collection unfiltered, by collection and grants'
     /// fingerprint, with the data version it was counted at.
     counts: Mutex<HashMap<CountKey, (DataVersion, usize)>>,
+    /// The collections without a feature, per set of grants, with the versions they were told
+    /// for (#2198).
+    empty: Mutex<HashMap<Option<u64>, KeptEmpty>>,
     /// The features of each collection unfiltered, in the order its items pages give them, by
     /// collection and grants' fingerprint, with the data version they were read at (#882): a
     /// page deep in a collection starts at its position rather than skipping to it.
@@ -1361,6 +1370,10 @@ pub(crate) struct OgcCaches {
 
 /// Extents and the data version they were made for.
 type KeptExtents = (DataVersion, Arc<Extents>);
+/// The ids of the collections without a feature, once told.
+type Empty = std::sync::OnceLock<Arc<HashSet<String>>>;
+/// [`Empty`], the data version it is told for, and the one its collections were made for.
+type KeptEmpty = ((DataVersion, Option<DataVersion>), Arc<Empty>);
 /// A collection's features in items order, and the data version they were read at.
 type KeptOrder = (DataVersion, Arc<Vec<Option<NamedNode>>>);
 /// A collection's id and a set of grants' fingerprint.
@@ -1453,6 +1466,70 @@ fn extents(
     let mut known = previous.map(|p| p.map()).unwrap_or_default();
     known.extend(extents.map());
     known
+}
+
+/// How long the list of collections waits to be told which have no feature.
+const EMPTY_WAIT: Duration = Duration::from_secs(1);
+
+/// The ids of those of `collections` (made for the data version `made_for`) in which `view` has
+/// no feature now (#2198). The first request for a data version starts looking on a thread and
+/// waits a moment for it; until it is done there are none, so that all are listed. A collection
+/// that takes too long to look into counts as one with features.
+fn empty_collections(
+    state: &State,
+    entry: &Entry,
+    made_for: Option<DataVersion>,
+    collections: &Collections,
+    view: &View,
+) -> Arc<HashSet<String>> {
+    let key = view.fingerprint();
+    let version = data_version(state, entry).map(|now| (now, made_for));
+    let found = Arc::new(Empty::new());
+    // Oxigraph's store has no data version: looked into for each request.
+    if let Some(version) = version {
+        let mut cache = lock(&entry.map.ogc.empty);
+        if let Some((told_for, kept)) = cache.get(&key)
+            && *told_for == version
+        {
+            return kept.get().cloned().unwrap_or_default();
+        }
+        if cache.len() >= VISIBLE_KEPT {
+            cache.clear();
+        }
+        cache.insert(key, (version, Arc::clone(&found)));
+    }
+    let view = view.detached();
+    let engine = view.engine(&entry.engine);
+    let (collections, filling) = (Arc::clone(collections), Arc::downgrade(&found));
+    std::thread::spawn(move || {
+        let mut empty = HashSet::new();
+        for c in collections.iter() {
+            // Nobody waits for it any more: a write came after it.
+            if filling.strong_count() == 0 {
+                return;
+            }
+            let query = format!(
+                "ASK {{ {} {} }}",
+                c.members("?f"),
+                c.geometry.pattern("?f", "?w")
+            );
+            let (engine, _deadline) = crate::with_deadline(&engine, Some(EXTENT_TIMEOUT));
+            if matches!(
+                query_in(&engine, &query, &view),
+                Ok(QueryResults::Boolean(false))
+            ) {
+                empty.insert(c.id.clone());
+            }
+        }
+        if let Some(found) = filling.upgrade() {
+            let _ = found.set(Arc::new(empty));
+        }
+    });
+    let until = std::time::Instant::now() + EMPTY_WAIT;
+    while found.get().is_none() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    found.get().cloned().unwrap_or_default()
 }
 
 /// The extent of one collection, read from the store, or `None` when `stale` was set while

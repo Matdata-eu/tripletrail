@@ -898,6 +898,12 @@ fn corners_of(b: AABB<[f64; 2]>) -> [f64; 4] {
     [b.lower()[0], b.lower()[1], b.upper()[0], b.upper()[1]]
 }
 
+/// The bounding box of a geometry as `[west, south, east, north]`; `None` for an empty one.
+pub fn box_of(geometry: &Geom) -> Option<[f64; 4]> {
+    let r = geometry.geometry.bounding_rect()?;
+    Some([r.min().x, r.min().y, r.max().x, r.max().y])
+}
+
 /// Whether two CRSs share a coordinate space (one tree of the index).
 fn same_space(a: &Crs, b: &Crs) -> bool {
     match (a, b) {
@@ -1274,7 +1280,7 @@ pub fn binds_through(
 
 /// Adds the variables `e` reads to `out`; false when `e` holds an `EXISTS` (whose pattern may
 /// read any variable of the row).
-fn expression_variables(e: &Expression, out: &mut HashSet<Variable>) -> bool {
+pub fn expression_variables(e: &Expression, out: &mut HashSet<Variable>) -> bool {
     match e {
         Expression::Variable(v) | Expression::Bound(v) => {
             out.insert(v.clone());
@@ -2134,6 +2140,47 @@ fn binds_on_their_side(p: GraphPattern) -> GraphPattern {
         }
         p => p,
     }
+}
+
+/// Whether a sub-select or one of TripleTrail's own services, and nothing else, binds `var`
+/// among the join operands of `p`: a centroid or a union that a sub-select computes, the cells
+/// of a grid.
+fn is_given(p: &GraphPattern, var: &Variable) -> bool {
+    let mut parts = Vec::new();
+    cost::join_parts(p, &mut parts);
+    let mut binding = parts.iter().filter(|p| in_scope(p).contains(var));
+    let gives = |p: &GraphPattern| match p {
+        GraphPattern::Service {
+            name: NamedNodePattern::NamedNode(name),
+            ..
+        } => BUILT_IN_SERVICES.contains(&name.as_str()),
+        p => is_sub_select(p),
+    };
+    binding.next().is_some_and(gives) && binding.next().is_none()
+}
+
+/// The operands of `p` with the `BIND` of `var` among them applied last: the same rows, as
+/// nothing else binds `var` (see [`is_computed`]).
+fn bound_last(p: &GraphPattern, var: &Variable) -> Option<GraphPattern> {
+    let mut parts = Vec::new();
+    cost::join_parts(p, &mut parts);
+    let at = parts
+        .iter()
+        .position(|p| matches!(p, GraphPattern::Extend { variable, .. } if variable == var))?;
+    let GraphPattern::Extend {
+        inner,
+        variable,
+        expression,
+    } = parts.remove(at)
+    else {
+        return None;
+    };
+    cost::join_parts(&inner, &mut parts);
+    Some(GraphPattern::Extend {
+        inner: Box::new(cost::rejoin(parts)?),
+        variable,
+        expression,
+    })
 }
 
 /// Whether a `BIND` of a geometry function, and nothing else, binds `var` in the group `p`.
@@ -3233,6 +3280,8 @@ struct Rewriter<'a> {
     /// How many joins made of an `OPTIONAL` or `EXISTS` the pattern being rewritten is in (see
     /// [`Rewriter::beside`]).
     beside: usize,
+    /// Inside the right side of a `LATERAL`, which reads the values of each row of the left.
+    lateral: usize,
 }
 
 /// The most of them: a pattern no join is found for is rewritten once more, at every level.
@@ -3336,6 +3385,7 @@ impl<'a> Rewriter<'a> {
             met: false,
             injected: 0,
             beside: 0,
+            lateral: 0,
         }
     }
 
@@ -3570,19 +3620,66 @@ impl<'a> Rewriter<'a> {
     fn join_computed(
         &mut self,
         plan: &Plan,
-        (computed, other): (&Variable, &Variable),
+        (computed, other, stored): (&Variable, &Variable, bool),
         inner: &GraphPattern,
         known: &HashMap<Variable, LiteralSet>,
         left: &[(&Plan, Variable)],
         conjuncts: &[Expression],
     ) -> Option<(GraphPattern, Vec<GraphPattern>, GraphPattern)> {
         // The index holds no computed geometry, so it can't give the empty ones that match.
-        if self.scoped > 0 || plan.joins_empties() || !is_computed(inner, computed) {
+        if self.scoped > 0 || plan.joins_empties() {
+            return None;
+        }
+        if !is_computed(inner, computed) {
+            let given = stored && self.lateral == 0 && is_given(inner, computed);
+            return given.then(|| {
+                self.join_given(plan, (computed, other), inner, known, left, conjuncts)
+            })?;
+        }
+        if !stored && !is_computed(inner, other) {
             return None;
         }
         let group = binds_on_their_side(inner.clone());
         let pattern = side(&group, computed, other)?;
-        if !is_repeatable(&pattern) || self.rows(&pattern).is_none_or(|r| r > MAX_COMPUTED_ROWS) {
+        let few = self
+            .rows(&pattern)
+            .is_some_and(|rows| rows <= MAX_COMPUTED_ROWS);
+        // Read by something else, a geometry is computed again for each row of the join: many
+        // times, where few of them meet many.
+        let read = self.read_elsewhere(computed)
+            || self
+                .computed_last(&pattern, computed)
+                .is_some_and(|(_, also_read)| !also_read.is_empty());
+        if (!few || !read || !stored)
+            && let Some(found) = self.join_computed_ids(
+                plan,
+                (computed, other),
+                (&group, &pattern, stored),
+                left,
+                conjuncts,
+            )
+        {
+            let (mut block, sides) = found?;
+            for v in [computed, other] {
+                let Some((GraphPattern::Extend { expression, .. }, mut binds)) =
+                    sides.iter().find_map(|s| self.computed_last(s, v))
+                else {
+                    continue;
+                };
+                if self.read_elsewhere(v) {
+                    binds.push((v.clone(), expression));
+                }
+                for (variable, expression) in binds {
+                    block = GraphPattern::Extend {
+                        inner: Box::new(block),
+                        variable,
+                        expression,
+                    };
+                }
+            }
+            return Some((block, sides, group));
+        }
+        if !few || !stored || !is_repeatable(&pattern) {
             return None;
         }
         self.stats.sides_evaluated += 1;
@@ -3627,6 +3724,138 @@ impl<'a> Rewriter<'a> {
             Some(side),
         )?;
         Some((block, sides, group))
+    }
+
+    /// The join of `plan` when a sub-select or a service gives one of its geometries (#2438):
+    /// that side is evaluated once, here, and probes the index with them; the block binds its
+    /// rows. `None` when it has more than [`MAX_COMPUTED_ROWS`], or rows a block can't hold.
+    #[allow(clippy::type_complexity)]
+    fn join_given(
+        &mut self,
+        plan: &Plan,
+        (given, other): (&Variable, &Variable),
+        inner: &GraphPattern,
+        known: &HashMap<Variable, LiteralSet>,
+        left: &[(&Plan, Variable)],
+        conjuncts: &[Expression],
+    ) -> Option<(GraphPattern, Vec<GraphPattern>, GraphPattern)> {
+        let pattern = side(inner, given, other)?;
+        self.stats.sides_evaluated += 1;
+        let most = GraphPattern::Slice {
+            inner: Box::new(pattern.clone()),
+            start: 0,
+            length: Some(MAX_COMPUTED_ROWS as usize + 1),
+        };
+        let rows = self.side_rows_of(&most, given)?;
+        let wkt = |l: &Literal| l.datatype().as_str().strip_prefix(GEO) == Some("wktLiteral");
+        if rows.rows > MAX_COMPUTED_ROWS as usize || !rows.by_geometry.keys().all(wkt) {
+            return None;
+        }
+        let mut sets = known.clone();
+        sets.insert(given.clone(), rows.by_geometry.keys().cloned().collect());
+        let side = Computed {
+            var: given.clone(),
+            rows: Some(SideRows {
+                pattern: pattern.clone(),
+                computed: true,
+                ..rows
+            }),
+        };
+        let vars = (given, other);
+        let (block, sides) =
+            self.join_values(plan, vars, inner, &sets, left, conjuncts, Some(side))?;
+        // Evaluated again, it may give other rows (a `LIMIT`): only in the block's place.
+        sides
+            .contains(&pattern)
+            .then(|| (block, sides, inner.clone()))
+    }
+
+    /// [`bound_last`], with the `BIND`s of geometry functions that its call reads written in the
+    /// call: `BIND(st:ST_Transform(?g, 31370) AS ?t) BIND(st:ST_Buffer(?t, 50) AS ?b)`. Those that
+    /// something else reads too come with it, each on what the side itself binds.
+    fn computed_last(
+        &self,
+        p: &GraphPattern,
+        var: &Variable,
+    ) -> Option<(GraphPattern, Vec<(Variable, Expression)>)> {
+        let GraphPattern::Extend {
+            mut inner,
+            variable,
+            mut expression,
+        } = bound_last(p, var)?
+        else {
+            return None;
+        };
+        let mut also_read: Vec<(Variable, Expression)> = Vec::new();
+        loop {
+            let mut read = HashSet::new();
+            expression_variables(&expression, &mut read);
+            let Some((v, below, call)) = read.into_iter().find_map(|v| {
+                if !is_computed(&inner, &v) {
+                    return None;
+                }
+                match bound_last(&inner, &v)? {
+                    GraphPattern::Extend {
+                        inner, expression, ..
+                    } => Some((v, inner, expression)),
+                    _ => None,
+                }
+            }) else {
+                break;
+            };
+            let calls = Fixed {
+                constants: HashMap::from([(v.clone(), call.clone())]),
+                ..Fixed::default()
+            };
+            (inner, expression) = (below, calls.substitute(&expression));
+            for (_, e) in &mut also_read {
+                *e = calls.substitute(e);
+            }
+            if self.read_elsewhere(&v) {
+                also_read.push((v, call));
+            }
+        }
+        let last = GraphPattern::Extend {
+            inner,
+            variable,
+            expression,
+        };
+        Some((last, also_read))
+    }
+
+    /// Whether more than its `BIND` and one place that reads it mention `v`.
+    fn read_elsewhere(&self, v: &Variable) -> bool {
+        self.mentions.get(v.as_str()) != Some(&2)
+    }
+
+    /// The join on term ids of a side of `group` whose geometry a `BIND` computes with the other
+    /// one, `stored` or computed as well (#2438): the block, and the parts of the group it
+    /// binds. `None` where the context does not offer it, `Some(None)` as [`Self::join_on_ids`].
+    #[allow(clippy::type_complexity)]
+    fn join_computed_ids(
+        &mut self,
+        plan: &Plan,
+        (computed, other): (&Variable, &Variable),
+        (group, side_of_computed, stored): (&GraphPattern, &GraphPattern, bool),
+        left: &[(&Plan, Variable)],
+        conjuncts: &[Expression],
+    ) -> Option<Option<(GraphPattern, Vec<GraphPattern>)>> {
+        let side_of_other = side(group, other, computed)?;
+        let (first, _) = self.computed_last(side_of_computed, computed)?;
+        let second = if stored {
+            side_of_other.clone()
+        } else {
+            self.computed_last(&side_of_other, other)?.0
+        };
+        let found = self.join_on_ids(
+            plan,
+            (computed, other),
+            (&first, &second),
+            left,
+            conjuncts,
+            Instant::now(),
+        )?;
+        Some(found.map(|(block, _)| (block, vec![side_of_computed.clone(), side_of_other])))
     }
 
     /// One `VALUES` block for the pairs that binds, for each side whose rows are each in
@@ -3858,8 +4087,21 @@ impl<'a> Rewriter<'a> {
             (streamed_rows, held_rows)
         };
         let probe_var = if hold_a { a } else { b };
-        let width = variables.as_ref().map_or(0, Vec::len);
         let mut variables = variables.unwrap_or_default();
+        // A computed geometry has no id outside its side (#2438).
+        for (var, side) in [(a, pa), (b, pb)] {
+            if matches!(side, GraphPattern::Extend { variable, .. } if variable == var)
+                && let Some(at) = variables.iter().position(|v| v == var)
+            {
+                let (mut n, width) = (0, variables.len());
+                ids.retain(|_| {
+                    n += 1;
+                    (n - 1) % width != at
+                });
+                variables.remove(at);
+            }
+        }
+        let width = variables.len();
         self.stats.joins += 1;
         let table = match (bound, distances) {
             (Some(var), Some(distances)) => {
@@ -4890,19 +5132,26 @@ impl<'a> Rewriter<'a> {
                         consumed.extend(sides);
                     }
                 }
-                // One side's geometry computed by a BIND. Only as the first join: a later one
+                // A geometry computed by a BIND, or both. Only as the first join: a later one
                 // would have to join the blocks before it.
-                Some(Shape::Join { a, b }) if blocks.is_empty() && binds(&a) != binds(&b) => {
-                    let sides = if binds(&a) { (&b, &a) } else { (&a, &b) };
-                    let named = calls.get(sides.0).map(|call| {
-                        // Written in the test alone, so the block need not bind it.
-                        self.mentions.insert(sides.0.as_str().to_owned(), 2);
-                        GraphPattern::Extend {
-                            inner: Box::new(inner.clone()),
-                            variable: sides.0.clone(),
-                            expression: call.clone(),
+                Some(Shape::Join { a, b }) if blocks.is_empty() => {
+                    let sides = if binds(&a) {
+                        (&b, &a, true)
+                    } else {
+                        (&a, &b, binds(&b))
+                    };
+                    let mut named: Option<GraphPattern> = None;
+                    for v in [sides.0, sides.1] {
+                        if let Some(call) = calls.get(v) {
+                            // Written in the test alone, so the block need not bind it.
+                            self.mentions.insert(v.as_str().to_owned(), 2);
+                            named = Some(GraphPattern::Extend {
+                                inner: Box::new(named.unwrap_or_else(|| inner.clone())),
+                                variable: v.clone(),
+                                expression: call.clone(),
+                            });
                         }
-                    });
+                    }
                     let inner = named.as_ref().unwrap_or(&inner);
                     if let Some((values, sides, group)) =
                         self.join_computed(plan, sides, inner, &known, &left, &conjuncts)
@@ -5829,10 +6078,16 @@ impl<'a> Rewriter<'a> {
                     expression: expression.map(|e| self.walk_exists(e)),
                 }
             }
-            G::Lateral { left, right } => G::Lateral {
-                left: b(self.walk(*left)),
-                right: b(self.walk(*right)),
-            },
+            G::Lateral { left, right } => {
+                let left = self.walk(*left);
+                self.lateral += 1;
+                let right = self.walk(*right);
+                self.lateral -= 1;
+                G::Lateral {
+                    left: b(left),
+                    right: b(right),
+                }
+            }
             G::Union { left, right } => G::Union {
                 left: b(self.walk(*left)),
                 right: b(self.walk(*right)),
