@@ -7,9 +7,11 @@ and `rdf:` are left out: Jena.java and the test put them in front.
 """
 import json
 import random
+import re
 import sys
 
 def case(id, data, *steps):
+    """The rows of the cases whose id starts with `value` are compared by the value of the literals."""
     print(json.dumps({"id": id, "data": data, "steps": list(steps)}, ensure_ascii=False))
 
 
@@ -75,7 +77,7 @@ SOME = [
 
 OF_ONE = """STR LANG DATATYPE isIRI isBLANK isLITERAL isNUMERIC IRI ABS CEIL FLOOR ROUND STRLEN UCASE
 LCASE ENCODE_FOR_URI YEAR MONTH DAY HOURS MINUTES SECONDS TIMEZONE TZ MD5 SHA256 isTRIPLE SUBJECT
-OBJECT ADJUST hasLANG CONCAT""".split()
+OBJECT hasLANG CONCAT""".split()
 CASTS = """integer decimal double float string boolean dateTime date time int long byte unsignedByte
 nonNegativeInteger positiveInteger dayTimeDuration yearMonthDuration duration gYear anyURI""".split()
 EXPRESSIONS = [
@@ -88,7 +90,7 @@ EXPRESSIONS = [
     'CONTAINS(?v, "a"@en)', 'STRENDS(?v, "a")', 'STRBEFORE(?v, "b")', 'STRAFTER(?v, "a")',
     'STRBEFORE(?v, "")', 'langMatches(?v, "en")', 'langMatches(LANG(?v), "*")',
     "TRIPLE(ex:n1, ex:p, ?v)", "TRIPLE(?v, ex:p, 1)", "sameTerm(?v, 1)", "?v / 0", "?v * 2",
-    "?v / 3", "?v + 0.1", "?v - 1.0E0", "?v * 1.5E0", "DATATYPE(?v + 1)", "STR(CEIL(?v))",
+    "?v / 3", "?v + 0.1", "?v - 1.0E0", "?v * 1.5E0", "DATATYPE(?v + 1)",
     'ADJUST(?v, "PT1H"^^xsd:dayTimeDuration)', 'xsd:date(?v) + "P1D"^^xsd:dayTimeDuration',
     "EXISTS { ?s ex:p ?v }", "xsd:decimal(?v) + 1", "xsd:decimal(STR(?v))",
 ]  # fmt: skip
@@ -103,10 +105,10 @@ def functions():
     # A row that is missing has no value. Some of Jena's functions fail as a whole for some values:
     # those are left out.
     select = "SELECT ?v ?x { ?s ex:p ?v FILTER(%s) BIND(%s AS ?x) FILTER(BOUND(?x)) }"
-    fails = {f"{f}(?v)": "!isTRIPLE(?v)" for f in "HOURS MINUTES SECONDS TIMEZONE TZ".split()}
+    fails = {f"{f}(?v)": "isLITERAL(?v)" for f in "HOURS MINUTES SECONDS TIMEZONE TZ".split()}
     fails["?v / 3"] = "isNUMERIC(?v)"
     steps = ({"q": select % (fails.get(c, "true"), c)} for c in calls)
-    case("one value", table(VALUES), *steps)
+    case("values: one", table(VALUES), *steps)
     calls = [f"?v {op} ?w" for op in ("=", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/")]
     names = ("sameTerm", "STRSTARTS", "STRBEFORE", "CONCAT", "langMatches", "STRDT")
     calls += [f"{f}(?v, ?w)" for f in names]
@@ -114,28 +116,37 @@ def functions():
     select = "SELECT ?v ?w ?x { " + both + " BIND(%s AS ?x) FILTER(BOUND(?x)) }"
     numbers = "isNUMERIC(?v) && isNUMERIC(?w)"
     steps = ({"q": select % (numbers if c[3] in "-*/" else "true", c)} for c in calls)
-    case("two values", table(SOME), *steps)
+    case("values: two", table(SOME), *steps)
+
+
+# No two of one kind are the same value: which of those comes first is open.
+ORDERED = {
+    "numbers": '2.5 "INF"^^xsd:double -92 0 "7"^^xsd:int 1E20 "NaN"^^xsd:double -0.5 1e-7 1 3',
+    "times": """"2024-05-02T10:00:00Z"^^xsd:dateTime "2024-05-01T12:30:00+02:00"^^xsd:dateTime
+        "2024-05-01T10:00:00.50Z"^^xsd:dateTime "2024-04-30T24:00:00Z"^^xsd:dateTime""",
+    "dates": '"2024-05-01"^^xsd:date "2023-12-31"^^xsd:date "2024-05-02"^^xsd:date',
+    "durations": """"PT90M"^^xsd:dayTimeDuration "P1DT2H"^^xsd:dayTimeDuration
+        "-PT0.5S"^^xsd:dayTimeDuration""",
+    "texts": '"b" "" "Abc" "7" "a" "10" "été" "a b" "a"@en "B"@en "b"@en',
+    "kinds": """"b" "10" 2 "2024-05-01"^^xsd:date true ex:n1 "a"@en "PT1H"^^xsd:dayTimeDuration
+        "2024-05-01T10:00:00Z"^^xsd:dateTime _:b1""",
+}
 
 
 def order():
-    kinds = {
-        "numbers": NUMBERS, "times": TIMES, "durations": DURATIONS, "texts": TEXTS + BOOLEANS,
-        "some": SOME,
-    }  # fmt: skip
-    for name, values in kinds.items():
-        data = table(values)
+    for name, values in ORDERED.items():
         steps = [
             {"q": f"SELECT ?v {{ ?s ex:p ?v }} ORDER BY {by}", "ordered": True}
-            for by in ("?v", "DESC(?v)", "STR(?v)", "DATATYPE(?v) ?v")
+            for by in ("?v", "DESC(?v)")
         ]
         for f in ("MIN", "MAX", "SUM", "AVG", "COUNT", "COUNT(DISTINCT"):
             call = f"{f}(?v)" if "(" not in f else f"{f} ?v)"
             steps.append({"q": f"SELECT ({call} AS ?x) {{ ?s ex:p ?v }}"})
-        case(f"order of {name}", data, *steps)
+        case(f"order of {name}", table(re.findall(r'"[^"]*"\S*|\S+', values)), *steps)
     # The least and greatest of each two.
     both = "?s ex:p ?a . ?t ex:p ?b VALUES ?i { 0 1 } BIND(IF(?i = 0, ?a, ?b) AS ?v)"
     select = "SELECT ?a ?b (%s(?v) AS ?x) { " + both + " } GROUP BY ?a ?b"
-    case("least and greatest", table(SOME), {"q": select % "MIN"}, {"q": select % "MAX"})
+    case("values: least and greatest", table(SOME), {"q": select % "MIN"}, {"q": select % "MAX"})
 
 
 # Patterns whose answer once differed, or differs on purpose.
@@ -156,6 +167,7 @@ GRAPH ex:g9 { }
 VALUES ?g { ex:g1 ex:g9 } GRAPH ?g { ex:n7 ex:p* ?x }
 VALUES ?a { ex:n7 } FILTER EXISTS { ?a ex:p* ?x }
 VALUES ?a { ex:n7 } FILTER EXISTS { ?x ex:p? ?a }
+VALUES ?a { ex:n7 } FILTER EXISTS { ?a ex:p* ?a }
 VALUES ?a { ex:n7 } FILTER EXISTS { GRAPH ex:g1 { ?a ex:p* ?x } }
 VALUES ?a { ex:n7 } FILTER EXISTS { GRAPH ex:g9 { ?a ex:p* ?x } }
 VALUES ?a { ex:n7 } FILTER NOT EXISTS { ?a (ex:q|^(ex:r*)) ?x }

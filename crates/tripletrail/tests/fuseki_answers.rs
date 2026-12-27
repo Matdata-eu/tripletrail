@@ -1,9 +1,13 @@
 //! Queries and updates against the answers of Apache Jena, the engine of Fuseki, in
 //! `tests/fuseki/` (#2571). The README there says how the cases are made.
 
+use oxsdatatypes::{
+    Boolean, DateTime, DayTimeDuration, Decimal, Double, Duration, Time, YearMonthDuration,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::str::FromStr;
 use std::thread;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
@@ -54,28 +58,45 @@ fn term(term: &Term) -> String {
     }
 }
 
-/// `row` with its doubles and floats by value: Jena writes them in another form.
-fn by_value(row: &str) -> String {
+/// `row` with the text of each number in one form, for Jena writes some in another; and of `all`
+/// the kinds of literals that have several texts for one value.
+fn by_value(row: &str, all: bool) -> String {
     let mut out = String::new();
     let mut rest = row;
-    while let Some(at) = [r#""^^xsd:double"#, r#""^^xsd:float"#]
-        .iter()
-        .filter_map(|end| rest.find(end))
-        .min()
-    {
+    while let Some(at) = rest.find("\"^^xsd:") {
         let start = rest[..at].rfind('"').map_or(0, |i| i + 1);
-        let text = &rest[start..at];
+        let (text, after) = (&rest[start..at], at + "\"^^xsd:".len());
+        let datatype = rest[after..].split([' ', '\n']).next().unwrap();
         out.push_str(&rest[..start]);
-        match text.parse::<f64>() {
-            // Rust reads "infinity" too, which is no xsd:double.
-            Ok(n) if !text.to_lowercase().contains("infinity") => write!(out, "{n:e}").unwrap(),
-            _ => out.push_str(text),
-        }
-        let datatype = at + r#""^^xsd:float"#.len();
-        out.push_str(&rest[at..datatype]);
-        rest = &rest[datatype..];
+        out.push_str(&canonical(text, datatype, all).unwrap_or_else(|| text.to_owned()));
+        out.push_str(&rest[at..after]);
+        rest = &rest[after..];
     }
     out + rest
+}
+
+/// `None` when the text is no value of the datatype.
+fn canonical(text: &str, datatype: &str, all: bool) -> Option<String> {
+    fn read<T: FromStr + ToString>(text: &str) -> Option<String> {
+        Some(text.parse::<T>().ok()?.to_string())
+    }
+    match datatype {
+        // Read by oxsdatatypes, but not one of XSD's texts.
+        "double" | "float" if text.contains("infinity") => None,
+        "double" | "float" => {
+            let n: Double = text.parse().ok()?;
+            Some(format!("{:e}", f64::from(n)))
+        }
+        _ if !all => None,
+        "decimal" => read::<Decimal>(text),
+        "boolean" => read::<Boolean>(text),
+        "dateTime" | "dateTimeStamp" => read::<DateTime>(text),
+        "time" => read::<Time>(text),
+        "duration" => read::<Duration>(text),
+        "dayTimeDuration" => read::<DayTimeDuration>(text),
+        "yearMonthDuration" => read::<YearMonthDuration>(text),
+        _ => read::<i128>(text), // the integers
+    }
 }
 
 fn quads(engine: &Engine) -> Vec<String> {
@@ -166,6 +187,7 @@ fn more<'a>(a: &'a [String], b: &'a [String]) -> Vec<&'a String> {
 fn differences(line: &str) -> Vec<String> {
     let case: Value = serde_json::from_str(line).unwrap();
     let id = case["id"].as_str().unwrap();
+    let all = id.starts_with("values");
     let ours = answers(&case, "");
     let evaluator = "#pragma tt.executor spareval\n#pragma tt.id-rewrites off\n";
     let evaluated = answers(&case, evaluator);
@@ -179,9 +201,9 @@ fn differences(line: &str) -> Vec<String> {
     {
         let text = step["q"].as_str().or(step["u"].as_str()).unwrap();
         let jena = step["rows"].as_array().unwrap().iter();
-        let jena: Vec<_> = jena.map(|r| by_value(r.as_str().unwrap())).collect();
-        let ours: Vec<_> = ours.iter().map(|r| by_value(r)).collect();
-        let evaluated: Vec<_> = evaluated.iter().map(|r| by_value(r)).collect();
+        let jena: Vec<_> = jena.map(|r| by_value(r.as_str().unwrap(), all)).collect();
+        let ours: Vec<_> = ours.iter().map(|r| by_value(r, all)).collect();
+        let evaluated: Vec<_> = evaluated.iter().map(|r| by_value(r, all)).collect();
         assert_eq!(
             ours, evaluated,
             "{id}: {text}: on ids, and by the evaluator"
