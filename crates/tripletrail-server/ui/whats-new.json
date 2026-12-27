@@ -1,7 +1,7 @@
 [
   {
     "version": "1.0.0-rc.1",
-    "date": "2026-12-27",
+    "date": "2026-12-28",
     "improved": [
       "The first release candidate of 1.0: faster than 0.7, with the fixes of several rounds of user tests. Some answers and defaults change: read the upgrade notes.",
       "Moving, copying and dropping large graphs is faster and needs less memory, also with a spatial index.",
@@ -23,8 +23,44 @@
       "A shapefile's .prj and a GeoJSON file's crs give the coordinate system on import, instead of being ignored.",
       "The Import page keeps the dates, whole numbers and calculated values of a spreadsheet, and can add a file to the whole dataset.",
       "Download CSV on the Records and Search pages has every value of a record, and importing the file unchanged changes nothing.",
+      "Records shows nested objects without a type, such as an address, and names the graph that a new record goes to.",
+      "Routing answers follow pgRouting: a negative cost closes an edge in every function.",
+      "Validation no longer reports valid data for shapes that refer to themselves, and compares numbers exactly.",
+      "A restarted server or replica is ready soon, also while writes go on.",
       "The results table of the Query page shows small numbers as they are, no longer as 0.00.",
       "Geometry functions give PostGIS's answers for areas that only touch, unions of lines and heights."
+    ]
+  },
+  {
+    "version": "0.7.2",
+    "date": "2026-12-26",
+    "new": [
+      "A query stops when its client closes the connection, so keep the connection open both ways until the answer is in.",
+      "What a routing function finds counts against the query memory: 1 GiB unless --query-memory or the dataset's queryMemory says otherwise.",
+      "An admin key that is limited to some datasets administers those datasets only.",
+      "A client that sends or reads next to nothing for the keep-alive time (60 seconds) is cut off, and a request line with its headers may be 1 MiB.",
+      "One value that a query computes has a longest size: a quarter of the query memory, at most 256 MiB."
+    ],
+    "fixed": [
+      "A record or feature that is read and sent back with PUT keeps everything, also what the read did not show.",
+      "On a full disk a write is refused with a clear message, and nothing of it comes back after a restart.",
+      "Clients that send or read slowly no longer hold up others.",
+      "A SHACL validation stops at the request's timeout, or when its client goes away.",
+      "A relation such as geo:sfWithin with a large zone takes about as much memory and time as the same query with a FILTER.",
+      "A dataset opens again after a lenient load of IRIs that are not valid.",
+      "Health checks, replicas and writes no longer wait while long queries keep the server busy.",
+      "COPY SILENT and MOVE SILENT of a missing graph leave their target as it is, and RDF4J updates use the values bound to their variables.",
+      "GeoSPARQL functions of two geometries in different coordinate systems do a bounded amount of work. Updating is recommended for servers that others can query."
+    ]
+  },
+  {
+    "version": "0.7.1",
+    "date": "2026-12-24",
+    "fixed": [
+      "A query that binds a distance and filters on it gives that distance in every row again, also with a sub-select in the join.",
+      "The map's feature list answers quickly again for a large area with a filter or a named graph.",
+      "An online compaction no longer crashes in rare cases while the spatial index is being built.",
+      "A read replica says it is caught up only once its leader has told it how long the log is."
     ]
   },
   {

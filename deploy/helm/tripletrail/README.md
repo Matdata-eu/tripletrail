@@ -6,9 +6,9 @@ The chart is not published in a registry. Install it from a checkout of a releas
 of the same release:
 
 ```sh
-git clone --depth 1 --branch v0.7.1 https://github.com/Matdata-eu/tripletrail
+git clone --depth 1 --branch v0.7.2 https://github.com/Matdata-eu/tripletrail
 cd tripletrail
-helm install mg deploy/helm/tripletrail --set image.tag=0.7.1 \
+helm install mg deploy/helm/tripletrail --set image.tag=0.7.2 \
   --set adminToken.value="$(openssl rand -hex 32)" --set updateToken.value="$(openssl rand -hex 32)"
 helm test mg
 kubectl port-forward svc/mg-tripletrail 7878:7878   # web UI at http://localhost:7878/
@@ -123,7 +123,7 @@ takes its writes; the others follow it. When the leader goes away, the member wi
 data takes over within about ten seconds, and no write that was answered `200` is lost.
 
 ```sh
-helm install mg deploy/helm/tripletrail --set image.tag=0.7.1 \
+helm install mg deploy/helm/tripletrail --set image.tag=0.7.2 \
   --set failover.enabled=true --set 'datasets={rail}' \
   --set adminToken.value="$(openssl rand -hex 32)" --set updateToken.value="$(openssl rand -hex 32)"
 kubectl port-forward svc/mg-tripletrail-leader-rail 7878:7878   # rail's leader
