@@ -1580,9 +1580,9 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
         ST,
         "ST_AsEWKT",
         func(|args| {
-            let [a] = args else { return None };
+            let (a, decimals) = crate::postgis::value_and_decimals(args)?;
             let g = geom(a)?;
-            let body = crate::literal::postgis_text(&g, true);
+            let body = decimals(crate::literal::postgis_text(&g, true));
             string(match srid(&g.crs) {
                 0 => body,
                 s => format!("SRID={s};{body}"),

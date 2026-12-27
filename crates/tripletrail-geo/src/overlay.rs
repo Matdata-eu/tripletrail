@@ -95,10 +95,10 @@ const RUN: usize = 16;
 /// Whether at most `few` pairs of `boxes` that meet are `near`, found from runs of boxes: exact, and
 /// quick for the edges of ordinary shapes. `None` when it takes too long, as many runs meet while
 /// their boxes don't.
-fn few_in_runs(
+pub(crate) fn few_in_runs(
     boxes: &[Rect<f64>],
     few: usize,
-    near: &impl Fn(usize, usize) -> bool,
+    near: &mut impl FnMut(usize, usize) -> bool,
 ) -> Option<bool> {
     let meet = |a: &Rect<f64>, b: &Rect<f64>| {
         (a.min().x <= b.max().x)
@@ -159,12 +159,12 @@ fn few_in_runs(
 
 /// Whether at most `few` pairs of `edges`, whose boxes are `boxes`, are `near`: counted, or guessed
 /// from some of the edges when that takes too long. The same edges always give the same answer.
-fn few_pairs(boxes: &[Rect<f64>], few: usize, near: impl Fn(usize, usize) -> bool) -> bool {
+fn few_pairs(boxes: &[Rect<f64>], few: usize, mut near: impl FnMut(usize, usize) -> bool) -> bool {
     let n = boxes.len();
     if n.saturating_mul(n) / 2 <= few {
         return true;
     }
-    if let Some(is_few) = few_in_runs(boxes, few, &near) {
+    if let Some(is_few) = few_in_runs(boxes, few, &mut near) {
         return is_few;
     }
     let tree = tree(boxes);
@@ -199,9 +199,10 @@ pub(crate) fn tree(boxes: &[Rect<f64>]) -> Boxes {
     RTree::bulk_load(boxes.iter().enumerate().map(leaf).collect())
 }
 
-/// Whether two edges meet elsewhere than where one follows the other.
+/// Whether two edges meet elsewhere than at an end that both have. The library cuts neither of them
+/// there, however many edges come together in one corner.
 fn cross(a: &Line<f64>, b: &Line<f64>) -> bool {
-    if a.end == b.start || a.start == b.end {
+    if a.end == b.start || a.start == b.end || a.start == b.start || a.end == b.end {
         return false;
     }
     let side = |l: &Line<f64>, c: Coord<f64>| RobustKernel::orient2d(l.start, l.end, c);
@@ -456,6 +457,7 @@ fn add_lines(g: &Geometry<f64>, out: &mut Vec<LineString<f64>>) {
 mod tests {
     use super::*;
     use crate::cancel::{Budget, Control};
+    use geo::Area;
     use std::sync::Arc;
 
     /// Whether the sides of thin triangles, `n` lying and `n` standing ones that cross or, with
@@ -499,20 +501,52 @@ mod tests {
         (0..=n).map(at).collect()
     }
 
+    /// `n` thin triangles around the corner that they have in common.
+    fn around_a_corner(n: u32) -> Vec<Polygon<f64>> {
+        let at = |i: f64| {
+            let turn = i / f64::from(n) * std::f64::consts::TAU;
+            (1000.0 * turn.cos(), 1000.0 * turn.sin())
+        };
+        (0..n)
+            .map(|i| vec![(0.0, 0.0), at(f64::from(i)), at(f64::from(i) + 0.4)])
+            .map(|ring| Polygon::new(LineString::from(ring), vec![]))
+            .collect()
+    }
+
+    /// Areas with a corner in common, and no more, are all parts of their union.
+    #[test]
+    fn areas_around_a_corner_stay_apart() {
+        for n in [400, 800] {
+            let all = Geometry::MultiPolygon(MultiPolygon(around_a_corner(n)));
+            let one = crate::setops::unary_union(&all);
+            let Geometry::MultiPolygon(parts) = &one else {
+                panic!("one area of {n}");
+            };
+            assert_eq!(parts.0.len(), n as usize);
+            assert!(crate::valid::is_valid(&one), "{n}");
+            let (area, whole) = (one.unsigned_area(), all.unsigned_area());
+            assert!((area - whole).abs() < 1e-6 * whole, "{area} {whole}");
+        }
+        // However many there are, that is no reason to make the union of smaller ones.
+        let edges = edges(around_a_corner(8_000).iter());
+        let boxes: Vec<_> = edges.iter().map(BoundingRect::bounding_rect).collect();
+        assert!(few_pairs(&boxes, 0, |i, j| cross(&edges[i], &edges[j])));
+    }
+
     /// The count from runs is the count of the pairs (#2442).
     #[test]
     fn pairs_are_counted_from_runs() {
         let mut edges: Vec<Line<f64>> = LineString(coast(900)).lines().collect();
         edges.extend(LineString(coast(700)).lines());
         let boxes: Vec<_> = edges.iter().map(BoundingRect::bounding_rect).collect();
-        let near = |i: usize, j: usize| cross(&edges[i], &edges[j]);
+        let mut near = |i: usize, j: usize| cross(&edges[i], &edges[j]);
         let pairs = (0..edges.len())
             .flat_map(|i| (0..i).map(move |j| (i, j)))
             .filter(|(i, j)| near(*i, *j))
             .count();
         assert!(pairs > 100, "{pairs}");
-        assert_eq!(few_in_runs(&boxes, pairs, &near), Some(true));
-        assert_eq!(few_in_runs(&boxes, pairs - 1, &near), Some(false));
+        assert_eq!(few_in_runs(&boxes, pairs, &mut near), Some(true));
+        assert_eq!(few_in_runs(&boxes, pairs - 1, &mut near), Some(false));
     }
 
     /// A detailed shape is not made of pieces, which takes far longer and has more corners (#2442).

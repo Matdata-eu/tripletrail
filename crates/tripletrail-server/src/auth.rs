@@ -970,6 +970,50 @@ impl Auth {
         Ok((key, to_hex(&hash[..4])))
     }
 
+    /// What an admin may have mistyped in a new key (#2422): each of its groups that no policy,
+    /// no dataset's `admins` or `shapeEditors` and no part of the server names, and each of
+    /// its datasets that is none of `attached` (a pattern: that covers none). The key is made
+    /// all the same, as the policy or the dataset may come later. `spec` was checked by
+    /// [`Self::create_key`].
+    pub(crate) fn key_warnings(
+        &self,
+        spec: &serde_json::Value,
+        attached: &[String],
+    ) -> Vec<String> {
+        let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
+        let config = &loaded.config;
+        let own = || config.datasets.values();
+        let known_group = |group: &str| {
+            [WRITER, ADMIN, MONITOR].contains(&group)
+                || own()
+                    .filter_map(|d| d.policies.as_ref())
+                    .chain([&config.default_policies])
+                    .flatten()
+                    .any(|p| p.groups().iter().any(|g| g == group))
+                || own()
+                    .flat_map(|d| d.admins.iter().chain(&d.shape_editors))
+                    .any(|g| g == group)
+        };
+        let named = |key: &str| {
+            let mut names = strings(spec, key).unwrap_or_default();
+            let mut seen = std::collections::BTreeSet::new();
+            names.retain(|n| seen.insert(n.clone()));
+            names
+        };
+        let groups = named("groups")
+            .into_iter()
+            .filter(|g| !known_group(g))
+            .map(|g| format!("No policy names the group {g} yet"));
+        let datasets = named("datasets")
+            .into_iter()
+            .filter(|d| !attached.iter().any(|name| covers(d, name)))
+            .map(|d| match d.ends_with('*') {
+                true => format!("No dataset has a name that fits {d} yet"),
+                false => format!("There is no dataset {d} yet"),
+            });
+        groups.chain(datasets).collect()
+    }
+
     /// Removes the API key whose id (the first 8 hex digits of its hash, as the access pages
     /// show it) is `id` from the configuration's `apiKeys`, asked by `caller`, who signed in with
     /// the key `own`. The last credential of the group `tripletrail:admin` stays, and the

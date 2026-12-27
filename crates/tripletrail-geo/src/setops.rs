@@ -11,12 +11,13 @@
 
 use crate::fast::{Position, Prepared, position_on_line};
 use crate::literal::Geom;
-use crate::overlay::{Overlay, overlay};
-use crate::segments::{self, Segments, clip, key};
+use crate::ordinates::{Ordinates, in_steps};
+use crate::overlay::{Overlay, few_in_runs, overlay};
+use crate::segments::{self, Segments, clip, is_beside, key};
 use crate::valid::turns_before;
 use geo::orient::Direction;
 use geo::{BoundingRect, Contains, Coord, Geometry, GeometryCollection, Intersects, LineString};
-use geo::{CoordsIter, MapCoordsInPlace};
+use geo::{CoordsIter, Line, MapCoordsInPlace};
 use geo::{MultiLineString, MultiPoint, MultiPolygon, Orient, Point, Polygon, Rect};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -238,23 +239,6 @@ impl Out {
     }
 }
 
-/// `v`, or the ordinate of `inputs` nearest to it when that is within `tolerance`.
-fn snapped<T>(v: f64, inputs: &[T], of: impl Fn(&T) -> f64, sorted: bool, tolerance: f64) -> f64 {
-    let nearer = |best: (f64, f64), i: &T| {
-        let d = (of(i) - v).abs();
-        if d < best.0 { (d, of(i)) } else { best }
-    };
-    let none = (f64::INFINITY, v);
-    let nearest = if sorted {
-        let i = inputs.partition_point(|x| of(x) < v);
-        let around = i.saturating_sub(1)..(i + 1).min(inputs.len());
-        inputs[around].iter().fold(none, nearer)
-    } else {
-        inputs.iter().fold(none, nearer)
-    };
-    if nearest.0 <= tolerance { nearest.1 } else { v }
-}
-
 /// Twice the signed area (shoelace) of a closed ring: positive for counter-clockwise.
 fn area_two(ring: &[Coord<f64>]) -> f64 {
     // From its first point: the products of map coordinates in metres would leave few digits.
@@ -301,16 +285,44 @@ fn without_spikes(ring: &mut LineString<f64>, tolerance: f64) {
 /// Puts each corner of `m` that lies on an edge, or within `tolerance` of one, on that edge too,
 /// as PostGIS does: but for the rounding it may lie just past it.
 fn corners_on_edges(m: &mut MultiPolygon<f64>, tolerance: f64) {
-    let edges = Segments::new(rings(m));
-    let mut found: Vec<(usize, Coord<f64>)> = Vec::new();
-    for c in rings(m).flat_map(|r| r.0.get(1..).unwrap_or_default()) {
-        edges.beside(*c, tolerance, |i| found.push((i, *c)));
+    // Each edge ends at a corner, and every corner is the end of one. So a corner that is beside an
+    // edge is found from two edges near each other.
+    let edges: Vec<Line<f64>> = rings(m).flat_map(LineString::lines).collect();
+    let by = Coord {
+        x: tolerance,
+        y: tolerance,
+    };
+    let around = |l: &Line<f64>| {
+        let r = l.bounding_rect();
+        Rect::new(r.min() - by, r.max() + by)
+    };
+    let boxes: Vec<_> = edges.iter().map(around).collect();
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    let mut look = |i: usize, j: usize| {
+        for (edge, corner) in [(i, j), (j, i)] {
+            let at = edges[corner].end;
+            if boxes[edge].intersects(&at) && is_beside(&edges[edge], at, tolerance) {
+                found.push((edge, corner));
+            }
+        }
+        false
+    };
+    if few_in_runs(&boxes, 0, &mut look).is_none() {
+        found.clear();
+        let all = Segments::new(rings(m));
+        let mut corners: Vec<usize> = (0..edges.len()).collect();
+        corners.sort_unstable_by_key(|j| (key(edges[*j].end), *j));
+        // Many corners may be one place, as of areas around it.
+        corners.dedup_by_key(|j| key(edges[*j].end));
+        for j in corners {
+            all.beside(edges[j].end, tolerance, |i| found.push((i, j)));
+        }
     }
     if found.is_empty() {
         return;
     }
-    found.sort_by_key(|(i, _)| *i);
-    let mut found = found.into_iter().peekable();
+    found.sort_unstable();
+    let mut found = found.into_iter().map(|(i, j)| (i, edges[j].end)).peekable();
     let mut number = 0;
     let mut add = |r: &mut LineString<f64>| {
         let mut out = Vec::with_capacity(r.0.len() + 1);
@@ -362,21 +374,50 @@ fn loops(ring: Vec<Coord<f64>>) -> Vec<LineString<f64>> {
 /// twice (#2435). `geo` keeps areas that touch, or nearly do, a grid step or two apart or
 /// together, which is no width once their vertices are put back.
 fn joined_and_cut(m: MultiPolygon<f64>) -> MultiPolygon<f64> {
-    let mut places: Vec<_> = rings(&m)
-        .flat_map(|r| r.0.get(1..).unwrap_or_default())
-        .map(|c| key(*c))
-        .collect();
-    let all = places.len();
-    places.sort_unstable();
-    places.dedup();
-    if places.len() == all {
+    let mut places: Vec<(Coord<f64>, usize)> = Vec::new();
+    let mut count = 0;
+    for r in rings(&m) {
+        let corners = r.0.get(1..).unwrap_or_default();
+        places.extend(corners.iter().map(|c| (*c, count)));
+        count += 1;
+    }
+    let place = |(c, _): &(Coord<f64>, usize)| key(*c);
+    in_steps(&mut places, |(c, _)| c.x, |a, b| place(a).cmp(&place(b)));
+    // Whether a ring passes a place twice, or one of another ring. The others stay as they are.
+    let mut meets = vec![false; count];
+    for two in places.windows(2) {
+        if place(&two[0]) == place(&two[1]) {
+            meets[two[0].1] = true;
+            meets[two[1].1] = true;
+        }
+    }
+    drop(places);
+    if !meets.contains(&true) {
         return m;
     }
     // Every edge with the area on its left; an edge there and back has the area on both sides, or
     // on none.
-    let mut edges: Vec<(Coord<f64>, Coord<f64>)> = Vec::with_capacity(all);
+    let mut edges: Vec<(Coord<f64>, Coord<f64>)> = Vec::new();
+    let (mut shells, mut holes) = (Vec::new(), Vec::new());
+    let mut meets = meets.into_iter();
     let mut ring_of = |r: &LineString<f64>, ccw: bool| {
         let forward = (area_two(&r.0) > 0.0) == ccw;
+        if meets.next() == Some(false) {
+            let mut r = r.clone();
+            if !forward {
+                r.0.reverse();
+            }
+            let area = area_two(&r.0);
+            if area == 0.0 {
+                return;
+            }
+            if ccw {
+                shells.push((area, Polygon::new(r, Vec::new())));
+            } else {
+                holes.push(r);
+            }
+            return;
+        }
         edges.extend(r.lines().filter(|l| key(l.start) != key(l.end)).map(|l| {
             if forward {
                 (l.start, l.end)
@@ -410,7 +451,6 @@ fn joined_and_cut(m: MultiPolygon<f64>) -> MultiPolygon<f64> {
     for (a, b) in &kept {
         from.entry(key(*a)).or_default().push(*b);
     }
-    let (mut shells, mut holes) = (Vec::new(), Vec::new());
     for (start, _) in &kept {
         while from.get(&key(*start)).is_some_and(|n| !n.is_empty()) {
             let mut ring = vec![*start];
@@ -432,7 +472,7 @@ fn joined_and_cut(m: MultiPolygon<f64>) -> MultiPolygon<f64> {
             for l in loops(ring) {
                 let area = area_two(&l.0);
                 if area > 0.0 {
-                    shells.push(Polygon::new(l, Vec::new()));
+                    shells.push((area, Polygon::new(l, Vec::new())));
                 } else if area < 0.0 {
                     holes.push(l);
                 }
@@ -440,10 +480,8 @@ fn joined_and_cut(m: MultiPolygon<f64>) -> MultiPolygon<f64> {
         }
     }
     // The smallest first, so that a hole goes to the innermost shell around it.
-    shells.sort_by(|a, b| {
-        let area = |p: &Polygon<f64>| area_two(&p.exterior().0);
-        area(a).total_cmp(&area(b))
-    });
+    shells.sort_by(|(a, _), (b, _)| f64::total_cmp(a, b));
+    let mut shells: Vec<Polygon<f64>> = shells.into_iter().map(|(_, p)| p).collect();
     let boxes: Vec<_> = shells.iter().map(|p| p.bounding_rect()).collect();
     for hole in holes {
         let near = hole.bounding_rect();
@@ -509,22 +547,11 @@ fn tidy_areas(
             .map(|r| r.0.len())
             .sum();
     let sorted = out * n > 1024;
-    if sorted {
-        by_x.sort_unstable_by(|c, d| c.x.total_cmp(&d.x));
-        ys.sort_unstable_by(f64::total_cmp);
-    }
-    let snap_x = |v: &mut f64| *v = snapped(*v, &by_x, |c| c.x, sorted, tolerance);
-    let snap_y = |v: &mut f64| *v = snapped(*v, &ys, |y| *y, sorted, tolerance);
-    let is_input = |c: Coord<f64>| {
-        let same_x = if sorted {
-            let from = by_x.partition_point(|d| d.x < c.x);
-            let to = from + by_x[from..].partition_point(|d| d.x <= c.x);
-            &by_x[from..to]
-        } else {
-            &by_x[..]
-        };
-        same_x.contains(&c)
-    };
+    let by_x = Ordinates::new(by_x, |c: &Coord<f64>| c.x, sorted);
+    let ys = Ordinates::new(ys, |y: &f64| *y, sorted);
+    let snap_x = |v: &mut f64| *v = by_x.snapped(*v, tolerance);
+    let snap_y = |v: &mut f64| *v = ys.snapped(*v, tolerance);
+    let is_input = |c: Coord<f64>| by_x.between(c.x, c.x).any(|d| *d == c);
     m.map_coords_in_place(|mut c| {
         snap_x(&mut c.x);
         snap_y(&mut c.y);

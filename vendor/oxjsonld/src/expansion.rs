@@ -4,7 +4,7 @@ use crate::context::{
 };
 use crate::error::JsonLdErrorCode;
 use crate::profile::JsonLdProcessingMode;
-use crate::buffer::{Replay, stopped};
+use crate::buffer::{Buffered, Replay, stopped};
 use crate::{JsonLdSyntaxError, MAX_CONTEXT_RECURSION};
 use json_event_parser::JsonEvent;
 use oxiri::Iri;
@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::error::Error;
 use std::mem::take;
+use std::ops::Range;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::{Arc, Mutex};
 
@@ -60,9 +61,9 @@ enum JsonLdExpansionState {
         extra_node: Option<(String, JsonEvent<'static>)>,
     },
     ObjectOrContainerStart {
-        buffer: Vec<(String, Vec<JsonEvent<'static>>)>,
+        /// tripletrail: the events after the start of the object, not cut up by key
+        buffer: Vec<JsonEvent<'static>>,
         depth: usize,
-        current_key: Option<String>,
         active_property: Option<String>,
         active_context: Arc<JsonLdContext>,
         container: &'static [&'static str],
@@ -560,7 +561,6 @@ impl JsonLdExpansionConverter {
                                 JsonLdExpansionState::ObjectOrContainerStart {
                                     buffer: Vec::new(),
                                     depth: 1,
-                                    current_key: None,
                                     active_property,
                                     active_context,
                                     container: if is_array { &[] } else { container },
@@ -579,9 +579,8 @@ impl JsonLdExpansionConverter {
             JsonLdExpansionState::ObjectOrContainerStart {
                 mut buffer,
                 mut depth,
-                mut current_key,
                 active_property,
-                mut active_context,
+                active_context,
                 container,
                 reverse,
                 in_included,
@@ -589,111 +588,37 @@ impl JsonLdExpansionConverter {
             } => {
                 // We have to buffer everything to make sure we get the @context key even if it's at the end
                 match event {
+                    JsonEvent::EndArray | JsonEvent::EndObject => depth -= 1,
+                    JsonEvent::StartArray | JsonEvent::StartObject => depth += 1,
+                    JsonEvent::Eof => unreachable!(),
                     JsonEvent::String(_)
                     | JsonEvent::Number(_)
                     | JsonEvent::Boolean(_)
-                    | JsonEvent::Null => {
-                        buffer.last_mut().unwrap().1.push(to_owned_event(event));
-                    }
-                    JsonEvent::ObjectKey(key) => {
-                        if depth == 1 {
-                            buffer.push((key.clone().into(), Vec::new()));
-                            current_key = Some(key.into());
-                        } else {
-                            buffer
-                                .last_mut()
-                                .unwrap()
-                                .1
-                                .push(to_owned_event(JsonEvent::ObjectKey(key)));
-                        }
-                    }
-                    JsonEvent::EndArray | JsonEvent::EndObject => {
-                        if depth > 1 {
-                            buffer.last_mut().unwrap().1.push(to_owned_event(event));
-                        }
-                        depth -= 1;
-                    }
-                    JsonEvent::StartArray | JsonEvent::StartObject => {
-                        buffer.last_mut().unwrap().1.push(to_owned_event(event));
-                        depth += 1;
-                    }
-                    JsonEvent::Eof => unreachable!(),
+                    | JsonEvent::Null
+                    | JsonEvent::ObjectKey(_) => (),
                 }
                 if depth == 0 {
-                    // We look for @context
-                    if let Some((idx, _)) = buffer
-                        .iter()
-                        .enumerate()
-                        .find(|(_, (key, _))| key == "@context")
-                    {
-                        let (_, events) = buffer.remove(idx);
-                        active_context = self.new_context(&active_context, events, errors);
-                        if self.state.is_empty() {
-                            self.root_context = Arc::clone(&active_context);
-                        }
-                    }
-                    // We look for @type, @id and @graph
-                    let mut type_data = Vec::new();
-                    let mut id_data = None;
-                    let mut graph_data = Vec::new();
-                    let mut other_data = Vec::with_capacity(buffer.len());
-                    for (key, value) in buffer {
-                        let expanded =
-                            self.expand_iri(&active_context, key.as_str().into(), false, true);
-                        match expanded.as_deref() {
-                            Some("@context") => errors.push(JsonLdSyntaxError::msg_and_code(
-                                "@context is defined twice",
-                                JsonLdErrorCode::CollidingKeywords,
-                            )),
-                            Some("@type") => {
-                                type_data.push((key, value));
-                            }
-                            Some("@id") => {
-                                if id_data.is_some() {
-                                    errors.push(JsonLdSyntaxError::msg_and_code(
-                                        "@id is defined twice",
-                                        JsonLdErrorCode::CollidingKeywords,
-                                    ))
-                                }
-                                id_data = Some((key, value));
-                            }
-                            Some("@graph") => {
-                                graph_data.push((key, value));
-                            }
-                            _ => other_data.push((key, value)),
-                        }
-                    }
-                    self.state
-                        .push(JsonLdExpansionState::ObjectOrContainerStartStreaming {
-                            extra_node,
-                            active_property,
-                            active_context,
-                            container,
-                            reverse,
-                            in_included,
-                        });
-
-                    // We first sort types by key
-                    type_data.sort_by(|(k1, _), (k2, _)| k1.cmp(k2));
-                    // We first process @type and @id then others, then graph
-                    for (key, value) in type_data
-                        .into_iter()
-                        .chain(id_data)
-                        .chain(other_data)
-                        .chain(graph_data)
-                    {
-                        self.convert_event(JsonEvent::ObjectKey(key.into()), results, errors);
-                        for event in Replay::new(value) {
-                            self.convert_event(event, results, errors);
-                        }
-                    }
-                    self.convert_event(JsonEvent::EndObject, results, errors);
+                    // tripletrail: the objects in this one are read from the same buffer
+                    let mut events = Buffered::new(buffer);
+                    let all = 0..events.len();
+                    self.convert_object(
+                        &mut events,
+                        all,
+                        active_property,
+                        active_context,
+                        container,
+                        reverse,
+                        in_included,
+                        extra_node,
+                        results,
+                        errors,
+                    );
                 } else {
+                    buffer.push(to_owned_event(event));
                     self.state
                         .push(JsonLdExpansionState::ObjectOrContainerStart {
                             buffer,
                             depth,
-                            current_key,
                             active_property,
                             active_context,
                             container,
@@ -981,7 +906,6 @@ impl JsonLdExpansionConverter {
                         JsonLdExpansionState::ObjectOrContainerStart {
                             buffer: Vec::new(),
                             depth: 1,
-                            current_key: None,
                             active_property,
                             active_context,
                             container: if is_array { &[] } else { container },
@@ -1085,7 +1009,8 @@ impl JsonLdExpansionConverter {
                                         extra_node: None,
                                         types,
                                         id,
-                                        seen_id,
+                                        // tripletrail: the type that a container gives is not out of order
+                                        seen_id: seen_id && k != "@type",
                                         active_property,
                                         active_context,
                                         reverse,
@@ -1207,7 +1132,8 @@ impl JsonLdExpansionConverter {
                             extra_node: None,
                             types,
                             id,
-                            seen_id,
+                            // tripletrail: the type that a container gives is not out of order
+                            seen_id: seen_id && k != "@type",
                             active_property,
                             active_context,
                             reverse,
@@ -2459,7 +2385,6 @@ impl JsonLdExpansionConverter {
                         JsonLdExpansionState::ObjectOrContainerStart {
                             buffer: Vec::new(),
                             depth: 1,
-                            current_key: None,
                             active_property,
                             active_context,
                             container: &[],
@@ -3001,6 +2926,143 @@ impl JsonLdExpansionConverter {
             self.convert_event(v, results, errors);
         }
         self.convert_event(JsonEvent::EndObject, results, errors);
+    }
+
+    /// tripletrail: converts an object whose events, without its start and end, are `within`
+    /// `events`: its context first, then its type, id and other keys. Each event is converted
+    /// once, however deep it is: an object in the object is not buffered again.
+    #[expect(clippy::too_many_arguments)]
+    fn convert_object(
+        &mut self,
+        events: &mut Buffered,
+        within: Range<usize>,
+        active_property: Option<String>,
+        mut active_context: Arc<JsonLdContext>,
+        container: &'static [&'static str],
+        reverse: bool,
+        in_included: bool,
+        extra_node: Option<(String, JsonEvent<'static>)>,
+        results: &mut Vec<JsonLdEvent>,
+        errors: &mut Vec<JsonLdSyntaxError>,
+    ) {
+        let mut buffer = events.entries(within);
+        // We look for @context
+        if let Some(idx) = buffer.iter().position(|(key, _)| key == "@context") {
+            let (_, value) = buffer.remove(idx);
+            active_context = self.new_context(&active_context, events.take_all(value), errors);
+            if self.state.is_empty() {
+                self.root_context = Arc::clone(&active_context);
+            }
+        }
+        // We look for @type, @id and @graph
+        let mut type_data = Vec::new();
+        let mut id_data = None;
+        let mut graph_data = Vec::new();
+        let mut other_data = Vec::with_capacity(buffer.len());
+        for (key, value) in buffer {
+            let expanded = self.expand_iri(&active_context, key.as_str().into(), false, true);
+            match expanded.as_deref() {
+                Some("@context") => errors.push(JsonLdSyntaxError::msg_and_code(
+                    "@context is defined twice",
+                    JsonLdErrorCode::CollidingKeywords,
+                )),
+                Some("@type") => {
+                    type_data.push((key, value));
+                }
+                Some("@id") => {
+                    if id_data.is_some() {
+                        errors.push(JsonLdSyntaxError::msg_and_code(
+                            "@id is defined twice",
+                            JsonLdErrorCode::CollidingKeywords,
+                        ))
+                    }
+                    id_data = Some((key, value));
+                }
+                Some("@graph") => {
+                    graph_data.push((key, value));
+                }
+                _ => other_data.push((key, value)),
+            }
+        }
+        self.state
+            .push(JsonLdExpansionState::ObjectOrContainerStartStreaming {
+                extra_node,
+                active_property,
+                active_context,
+                container,
+                reverse,
+                in_included,
+            });
+
+        // We first sort types by key
+        type_data.sort_by(|(k1, _), (k2, _)| k1.cmp(k2));
+        // We first process @type and @id then others, then graph
+        for (key, value) in type_data
+            .into_iter()
+            .chain(id_data)
+            .chain(other_data)
+            .chain(graph_data)
+        {
+            self.convert_event(JsonEvent::ObjectKey(key.into()), results, errors);
+            self.convert_value(events, value, results, errors);
+        }
+        self.convert_event(JsonEvent::EndObject, results, errors);
+    }
+
+    /// tripletrail: converts the value of a key, whose events are `within` `events`.
+    fn convert_value(
+        &mut self,
+        events: &mut Buffered,
+        within: Range<usize>,
+        results: &mut Vec<JsonLdEvent>,
+        errors: &mut Vec<JsonLdSyntaxError>,
+    ) {
+        let mut at = within.start;
+        while at < within.end {
+            // The parse ends with an error: what is left has no results.
+            if self.stopped || self.context_processor.written.too_much() {
+                return;
+            }
+            self.convert_event(events.take(at), results, errors);
+            at += 1;
+            // An object starts, and its state begins to buffer it: it is in `events` already.
+            // The state can have some of its events, when it took them to know what it is.
+            let Some(JsonLdExpansionState::ObjectOrContainerStart { buffer, .. }) =
+                self.state.last_mut()
+            else {
+                continue;
+            };
+            let first = at - buffer.len();
+            let Some(end) = events.object_end(first - 1) else {
+                continue;
+            };
+            events.put_back(first, take(buffer));
+            let Some(JsonLdExpansionState::ObjectOrContainerStart {
+                active_property,
+                active_context,
+                container,
+                reverse,
+                in_included,
+                extra_node,
+                ..
+            }) = self.state.pop()
+            else {
+                unreachable!()
+            };
+            self.convert_object(
+                events,
+                first..end,
+                active_property,
+                active_context,
+                container,
+                reverse,
+                in_included,
+                extra_node,
+                results,
+                errors,
+            );
+            at = end + 1;
+        }
     }
 
     fn new_context(

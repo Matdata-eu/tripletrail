@@ -224,6 +224,38 @@ fn an_admin_opens_rinf_and_gives_assets_to_a_group() {
     );
 }
 
+/// The values of a property, for the page's row rule templates (enterprise#329).
+#[test]
+fn the_shapes_answer_suggests_the_values_of_a_property() {
+    let dir = tripletrail_testdir::tempdir("access-values");
+    let base = start(&dir);
+    let update = as_key(ureq::post(&format!("{base}/rinf/update")), "admin").send_form(&[(
+        "update",
+        "INSERT DATA { <urn:1> a <urn:C> ; <urn:status> \"open\" . <urn:2> a <urn:C> ; <urn:status> \"open\", <urn:closed> .
+         <urn:3> a <urn:C> ; <urn:status> \"ouvert\"@fr, [] . <urn:4> a <urn:D> ; <urn:status> \"other\" }",
+    )]);
+    assert!(update.is_ok(), "{update:?}");
+    let ask = |key: &str, more: &[(&str, &str)]| {
+        let mut request = ureq::get(&format!("{base}/$/access/datasets/rinf/shapes"));
+        for (k, v) in more {
+            request = request.query(k, v);
+        }
+        call(as_key(request, key), None)
+    };
+    let (status, all) = ask("admin", &[("class", "urn:C"), ("property", "urn:status")]);
+    assert_eq!(status, 200, "{all}");
+    assert_eq!(
+        all["values"],
+        json!([{ "value": "open", "uses": 2 }, { "value": "urn:closed", "uses": 1 }])
+    );
+    // Only when asked for, only a real IRI, and only for admins.
+    assert_eq!(ask("admin", &[("class", "urn:C")]).1["values"], Value::Null);
+    let odd = [("class", "urn:C"), ("property", "urn:x> ?y . ?a <urn:b")];
+    assert_eq!(ask("admin", &odd).0, 400);
+    let own = [("class", "urn:C"), ("property", "urn:status")];
+    assert_eq!(ask("contractor", &own).0, 403);
+}
+
 /// Edits keep a 0600 configuration 0600, give a new policy file its mode, and write through a
 /// configuration that is a symbolic link.
 #[cfg(unix)]
@@ -263,6 +295,62 @@ fn edits_keep_file_modes_and_links() {
     );
     assert_eq!(mode(&real), 0o600);
     assert_eq!(mode(&dir.join("policies/rinf.ttl")), 0o600);
+}
+
+/// A new key that names a group or a dataset nothing knows is made, with a note for each
+/// (#2422); only server admins can ask, so nobody learns names this way.
+#[test]
+fn a_new_key_says_which_names_nothing_knows() {
+    let dir = tripletrail_testdir::tempdir("access-key-names");
+    let base = start(&dir);
+    let post = |mut spec: Value, key: &str| {
+        spec["agent"] = json!("https://example.org/people/x");
+        let post = ureq::post(&format!("{base}/$/access/keys"));
+        call(as_key(post, key), Some(&spec))
+    };
+    let warnings = |spec: Value| {
+        let (status, made) = post(spec, "admin");
+        assert_eq!(status, 201, "{made}");
+        assert!(made["key"].as_str().unwrap().starts_with("mg_"), "{made}");
+        made["warnings"].clone()
+    };
+    let put = ureq::put(&format!("{base}/$/access/datasets/assets/policies"));
+    let policy = json!({"id": "urn:p:planners", "groups": ["planners"], "readAllGraphs": true});
+    assert_eq!(call(as_key(put, "admin"), Some(&policy)).0, 200);
+
+    // Known names, a pattern that covers a dataset and no names at all: no note.
+    let known =
+        json!({"groups": ["planners", "tripletrail:writer"], "datasets": ["assets", "rin*"]});
+    assert_eq!(warnings(known), Value::Null);
+    assert_eq!(warnings(json!({})), Value::Null);
+    // Unknown and mixed ones: a note for each unknown name, once. That a key made before has
+    // the group makes it no better known.
+    for _ in 0..2 {
+        assert_eq!(
+            warnings(
+                json!({"groups": ["planers", "planners", "planers"], "datasets": ["assets", "asets", "net-*"]})
+            ),
+            json!([
+                "No policy names the group planers yet",
+                "There is no dataset asets yet",
+                "No dataset has a name that fits net-* yet",
+            ])
+        );
+    }
+
+    // An admin of some datasets only cannot make keys, and is told no names.
+    let (status, limited) = post(
+        json!({"groups": ["tripletrail:admin"], "datasets": ["assets"]}),
+        "admin",
+    );
+    assert_eq!(status, 201, "{limited}");
+    let (status, refused) = post(
+        json!({"groups": ["planers"], "datasets": ["rinf", "rinv"]}),
+        limited["key"].as_str().unwrap(),
+    );
+    assert_eq!(status, 403, "{refused}");
+    let text = refused.to_string();
+    assert!(!text.contains("rin") && !text.contains("planers"), "{text}");
 }
 
 #[test]

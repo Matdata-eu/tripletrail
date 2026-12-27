@@ -135,7 +135,7 @@ test("Map view: the same rows as the table, and Open on the Map page carries the
   await page.locator(".sb-map[data-drawn='9']").waitFor();
   const onMap = await page.locator(".sb-maplist li").allInnerTexts();
   await page.getByRole("radio", { name: "Table" }).click();
-  assert.deepEqual(await page.locator("#sb-results tbody th.name a").allInnerTexts(), onMap);
+  assert.deepEqual(await page.locator("#sb-results tbody th.sb-name a").allInnerTexts(), onMap);
   const to = page.locator("#sb-map-page");
   await page.waitForFunction(() => document.getElementById("sb-map-page").getAttribute("href").includes("?"));
   const q = new URL(await to.getAttribute("href"), base).searchParams;

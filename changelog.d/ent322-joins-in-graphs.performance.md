@@ -1,0 +1,1 @@
+- A spatial join of two classes inside `GRAPH <g> { … }` is planned as the same join outside it.

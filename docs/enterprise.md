@@ -241,8 +241,9 @@ feature, `row-policies` in a licence (#818).
   and, when they cannot be changed, the `reason`. The start log warns when row rules are in
   use and cannot be changed.
 - **The Access page** lists the row rules of each policy and builds new ones from the data,
-  without Turtle: a class, conditions on its properties, a preview of what a caller would see
-  before the rule is saved (see the guide's
+  without Turtle: from a template (own records, by organisation or region, by status, hide
+  personal data, embargo until a date) or a class and conditions on its properties,
+  with a preview of what a caller would see before the rule is saved (see the guide's
   [chapter 12](guide/12-access-control.md#try-a-rule-before-you-save-it)). The preview works
   without a licence; saving needs one, as above.
 

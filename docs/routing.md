@@ -69,6 +69,11 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   the data changes, within `--network-cache-mb` (least recently used dropped first). Blank nodes
   in it, written as `[ ... ]` or made by a sequence path such as `ex:vendor/ex:country`, count by
   where they stand, not by name, so the same sub-select finds its graph again.
+- A sub-select inside the `pgr`, `path`, `st` and `window` services is planned as the same
+  `SELECT` on its own is, and answered on term ids where that query would be. The query's
+  [hints](server.md#query-hints), such as `#pragma tt.executor`, hold for it too. Only a
+  cached network that a write changed evaluates the sub-select for the changed edges as it is
+  written, with the evaluator.
 
 ### What a write costs
 
@@ -390,6 +395,27 @@ dead ends (`pgr:type "v"`) and the shortcuts (`pgr:type "e"`, `pgr:id` -1, -2, .
 has two and every way into it continues to the other.
 
 `pgr_version` and `pgr_full_version` report the version of this implementation.
+
+### Differences from pgRouting
+
+`cargo test` compares every `pgr:` function with the answers of pgRouting 3.6 on small networks.
+These differences are meant:
+
+- The last row of a path has no `pgr:edge`, where pgRouting writes -1 or -2.
+- `pgr_KSP` counts two edges between the same vertices as two paths, such as two parallel tracks.
+  pgRouting takes only the cheaper one.
+- An edge is one vertex in the answer of `pgr_lineGraph`, also for its way back, as an edge can be
+  an IRI. pgRouting gives the way back a negative number, and every row the cost 1.
+- `pgr_stoerWagner` cuts an edge at its cheaper direction. pgRouting adds the two directions when
+  they are not equal.
+- `pgr_contraction` takes the vertices in order, so its shortcuts can differ. A vertex with edges
+  in one direction only is no dead end unless it has one neighbour.
+- Where several answers are as good, such as two paths of the same cost, another one may come.
+
+pgRouting 3.6.1 itself is off in some answers that are right here: for example, `pgr_bdDijkstra`
+and `pgr_aStar` on an undirected network with two costs for an edge can give a path that is not the
+cheapest. All the calls that differ, each with the reason, are in
+[`differences.txt`](../crates/tripletrail/tests/pgrouting/differences.txt).
 
 ### Contraction hierarchies
 
