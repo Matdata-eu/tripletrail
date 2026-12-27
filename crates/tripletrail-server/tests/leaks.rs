@@ -588,6 +588,10 @@ fn paths() -> Vec<String> {
             "/ds/tiles/facets/Feature?graph=urn:wip",
             "/ds/tiles/facets/Feature?q=label",
             "/ds/tiles/facets/Feature?kind=wip",
+            "/ds/tiles/facets/Feature?combinations=true",
+            "/ds/tiles/facets/Feature?combinations=true&measure=length&missing=true&kind=wip",
+            "/ds/tiles/all/0/0/0.mvt?color.Feature=kind&combinations=true",
+            "/ds/tiles/Feature/0/0/0.mvt?color=kind&prop=kind&combinations=true",
             // The map's feature list and its extent (#447).
             "/ds/tiles/features?collection=Feature",
             "/ds/tiles/features?collection=Feature&collection=Secret",
