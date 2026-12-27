@@ -1,0 +1,116 @@
+//! `REGEX`, `REPLACE` and `sh:pattern` within the limits of a query: a pattern of each row stops
+//! with the query, one that is kept counts against its memory, and shapes have a limit together.
+
+use oxigraph::io::RdfFormat;
+use oxigraph::model::{GraphNameRef, NamedNode};
+use oxigraph::sparql::{CancellationToken, QueryResults};
+use std::time::{Duration, Instant};
+use tripletrail::Engine;
+
+fn engine() -> Engine {
+    let d: String = (0..2_000)
+        .map(|i| format!("<urn:s{i}> <urn:v> {i} ; <urn:l> \"name{i}\" .\n"))
+        .collect();
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, d.as_bytes()).unwrap();
+    engine
+}
+
+fn error_or_count(engine: &Engine, query: &str) -> Result<usize, String> {
+    match engine.query(query).map_err(|e| e.to_string())? {
+        QueryResults::Solutions(mut s) => {
+            s.try_fold(0, |n, r| r.map(|_| n + 1).map_err(|e| e.to_string()))
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn a_pattern_of_each_row_stops_with_the_query() {
+    let engine = engine();
+    // Each takes long: the rows of one look at the token are far too many.
+    let pattern = format!("CONCAT(\"{}\", STR(?v))", "[ -\u{10FFFF}]".repeat(20));
+    for expression in [
+        format!("FILTER(REGEX(?l, {pattern}, \"i\"))"),
+        format!("BIND(REPLACE(?l, {pattern}, \"x\", \"i\") AS ?r)"),
+        format!("BIND(IF(REGEX(?l, {pattern}, \"i\"), 1, 2) AS ?r)"),
+    ] {
+        let token = CancellationToken::new();
+        let limited = engine.with_cancellation_token(token.clone());
+        let started = Instant::now();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            token.cancel();
+        });
+        let query = format!("SELECT * {{ ?s <urn:v> ?v ; <urn:l> ?l {expression} }}");
+        assert!(error_or_count(&limited, &query).is_err(), "{expression}");
+        canceller.join().unwrap();
+        // One pattern takes a second or two without optimisation; the rows would take an hour.
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(60), "{took:?}");
+    }
+}
+
+#[test]
+fn patterns_of_the_rows_are_theirs() {
+    let engine = engine();
+    let query = "SELECT ?l { VALUES (?p ?f) { (\"^NAME1$\" \"i\") (\"^NAME1$\" \"\") (\"e2$\" \"\") \
+                 (\"(\" \"\") (\"e3$\" \"\") (\"e3$\" \"\") } ?s <urn:l> ?l FILTER(REGEX(?l, ?p, ?f)) }";
+    assert_eq!(error_or_count(&engine, query), Ok(4));
+}
+
+#[test]
+fn a_kept_pattern_counts_against_the_memory() {
+    let engine = engine();
+    // `RAND` leaves it to the evaluator.
+    let query = |n: usize| {
+        let tests: Vec<String> = (0..n)
+            .map(|i| format!("REGEX(CONCAT(?l, STR(RAND())), \"^\\\\p{{L}}{{8}}{i}$\")"))
+            .collect();
+        format!(
+            "SELECT ?s {{ ?s <urn:l> ?l FILTER({}) }}",
+            tests.join(" || ")
+        )
+    };
+    let limited =
+        engine.with_cancellation_token(CancellationToken::new().with_memory_limit(8 << 20));
+    assert_eq!(error_or_count(&limited, &query(2)), Ok(0));
+    let refused = error_or_count(&limited, &query(30)).unwrap_err();
+    assert!(refused.contains("memory"), "{refused}");
+}
+
+#[test]
+fn the_patterns_of_shapes_have_a_limit() {
+    let shapes = |n: usize, pattern: &str, flags: &str| {
+        let mut out = String::from("@prefix sh: <http://www.w3.org/ns/shacl#> .\n");
+        for i in 0..n {
+            out += &format!(
+                "<urn:shape{i}> a sh:NodeShape ; sh:targetSubjectsOf <urn:l> ; sh:property [ \
+                 sh:path <urn:l> ; sh:pattern \"{pattern}{i}\" ; sh:flags \"{flags}\" ] .\n"
+            );
+        }
+        out
+    };
+    let refused = |shapes: String| {
+        let graph = NamedNode::new_unchecked("urn:shapes");
+        let engine = Engine::new_tripletrail();
+        engine
+            .load_into(graph.clone(), RdfFormat::Turtle, shapes.as_bytes())
+            .unwrap();
+        engine
+            .validate_results(&graph, GraphNameRef::DefaultGraph, &mut |_| {})
+            .unwrap_err()
+            .to_string()
+    };
+    let one = refused(shapes(1, &"\\\\c".repeat(200_000), ""));
+    assert!(one.contains("too long") && one.len() < 1_000, "{one}");
+    let wide = refused(shapes(1, &"[ -\u{10FFFF}]".repeat(10_000), "i"));
+    assert!(wide.contains("large classes"), "{wide}");
+    for many in [
+        shapes(400, "\\\\w{190}", ""),
+        shapes(1_500, &"\\\\c".repeat(230), "i"),
+    ] {
+        let many = refused(many);
+        assert!(many.contains("200 MB together"), "{many}");
+    }
+}

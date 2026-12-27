@@ -10,6 +10,7 @@ mod eval;
 mod expression;
 mod kernel;
 mod model;
+mod pattern;
 mod service;
 mod update;
 
@@ -31,6 +32,8 @@ use crate::expression::{
     CustomFunctionRegistry, ExpressionEvaluatorContext, build_expression_evaluator,
 };
 pub use crate::kernel::{bound_kernel, condition_kernel, expression_kernel, internal_kernel};
+// tripletrail: XPath's patterns, also for `sh:pattern` and the id executor (#2567).
+pub use crate::pattern::{compile_kept_pattern, compile_pattern, compile_pattern_within};
 pub use crate::model::{QueryResults, QuerySolution, QuerySolutionIter, QueryTripleIter};
 use crate::service::ServiceHandlerRegistry;
 pub use crate::service::{DefaultServiceHandler, ServiceHandler};
