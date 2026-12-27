@@ -413,9 +413,14 @@ fn joins_match_full_scan() {
         (e.last_spatial_stats().filters, e.last_spatial_stats().joins),
         (1, 1)
     );
-    // Not separable (both sides hang off ?z): answered from all indexed pairs.
+    // Not separable (both sides hang off ?z), and few rows: tested as they are (#2439).
     let tangled = "SELECT ?z ?w1 WHERE { ?z a ex:Zone ; geo:hasGeometry/geo:asWKT ?w1 ; geo:hasGeometry/geo:asWKT ?w2 FILTER(geof:sfEquals(?w1, ?w2)) }";
-    assert_eq!(check(&e, tangled, true), 9);
+    assert_eq!(check(&e, tangled, false), 9);
+    // Nor these, with a row for every two features of a class: from all indexed pairs.
+    let same_class = "SELECT ?a ?b WHERE { ?a a ?t ; geo:hasGeometry/geo:asWKT ?w1 . ?b a ?t ; geo:hasGeometry/geo:asWKT ?w2 FILTER(geof:sfEquals(?w1, ?w2)) }";
+    // Oxigraph's store has no estimate that follows a join, so it takes these for few rows too.
+    let follows_joins = std::env::var("TRIPLETRAIL_STORE").as_deref() != Ok("oxigraph");
+    assert!(check(&e, same_class, follows_joins) > 9);
 }
 
 /// Counts over a spatial join's result table (read whole, or counted without reading the
