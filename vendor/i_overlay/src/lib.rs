@@ -197,6 +197,7 @@ pub mod mesh;
 pub mod segm;
 pub mod string;
 pub mod vector;
+pub mod watch;
 
 pub(crate) mod bind;
 pub(crate) mod geom;

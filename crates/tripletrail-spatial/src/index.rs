@@ -769,6 +769,33 @@ impl SpatialIndex {
         net
     }
 
+    /// What several commits change in an index that may have been built before, between or after
+    /// them (#2434), from the objects of [`SpatialIndex::net_changes`] of each: a literal that
+    /// any of them removed is looked up in the store, whatever the others did with it. The count
+    /// of the objects that are no geometry literals is left out: see
+    /// [`SpatialIndex::recount_others`].
+    pub fn net_changes_of_commits<'a>(
+        &self,
+        commits: impl IntoIterator<Item = &'a (NamedNode, Vec<(bool, TermId)>)>,
+    ) -> NetChanges {
+        let mut objects: Vec<(u64, bool)> = commits
+            .into_iter()
+            .filter(|(predicate, _)| self.predicates.covers(predicate.as_str()))
+            .flat_map(|(_, of)| of)
+            .filter(|(_, object)| object.kind() == Kind::Geometry)
+            .map(|&(added, object)| (object.0, added))
+            .collect();
+        tripletrail_store::par::sort_unstable(&mut objects);
+        NetChanges {
+            // Sorted: a removal comes first.
+            literals: objects
+                .chunk_by(|a, b| a.0 == b.0)
+                .map(|of| (TermId(of[0].0), of[0].1))
+                .collect(),
+            ..NetChanges::default()
+        }
+    }
+
     /// Brings the index up to date with [`SpatialIndex::net_changes`]; `store` is the store
     /// after the writes. Boxes are read by term id, a part of the literals at a time, so no
     /// text of a valid geometry is held.
@@ -820,6 +847,16 @@ impl SpatialIndex {
             }
         }
         self.finish_apply(new, start);
+        Ok(())
+    }
+
+    /// Counts the `geo:asWKT` objects that are not geometry literals again: for an index that
+    /// may have been given a change it had from the store already (#2434).
+    pub fn recount_others(&mut self, store: &Dataset) -> Result<(), DatasetError> {
+        if self.predicates.covers(AS_WKT.as_str()) {
+            self.non_literals = store.non_geometry_objects(AS_WKT)?;
+            self.stats.skipped = self.unindexed.len() + self.non_literals;
+        }
         Ok(())
     }
 

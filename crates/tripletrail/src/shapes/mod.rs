@@ -812,8 +812,12 @@ fn property_shape_of(
         add(graph, sh("maxCount"), integer(max).into());
     }
     let facet = if let Some(values) = &property.distinct_values {
-        let head = list(graph, values.iter().cloned());
-        add(graph, sh("in"), head);
+        // Only a list that every instance was read for: the values of a sample would report
+        // each rarer code of the data it was made from (#2421).
+        if property.distinct_values_all {
+            let head = list(graph, values.iter().cloned());
+            add(graph, sh("in"), head);
+        }
         Some("Facet-Values")
     } else if literals > 0
         && property
@@ -1138,13 +1142,24 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
         // The property shapes that give the datatype of a path, of the class's own and then of
         // its superclasses, but for the generated ones (#2243).
         let mut typed: Vec<(NamedOrBlankNode, Term)> = Vec::new();
+        // And those that say what a path links to (#2411).
+        let mut linked: Vec<(NamedOrBlankNode, Term)> = Vec::new();
         let mut note = |p: &NamedOrBlankNode| {
-            if !is_generated(p.as_ref())
-                && let Some(path @ Term::NamedNode(_)) = path_of(p)
-                && !typed.iter().any(|(_, known)| *known == path)
-                && !datatypes_of(shapes, p.as_ref()).is_empty()
-            {
-                typed.push((p.clone(), path));
+            if is_generated(p.as_ref()) {
+                return;
+            }
+            let Some(path @ Term::NamedNode(_)) = path_of(p) else {
+                return;
+            };
+            let of = if !datatypes_of(shapes, p.as_ref()).is_empty() {
+                &mut typed
+            } else if declares_link(shapes, p.as_ref()) {
+                &mut linked
+            } else {
+                return;
+            };
+            if !of.iter().any(|(_, known)| *known == path) {
+                of.push((p.clone(), path));
             }
         };
         if reader.is_some_and(|r| r != Reader::Validation) {
@@ -1214,9 +1229,17 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
             copy(shapes, &mut out, p.as_ref(), &all_properties, &mut copied);
             if is_generated(p.as_ref())
                 && let Some(path) = path_of(&p)
-                && let Some((by, _)) = typed.iter().find(|(_, of)| *of == path)
             {
-                take_datatype(shapes, &mut out, p.as_ref(), by.as_ref());
+                let by = |of: &[(NamedOrBlankNode, Term)]| {
+                    of.iter()
+                        .find(|(_, of)| *of == path)
+                        .map(|(by, _)| by.clone())
+                };
+                if let Some(by) = by(&typed) {
+                    take_datatype(shapes, &mut out, p.as_ref(), by.as_ref());
+                } else if let Some(by) = by(&linked) {
+                    take_link(shapes, &mut out, p.as_ref(), by.as_ref());
+                }
             }
         }
     }
@@ -1297,6 +1320,100 @@ fn take_datatype(
     out.insert(TripleRef::new(p, &sh("datatype"), &given));
 }
 
+/// The node kinds of values that are resources.
+const RESOURCES: [&str; 3] = ["IRI", "BlankNode", "BlankNodeOrIRI"];
+
+/// Whether the written property shape `p` says that its values are resources: with a class, a
+/// node kind, or a node shape that has property shapes.
+fn declares_link(shapes: &Graph, p: NamedOrBlankNodeRef<'_>) -> bool {
+    shapes
+        .object_for_subject_predicate(p, &sh("class"))
+        .is_some()
+        || shapes
+            .object_for_subject_predicate(p, &sh("nodeKind"))
+            .is_some_and(|k| RESOURCES.iter().any(|r| k == sh(r).as_ref().into()))
+        || shapes
+            .objects_for_subject_predicate(p, &sh("node"))
+            .filter_map(subject_of)
+            .any(|n| {
+                shapes
+                    .object_for_subject_predicate(n, &sh("property"))
+                    .is_some()
+            })
+}
+
+/// Gives the generated property shape `p` in `out` what `by`, a written one of the same path,
+/// says of the resources it links to: their node shapes, class and node kind. Without it, the
+/// values of a nested object could be neither read nor written once the data had one (#2411).
+///
+/// What the generator found stays where it says more: the node kind that `by` leaves open, and
+/// a subclass of its class.
+fn take_link(
+    shapes: &Graph,
+    out: &mut Graph,
+    p: NamedOrBlankNodeRef<'_>,
+    by: NamedOrBlankNodeRef<'_>,
+) {
+    let (node, class, kind) = (sh("node"), sh("class"), sh("nodeKind"));
+    let set = |out: &mut Graph, predicate: &NamedNode, to: Option<Term>| {
+        let old: Vec<Triple> = out
+            .triples_for_subject(p)
+            .filter(|t| t.predicate == predicate.as_ref())
+            .map(TripleRef::into_owned)
+            .collect();
+        for t in &old {
+            out.remove(t);
+        }
+        if let Some(to) = to {
+            out.insert(TripleRef::new(p, predicate, &to));
+        }
+    };
+    for shape in shapes.objects_for_subject_predicate(by, &node) {
+        out.insert(TripleRef::new(p, &node, shape));
+    }
+    if let Some(declared) = shapes.object_for_subject_predicate(by, &class) {
+        let narrower = out
+            .object_for_subject_predicate(p, &class)
+            .is_some_and(|found| is_subclass(shapes, found, declared));
+        if !narrower {
+            set(out, &class, Some(declared.into_owned()));
+        }
+    }
+    let found_resources = out
+        .object_for_subject_predicate(p, &kind)
+        .is_some_and(|k| RESOURCES.iter().any(|r| k == sh(r).as_ref().into()));
+    let declared = shapes.object_for_subject_predicate(by, &kind);
+    if declared.is_some() || !found_resources {
+        set(out, &kind, declared.map(TermRef::into_owned));
+    }
+    if !found_resources {
+        // Some values are literals, which the shape does not allow.
+        set(out, &sh("datatype"), None);
+        set(out, &sh("group"), Some(tts("Group-Links").into()));
+        let facet = tts("facet");
+        if !out.contains(TripleRef::new(p, &facet, &tts("Facet-Values"))) {
+            set(out, &facet, None);
+        }
+    }
+}
+
+/// Whether `class` is `of` or below it in the class hierarchy that `shapes` holds.
+fn is_subclass(shapes: &Graph, class: TermRef<'_>, of: TermRef<'_>) -> bool {
+    let mut seen = HashSet::new();
+    let mut todo = vec![class];
+    while let Some(class) = todo.pop() {
+        if class == of {
+            return true;
+        }
+        if seen.insert(class)
+            && let Some(subject) = subject_of(class)
+        {
+            todo.extend(shapes.objects_for_subject_predicate(subject, rdfs::SUB_CLASS_OF));
+        }
+    }
+    false
+}
+
 /// Copies the triples of `subject`, and of the blank nodes it reaches (lists, geometries),
 /// except its links to property shapes, which [`project`] adds itself.
 fn copy(
@@ -1327,6 +1444,42 @@ fn copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A written class goes before the one found in the data, unless that is below it (#2411).
+    #[test]
+    fn a_written_class_goes_before_the_one_found() {
+        for (found, wanted) in [
+            ("Halt", "Halt"),
+            ("Depot", "Station"),
+            ("Station", "Station"),
+        ] {
+            let ttl = format!(
+                "@prefix ex: <http://e/> . @prefix sh: <http://www.w3.org/ns/shacl#> .
+                 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+                 ex:Halt rdfs:subClassOf ex:Station . ex:Station rdfs:subClassOf ex:Place .
+                 <{GENERATED_SHAPE}T> a sh:NodeShape ; sh:targetClass ex:Track ;
+                   sh:property <{GENERATED_SHAPE}T/at> .
+                 <{GENERATED_SHAPE}T/at> sh:path ex:at ; sh:nodeKind sh:IRI ; sh:class ex:{found} ;
+                   <http://w3id.org/tripletrail/shapes#key> \"at\" .
+                 ex:S sh:targetClass ex:Track ; sh:property [ sh:path ex:at ; sh:class ex:Station ] ."
+            );
+            let mut shapes = Graph::new();
+            for t in oxigraph::io::RdfParser::from_format(oxigraph::io::RdfFormat::Turtle)
+                .for_slice(ttl.as_bytes())
+            {
+                shapes.insert(&Triple::from(t.unwrap()));
+            }
+            let out = project(&shapes, Some(Reader::RestApi), &[]);
+            let p = NamedNode::new_unchecked(format!("{GENERATED_SHAPE}T/at"));
+            let class = |local: &str| NamedNode::new_unchecked(format!("http://e/{local}"));
+            let classes: Vec<_> = out
+                .objects_for_subject_predicate(&p, &sh("class"))
+                .collect();
+            assert_eq!(classes, [TermRef::from(class(wanted).as_ref())], "{found}");
+            let kind = out.object_for_subject_predicate(&p, &sh("nodeKind"));
+            assert_eq!(kind, Some(sh("IRI").as_ref().into()));
+        }
+    }
 
     #[test]
     fn several_numeric_datatypes_have_a_common_one() {

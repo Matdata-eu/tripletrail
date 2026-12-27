@@ -199,13 +199,15 @@ network built from one. That contract is unchanged in the target state.
 |---|---|---|---|---|
 | Named networks (`tt:Network` with `tt:edgeQuery`, kept across unrelated writes, saved with `Engine::with_network_dir`) | | ✅ | The server persists networks and hierarchies with the store and reloads them at open; a `/$/status` ready state. The plan's `CREATE NETWORK` SPARQL Update syntax is not built (networks are RDF resources instead). | ✅ #69 |
 | `tt:networkInfo` | T | ✅ | | |
-| `tt:route`, `tt:reachable`, `tt:constraint` on every path function | T | ✅ | | |
+| `tt:route`, `tt:reachable`, `tt:constraint` on every function over a network | T | ✅ | | |
 | `tt:shapes`, `tt:vehicle` + `tt:rules` (`compat:`), `tt:compatibilityShapes`, `tt:compatibilityReport`, `tt:shaclRules` | T | ✅ | | |
 | `tt:routeHierarchical`, `tt:refine` | T | ✅ | | |
 | `tt:routeGeometry`, `tt:routeAsList` | S | ✅ | | |
 | `tt:routeAt` (time-dependent) | T | ✅ | | |
 | `tt:paretoRoutes` | T | ✅ | | |
 | `tt:alternativeRoutes` | T | ✅ | | ✅ #946 |
+| `tt:routeBlockers` | T | ✅ | | ✅ #945 |
+| `tt:routeStaged` | T | ✅ | | ✅ #947 |
 | `tt:checkTopology`, `tt:conflate` | T | ✅ | | |
 | `tt:materializeRelations` (write `geo:sf*` triples for a whole graph) | Update | ⬜ | Not built; no issue. | none |
 | Route results joined back to the data (`pgr:node`/`pgr:edge` → triples → spatial FILTER) | | ✅ | Service rows look up their triples laterally, so "route, then signals within 50 m" runs in 0.82 s on the large set (17 s before; PostGIS 1.16 s). | ✅ #75 (#64) |
@@ -266,6 +268,7 @@ need rows: use the property function `apf:strSplit` (D.3).
 | `fn:normalize-space`, `resolve-uri` (relative, base: a string), `translate`, `codepoints-to-string`, `compare`, `escape-html-uri`, `iri-to-uri`, `string-join` (strings, then the separator, as in Jena) | ✅ | Code-point collation only. |
 | `fn:round` with a precision, `round-half-to-even`, `format-number`, `format-integer`, `min`, `max`, `numeric-mod`, `numeric-integer-divide`, `error` | ✅ | `format-number`: default decimal format, `;` negative sub-picture, `%` and `‰`, no exponent. `format-integer`: digit pictures with grouping, `a`/`A`, `i`/`I`; no words. |
 | `fn:years-`/`months-`/`days-`/`hours-`/`minutes-`/`seconds-from-duration`, `adjust-dateTime-`/`date-`/`time-to-timezone`, `dateTime`, `implicit-timezone` | ✅ | The implicit timezone is UTC. |
+| Durations: `+`, `-`, `<`; `*` and `/` with a number, `/` with a duration (a decimal); `SUM` and `AVG` | ✅ | `op:multiply-dayTimeDuration`, `op:divide-dayTimeDuration`, `op:divide-dayTimeDuration-by-dayTimeDuration`, the same for `xsd:yearMonthDuration`, and `fn:sum` and `fn:avg` of durations (#2221). |
 | `fn:format-dateTime`, `format-date`, `format-time` (picture strings) | ✅ | English names, ISO calendar; components `Y M D d F H h P m s f Z z` with digit, name (`N`, `n`, `Nn`) and width (`,*-3`) modifiers. Written with #233 (D.2). |
 | `math:pi`, `exp`, `exp10`, `log`, `log10`, `pow`, `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2` | ✅ | `xsd:double` results. |
 | `afn:localname`, `namespace`, `bnode`, `sprintf`, `strjoin`, `substr`, `substring`, `min`, `max`, `pi`, `e`, `sqrt`, `now`, `sha1sum` | ✅ | `localname` is the longest XML name at the end of the IRI, as in Jena. `sprintf`: Java's `%s %d %f %e %x %c %%`, flags, width, precision, `%2$s`. |

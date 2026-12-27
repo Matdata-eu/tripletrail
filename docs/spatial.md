@@ -70,7 +70,10 @@ order: a source geometry before one with `prov:wasDerivedFrom`, the smaller
 `geo:hasMetricSpatialAccuracy` (one without it last), the most coordinates, then the text of its
 literal and its IRI. So a feature kept in several CRSs is not answered once per CRS. The pick
 costs about 40 % more on such a query over features without a default geometry (about 1 µs per
-feature); a feature with `geo:hasDefaultGeometry` skips it. The OGC API items keep their own
+feature); a feature with `geo:hasDefaultGeometry` skips it. The other
+triples and `VALUES` of the same group come first: `?f a ex:Dike ; geo:hasMetricLength ?m` looks up
+the geometries of the dikes only (#2287). In a sub-select of its own the property is computed for
+every geometry. The OGC API items keep their own
 choice, the most detailed geometry.
 
 ## PostGIS (`st:`)
@@ -150,7 +153,7 @@ More PostGIS functions:
   joins; loops on the inner side of bends tighter than the offset are not removed),
   `ST_LineInterpolatePoints`, `ST_GeneratePoints` (repeatable with a seed),
   `ST_GeometricMedian`.
-- Overlay: `ST_Split` (lines by points or lines; polygons are not split yet), `ST_Node`,
+- Overlay: `ST_Split` (lines by points, lines or polygons; polygons by lines), `ST_Node`,
   `ST_UnaryUnion`, `ST_Subdivide` (one collection instead of a set of rows).
 - Aggregate: `ST_MakeLine(?geom)` (also `ST_MakeLineAgg`) joins the points and lines of a group
   into one line, in the order the rows come, dropping a vertex repeated where one part ends at
@@ -350,8 +353,8 @@ differ on purpose, or not yet:
   straight on the map, not great circles as those of PostGIS's `geography`.
 - **Simplifying:** `ST_Simplify` keeps a polygon that falls together as a triangle or as it was;
   PostGIS gives NULL. `ST_OffsetCurve` has square corners.
-- **Cutting:** `ST_ClipByBox2D` keeps what lies on the edge of the box. `ST_Split` takes lines only.
-  `ST_Subdivide` cuts through the middle, which can give more pieces.
+- **Cutting:** `ST_ClipByBox2D` keeps what lies on the edge of the box. Where two corners are
+  equally near to the middle, `ST_Subdivide` can cut through another one than PostGIS.
 - **Hulls and circles:** `ST_ConcaveHull` of polygons is the hull of their points. Cells of
   `ST_VoronoiPolygons` reach less far around the points. Where several places are as good, such as
   the closest point of two geometries that overlap, the answer may be another one of them.

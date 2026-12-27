@@ -24,7 +24,8 @@ use oxsdatatypes::{Boolean, Date, DateTime, Decimal, Double, Integer};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::str::FromStr;
-use tripletrail::fx::{FxGraph, Sample};
+use tripletrail::fx::{FxGraph, Sample, SampleSize};
+use tripletrail::geo::cancel;
 use tripletrail::oxigraph::model::{
     LiteralRef, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, TermRef, TripleRef,
 };
@@ -202,45 +203,173 @@ pub(crate) fn stem(file: &str) -> &str {
     }
 }
 
-/// The drafted CONSTRUCT for `sample` of the file `file`, read through `service`, with IRIs in
-/// `namespace`; `graph` is all of the file, for the types of its values and its keys. `keys`
-/// names the key column of kinds by their name (`None`: no key column, absent: found).
-/// `comma`: numbers may have a decimal comma (#2100).
-pub(crate) fn draft(
-    file: &str,
-    service: &str,
-    namespace: &str,
-    keys: &HashMap<String, Option<String>>,
-    sample: &Sample,
-    graph: &FxGraph,
-    comma: bool,
-) -> Draft {
-    let mut namespace = namespace.to_owned();
+/// What a file is drafted as, and how.
+pub(crate) struct Source<'a> {
+    pub file: &'a str,
+    /// The SERVICE IRI it is read through.
+    pub service: &'a str,
+    /// Of the IRIs in the draft.
+    pub namespace: &'a str,
+    /// The key column of kinds by their name (`None`: no key column, absent: found).
+    pub keys: &'a HashMap<String, Option<String>>,
+    /// Numbers may have a decimal comma (#2100).
+    pub comma: bool,
+}
+
+/// Drafts a file from its graph, given in one part or several ([`Drafting::read`]): the kinds of
+/// records come from a sample of the first, the types of their values and their keys from all.
+pub(crate) struct Drafting<'a> {
+    source: Source<'a>,
+    parts: usize,
+    /// The samples of the first part: what the kinds are found in, and what the page shows.
+    samples: Vec<Sample>,
+    kinds: Vec<Kind>,
+    warnings: Vec<String>,
+    /// Those about arrays, which come after those about types and keys.
+    arrays: Vec<String>,
+    typed: Wanted,
+    tallies: HashMap<(usize, usize), (Tally, Commas)>,
+    /// The columns of each kind that may be its key, the best first.
+    candidates: Vec<Vec<usize>>,
+    named: Wanted,
+    values: HashMap<(usize, usize), KeyValues>,
+    /// The records of each kind in the file.
+    records: Vec<usize>,
+}
+
+/// The values of a column that may be a key.
+#[derive(Default)]
+struct KeyValues {
+    /// How often each comes.
+    seen: HashMap<Box<str>, usize>,
+    /// One came twice, and nobody chose the column: it is no key.
+    no_key: bool,
+}
+
+impl<'a> Drafting<'a> {
+    pub(crate) fn new(source: Source<'a>) -> Self {
+        Self {
+            source,
+            parts: 0,
+            samples: Vec::new(),
+            kinds: Vec::new(),
+            warnings: Vec::new(),
+            arrays: Vec::new(),
+            typed: Wanted::default(),
+            tallies: HashMap::new(),
+            candidates: Vec::new(),
+            named: Wanted::default(),
+            values: HashMap::new(),
+            records: Vec::new(),
+        }
+    }
+
+    /// Reads the next part of the file; `sizes` are those of the samples, the first of them the
+    /// one to draft from. Only the rows of a table come in several parts. A part read once the
+    /// work stopped ([`cancel::stopped`]) counts for nothing: the draft is dropped then.
+    pub(crate) fn read(&mut self, graph: &FxGraph, sizes: &[SampleSize]) {
+        self.parts += 1;
+        let nodes = Nodes::new(self.source.file, graph.triples(), graph.roots());
+        if self.parts == 1 {
+            self.samples = graph.sample(sizes);
+            let Some(sample) = self.samples.first() else {
+                return;
+            };
+            let file = self.source.file;
+            self.kinds = kinds_of(file, sample, graph.roots(), &mut self.warnings);
+            self.typed = typed_columns(&self.kinds, self.source.comma);
+            // The numbers of a sheet that is read so are as those of a CSV file (#2415).
+            let numbers = self
+                .source
+                .service
+                .contains("spreadsheet.typed-numbers=true");
+            self.candidates = key_candidates(&self.kinds, self.source.keys, numbers);
+            let candidates = self.candidates.iter().enumerate();
+            self.named = Wanted::new(
+                candidates.flat_map(|(k, columns)| columns.iter().map(move |&c| (k, c))),
+                &self.kinds,
+            );
+            self.records = vec![0; self.kinds.len()];
+            lost_in_arrays(&self.kinds, graph, &nodes, &mut self.arrays);
+        }
+        for (n, info) in &nodes.infos {
+            if let Some(how) = nodes.how(*n)
+                && let Some(k) = self.kinds.iter().position(|kind| kind.how == how)
+            {
+                let blank = info.blank && matches!(how, How::Row(_));
+                self.kinds[k].blank_rows |= blank;
+                self.records[k] += usize::from(!blank);
+            }
+        }
+        let (tallies, comma) = (&mut self.tallies, self.source.comma);
+        self.typed.each(&self.kinds, graph, &nodes, |column, l| {
+            // Values the file itself types are not cast.
+            if is_plain(l) {
+                let (tally, commas) = tallies.entry(column).or_default();
+                tally.add(l.value());
+                if comma {
+                    commas.add(l.value());
+                }
+            }
+        });
+        let (values, kinds, keys) = (&mut self.values, &self.kinds, self.source.keys);
+        self.named.each(kinds, graph, &nodes, |column, l| {
+            let values = values.entry(column).or_default();
+            if l.value().is_empty() || values.no_key {
+                return;
+            }
+            if let Some(n) = values.seen.get_mut(l.value()) {
+                *n += 1;
+                if !keys.contains_key(&kinds[column.0].name) {
+                    values.no_key = true;
+                    values.seen = HashMap::new();
+                }
+            } else if cancel::hold(KEY_VALUE + l.value().len()) {
+                values.seen.insert(l.value().into(), 1);
+            }
+        });
+    }
+
+    /// The draft, and the samples of the file.
+    pub(crate) fn finish(mut self) -> (Draft, Vec<Sample>) {
+        if self.parts > 1 {
+            for sample in &mut self.samples {
+                sample.whole = false;
+            }
+        }
+        choose_types(&mut self.kinds, self.tallies, &mut self.warnings);
+        choose_keys(
+            &mut self.kinds,
+            self.source.keys,
+            &self.candidates,
+            self.values,
+            &self.records,
+            &mut self.warnings,
+        );
+        self.warnings.append(&mut self.arrays);
+        let whole = self.samples.first().is_some_and(|s| s.whole);
+        let draft = written(&self.source, self.kinds, self.warnings, whole);
+        (draft, self.samples)
+    }
+}
+
+/// The memory of a value of a key column, besides its text.
+const KEY_VALUE: usize = 48;
+
+/// The draft of `kinds`; `whole`: they were found in all of the file.
+fn written(source: &Source<'_>, kinds: Vec<Kind>, mut warnings: Vec<String>, whole: bool) -> Draft {
+    let (file, service) = (source.file, source.service);
+    let mut namespace = source.namespace.to_owned();
     if !namespace.ends_with(['/', '#']) {
         namespace.push('/');
     }
-    let mut warnings = Vec::new();
-    let mut kinds = kinds_of(file, sample, graph.roots(), &mut warnings);
-    let nodes = Nodes::new(file, graph.triples(), graph.roots());
-    for (n, _) in nodes.infos.iter().filter(|(_, info)| info.blank) {
-        if let Some(how @ How::Row(_)) = nodes.how(*n)
-            && let Some(kind) = kinds.iter_mut().find(|kind| kind.how == how)
-        {
-            kind.blank_rows = true;
-        }
-    }
-    choose_types(&mut kinds, graph, &nodes, comma, &mut warnings);
-    // The numbers of a sheet that is read so are as those of a CSV file (#2415).
-    let numbers = service.contains("spreadsheet.typed-numbers=true");
-    choose_keys(&mut kinds, keys, graph, &nodes, numbers, &mut warnings);
-    lost_in_arrays(&kinds, graph, &nodes, &mut warnings);
     if kinds.iter().all(Kind::is_empty) {
         warnings.push(format!(
             "No records were found in {}: the draft adds nothing. Write the query yourself, from the file's triples",
             comment(file)
         ));
     }
-    let query = write_query(file, service, &namespace, &kinds, sample.whole);
+    let query = write_query(file, service, &namespace, &kinds, whole);
     let kinds = kinds
         .iter()
         .map(|k| KindInfo {
@@ -817,20 +946,15 @@ fn key_score(name: &str) -> Option<u8> {
     }
 }
 
-/// Gives each kind its key column: the caller's choice, else the one that names each record. That
-/// one is on every record of the whole file, not only of the sample, with a value of its own each
-/// (#2046), and named as an id is (`id`, `code`, `key`, `…_id`, `…Code`). With `numbers`, a column
-/// of numbers may be found too.
-fn choose_keys(
-    kinds: &mut [Kind],
+/// The columns of each kind that may be its key, the best first: the caller's choice, else those on
+/// every record of the sample that are named as an id is (`id`, `code`, `key`, `…_id`, `…Code`).
+/// With `numbers`, a column of numbers may be found too.
+fn key_candidates(
+    kinds: &[Kind],
     chosen: &HashMap<String, Option<String>>,
-    graph: &FxGraph,
-    nodes: &Nodes<'_>,
     numbers: bool,
-    warnings: &mut Vec<String>,
-) {
-    // The columns that may be it, the best first.
-    let candidates: Vec<Vec<usize>> = kinds
+) -> Vec<Vec<usize>> {
+    kinds
         .iter()
         .map(|kind| {
             let single = |c: &Column| !c.many;
@@ -861,41 +985,28 @@ fn choose_keys(
                 }
             }
         })
-        .collect();
-    let wanted = Wanted::new(
-        candidates
-            .iter()
-            .enumerate()
-            .flat_map(|(k, columns)| columns.iter().map(move |&c| (k, c))),
-        kinds,
-    );
-    if wanted.is_empty() {
-        return;
-    }
-    let mut records = vec![0usize; kinds.len()];
-    for (n, info) in &nodes.infos {
-        if let Some(how) = nodes.how(*n)
-            && let Some(k) = kinds.iter().position(|kind| kind.how == how)
-        {
-            let row = matches!(how, How::Row(_));
-            records[k] += usize::from(!(row && info.blank));
-        }
-    }
-    let mut values: HashMap<(usize, usize), HashMap<&str, usize>> = HashMap::new();
-    wanted.each(kinds, graph, nodes, |column, l| {
-        if !l.value().is_empty() {
-            *values
-                .entry(column)
-                .or_default()
-                .entry(l.value())
-                .or_default() += 1;
-        }
-    });
+        .collect()
+}
+
+/// Gives each kind its key column: the caller's choice, else the first of the `candidates` that
+/// names each record: on every one of the `records` of the whole file, not only of the sample,
+/// with a value of its own each (#2046).
+fn choose_keys(
+    kinds: &mut [Kind],
+    chosen: &HashMap<String, Option<String>>,
+    candidates: &[Vec<usize>],
+    mut values: HashMap<(usize, usize), KeyValues>,
+    records: &[usize],
+    warnings: &mut Vec<String>,
+) {
     for (k, columns) in candidates.iter().enumerate() {
         for &c in columns {
             let values = values.remove(&(k, c)).unwrap_or_default();
-            let shared: usize = values.values().filter(|&&n| n > 1).sum();
-            let without = records[k].saturating_sub(values.values().sum());
+            if values.no_key {
+                continue;
+            }
+            let shared: usize = values.seen.values().filter(|&&n| n > 1).sum();
+            let without = records[k].saturating_sub(values.seen.values().sum());
             let picked = chosen.contains_key(&kinds[k].name);
             if !picked && (shared > 0 || without > 0) {
                 continue;
@@ -1005,6 +1116,7 @@ fn lost_in_arrays(kinds: &[Kind], graph: &FxGraph, nodes: &Nodes<'_>, warnings: 
 }
 
 /// Columns whose values in the whole file are looked at.
+#[derive(Default)]
 struct Wanted {
     /// By their key: of one value, and of a list.
     columns: [HashMap<String, Vec<(usize, usize)>>; 2],
@@ -1026,10 +1138,6 @@ impl Wanted {
         wanted
     }
 
-    fn is_empty(&self) -> bool {
-        self.columns.iter().all(HashMap::is_empty)
-    }
-
     /// Calls `f` with each value of the columns in the file.
     fn each<'a>(
         &self,
@@ -1038,9 +1146,15 @@ impl Wanted {
         nodes: &Nodes<'a>,
         mut f: impl FnMut((usize, usize), LiteralRef<'a>),
     ) {
+        if self.columns.iter().all(HashMap::is_empty) {
+            return;
+        }
         // The kinds of the record looked at last: its values mostly come together.
         let mut last: Option<(Node<'_>, Option<How>)> = None;
         for t in graph.triples() {
+            if cancel::stopped() {
+                return;
+            }
             let TermRef::Literal(l) = t.object else {
                 continue;
             };
@@ -1193,16 +1307,8 @@ impl Commas {
     }
 }
 
-/// Gives each column with only text the datatype that most of its values in the file look like.
-/// With `comma`, a column with decimal commas and no points but those of thousands gets the type of its numbers with
-/// points in their place, and `warnings` names it.
-fn choose_types(
-    kinds: &mut [Kind],
-    graph: &FxGraph,
-    nodes: &Nodes<'_>,
-    comma: bool,
-    warnings: &mut Vec<String>,
-) {
+/// The columns with only text of which some values look typed. With `comma`, a decimal comma does.
+fn typed_columns(kinds: &[Kind], comma: bool) -> Wanted {
     let typed = |c: &Column| {
         let mut texts = c.texts.iter().flatten();
         texts.any(|t| {
@@ -1211,27 +1317,23 @@ fn choose_types(
                 || (comma && crate::decimal_comma::pointed(t).is_some())
         })
     };
-    let wanted = Wanted::new(
+    Wanted::new(
         kinds.iter().enumerate().flat_map(|(k, kind)| {
             let columns = kind.columns.iter().enumerate();
             columns.filter(|(_, c)| typed(c)).map(move |(c, _)| (k, c))
         }),
         kinds,
-    );
-    if wanted.is_empty() {
-        return;
-    }
-    let mut tallies: HashMap<(usize, usize), (Tally, Commas)> = HashMap::new();
-    wanted.each(kinds, graph, nodes, |column, l| {
-        // Values the file itself types are not cast.
-        if is_plain(l) {
-            let (tally, commas) = tallies.entry(column).or_default();
-            tally.add(l.value());
-            if comma {
-                commas.add(l.value());
-            }
-        }
-    });
+    )
+}
+
+/// Gives each of the columns in `tallies` the datatype that most of its values in the file look
+/// like. One with decimal commas and no points but those of thousands gets the type of its numbers
+/// with points in their place, and `warnings` names it.
+fn choose_types(
+    kinds: &mut [Kind],
+    tallies: HashMap<(usize, usize), (Tally, Commas)>,
+    warnings: &mut Vec<String>,
+) {
     let mut read: Vec<((usize, usize), String)> = Vec::new();
     for ((k, c), (tally, commas)) in tallies {
         let cast = commas.cast().map(|(cast, example)| {

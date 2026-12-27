@@ -109,6 +109,22 @@ the new leader's data instead, and those writes are dropped. From then on, `a` s
 also when it restarts with `TRIPLETRAIL_DATASETS: rail` still in its environment. If it is
 elected again later, it leads from its own copy, and still starts with the same command.
 
+## Upgrading a cluster
+
+Upgrade one member at a time, and the leader last: a member stops following a leader whose store
+format is newer than the one it knows. `/$/role/rail` tells which member leads. For each of the
+others, stop it, start it again with the new version, and wait until `/$/replication/rail` gives
+its state as `following` again before you go on to the next. With three members, the other two keep
+taking writes meanwhile. Then do the same with the leader: another member takes over, as above, and
+the old leader follows it once it is back.
+
+With several datasets, each may have another leader. End with the member that leads most of them.
+On Kubernetes, `helm upgrade` restarts the pods one by one, from the last to the first, whichever of
+them leads. When a release changes the store format, the pods still on the older version may then
+stop following for a moment, until their turn comes.
+
+To go back to the older version, see [rolling back](13-production.md#4-roll-back).
+
 ## What a write answers when the cluster can't keep it safe
 
 A member that cannot keep a write safe answers `503` rather than take it. You can see it on

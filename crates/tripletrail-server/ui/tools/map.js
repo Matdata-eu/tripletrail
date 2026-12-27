@@ -136,29 +136,49 @@ function catchUp(now = true) {
   return going;
 }
 /** Asks for the tiles on the map again, at the current tile version. */
-const askTiles = () => styled((m) => setTiles(m, m.getSource("tripletrail").tiles.map(withVersion)));
+const askTiles = () => styled((m) => setTiles(m, (wanted ?? m.getSource("tripletrail").tiles).map(withVersion)));
 /** Runs `f` with the map once it has its style: at once, or as soon as it has. A colour or a
  *  filter picked before that would find no layer to go to, and be lost. */
 function styled(f) {
   const m = map;
   if (!m) return;
-  if (m.getSource("tripletrail")) f(m);
-  else m.once("style.load", () => { if (m === map) f(m); });
-}
-/** Asks the tiles of map `m` at `urls`. MapLibre doesn't ask a tile again that was still on its
- *  way from the old address, so with any of those they are set once more when all have come. */
-function setTiles(m, urls) {
-  const source = m.getSource("tripletrail");
-  const late = !m.isSourceLoaded("tripletrail");
-  source.setTiles(urls);
-  if (!late) return;
-  const again = () => {
-    const current = m === map && source.tiles === urls;
-    if (current && !m.isSourceLoaded("tripletrail")) return;
-    m.off("sourcedata", again);
-    if (current) source.setTiles(urls);
+  const run = () => {
+    const before = wanted;
+    f(m);
+    // A change of a layer keeps the map from taking new addresses: it gets them again.
+    if (before && wanted === before) setTiles(m, [...before]);
   };
-  m.on("sourcedata", again);
+  if (m.getSource("tripletrail")) run();
+  else m.once("style.load", () => { if (m === map) run(); });
+}
+/** The addresses of the tiles that the map is given and has not taken yet, if any. */
+let wanted = null;
+/** Asks the tiles of map `m` at `urls`, once it has drawn what changed in its layers: MapLibre
+ *  draws the tiles it has again for such a change, and forgets addresses that it takes before
+ *  that (#2409). It doesn't ask a tile again either that was still on its way from the old
+ *  address, so with any of those they are set once more when all have come. */
+function setTiles(m, urls) {
+  wanted = urls;
+  m.once("render", () => { if (m === map && wanted === urls) take(m, urls); });
+  m.triggerRepaint();
+}
+function take(m, urls) {
+  const source = m.getSource("tripletrail");
+  let late = !m.isSourceLoaded("tripletrail");
+  const taken = (e) => {
+    if (e.sourceId !== "tripletrail") return;
+    if (m !== map || source.tiles !== urls) { m.off("sourcedata", taken); m.off("idle", idle); return; }
+    if (e.sourceDataType === "metadata" && wanted === urls) wanted = null;
+    if (wanted === urls || (late && !m.isSourceLoaded("tripletrail"))) return;
+    m.off("sourcedata", taken);
+    m.off("idle", idle);
+    if (late && !wanted) setTiles(m, [...urls]);
+  };
+  // Of a tile that the map had already it says nothing (see `settle`).
+  const idle = () => taken({ sourceId: "tripletrail" });
+  m.on("sourcedata", taken);
+  m.on("idle", idle);
+  source.setTiles(urls);
 }
 /** Asks the dataset's tile version, every 30 s while the page is visible and when it shows again. */
 function followVersion(ds) {
@@ -286,6 +306,7 @@ async function render(shared, args) {
     datasets = (await ui.api("GET", ui.ctx.datasets)).datasets.map((d) => d.name);
   } catch (e) { ui.fail(e); }
   let name = args[0] ? decodeURIComponent(args[0]) : null;
+  if (ui.unknownDataset?.(name, datasets)) return;
   datasetNames = datasets;
   // No dataset named: the one shown last, else one with something to map (#1115).
   if (!name || !datasets.includes(name)) name = datasets.includes(shown) ? shown : datasets.length ? await firstWithLayers(datasets) : null;
@@ -496,6 +517,7 @@ async function render(shared, args) {
   inViewOf = { ds: name, collections, layers: pickable };
   map.on("idle", () => inView());
   map.on("sourcedata", (e) => { if (e.sourceId === "tripletrail" && e.tile) newTiles = true; });
+  settle(map);
   // Right-click or long press: a menu for that place (map-context.js, #1216).
   MapContext.attach({ map, ui, tools, busy: () => !!(tools && tools.busy()),
     hasFeatures: (point) => map.queryRenderedFeatures(box(point, 4), { layers: pickable() }).length > 0,
@@ -1357,6 +1379,17 @@ const featureNumber = (iri) => MapTools.featureNumber(iri);
 /** A style filter for feature `iri`: by `iri`, or in a generalised layer by its number. */
 const isFeature = (iri) => ["any", ["==", ["get", "iri"], iri], ["==", ["id"], featureNumber(iri)]];
 
+/** Lets map `m` say that it is idle also when the last tile to come was one it had already:
+ *  MapLibre then neither says that the tile came nor draws, so that nothing would follow the
+ *  tiles that came before it. Draws again now and then until all have come. */
+function settle(m) {
+  let timer = 0;
+  m.on("render", () => {
+    if (!newTiles || timer || m.loaded()) return;
+    timer = setTimeout(() => { timer = 0; if (m === map) m.triggerRepaint(); }, 200);
+  });
+}
+
 /** What "Features in view" lists from: the dataset, its collections and the drawn layers. */
 let inViewOf = null;
 let inViewKey = "";
@@ -1717,6 +1750,7 @@ function leave() {
   nothing = false;
   zoomNote = () => {};
   stopVersion();
+  wanted = null;
   tileVersion = null;
   catching = null;
   behind = false;

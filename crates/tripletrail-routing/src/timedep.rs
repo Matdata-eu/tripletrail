@@ -11,8 +11,11 @@
 //! or at the start or end of a later period. Dijkstra on arrival times is then exact. Without
 //! waiting, the arrival time is `t + cost(t)`; the search is exact only when that does not
 //! decrease with `t` (for instance when no period lowers a cost).
+//!
+//! An edge without arcs of its own (a negative cost both ways) can exist during its periods
+//! only, as a departure of a timetable does: see [`TimeTable::with_departures`].
 
-use crate::graph::Graph;
+use crate::graph::{EdgeRow, Graph};
 use crate::search::{Item, Path, SearchSpace};
 
 /// One period of an edge.
@@ -34,6 +37,8 @@ pub struct TimeTable {
     periods: Vec<Period>,
     /// Source vertex of every edge, to tell which way an arc runs.
     edge_source: Vec<u32>,
+    /// The arcs that only periods open, `(tail, head, edge)`, by tail.
+    departures: Vec<(u32, u32, u32)>,
 }
 
 impl TimeTable {
@@ -57,7 +62,56 @@ impl TimeTable {
             offsets,
             periods: list.into_iter().map(|p| p.1).collect(),
             edge_source,
+            departures: Vec::new(),
         }
+    }
+
+    /// Adds the edges that exist during their periods only: those of `rows` that `keep` takes
+    /// and that have no arc in the graph, as every cost is negative, where a period gives one.
+    /// A directed edge can then be used from its source to its target, and the other way when
+    /// a period has a reverse cost of its own.
+    pub fn with_departures(
+        mut self,
+        rows: &[EdgeRow],
+        directed: bool,
+        keep: impl Fn(u32) -> bool,
+    ) -> Self {
+        if self.is_empty() {
+            return self;
+        }
+        let mut has_arc = vec![false; self.edge_source.len()];
+        for r in rows {
+            if r.cost >= 0.0 || r.reverse_cost.is_some_and(|c| c >= 0.0) {
+                has_arc[r.id as usize] = true;
+            }
+        }
+        let open = |c: f64| c >= 0.0 && c.is_finite();
+        for r in rows {
+            if has_arc[r.id as usize] || !keep(r.id) {
+                continue;
+            }
+            let periods = self.of(r.id);
+            let there = periods.iter().any(|p| open(p.cost));
+            let back = periods.iter().any(|p| p.reverse_cost.is_some_and(open));
+            if there || (back && !directed) {
+                self.departures.push((r.source, r.target, r.id));
+            }
+            if back || (there && !directed) {
+                self.departures.push((r.target, r.source, r.id));
+            }
+        }
+        self.departures.sort_unstable();
+        self.departures.dedup();
+        self
+    }
+
+    /// The arcs out of `tail` that only periods open, as the graph gives its own.
+    fn departures_from(&self, tail: u32) -> impl Iterator<Item = (u32, f64, u32)> + '_ {
+        let first = self.departures.partition_point(|d| d.0 < tail);
+        self.departures[first..]
+            .iter()
+            .take_while(move |d| d.0 == tail)
+            .map(|&(_, head, edge)| (head, f64::INFINITY, edge))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -145,7 +199,7 @@ pub fn td_dijkstra(
             }
         }
         let t = departure + d;
-        for (v, w, e) in graph.fwd.arcs(u) {
+        for (v, w, e) in graph.fwd.arcs(u).chain(table.departures_from(u)) {
             let arrive = table.arrival(e, u, w, t, wait);
             if arrive.is_finite() {
                 let nd = arrive - departure;
@@ -159,8 +213,6 @@ pub fn td_dijkstra(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::EdgeRow;
-
     fn row(id: u32, source: u32, target: u32, cost: f64) -> EdgeRow {
         EdgeRow {
             id,
@@ -237,5 +289,81 @@ mod tests {
             .clone()
             .unwrap();
         assert_eq!(p.total_cost(), 2.0);
+    }
+
+    /// Edge 0 (0 -> 1) has two departures, edge 1 (1 -> 2) is a walk.
+    #[test]
+    fn an_edge_that_exists_at_its_departures_only() {
+        let closed = EdgeRow {
+            reverse_cost: Some(-1.0),
+            ..row(0, 0, 1, -1.0)
+        };
+        let rows = [closed, row(1, 1, 2, 5.0)];
+        let g = Graph::build(3, &rows, true);
+        let table = |periods: Vec<(u32, Period)>, directed: bool| {
+            TimeTable::new(vec![0, 1], periods).with_departures(&rows, directed, |_| true)
+        };
+        let trips = vec![
+            (0, period(100.0, 101.0, 60.0)),
+            (0, period(200.0, 201.0, 60.0)),
+        ];
+        let mut space = SearchSpace::new();
+        let mut arrival = |t: &TimeTable, from: u32, to: u32, at: f64| {
+            td_dijkstra(&g, &mut space, t, from, &[to], at, true)[0]
+                .as_ref()
+                .map(|p| at + p.total_cost())
+        };
+        let t = table(trips.clone(), true);
+        assert_eq!(arrival(&t, 0, 2, 50.0), Some(165.0));
+        assert_eq!(arrival(&t, 0, 2, 100.5), Some(165.5));
+        assert_eq!(arrival(&t, 0, 2, 101.0), Some(265.0));
+        assert_eq!(arrival(&t, 0, 2, 201.0), None);
+        // Not against its direction, unless the network is undirected or the period says so.
+        assert_eq!(arrival(&t, 1, 0, 50.0), None);
+        assert_eq!(arrival(&table(trips, false), 1, 0, 50.0), Some(160.0));
+        let back = Period {
+            reverse_cost: Some(30.0),
+            ..period(100.0, 101.0, -1.0)
+        };
+        let t = table(vec![(0, back)], true);
+        assert_eq!(arrival(&t, 1, 0, 50.0), Some(130.0));
+        assert_eq!(arrival(&t, 0, 1, 50.0), None);
+        // An edge that a filter leaves out stays out.
+        let t = TimeTable::new(vec![0, 1], [(0, period(100.0, 101.0, 60.0))]).with_departures(
+            &rows,
+            true,
+            |e| e != 0,
+        );
+        assert_eq!(arrival(&t, 0, 2, 50.0), None);
+    }
+
+    /// A one-way edge stays one-way, whatever its periods say.
+    #[test]
+    fn a_period_opens_no_second_direction() {
+        let rows = [EdgeRow {
+            reverse_cost: Some(-1.0),
+            ..row(0, 0, 1, 10.0)
+        }];
+        let g = Graph::build(2, &rows, true);
+        let slow = Period {
+            reverse_cost: Some(20.0),
+            ..period(0.0, 100.0, 20.0)
+        };
+        let t = TimeTable::new(vec![0], [(0, slow)]).with_departures(&rows, true, |_| true);
+        let mut space = SearchSpace::new();
+        assert!(td_dijkstra(&g, &mut space, &t, 1, &[0], 0.0, true)[0].is_none());
+    }
+
+    /// The period that starts latest wins, in whatever order they are given.
+    #[test]
+    fn overlapping_periods() {
+        let all_day = period(0.0, 100.0, 50.0);
+        let peak = period(20.0, 40.0, 80.0);
+        for periods in [[(0, all_day), (0, peak)], [(0, peak), (0, all_day)]] {
+            let t = TimeTable::new(vec![0], periods);
+            let cost = |at: f64| t.arrival(0, 0, 10.0, at, false) - at;
+            assert_eq!([cost(10.0), cost(30.0), cost(50.0)], [50.0, 80.0, 50.0]);
+            assert_eq!(cost(100.0), 10.0);
+        }
     }
 }

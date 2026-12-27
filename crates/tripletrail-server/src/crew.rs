@@ -5,10 +5,15 @@
 //! how much of its time each of its threads waits like that, and the server starts a stand-in
 //! for each that mostly does. So `--threads` requests are worked on at any time,
 //! however slow the clients of others are.
+//!
+//! A thread that waits for a body holds next to nothing yet, so those have far more stand-ins
+//! than the threads that write an answer (enterprise #281). Once its body is there, a thread
+//! waits until fewer than the workers and [`STAND_INS`] are at work.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tripletrail::geo::sync::LockUnpoisoned;
@@ -16,8 +21,19 @@ use tripletrail::geo::sync::LockUnpoisoned;
 /// How often the threads are looked at.
 pub(crate) const LOOK_EVERY: Duration = Duration::from_millis(100);
 
-/// How many stand-ins a crew may have, whatever its size: each may hold a query's memory.
+/// How often they are looked at while more and more of them wait.
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_millis(10);
+
+/// How many stand-ins a crew may have for threads that write an answer, whatever its size: each
+/// may hold a query's memory.
 const STAND_INS: usize = 64;
+
+/// How many stand-ins a crew may have for threads that wait for a body.
+const BODY_STAND_INS: usize = 1024;
+
+/// The bytes that the bodies being waited for may hold together. A thread whose body passes it
+/// counts as one that writes an answer.
+const BODIES_MAX: usize = 256 << 20;
 
 /// The clock of [`Waits`], in microseconds, never 0.
 fn now() -> u64 {
@@ -34,6 +50,8 @@ struct Waits {
     since: AtomicU64,
     /// `total`, the wait of now included, when it was last looked at.
     seen: AtomicU64,
+    /// Whether the thread waits for a body, and is not at work.
+    body: AtomicBool,
 }
 
 impl Waits {
@@ -53,6 +71,10 @@ impl Waits {
 thread_local! {
     /// This thread's waits, when it is of a crew.
     static WAITS: RefCell<Option<Arc<Waits>>> = const { RefCell::new(None) };
+    /// The crew this thread is at work for, while it answers a request.
+    static WORKING: RefCell<Option<(Arc<Crew>, Arc<Waits>)>> = const { RefCell::new(None) };
+    /// While this thread drops a body that nobody read.
+    static UNREAD: RefCell<Option<Away>> = const { RefCell::new(None) };
 }
 
 /// Told by tiny_http before (`true`) and after each read from and write to a connection.
@@ -71,13 +93,91 @@ pub(crate) fn client_wait(begins: bool) {
     });
 }
 
+/// A thread that waits for a body, and so is not at work, until dropped.
+struct Away {
+    of: Option<(Arc<Crew>, Arc<Waits>)>,
+    /// What of the body it holds.
+    bytes: usize,
+}
+
+impl Away {
+    fn start() -> Self {
+        let of = WORKING
+            .with_borrow(Clone::clone)
+            .filter(|(_, waits)| !waits.body.swap(true, Ordering::Relaxed));
+        if let Some((crew, _)) = &of {
+            crew.ends_work();
+        }
+        Self { of, bytes: 0 }
+    }
+
+    fn holds(&mut self, more: usize) {
+        let Some((crew, _)) = &self.of else { return };
+        self.bytes += more;
+        if crew.bodies.fetch_add(more, Ordering::Relaxed) + more > BODIES_MAX {
+            self.back();
+        }
+    }
+
+    fn back(&mut self) {
+        if let Some((crew, waits)) = self.of.take() {
+            crew.begins_work();
+            waits.body.store(false, Ordering::Relaxed);
+            crew.bodies.fetch_sub(self.bytes, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for Away {
+    fn drop(&mut self) {
+        self.back();
+    }
+}
+
+/// Reads a request's body. While there is one, its thread is not at work: drop it before
+/// anything is done with the body, and hold no lock meanwhile.
+pub(crate) struct Body<'a> {
+    reader: &'a mut dyn Read,
+    away: Away,
+}
+
+impl<'a> Body<'a> {
+    pub(crate) fn new(reader: &'a mut dyn Read) -> Self {
+        let away = Away::start();
+        Self { reader, away }
+    }
+}
+
+impl Read for Body<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.reader.read(buf)?;
+        self.away.holds(n);
+        Ok(n)
+    }
+}
+
+/// Told by tiny_http before (`true`) and after it drops a body that nobody read.
+pub(crate) fn unread_body(begins: bool) {
+    let away = begins.then(Away::start);
+    // What was there is dropped here, outside the borrow.
+    drop(UNREAD.replace(away));
+}
+
 /// Threads that answer requests, and the stand-ins of those that wait for their client.
 #[derive(Default)]
 pub(crate) struct Crew {
     threads: Mutex<Vec<Arc<Waits>>>,
     stand_ins: AtomicUsize,
-    /// How many of the threads wait for their client.
+    /// How many of the threads wait for their client, as far as they get stand-ins.
     held: AtomicUsize,
+    /// How many of the threads are no stand-ins: they stay until the server stops.
+    workers: AtomicUsize,
+    /// How many of the threads are at work.
+    working: Mutex<usize>,
+    /// Told when one no longer is.
+    ended: Condvar,
+    /// The bytes of the bodies being waited for.
+    bodies: AtomicUsize,
 }
 
 /// A thread of a crew, until dropped.
@@ -90,6 +190,7 @@ pub(crate) struct Member {
 impl Crew {
     /// Makes this thread one of the crew.
     pub(crate) fn join(self: &Arc<Self>) -> Member {
+        self.workers.fetch_add(1, Ordering::Relaxed);
         self.member(false)
     }
 
@@ -114,20 +215,41 @@ impl Crew {
     pub(crate) fn missing(&self, elapsed: Duration) -> usize {
         let half = u64::try_from(elapsed.as_micros() / 2).unwrap_or(u64::MAX);
         let now = now();
-        let held = self
-            .threads
-            .lock_unpoisoned()
-            .iter()
-            .filter(|t| t.lately(now) > half)
-            .count();
-        // Fewer one at a time: a client that comes and goes does not end and start threads.
+        let (mut bodies, mut others) = (0, 0);
+        for thread in self.threads.lock_unpoisoned().iter() {
+            if thread.lately(now) > half {
+                if thread.body.load(Ordering::Relaxed) {
+                    bodies += 1;
+                } else {
+                    others += 1;
+                }
+            }
+        }
+        let held = bodies.min(BODY_STAND_INS) + others.min(STAND_INS);
+        // Fewer bit by bit: a client that comes and goes does not end and start threads.
         let before = self.held.load(Ordering::Relaxed);
-        let held = held.max(before.saturating_sub(1));
+        let held = held.max(before.saturating_sub(1 + before / 8));
         self.held.store(held, Ordering::Relaxed);
         let there = self.stand_ins.load(Ordering::Relaxed);
-        let missing = held.min(STAND_INS).saturating_sub(there);
+        let missing = held.saturating_sub(there);
         self.stand_ins.fetch_add(missing, Ordering::Relaxed);
         missing
+    }
+
+    /// Counts this thread as at work, once fewer than the workers and [`STAND_INS`] are.
+    fn begins_work(&self) {
+        let most = self.workers.load(Ordering::Relaxed) + STAND_INS;
+        let working = self.working.lock_unpoisoned();
+        let mut working = self
+            .ended
+            .wait_while(working, |n| *n >= most)
+            .unwrap_or_else(PoisonError::into_inner);
+        *working += 1;
+    }
+
+    fn ends_work(&self) {
+        *self.working.lock_unpoisoned() -= 1;
+        self.ended.notify_one();
     }
 
     /// Whether no stand-in is left.
@@ -141,7 +263,25 @@ impl Crew {
     }
 }
 
+/// Ends the work of [`Member::work`], also when it panics.
+struct Work<'a>(&'a Crew);
+
+impl Drop for Work<'_> {
+    fn drop(&mut self) {
+        WORKING.set(None);
+        self.0.ends_work();
+    }
+}
+
 impl Member {
+    /// Answers a request with `f`, which may wait for bodies ([`Body`]).
+    pub(crate) fn work<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.crew.begins_work();
+        WORKING.set(Some((Arc::clone(&self.crew), Arc::clone(&self.waits))));
+        let _work = Work(&self.crew);
+        f()
+    }
+
     /// Whether this thread is a stand-in that is no longer needed: it then ends, and counts as
     /// ended from here on.
     pub(crate) fn dismissed(&mut self) -> bool {
@@ -212,16 +352,52 @@ mod tests {
     }
 
     #[test]
+    fn threads_that_wait_for_a_body_are_not_at_work() {
+        let crew = Arc::<Crew>::default();
+        let most = STAND_INS + 1;
+        let member = crew.join();
+        member.work(|| {
+            assert_eq!(*crew.working.lock_unpoisoned(), 1);
+            let mut text = String::new();
+            let mut sent = "text".as_bytes();
+            let mut body = Body::new(&mut sent);
+            body.read_to_string(&mut text).unwrap();
+            assert_eq!(*crew.working.lock_unpoisoned(), 0);
+            assert_eq!(crew.bodies.load(Ordering::Relaxed), 4);
+            // Too many at work: this one goes on when one of them ends.
+            *crew.working.lock_unpoisoned() = most;
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(50));
+                    assert_eq!(crew.bodies.load(Ordering::Relaxed), 4);
+                    crew.ends_work();
+                });
+                drop(body);
+            });
+            assert_eq!(*crew.working.lock_unpoisoned(), most);
+            assert_eq!(crew.bodies.load(Ordering::Relaxed), 0);
+            *crew.working.lock_unpoisoned() = 1;
+            // Bodies that hold too much count as work again.
+            let mut zeros = std::io::repeat(0).take(BODIES_MAX as u64 + 1);
+            let mut body = Body::new(&mut zeros);
+            std::io::copy(&mut body, &mut std::io::sink()).unwrap();
+            assert_eq!(*crew.working.lock_unpoisoned(), 1);
+        });
+        assert_eq!(*crew.working.lock_unpoisoned(), 0);
+    }
+
+    #[test]
     fn a_crew_has_so_many_stand_ins_and_no_more() {
         // The clock starts at its first use.
         now();
         let crew = Arc::<Crew>::default();
-        for _ in 0..STAND_INS + 10 {
+        for i in 0..STAND_INS + 30 {
             let waits = Arc::<Waits>::default();
             waits.since.store(1, Ordering::Relaxed);
+            waits.body.store(i < 20, Ordering::Relaxed);
             crew.threads.lock_unpoisoned().push(waits);
         }
         std::thread::sleep(Duration::from_millis(5));
-        assert_eq!(crew.missing(Duration::from_millis(5)), STAND_INS);
+        assert_eq!(crew.missing(Duration::from_millis(5)), STAND_INS + 20);
     }
 }

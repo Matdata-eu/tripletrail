@@ -6,6 +6,7 @@ use crate::segm::sort::ShapeSegmentsSort;
 use crate::segm::winding::WindingCount;
 use crate::split::cross_solver::{CrossSolver, CrossType, EndMask};
 use crate::split::line_mark::{LineMark, SortMarkByIndexAndPoint};
+use crate::watch::{MARK_BYTES, SEGMENT_BYTES, look};
 use alloc::vec::Vec;
 
 #[derive(Clone)]
@@ -29,6 +30,8 @@ impl SplitSolver {
             return false;
         }
 
+        // tripletrail: see `watch`.
+        look(usize::MAX, segments.len() * SEGMENT_BYTES);
         segments.sort_by_ab(solver.is_parallel_sort_allowed());
         let any_merged = segments.merge_if_needed();
         let any_intersection = self.split(segments, solver);
@@ -138,6 +141,11 @@ impl SplitSolver {
         self.marks
             .sort_by_index_and_point(solver.is_parallel_sort_allowed(), reusable_buffer);
         self.marks.dedup();
+        // tripletrail: see `watch`.
+        look(
+            usize::MAX,
+            self.marks.len() * MARK_BYTES + (segments.len() + self.marks.len()) * SEGMENT_BYTES,
+        );
 
         segments.reserve(self.marks.len());
 
@@ -189,6 +197,7 @@ impl SplitSolver {
             segments.push(Segment::create_and_validate(p0, x_seg.b, count));
         }
 
+        look(usize::MAX, segments.len() * SEGMENT_BYTES);
         segments.sort_by_ab(solver.is_parallel_sort_allowed());
         segments.merge_if_needed();
     }

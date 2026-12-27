@@ -868,7 +868,13 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                         Ok(result)
                     })
                     .collect::<Result<Vec<_>, QueryEvaluationError>>()?;
+                let token = self.dataset.cancellation_token.clone();
                 Rc::new(move |from| {
+                    // tripletrail: read once per row of a `LATERAL`, whose filters may drop all
+                    // of the rows without anyone else asking.
+                    if let Err(e) = token.ensure_alive() {
+                        return Box::new(once(Err(e)));
+                    }
                     Box::new(
                         encoded_tuples
                             .iter()
@@ -2491,16 +2497,20 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     let evaluator =
                         self.expression_evaluator(expr, encoded_variables, stat_children)?;
                     let function = Arc::clone(function);
+                    let token = self.dataset.cancellation_token.clone();
+                    let accumulator = move || {
+                        Box::new(CustomAccumulator::new(function(), token.clone()))
+                    };
                     if *distinct {
                         Box::new(move || AccumulatorWrapper::DistinctExpression {
                             evaluator: Rc::clone(&evaluator),
                             seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(CustomAccumulator::new(function()))),
+                            accumulator: Some(accumulator()),
                         })
                     } else {
                         Box::new(move || AccumulatorWrapper::Expression {
                             evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(CustomAccumulator::new(function()))),
+                            accumulator: Some(accumulator()),
                         })
                     }
                 }
@@ -3052,12 +3062,22 @@ trait Accumulator {
 
 struct SumAccumulator {
     sum: Option<ExpressionTerm>,
+    /// tripletrail (#2221): the sum so far when the values are durations.
+    #[cfg(feature = "sep-0002")]
+    durations: Option<crate::duration::Parts>,
+    /// Whether there was a value.
+    #[cfg(feature = "sep-0002")]
+    started: bool,
 }
 
 impl Default for SumAccumulator {
     fn default() -> Self {
         Self {
             sum: Some(ExpressionTerm::IntegerLiteral(Integer::default())),
+            #[cfg(feature = "sep-0002")]
+            durations: None,
+            #[cfg(feature = "sep-0002")]
+            started: false,
         }
     }
 }
@@ -3067,6 +3087,23 @@ impl Accumulator for SumAccumulator {
         let Some(sum) = &self.sum else {
             return 0;
         };
+        #[cfg(feature = "sep-0002")]
+        {
+            // Only durations or only numbers.
+            let started = std::mem::replace(&mut self.started, true);
+            let value = crate::duration::Parts::of(&element.clone().value());
+            if value.is_some() || self.durations.is_some() {
+                self.durations = match (self.durations, value) {
+                    (None, Some(value)) if !started => Some(value),
+                    (Some(sum), Some(value)) => sum.plus(value),
+                    _ => None,
+                };
+                if self.durations.is_none() {
+                    self.sum = None;
+                }
+                return 0;
+            }
+        }
         self.sum = if let Some(operands) = NumericBinaryOperands::new(sum.clone(), element) {
             // TODO: unify with addition?
             match operands {
@@ -3093,6 +3130,10 @@ impl Accumulator for SumAccumulator {
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
+        #[cfg(feature = "sep-0002")]
+        if let Some(durations) = self.durations {
+            return durations.term();
+        }
         self.sum.take()
     }
 }
@@ -3110,11 +3151,14 @@ impl Accumulator for AvgAccumulator {
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
+        #[cfg(feature = "sep-0002")]
+        if let Some(durations) = self.sum.durations {
+            return durations.average(self.count)?.term();
+        }
         let sum = self.sum.finish()?;
         if self.count == 0 {
             return Some(ExpressionTerm::IntegerLiteral(0.into()));
         }
-        // TODO: duration?
         let count = Integer::from(self.count);
         match sum {
             ExpressionTerm::FloatLiteral(sum) => {
@@ -3246,11 +3290,19 @@ struct CustomAccumulator {
     inner: Box<dyn AggregateFunctionAccumulator + Send + Sync>,
     /// tripletrail: the bytes counted so far.
     held: usize,
+    token: CancellationToken,
 }
 
 impl CustomAccumulator {
-    fn new(inner: Box<dyn AggregateFunctionAccumulator + Send + Sync>) -> Self {
-        Self { inner, held: 0 }
+    fn new(
+        inner: Box<dyn AggregateFunctionAccumulator + Send + Sync>,
+        token: CancellationToken,
+    ) -> Self {
+        Self {
+            inner,
+            held: 0,
+            token,
+        }
     }
 }
 
@@ -3263,7 +3315,9 @@ impl Accumulator for CustomAccumulator {
     }
 
     fn finish(&mut self) -> Option<ExpressionTerm> {
-        Some(self.inner.finish()?.into())
+        // tripletrail: a call as that of a function, which can stop with its query.
+        let value = with_custom_function_call(Some(&self.token), || self.inner.finish());
+        Some(value?.into())
     }
 }
 
@@ -6920,6 +6974,37 @@ pub fn custom_function_call_cancelled() -> bool {
         t.set(token);
         cancelled
     })
+}
+
+/// tripletrail: the bytes that the query which is calling a custom function on this thread may
+/// still hold; the largest number without a limit, and outside a call.
+pub fn custom_function_call_memory() -> usize {
+    CALL_TOKEN.with(|t| {
+        let token = t.take();
+        let left = token.as_ref().map_or(usize::MAX, |token| match memory_limit(token) {
+            0 => usize::MAX,
+            limit => limit.saturating_sub(token.held.load(atomic::Ordering::Relaxed)),
+        });
+        t.set(token);
+        left
+    })
+}
+
+/// tripletrail: ends the query that is calling a custom function on this thread with
+/// [`QueryEvaluationError::MemoryLimit`], since the function needs more than it may hold: the
+/// query's limit, or `most` for one call.
+pub fn custom_function_call_holds_too_much(most: usize) {
+    CALL_TOKEN.with(|t| {
+        let token = t.take();
+        if let Some(token) = &token {
+            let limit = match memory_limit(token) {
+                0 => most,
+                limit => limit.min(most),
+            };
+            token.fail(QueryEvaluationError::MemoryLimit(limit));
+        }
+        t.set(token);
+    });
 }
 
 /// tripletrail: whether the query that is calling a custom function on this thread may have a

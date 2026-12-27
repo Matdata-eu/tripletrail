@@ -351,3 +351,104 @@ ex:g1 geo:hasMetricLength 7.0 ; geo:dimension 9 .
         }
     }
 }
+
+/// The patterns beside a computed property narrow its geometry lookups (#2287). The rows are those
+/// of the property in a sub-select of its own, which nothing narrows.
+#[test]
+fn patterns_beside_it_give_the_same_rows() {
+    let mut data = String::from(
+        "@prefix geo: <http://www.opengis.net/ont/geosparql#> . @prefix ex: <http://example.org/> .\n",
+    );
+    for i in 0..60 {
+        let class = ["A", "B", "C"][i % 3];
+        data += &format!(
+            "ex:f{i} a ex:{class} ; ex:from ex:n{} , ex:n{} .\n",
+            i % 7,
+            i % 5
+        );
+        let wkt = |l: usize| {
+            format!(
+                "\"<http://www.opengis.net/def/crs/EPSG/0/25833> LINESTRING(0 0, {l} 0)\"^^geo:wktLiteral"
+            )
+        };
+        // No geometry, one of its own, a default one, and one or two others.
+        match i % 5 {
+            0 => {}
+            1 => data += &format!("ex:f{i} geo:asWKT {} .\n", wkt(i)),
+            2 => {
+                data += &format!(
+                    "ex:f{i} geo:hasDefaultGeometry ex:g{i} ; geo:hasGeometry ex:g{i} , ex:h{i} . \
+                     ex:g{i} geo:asWKT {} . ex:h{i} geo:asWKT {} .\n",
+                    wkt(i),
+                    wkt(2 * i)
+                );
+            }
+            3 => {
+                data += &format!(
+                    "ex:f{i} geo:hasGeometry ex:g{i} . ex:g{i} geo:asWKT {} .\n",
+                    wkt(i)
+                );
+            }
+            _ => {
+                data += &format!(
+                    "ex:f{i} geo:hasGeometry ex:g{i} , ex:h{i} . ex:g{i} geo:asWKT {} . \
+                     ex:h{i} geo:asWKT {} .\n",
+                    wkt(i),
+                    wkt(3 * i)
+                );
+            }
+        }
+    }
+    let asserted =
+        "ex:f3 geo:hasLength 7.0 . ex:f4 geo:hasLength 8.0 , 9.0 . ex:f0 geo:hasLength 1.0 .";
+    for more in ["", asserted] {
+        let e = Engine::new().unwrap();
+        e.load(RdfFormat::Turtle, format!("{data}{more}").as_bytes())
+            .unwrap();
+        let alone = |v: &str, p: &str| format!("{{ SELECT ?f ?{v} WHERE {{ ?f geo:{p} ?{v} }} }}");
+        let (l, p) = (alone("l", "hasLength"), alone("p", "dimension"));
+        for (beside, count) in [
+            ("?f a ex:A", 1),
+            ("?f a ex:A ; ex:from ?n", 1),
+            ("?f ex:from ?n . ?o ex:from ?n . ?o a ex:C", 1),
+            ("?f ex:from [] ; a ?c", 1),
+            ("VALUES ?f { ex:f2 ex:f3 ex:f4 ex:f5 ex:f99 }", 1),
+            ("VALUES ?f { ex:f2 ex:f2 ex:f4 }", 1),
+            ("VALUES ?c { ex:A ex:B } ?f a ?c", 1),
+            ("?f a ex:A ; ex:from ?n", 2),
+            ("VALUES ?f { ex:f2 ex:f3 ex:f4 }", 2),
+            ("?f a ex:B OPTIONAL { ?f ex:from ex:n1 , ?n }", 2),
+            ("?o a ex:A", 1),
+        ] {
+            let (near, far) = if count == 1 {
+                ("?f geo:hasLength ?l".to_owned(), l.clone())
+            } else {
+                (
+                    "?f geo:hasLength ?l ; geo:dimension ?p".to_owned(),
+                    format!("{l} {p}"),
+                )
+            };
+            let near = rows(&e, &format!("SELECT * WHERE {{ {beside} . {near} }}"));
+            let far = rows(&e, &format!("SELECT * WHERE {{ {beside} {far} }}"));
+            assert!(!far.is_empty(), "{beside}");
+            assert_eq!(near, far, "{beside}, {count}, {more}");
+        }
+        // The value is given: a constant, and a variable the patterns beside it bind.
+        assert_eq!(
+            rows(&e, "SELECT ?f WHERE { ?f a ex:B ; geo:hasLength 13.0 }"),
+            [["<http://example.org/f13>"]]
+        );
+        assert_eq!(
+            rows(
+                &e,
+                "SELECT ?f WHERE { VALUES (?f ?l) { (ex:f13 13.0) (ex:f8 9.0) } ?f geo:hasLength ?l }"
+            ),
+            rows(
+                &e,
+                &format!(
+                    "SELECT ?f WHERE {{ VALUES (?f ?l) {{ (ex:f13 13.0) (ex:f8 9.0) }} {l} }}"
+                )
+            ),
+        );
+    }
+}

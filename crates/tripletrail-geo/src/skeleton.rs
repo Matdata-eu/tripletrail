@@ -9,6 +9,7 @@
 //! event model of Felkel and Obdržálek, scanned in O(n²) per event rather than kept in a
 //! priority queue; tolerances are relative (`1e-9` of the polygon's size).
 
+use crate::ticking::{grows, tick, tick_over};
 use geo::{Coord, LineString, MultiLineString, Orient, Polygon, orient::Direction};
 
 #[derive(Clone, Copy)]
@@ -84,6 +85,7 @@ impl Front {
             while changed && pts.len() >= 3 {
                 changed = false;
                 for i in 0..pts.len() {
+                    tick();
                     let n = pts.len();
                     let (a, b, c) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
                     let (d1, d2) = (b - a, c - b);
@@ -138,6 +140,7 @@ impl Front {
 
     /// The next event and the time until it.
     fn next_event(&self) -> Option<(f64, Event)> {
+        tick_over(self.v.len());
         let mut best: Option<(f64, Event)> = None;
         let offer = |t: f64, e: Event, best: &mut Option<(f64, Event)>| {
             if best.as_ref().is_none_or(|(bt, _)| t < *bt) {
@@ -159,6 +162,7 @@ impl Front {
             if cross(dir(rv.n_in), dir(rv.n_out)) >= 0.0 {
                 continue; // not reflex
             }
+            tick_over(self.v.len());
             for (x, xv) in self.v.iter().enumerate().filter(|(_, x)| x.alive) {
                 if x == r || xv.next == r {
                     continue;
@@ -236,6 +240,7 @@ impl Front {
     }
 
     fn push(&mut self, v: V) -> usize {
+        grows(&self.v);
         self.v.push(v);
         self.v.len() - 1
     }

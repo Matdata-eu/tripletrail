@@ -1347,6 +1347,7 @@ impl Server {
         let queue = Arc::new(Mutex::new(queue));
         // Threads held by a client on a slow line get stand-ins (enterprise #275).
         tiny_http::on_client_wait(crew::client_wait);
+        tiny_http::on_unread_body(crew::unread_body);
         let (readers, writers) = (Arc::<Crew>::default(), Arc::<Crew>::default());
         let mut threads: Vec<_> = (0..self.threads)
             .map(|_| {
@@ -1392,18 +1393,25 @@ impl Server {
         let (http, state) = (Arc::clone(&self.http), Arc::clone(&self.state));
         threads.push(spawn_deep(move || {
             let mut looked = Instant::now();
+            let mut next = crew::LOOK_EVERY;
             while !state.stopping.load(Ordering::Relaxed) {
-                thread::sleep(crew::LOOK_EVERY);
+                thread::sleep(next);
                 let elapsed = looked.elapsed();
                 looked = Instant::now();
-                for _ in 0..readers.missing(elapsed) {
+                let missing = (readers.missing(elapsed), writers.missing(elapsed));
+                // The stand-ins may be held at once, by more clients of the same kind.
+                next = match missing {
+                    (0, 0) => crew::LOOK_EVERY,
+                    _ => crew::LOOK_AGAIN,
+                };
+                for _ in 0..missing.0 {
                     let (http, state) = (Arc::clone(&http), Arc::clone(&state));
                     let writes = Arc::clone(&writes);
                     stand_in(&readers, move |member| {
                         answer_requests(&http, &state, &writes, member);
                     });
                 }
-                for _ in 0..writers.missing(elapsed) {
+                for _ in 0..missing.1 {
                     let (queue, state) = (Arc::clone(&queue), Arc::clone(&state));
                     stand_in(&writers, move |member| {
                         answer_writes(&queue, &state, member);
@@ -2035,14 +2043,15 @@ fn answer_requests(
                 // Counted in flight from here on, so that a shutdown waits for it.
                 let running = Running::new(state);
                 if let Err(mpsc::SendError((request, running))) = writes.send((request, running)) {
-                    handle(state, request);
+                    member.work(|| handle(state, request));
                     drop(running);
                 }
             }
             Ok(Some(request)) => {
                 // `handle` answers a panic itself; this keeps the worker alive should sending
                 // the answer panic too.
-                let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(state, request)));
+                let answer = || member.work(|| handle(state, request));
+                let _ = panic::catch_unwind(AssertUnwindSafe(answer));
             }
             Ok(None) => {}
             Err(_) => break,
@@ -2066,7 +2075,8 @@ fn answer_writes(
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(state, request)));
+        let answer = || member.work(|| handle(state, request));
+        let _ = panic::catch_unwind(AssertUnwindSafe(answer));
         drop(running);
     }
 }
@@ -2250,7 +2260,7 @@ fn finish_expected_body(request: &mut Request) -> bool {
     }
     let mut buffer = [0u8; 8192];
     let mut left = 1usize << 20;
-    let reader = request.as_reader();
+    let mut reader = crew::Body::new(request.as_reader());
     loop {
         match reader.read(&mut buffer) {
             Ok(0) => return true,
@@ -2614,6 +2624,7 @@ fn handle(state: &Arc<State>, mut request: Request) {
         // the full-text index is being built: a turn comes soon.
         let busy = status == 503
             && (message == ogc::QUERIES_BUSY
+                || message == import::FILES_BUSY
                 || message.ends_with(admin::BEING_OPENED)
                 || message == tripletrail::Error::IndexBuilding.to_string());
         let mut reply = if problem_json && (400..500).contains(&status) {
@@ -4278,6 +4289,16 @@ fn route(
                         && may_write_as(state, request, context).is_ok();
                     return rest::search::classes(state, &entry, &view, writable, &lang);
                 }
+                // Where a new record of a class can go (#2417).
+                "graphs" => {
+                    let writable = !read_only
+                        && view.rows.is_none()
+                        && may_write_as(state, request, context).is_ok();
+                    let granted = context.write_grant.as_ref().and_then(|w| w.insert.as_ref());
+                    return rest::write_graphs::graphs(
+                        state, &entry, &params, &view, granted, writable,
+                    );
+                }
                 // The properties that Meaning searches (#1354).
                 "vectors" => return rest::search::vectors(state, &entry, &params, &view),
                 // Retrieval for GraphRAG (#219): the resources nearest a vector.
@@ -5117,20 +5138,26 @@ fn why_empty(
     options: &tripletrail::QueryOptions,
 ) -> Result<Reply, HttpError> {
     let (engine, _deadline) = with_deadline(engine, timeout);
+    // Why a probe failed: the query's own answer would have the same status.
+    let mut failed = None;
     let mut run =
         |text: &str| -> Result<Vec<Vec<Option<tripletrail::oxigraph::model::Term>>>, String> {
-            match engine
-                .query_with_options(text, options.clone())
-                .map_err(|e| e.to_string())?
-            {
-                QueryResults::Solutions(rows) => rows
-                    .map(|r| r.map(|r| r.values().to_vec()).map_err(|e| e.to_string()))
-                    .collect(),
-                _ => Err("a probe is a SELECT query".to_owned()),
-            }
+            let rows = match engine.query_with_options(text, options.clone()) {
+                Ok(QueryResults::Solutions(rows)) => rows
+                    .map(|r| r.map(|r| r.values().to_vec()))
+                    .collect::<Result<_, _>>()
+                    .map_err(tripletrail::Error::from),
+                Ok(_) => return Err("a probe is a SELECT query".to_owned()),
+                Err(e) => Err(e),
+            };
+            rows.map_err(|e| {
+                let message = e.to_string();
+                failed = Some(HttpError::from(e));
+                message
+            })
         };
-    let found = tripletrail::why_empty::explain(query, options.base_iri.as_deref(), &mut run)
-        .map_err(HttpError::bad_request)?;
+    let found = tripletrail::why_empty::explain(query, options.base_iri.as_deref(), &mut run);
+    let found = found.map_err(|e| failed.unwrap_or_else(|| HttpError::bad_request(e)))?;
     let hints: Vec<serde_json::Value> = found
         .hints
         .iter()
@@ -5813,39 +5840,37 @@ pub(crate) fn read_bytes(
     {
         return Err(too_large(limit));
     }
-    let slow = |e: &std::io::Error| {
-        (e.kind() == std::io::ErrorKind::TimedOut).then(|| HttpError(408, SLOW_BODY.to_owned()))
+    let unreadable = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::TimedOut => HttpError(408, SLOW_BODY.to_owned()),
+        _ => HttpError::bad_request(format!("Unreadable body: {e}")),
     };
-    let unreadable = |e: std::io::Error| {
-        slow(&e).unwrap_or_else(|| HttpError::bad_request(format!("Unreadable body: {e}")))
-    };
-    if zipped {
-        return match gunzip(request.as_reader(), limit) {
-            Ok(Unzipped::Whole(body)) => Ok(body),
-            Ok(Unzipped::Over(limit)) => Err(HttpError(
-                413,
-                format!("The request body unpacks to more than the limit of {limit} bytes"),
-            )),
-            Err(e) => Err(slow(&e).unwrap_or_else(|| {
-                HttpError::bad_request(format!(
-                    "Unreadable body: it is sent with Content-Encoding: gzip, but {e}"
-                ))
-            })),
-        };
-    }
     let mut body = Vec::with_capacity(length.unwrap_or(0).min(1 << 24));
-    let reader = request.as_reader();
+    // Another thread may stand in for this one until the body is there; unpacked only then.
+    let mut reader = crew::Body::new(request.as_reader());
     let result = match limit {
-        Some(limit) => reader.take(limit as u64 + 1).read_to_end(&mut body),
+        Some(limit) => (&mut reader).take(limit as u64 + 1).read_to_end(&mut body),
         None => reader.read_to_end(&mut body),
     };
+    drop(reader);
     result.map_err(unreadable)?;
     if let Some(limit) = limit
         && body.len() > limit
     {
         return Err(too_large(limit));
     }
-    Ok(body)
+    if !zipped {
+        return Ok(body);
+    }
+    match gunzip(body.as_slice(), limit) {
+        Ok(Unzipped::Whole(body)) => Ok(body),
+        Ok(Unzipped::Over(limit)) => Err(HttpError(
+            413,
+            format!("The request body unpacks to more than the limit of {limit} bytes"),
+        )),
+        Err(e) => Err(HttpError::bad_request(format!(
+            "Unreadable body: it is sent with Content-Encoding: gzip, but {e}"
+        ))),
+    }
 }
 
 /// The message of a body that was given up (enterprise #275): the connection ends with it.
@@ -6300,6 +6325,10 @@ fn run_query(
     let (results, cache) = otel::step("sparql.prepare", prepare)?;
     #[cfg(not(feature = "otel"))]
     let (results, cache) = prepare()?;
+    let ends = Ends {
+        engine: engine.clone(),
+        _deadline: deadline,
+    };
     let mut cut = false;
     let mut warnings = Vec::new();
     // The first rows are evaluated before answering (the rest while the body is sent).
@@ -6390,7 +6419,7 @@ fn run_query(
                             writer,
                             |w, r: &std::ops::Range<usize>| w.rows(r.clone()),
                             |w| w.finish(),
-                            deadline,
+                            ends,
                         )?;
                         return Ok((format.media_type(), body, length));
                     }
@@ -6423,7 +6452,7 @@ fn run_query(
                         text_results::TextResults::start(variables, sink),
                         |s, row| s.serialize(row),
                         |s| s.finish(),
-                        deadline,
+                        ends,
                     )?;
                     return Ok((text_results::TEXT, body, length));
                 }
@@ -6435,7 +6464,7 @@ fn run_query(
                         serializer,
                         |s, row| s.serialize(row),
                         |s| s.finish(),
-                        deadline,
+                        ends,
                     )?;
                     let media = match encoding {
                         jena_binary::Encoding::Thrift => jena_binary::RESULTS_THRIFT,
@@ -6453,7 +6482,7 @@ fn run_query(
                         serializer,
                         |s, row| s.serialize(row),
                         |s| s.finish().map(drop),
-                        deadline,
+                        ends,
                     )?
                 } else {
                     let serializer = QueryResultsSerializer::from_format(format)
@@ -6464,7 +6493,7 @@ fn run_query(
                         serializer,
                         |s, row| s.serialize(row),
                         |s| s.finish().map(drop),
-                        deadline,
+                        ends,
                     )?
                 };
                 (format.media_type(), body, length)
@@ -6495,7 +6524,7 @@ fn run_query(
                     serializer,
                     |s, triple| s.serialize_triple(triple),
                     |s| s.finish().map(drop),
-                    deadline,
+                    ends,
                 )?;
                 (format.media_type(), body, length)
             }
@@ -6611,7 +6640,13 @@ struct Pulled {
     read: usize,
     /// Serializes the next rows into `sink`; `false` once the body is complete.
     next: Option<Box<dyn FnMut() -> std::io::Result<bool>>>,
-    /// The query's timeout runs until the body is sent.
+    ends: Ends,
+}
+
+/// When a body stops before it is whole: the query's timeout runs, and its client is watched,
+/// until the body is sent.
+struct Ends {
+    engine: Engine,
     _deadline: Deadline,
 }
 
@@ -6627,7 +6662,7 @@ impl Pulled {
         serializer: S,
         mut write: impl FnMut(&mut S, &T) -> std::io::Result<()> + 'static,
         finish: impl FnOnce(S) -> std::io::Result<()> + 'static,
-        deadline: Deadline,
+        ends: Ends,
     ) -> Result<(Body, Option<usize>), HttpError> {
         let mut state = Some((rows, serializer, finish));
         let chunk = sink.clone();
@@ -6658,7 +6693,7 @@ impl Pulled {
             sink,
             read: 0,
             next: Some(Box::new(next)),
-            _deadline: deadline,
+            ends,
         };
         Ok((Box::new(body), None))
     }
@@ -6686,6 +6721,14 @@ impl Read for Pulled {
             let Some(next) = &mut self.next else {
                 return Ok(0);
             };
+            // Asked here too: rows that were all found before the answer began come without
+            // the query being asked again, and a client may take them slowly.
+            if self.ends.engine.is_cancelled() {
+                self.next = None;
+                return Err(std::io::Error::other(
+                    tripletrail::oxigraph::sparql::QueryEvaluationError::Cancelled,
+                ));
+            }
             // An error (a timeout, say) fails the body: the patched tiny_http then sends no
             // last chunk and closes the connection (#549), so a client sees a cut result, also
             // in CSV or N-Triples where a shorter body would read as a whole one.

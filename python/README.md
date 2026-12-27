@@ -13,6 +13,16 @@ store builds these objects natively, so scans and lookups run at pyoxigraph's sp
 other libraries with pyoxigraph's attributes (pyoxigraph's own, for instance) are accepted as
 input too, a little slower.
 
+A store that pyoxigraph keeps on disk has other files, and `Store(path)` says so and leaves them as
+they are. Move its data once, with pyoxigraph installed beside this package:
+
+```python
+import pyoxigraph, tripletrail
+
+pyoxigraph.Store.read_only("old-kg").dump("kg.nq")
+tripletrail.Store("kg").bulk_load(path="kg.nq")
+```
+
 ```python
 import tripletrail as ox
 from tripletrail import Engine
@@ -53,13 +63,16 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
   uploads do, so `_:b0` in two files is two nodes. `rename_blank_nodes=False` keeps the labels, for
   a dump that is loaded in parts. `lenient=True`
   skips some validation (of IRIs, among others), as in pyoxigraph; the store keeps such IRIs as
-  they are. A document that does not
-  parse raises `SyntaxError`.
+  they are. A document that does not parse raises `SyntaxError`, with the line in `lineno` and the
+  file in `filename`, and a file that is not there `FileNotFoundError`, as in pyoxigraph.
 - `flush()` does nothing: each write is already in the store's log on disk when it returns.
   `optimize()` folds that log into a new checkpoint of a store on disk.
 - `Store.read_only(path)` (or `Engine.open_read_only(path)`) opens a dataset directory for
   reading only; on an engine, `read_only` says whether it was opened so.
-- `dump(output=None, format=None, *, from_graph=None, base_iri=None, prefixes=None)`. A format
+- `dump(output=None, format=None, *, from_graph=None, base_iri=None, prefixes=None)`. Without a
+  `format`, a path gives it by its extension (`.nq`, `.trig`, `.ttl`, `.nt`, `.rdf`, `.jsonld`, …;
+  another one is a `ValueError`), and bytes or a file object get N-Quads, or N-Triples with
+  `from_graph`. A format
   of triples (Turtle, N-Triples, RDF/XML) without `from_graph` writes the default graph when
   the store has no named graph (pyoxigraph refuses); with named graphs it is an error that
   names them, as in pyoxigraph.

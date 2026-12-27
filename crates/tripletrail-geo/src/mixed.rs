@@ -1,14 +1,31 @@
 //! Geometries in two coordinate systems that a function refused (#1763). The PostGIS-style
 //! `st:` functions give no value for them, as PostGIS stops with an error: a FILTER then drops
 //! the row, and the answer looks as if nothing was near. A query run in [`noting_mixed_crs`]
-//! can say so. The same goes for a nearest edge measured in degrees, and for a time without a
-//! timezone compared with one that has it.
+//! can say so. The same goes for a nearest edge measured in degrees, for a time without a
+//! timezone compared with one that has it, and for compatibility rules that no edge has a value
+//! for.
 
 use crate::Crs;
+use crate::sync::LockUnpoisoned;
 use std::cell::RefCell;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
-/// What a query's user should know of its coordinate systems, and of the query's text (#1997). Read without a lock once it is
+/// Why a service call had no rows, in the words of a hint (#2235).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmptyCall {
+    pub kind: &'static str,
+    /// What of the call it is about: a vertex, or two.
+    pub about: String,
+    pub message: String,
+    /// A few values that would have rows.
+    pub examples: Vec<String>,
+}
+
+/// How many reasons are kept: a query may call a service once per row.
+const EMPTY_CALLS: usize = 5;
+
+/// What a query's user should know of its coordinate systems, of the query's text (#1997) and of
+/// the compatibility rules (#2029). Read without a lock once it is
 /// known, as a join of two systems refuses every pair (#1928).
 #[derive(Debug, Default)]
 pub struct MixedCrs {
@@ -22,8 +39,12 @@ pub struct MixedCrs {
     heights: OnceLock<(Crs, Crs)>,
     /// The system in degrees in which `pgr_findCloseEdges` measured.
     degrees: OnceLock<Crs>,
+    /// That no edge of a network has a value for the compatibility rules (#2029).
+    unused_rules: OnceLock<String>,
     /// Whether a time with a timezone met one without, and they were not compared.
     times: OnceLock<()>,
+    /// Why its service calls had no rows; `None` when nobody asks.
+    empty_calls: Option<Mutex<Vec<EmptyCall>>>,
     /// What the text of the query already shows.
     query: OnceLock<String>,
 }
@@ -37,6 +58,40 @@ impl MixedCrs {
     /// Notes that the closest edges were looked for in `crs`, whose unit is the degree.
     pub fn note_degrees(&self, crs: &Crs) {
         self.degrees.get_or_init(|| crs.clone());
+    }
+
+    /// Notes that compatibility rules had nothing to compare: `text` says which, for the user.
+    pub fn note_unused_rules(&self, text: &str) {
+        self.unused_rules.get_or_init(|| one_line(text));
+    }
+
+    /// Notes that also ask each service call without rows why (#2235).
+    pub fn asking_why_empty() -> Self {
+        Self {
+            empty_calls: Some(Mutex::default()),
+            ..Self::default()
+        }
+    }
+
+    /// Whether a service call without rows should say why.
+    pub fn asks_why_empty(&self) -> bool {
+        self.empty_calls.is_some()
+    }
+
+    /// Notes why a service call had no rows, the first few reasons and each once.
+    pub fn note_empty_call(&self, call: EmptyCall) {
+        if let Some(calls) = &self.empty_calls {
+            let mut calls = calls.lock_unpoisoned();
+            if calls.len() < EMPTY_CALLS && !calls.contains(&call) {
+                calls.push(call);
+            }
+        }
+    }
+
+    /// Why the query's service calls had no rows.
+    pub fn empty_calls(&self) -> Vec<EmptyCall> {
+        let calls = self.empty_calls.as_ref();
+        calls.map_or_else(Vec::new, |c| c.lock_unpoisoned().clone())
     }
 
     /// Notes what the query's text shows, on one line of ASCII.
@@ -57,7 +112,9 @@ impl MixedCrs {
             || self.grouped.get().is_some()
             || self.unmeasured.get().is_some()
             || self.heights.get().is_some()
+            || self.unused_rules.get().is_some()
             || self.times.get().is_some()
+            || !self.empty_calls().is_empty()
     }
 
     /// What to tell the user, on one line of ASCII; `None` when there is nothing.
@@ -110,12 +167,28 @@ impl MixedCrs {
             )
         });
         let query = self.query.get().cloned();
-        let notes: Vec<String> = [query, refused, grouped, unmeasured, heights, degrees, times]
-            .into_iter()
-            .flatten()
-            .collect();
+        let notes: Vec<String> = [
+            query,
+            refused,
+            grouped,
+            unmeasured,
+            heights,
+            degrees,
+            times,
+            self.unused_rules.get().cloned(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         (!notes.is_empty()).then(|| notes.join(" "))
     }
+}
+
+/// `text` without the characters a header can't hold.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .collect()
 }
 
 /// `EPSG:31370`, `CRS84`, or the IRI without the characters a header can't hold.

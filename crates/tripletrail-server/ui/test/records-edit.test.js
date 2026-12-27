@@ -34,6 +34,20 @@ test("a dry run's violations by key", () => {
   assert.deepStrictEqual(edit.problemsByKey({ dry: true, violations: [] }), {});
 });
 
+test("what a delete leaves: the record in another class, nested objects (#2412)", () => {
+  assert.strictEqual(edit.staysText(undefined), "");
+  assert.strictEqual(edit.recordStays(undefined), false);
+  const nested = { classes: [], values: 0, nested: 1 };
+  assert.strictEqual(edit.recordStays(nested), false);
+  assert.strictEqual(edit.staysText(nested),
+    "1 nested object of the record is not deleted: something else links to it, or you may not change all of it.");
+  const both = { classes: [{ class: "http://example.com/Space", title: "Space" }], values: 2, nested: 2 };
+  assert.strictEqual(edit.recordStays(both), true);
+  assert.strictEqual(edit.staysText(both),
+    "Part of the record is not deleted: it stays in Space, with 2 values that this form does not show. "
+    + "2 nested objects of the record are not deleted: something else links to them, or you may not change all of them.");
+});
+
 test("a property of /search/classes as a form field", () => {
   const f = edit.formField({ key: "opened", title: "Opened", kind: "date", datatype: "http://www.w3.org/2001/XMLSchema#date", single: true, required: true });
   assert.strictEqual(f.label, "Opened");

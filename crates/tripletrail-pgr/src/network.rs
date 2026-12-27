@@ -185,12 +185,19 @@ pub struct Constrained {
     pub grades: Option<Grades>,
     /// How many rules were checked one by one to make it.
     pub rules_checked: usize,
+    /// What to tell the user when no edge has a value for any of the rules (#2029).
+    pub unused_rules: Option<String>,
     hierarchy: OnceLock<Cch>,
     /// Evaluating the constraint and filtering the graph.
     pub build: Duration,
 }
 
 impl Constrained {
+    /// What the rules add to the costs, by edge id, when the request gives any penalty.
+    pub fn penalties(&self) -> Option<&[f64]> {
+        self.grades.as_ref()?.penalties.as_deref()
+    }
+
     /// Whether the hierarchy has been customized for this graph yet.
     pub fn is_customized(&self) -> bool {
         self.hierarchy.get().is_some()
@@ -279,6 +286,8 @@ pub struct Filter {
     pub grades: Option<Grades>,
     /// How many rules were checked one by one for it.
     pub rules_checked: usize,
+    /// See [`Constrained::unused_rules`].
+    pub unused_rules: Option<String>,
 }
 
 /// One rule's result for every edge.
@@ -1308,6 +1317,7 @@ impl Network {
                 reads: FilterReads::Rows,
                 grades: None,
                 rules_checked: 0,
+                unused_rules: None,
             })
         })
     }
@@ -1350,6 +1360,7 @@ impl Network {
             reads,
             grades,
             rules_checked,
+            unused_rules,
         } = build(self)?;
         let mut graph = self.graph.graph.without_edges(&disabled);
         if let Some(penalties) = grades.as_ref().and_then(|g| g.penalties.as_ref()) {
@@ -1360,6 +1371,7 @@ impl Network {
             disabled,
             grades,
             rules_checked,
+            unused_rules,
             hierarchy: OnceLock::new(),
             build: start.elapsed(),
         });

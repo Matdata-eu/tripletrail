@@ -1530,6 +1530,7 @@ function startForm(ds) {
   } }, picker, box.element, el("button", { class: "btn primary", type: "submit" }, "Explore"));
   const datasets = ui.api("GET", ui.ctx.datasets).then((r) => {
     const names = r.datasets.map((d) => d.name).filter((n) => !n.startsWith("$"));
+    ui.unknownDataset?.(ds, names);
     const chosen = ds && names.includes(ds) ? ds : ui.preferred(names);
     picker.replaceChildren(...names.map((n) => el("option", { value: n, selected: n === chosen }, n)));
     return names;

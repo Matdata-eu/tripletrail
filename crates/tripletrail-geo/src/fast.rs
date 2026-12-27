@@ -7,11 +7,16 @@
 //! parsed geometry ([`Geom::prepared`]), so a polygon met by many candidates is prepared once.
 
 use crate::literal::Geom;
+use crate::overlay::crossings_fit;
+use crate::postgis_processing::{each_line, segments};
+use crate::ticking::{Ticking, tick, tick_over, ticking};
 use geo::coordinate_position::CoordPos;
 use geo::dimensions::Dimensions;
 use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::relate::IntersectionMatrix;
-use geo::{BoundingRect, Coord, Geometry, Intersects, Line, LineString, Point, Relate};
+use geo::{
+    BoundingRect, Coord, CoordsIter, Geometry, Intersects, Line, LineString, Point, Rect, Relate,
+};
 use std::str::FromStr;
 use std::sync::LazyLock;
 
@@ -35,6 +40,7 @@ pub struct Prepared {
     /// Edge indexes of band `i` are `members[offsets[i]..offsets[i + 1]]`.
     offsets: Vec<u32>,
     members: Vec<u32>,
+    valid: std::sync::OnceLock<bool>,
 }
 
 /// Edges per band, on average; a polygon with fewer edges has one band.
@@ -82,6 +88,7 @@ impl Prepared {
             band_height: if height > 0.0 { height } else { 1.0 },
             offsets: vec![0; bands + 1],
             members: Vec::new(),
+            valid: std::sync::OnceLock::new(),
         };
         let mut counts = vec![0u32; bands];
         for e in &prepared.edges {
@@ -106,6 +113,12 @@ impl Prepared {
             }
         }
         Some(prepared)
+    }
+
+    /// Whether `g`, the geometry of these edges, is valid: every edge then has the inside on one
+    /// side only. Parts that share an edge, overlap, or fill each other's holes are not.
+    fn is_valid(&self, g: &Geometry<f64>) -> bool {
+        *self.valid.get_or_init(|| crate::valid::is_valid(g))
     }
 
     fn band_count(&self) -> usize {
@@ -138,7 +151,9 @@ impl Prepared {
             return Position::Exterior;
         }
         let mut inside = false;
-        for [a, b] in self.edges_in(self.band(p.y)) {
+        let edges = self.edges_in(self.band(p.y));
+        tick_over(edges.size_hint().0);
+        for [a, b] in edges {
             let (a, b) = (*a, *b);
             // On the edge: collinear and within its bounding box.
             if p.x >= a.x.min(b.x)
@@ -205,6 +220,37 @@ impl Prepared {
         }
     }
 
+    /// How segment `s` meets the edges of the polygon.
+    fn meeting(&self, s: Line<f64>) -> Meeting {
+        let (lo, hi) = (s.start.y.min(s.end.y), s.start.y.max(s.end.y));
+        let (left, right) = (s.start.x.min(s.end.x), s.start.x.max(s.end.x));
+        if hi < self.min.y || lo > self.max.y || right < self.min.x || left > self.max.x {
+            return Meeting::default();
+        }
+        let mut found = Meeting::default();
+        let (b0, b1) = self.bands_of(lo, hi);
+        for [a, b] in (b0..=b1).flat_map(|band| self.edges_in(band)) {
+            tick();
+            let edge = Line::new(*a, *b);
+            if !edge.intersects(&s) {
+                continue;
+            }
+            use Orientation::Collinear;
+            let of = |l: Line<f64>, p| RobustKernel::orient2d(l.start, l.end, p);
+            let (a_of_s, b_of_s) = (of(s, *a), of(s, *b));
+            let (s_of_e, e_of_e) = (of(edge, s.start), of(edge, s.end));
+            let ends = [a_of_s, b_of_s, s_of_e, e_of_e];
+            if ends.iter().all(|o| *o == Collinear) {
+                found.along = true;
+            } else if ends.contains(&Collinear) {
+                found.touches = true;
+            } else {
+                found.crosses = true;
+            }
+        }
+        found
+    }
+
     /// Whether some edge of the polygon meets some edge of `other`.
     fn edges_meet(&self, other: &Prepared) -> bool {
         let (small, large) = if self.edges.len() <= other.edges.len() {
@@ -230,6 +276,17 @@ impl Prepared {
     }
 }
 
+/// How a line meets the edges of a polygon.
+#[derive(Default, Clone, Copy)]
+struct Meeting {
+    /// It goes through an edge, between the ends of both: from the inside to the outside.
+    crosses: bool,
+    /// It meets an edge at an end of one of the two.
+    touches: bool,
+    /// It lies on the same line as an edge that it meets.
+    along: bool,
+}
+
 /// Position of `p` relative to a line string: its boundary is its two end points unless it is
 /// closed (then it has none).
 pub(crate) fn position_on_line(l: &LineString<f64>, p: Coord<f64>) -> Position {
@@ -237,6 +294,7 @@ pub(crate) fn position_on_line(l: &LineString<f64>, p: Coord<f64>) -> Position {
     if n == 0 {
         return Position::Exterior;
     }
+    tick_over(n);
     let closed = n > 1 && l.0[0] == l.0[n - 1];
     if !closed && (p == l.0[0] || p == l.0[n - 1]) {
         return Position::Boundary;
@@ -275,14 +333,17 @@ pub(crate) fn matrix(s: &str) -> IntersectionMatrix {
 pub(crate) fn text(m: &IntersectionMatrix) -> String {
     let places = [CoordPos::Inside, CoordPos::OnBoundary, CoordPos::Outside];
     let cells = places.iter().flat_map(|i| places.map(|j| m.get(*i, j)));
-    cells
-        .map(|dimension| match dimension {
-            Dimensions::Empty => 'F',
-            Dimensions::ZeroDimensional => '0',
-            Dimensions::OneDimensional => '1',
-            Dimensions::TwoDimensional => '2',
-        })
-        .collect()
+    cells.map(letter).collect()
+}
+
+/// A dimension as DE-9IM writes it.
+fn letter(d: Dimensions) -> char {
+    match d {
+        Dimensions::Empty => 'F',
+        Dimensions::ZeroDimensional => '0',
+        Dimensions::OneDimensional => '1',
+        Dimensions::TwoDimensional => '2',
+    }
 }
 
 /// DE-9IM matrices of a point (first) against a polygon, a line and a point.
@@ -358,12 +419,18 @@ fn needs_own_relate(g: &Geometry<f64>) -> bool {
     )
 }
 
-/// The DE-9IM matrix of two geometries.
-pub(crate) fn matrix_of(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMatrix {
+/// The DE-9IM matrix of two geometries, for the functions that show it: [`relate`], but an area
+/// that is not valid is the union of its parts, also where they share an edge.
+pub(crate) fn matrix_of(a: &Geom, b: &Geom) -> IntersectionMatrix {
+    let valid = |g: &Geom| polygonal(g).is_none_or(|p| p.is_valid(&g.geometry));
+    if valid(a) && valid(b) {
+        return relate(a, b);
+    }
+    let (a, b) = (&a.geometry, &b.geometry);
     if needs_own_relate(a) || needs_own_relate(b) {
         return crate::collections::relate(a, b);
     }
-    a.relate(b)
+    relate_geometries(a, b)
 }
 
 /// `a.relate(b)`, through a fast path when one side is a point.
@@ -378,22 +445,222 @@ pub(crate) fn relate(a: &Geom, b: &Geom) -> IntersectionMatrix {
     {
         return transpose(m);
     }
+    // `geo` counts an end that two lines share as boundary.
+    let of_lines = |g: &Geom| {
+        matches!(
+            g.geometry,
+            Geometry::MultiLineString(_) | Geometry::GeometryCollection(_)
+        )
+    };
+    if crate::predicate::apart(a, b) && !of_lines(a) && !of_lines(b) {
+        return disjoint(a, b);
+    }
     if let Some(m) = apart_rings(a, b) {
         return m;
+    }
+    // Exact, also for a line, and without a graph.
+    if let Some(m) = line_matrix(a, b) {
+        return m;
+    }
+    if let Some(m) = line_matrix(b, a) {
+        return transpose(m);
     }
     if needs_own_relate(&a.geometry) || needs_own_relate(&b.geometry) {
         return crate::collections::relate_geoms(a, b);
     }
-    use geo::CoordsIter;
     let (na, nb) = (a.geometry.coords_count(), b.geometry.coords_count());
     if na.max(nb) >= PREPARE_COORDS {
+        if let Some(m) = nearby_parts(a, b) {
+            return m;
+        }
+        if let Some(m) = nearby_parts(b, a) {
+            return transpose(m);
+        }
         return if na >= nb {
-            with_graph(a, |g| g.relate(&b.geometry))
+            with_graph(a, &b.geometry)
         } else {
-            transpose(with_graph(b, |g| g.relate(&a.geometry)))
+            transpose(with_graph(b, &a.geometry))
         };
     }
     a.geometry.relate(&b.geometry)
+}
+
+/// Whether two geometries share a point: `geo` compares all parts of one with those of the other,
+/// [`relate_geometries`] only those near each other.
+pub(crate) fn meet(a: &Geometry<f64>, b: &Geometry<f64>) -> bool {
+    let pairs = a.coords_count().saturating_mul(b.coords_count());
+    tick_over(pairs);
+    if pairs <= 1 << 20 {
+        a.intersects(b)
+    } else {
+        relate_geometries(a, b).is_intersects()
+    }
+}
+
+/// `a.relate(b)` in the plane, which stops with the call it runs in.
+pub(crate) fn relate_geometries(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMatrix {
+    if a.coords_count().max(b.coords_count()) < PREPARE_COORDS {
+        return a.relate(b);
+    }
+    graph_fits(a);
+    graph_fits(b);
+    pair_fits(a, b);
+    ticking(a).relate(&ticking(b))
+}
+
+/// What `geo` holds of an edge, and of a place where two cross, while it relates.
+const EDGE_BYTES: usize = 600;
+const CROSSING_BYTES: usize = 800;
+
+/// So many pairs of edges are no matter, even when all of them cross.
+const FEW_PAIRS: usize = (128 << 20) / CROSSING_BYTES;
+
+/// Stops the call when the places where `g` crosses itself don't fit in its memory. `true` when
+/// they are no matter.
+fn graph_fits(g: &Geometry<f64>) -> bool {
+    let n = g.coords_count();
+    n.saturating_mul(n) / 2 <= FEW_PAIRS || crossings_fit(&segments(g), EDGE_BYTES, CROSSING_BYTES)
+}
+
+/// [`graph_fits`] for where `a` and `b` cross.
+fn pair_fits(a: &Geometry<f64>, b: &Geometry<f64>) {
+    let (na, nb) = (a.coords_count(), b.coords_count());
+    if na.saturating_mul(nb) <= FEW_PAIRS {
+        return;
+    }
+    let (small, large) = if na <= nb { (a, b) } else { (b, a) };
+    let Some(place) = small.bounding_rect() else {
+        return;
+    };
+    // Only what lies near the smaller one can cross it. Counted first: a large geometry is related
+    // with many small ones.
+    let (min, max) = (place.min(), place.max());
+    let is_near = |s: &[Coord<f64>]| {
+        let (a, b) = (s[0], s[1]);
+        (a.x.min(b.x) <= max.x)
+            & (a.x.max(b.x) >= min.x)
+            & (a.y.min(b.y) <= max.y)
+            & (a.y.max(b.y) >= min.y)
+    };
+    let mut count = 0;
+    each_line(large, &mut |l| {
+        count +=
+            l.0.windows(2)
+                .map(|s| usize::from(is_near(s)))
+                .sum::<usize>();
+    });
+    if count.saturating_mul(na.min(nb)) <= FEW_PAIRS {
+        return;
+    }
+    let mut near = segments(small);
+    each_line(large, &mut |l| {
+        let found = l.0.windows(2).filter(|s| is_near(s));
+        near.extend(found.map(|s| Line::new(s[0], s[1])));
+    });
+    crossings_fit(&near, EDGE_BYTES, CROSSING_BYTES);
+}
+
+/// The DE-9IM matrix of two geometries whose bounding boxes do not meet: each lies in the
+/// exterior of the other.
+fn disjoint(a: &Geom, b: &Geom) -> IntersectionMatrix {
+    use geo::HasDimensions;
+    let (a, b) = (&a.geometry, &b.geometry);
+    let s: String = [
+        'F',
+        'F',
+        letter(a.dimensions()),
+        'F',
+        'F',
+        letter(a.boundary_dimensions()),
+        letter(b.dimensions()),
+        letter(b.boundary_dimensions()),
+        '2',
+    ]
+    .into_iter()
+    .collect();
+    matrix(&s)
+}
+
+/// The DE-9IM matrix of a line string against a polygonal geometry, when the line stays clear
+/// of its edges or goes through one (#2273). A line that only touches the boundary, or runs
+/// along it, gives `None`: the caller computes the relation. So does an area that is not valid:
+/// a line that goes through an edge between two parts stays inside.
+fn line_matrix(line: &Geom, area: &Geom) -> Option<IntersectionMatrix> {
+    let Geometry::LineString(l) = &line.geometry else {
+        return None;
+    };
+    let (first, last) = (*l.0.first()?, *l.0.last()?);
+    // A line of one place only is a point.
+    l.0.iter().any(|c| *c != first).then_some(())?;
+    let p = polygonal(area)?;
+    let mut crosses = false;
+    let mut touches = false;
+    for s in l.lines() {
+        let m = p.meeting(s);
+        if m.along {
+            return None;
+        }
+        crosses |= m.crosses;
+        touches |= m.touches;
+    }
+    if (touches && !crosses) || !p.is_valid(&area.geometry) {
+        return None;
+    }
+    let ends = [p.position(first), p.position(last)];
+    // A closed line has no boundary.
+    let end = |at: Position| {
+        if first != last && ends.contains(&at) {
+            '0'
+        } else {
+            'F'
+        }
+    };
+    let inside = crosses || ends[0] == Position::Interior;
+    let outside = crosses || ends[0] == Position::Exterior;
+    let s: String = [
+        if inside { '1' } else { 'F' },
+        if crosses { '0' } else { 'F' },
+        if outside { '1' } else { 'F' },
+        end(Position::Interior),
+        end(Position::Boundary),
+        end(Position::Exterior),
+        '2',
+        '1',
+        '2',
+    ]
+    .into_iter()
+    .collect();
+    Some(matrix(&s))
+}
+
+/// The DE-9IM matrix of `a` against a multipolygon, from the parts whose bounding box meets that
+/// of `a` (#2273). The others lie in the exterior of `a`, which changes two cells only. `None`
+/// when no part is left out.
+fn nearby_parts(a: &Geom, b: &Geom) -> Option<IntersectionMatrix> {
+    let Geometry::MultiPolygon(parts) = &b.geometry else {
+        return None;
+    };
+    let r = a.geometry.bounding_rect()?;
+    let near: Vec<geo::Polygon<f64>> = parts
+        .iter()
+        .filter(|p| p.bounding_rect().is_some_and(|q| q.intersects(&r)))
+        .cloned()
+        .collect();
+    if near.len() == parts.0.len() {
+        return None;
+    }
+    let near = Geom::new(
+        Geometry::MultiPolygon(geo::MultiPolygon(near)),
+        b.crs.clone(),
+    );
+    let m = if near.geometry.bounding_rect().is_none() {
+        disjoint(a, b)
+    } else {
+        relate_geometries(&a.geometry, &near.geometry)
+    };
+    let mut s = text(&m);
+    s.replace_range(6..8, "21");
+    Some(matrix(&s))
 }
 
 /// Geometries with at least this many coordinates keep their topology graph for `relate`.
@@ -401,7 +668,21 @@ const PREPARE_COORDS: usize = 256;
 /// Topology graphs kept per thread.
 const GRAPHS_KEPT: usize = 8;
 
-type Graph = geo::PreparedGeometry<'static, Geometry<f64>>;
+enum Graph {
+    Plain(geo::PreparedGeometry<'static, Geometry<f64>, f64>),
+    /// Of a geometry with at least [`LARGE`] coordinates.
+    Ticking(geo::PreparedGeometry<'static, Geometry<Ticking>, Ticking>),
+}
+
+const LARGE: usize = 1 << 12;
+
+/// A geometry by its address, with its graph and [`stretches`].
+struct Kept {
+    key: usize,
+    geometry: Geometry<f64>,
+    graph: Graph,
+    stretches: Vec<Rect<f64>>,
+}
 
 thread_local! {
     /// The topology graphs of the large geometries this thread related last, by address
@@ -409,27 +690,84 @@ thread_local! {
     /// would build its graph, with an index of its segments, every time. A graph is not
     /// `Send`, hence per thread. The address only finds the entry: it is used only if its
     /// geometry is equal, so a geometry dropped and another allocated at its address is
-    /// never mistaken for it.
-    static GRAPHS: std::cell::RefCell<Vec<(usize, Graph)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// never mistaken for it: each entry has a copy of its geometry beside the graph.
+    static GRAPHS: std::cell::RefCell<Vec<Kept>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn with_graph(g: &Geom, f: impl FnOnce(&Graph) -> IntersectionMatrix) -> IntersectionMatrix {
+/// So many edges in a row have one box in [`stretches`].
+const STRETCH: usize = 64;
+
+/// The boxes of the parts of a geometry's lines: a large geometry is related with many small ones,
+/// and these tell quickly that few of its edges are near.
+fn stretches(g: &Geometry<f64>) -> Vec<Rect<f64>> {
+    let mut out = Vec::new();
+    each_line(g, &mut |l| {
+        let mut at = 0;
+        while at + 1 < l.0.len() {
+            let end = (at + STRETCH).min(l.0.len() - 1);
+            out.extend(coordinates_box(&l.0[at..=end]));
+            at = end;
+        }
+    });
+    out
+}
+
+fn coordinates_box(all: &[Coord<f64>]) -> Option<Rect<f64>> {
+    let first = *all.first()?;
+    let (min, max) = all.iter().fold((first, first), |(min, max), c| {
+        let low = geo::coord! { x: min.x.min(c.x), y: min.y.min(c.y) };
+        let high = geo::coord! { x: max.x.max(c.x), y: max.y.max(c.y) };
+        (low, high)
+    });
+    Some(Rect::new(min, max))
+}
+
+/// `g.relate(other)` through the graph kept of `g`.
+fn with_graph(g: &Geom, other: &Geometry<f64>) -> IntersectionMatrix {
     let key = std::ptr::from_ref(g) as usize;
+    graph_fits(other);
     GRAPHS.with_borrow_mut(|graphs| {
         let at = graphs
             .iter()
-            .position(|(k, p)| *k == key && *p.geometry() == g.geometry);
+            .position(|kept| kept.key == key && kept.geometry == g.geometry);
         let at = match at {
             Some(i) => i,
+            None if !graph_fits(&g.geometry) => {
+                // Too much to keep after the call.
+                pair_fits(&g.geometry, other);
+                return ticking(&g.geometry).relate(&ticking(other));
+            }
             None => {
+                let graph = if g.geometry.coords_count() < LARGE {
+                    Graph::Plain(geo::PreparedGeometry::from(g.geometry.clone()))
+                } else {
+                    Graph::Ticking(geo::PreparedGeometry::from(ticking(&g.geometry)))
+                };
                 if graphs.len() == GRAPHS_KEPT {
                     graphs.remove(0);
                 }
-                graphs.push((key, geo::PreparedGeometry::from(g.geometry.clone())));
+                graphs.push(Kept {
+                    key,
+                    geometry: g.geometry.clone(),
+                    graph,
+                    stretches: stretches(&g.geometry),
+                });
                 graphs.len() - 1
             }
         };
-        f(&graphs[at].1)
+        let near = |place: Rect<f64>| {
+            let near = graphs[at].stretches.iter().filter(|r| r.intersects(&place));
+            near.count() * STRETCH
+        };
+        let near = other.bounding_rect().map_or(0, near);
+        if near.saturating_mul(other.coords_count()) > FEW_PAIRS {
+            pair_fits(&g.geometry, other);
+        }
+        match &graphs[at].graph {
+            Graph::Plain(graph) if other.coords_count() < LARGE => graph.relate(other),
+            Graph::Plain(_) => ticking(&g.geometry).relate(&ticking(other)),
+            Graph::Ticking(graph) => graph.relate(&ticking(other)),
+        }
     })
 }
 
@@ -494,7 +832,6 @@ pub(crate) fn intersects(a: &Geom, b: &Geom) -> bool {
 /// Whether some vertex of `inner` lies outside the polygonal `outer` (false if `outer` is not
 /// a polygon): then `inner` is not within, nor covered by, `outer`.
 pub(crate) fn vertex_outside(inner: &Geom, outer: &Geom) -> bool {
-    use geo::CoordsIter;
     let Some(p) = (match &outer.geometry {
         Geometry::Polygon(_) | Geometry::MultiPolygon(_) | Geometry::Rect(_) => outer.prepared(),
         _ => None,
@@ -791,6 +1128,128 @@ mod tests {
                         p.geometry
                     );
                 }
+            }
+        }
+    }
+
+    /// Lines, points and polygons on whole coordinates, so that they often touch, against a
+    /// multipolygon with holes: the shortcuts give the matrix that `relate()` gives (#2273), but
+    /// for one cell. Where a line crosses itself on an edge, `relate()` says that it runs along the
+    /// edge there; the shortcut says that they meet in points, as GEOS does.
+    #[test]
+    fn matrices_of_lines_and_parts_agree_with_relate() {
+        let mut state = 7u64;
+        let mut next = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n) as i64
+        };
+        let ring = |x: i64, y: i64, n: i64| {
+            let (r, t) = (x + n, y + n);
+            format!(
+                "({x} {y}, {r} {y}, {r} {t}, {} {t}, {x} {}, {x} {y})",
+                x + 1,
+                t - 1
+            )
+        };
+        let parts: Vec<String> = (0..16)
+            .map(|i| {
+                let (x, y) = (i % 4 * 8, i / 4 * 8);
+                format!("({}, {})", ring(x, y, 6), ring(x + 1, y + 1, 3))
+            })
+            .collect();
+        let area = g(&format!("MULTIPOLYGON({})", parts.join(", ")));
+        let (mut by_line, mut by_parts, mut disjoints) = (0, 0, 0);
+        for i in 0..1500 {
+            let (x, y) = (next(38) - 3, next(38) - 3);
+            let (mut px, mut py) = (x, y);
+            let mut points = vec![format!("{x} {y}")];
+            for _ in 0..1 + next(3) {
+                let step = 1 + next(6);
+                (px, py) = match next(4) {
+                    0 => (px + step, py),
+                    1 => (px, py - step),
+                    2 => (px - step, py + step),
+                    _ => (px + step, py + step),
+                };
+                points.push(format!("{px} {py}"));
+            }
+            let wkt = match i % 4 {
+                0 | 1 => format!("LINESTRING({})", points.join(", ")),
+                2 => {
+                    let (r, t) = (px.max(x + 1), y + px.max(x + 1) - x);
+                    format!("LINESTRING({x} {y}, {r} {y}, {r} {t}, {x} {y})")
+                }
+                _ => format!("POLYGON({})", ring(x, y, 2 + next(5))),
+            };
+            let shape = g(&wkt);
+            let full = text(&shape.geometry.relate(&area.geometry));
+            let mut right = full.clone();
+            if let Some(m) = line_matrix(&shape, &area) {
+                by_line += 1;
+                let m = text(&m);
+                assert!(
+                    m == full || m == full.replacen("11", "10", 1),
+                    "{wkt}: {m} {full}"
+                );
+                right = m;
+            }
+            if let Some(m) = nearby_parts(&shape, &area) {
+                by_parts += 1;
+                assert_eq!(text(&m), full, "{wkt}");
+            }
+            if crate::predicate::apart(&shape, &area) {
+                disjoints += 1;
+                assert_eq!(text(&disjoint(&shape, &area)), full, "{wkt}");
+            }
+            assert_eq!(text(&relate(&shape, &area)), right, "{wkt}");
+            let back = text(&transpose(relate(&area, &shape)));
+            assert_eq!(back, right, "{wkt}");
+        }
+        assert!(
+            by_line > 300 && by_parts > 300 && disjoints > 5,
+            "{by_line} {by_parts} {disjoints}"
+        );
+    }
+
+    /// Parts that share an edge, fill a hole or overlap: a line through the edge between them is
+    /// still inside, so there is no shortcut.
+    #[test]
+    fn lines_through_parts_that_share_an_edge() {
+        let tiles = "((0 0, 4 0, 4 4, 0 4, 0 0)), ((4 0, 8 0, 8 4, 4 4, 4 0))";
+        let short = "((0 0, 4 0, 4 4, 0 4, 0 0)), ((4 1, 8 1, 8 3, 4 3, 4 1))";
+        let filled = "((0 0, 8 0, 8 4, 0 4, 0 0), (3 1, 3 3, 5 3, 5 1, 3 1)), \
+                      ((3 1, 5 1, 5 3, 3 3, 3 1))";
+        let overlap = "((0 0, 5 0, 5 4, 0 4, 0 0)), ((3 0, 8 0, 8 4, 3 4, 3 0))";
+        for parts in [tiles, short, filled, overlap] {
+            let area = g(&format!("MULTIPOLYGON({parts})"));
+            let line = |x: i32, y: i32, r: i32, t: i32| {
+                let half = |n: i32| f64::from(n) / 2.0;
+                let (x, y, r, t) = (half(x), half(y), half(r), half(t));
+                g(&format!("LINESTRING({x} {y}, {r} {t})"))
+            };
+            for i in 0..400 {
+                let (x, y) = (i % 20 - 1, i / 20 % 10 - 1);
+                let (r, t) = (i * 7 % 19 - 1, i * 5 % 11 - 1);
+                if (x, y) == (r, t) {
+                    continue;
+                }
+                let line = line(x, y, r, t);
+                let kept = text(&crate::collections::relate_geoms(&line, &area));
+                assert_eq!(text(&relate(&line, &area)), kept, "{line:?} {parts}");
+                let union = text(&crate::collections::relate(&line.geometry, &area.geometry));
+                assert_eq!(text(&matrix_of(&line, &area)), union, "{line:?} {parts}");
+                let back = text(&transpose(matrix_of(&area, &line)));
+                assert_eq!(back, union, "{line:?} {parts}");
+            }
+            // From one part to the other, and out of both.
+            let (inside, out) = (line(2, 3, 14, 5), line(4, 4, 18, 4));
+            assert_eq!(text(&matrix_of(&inside, &area)), "1FF0FF212", "{parts}");
+            assert_eq!(text(&matrix_of(&out, &area)), "1010F0212", "{parts}");
+            if parts != overlap {
+                assert!(relate(&inside, &area).is_within(), "{parts}");
+                assert!(!relate(&inside, &area).is_crosses(), "{parts}");
             }
         }
     }

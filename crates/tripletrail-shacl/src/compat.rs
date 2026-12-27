@@ -142,6 +142,9 @@ pub struct Compiled {
     /// Each rule that is checked, with where its entries, and those of its sub-rules, are in
     /// [`Compiled::vehicle_values`] (#944).
     pub rules: Vec<(Term, std::ops::Range<usize>)>,
+    /// Where the checked rules read the edge's value: their `compat:edgePath`s and
+    /// `compat:fallbackPath`s, each once (#2029).
+    pub edge_paths: Vec<Path>,
     /// For each shape a rule compiled to (its property shapes, and those of its `compat:field`
     /// and `compat:selectBy` sub-rules), where it came from (#951).
     pub sources: HashMap<Term, Source>,
@@ -161,6 +164,13 @@ pub struct Source {
 }
 
 impl Compiled {
+    /// Whether `focus` has a value for any of the rules, whatever they say of it.
+    pub fn has_edge_value(&self, data: &dyn DataGraph, focus: &Term) -> bool {
+        self.edge_paths
+            .iter()
+            .any(|p| !p.values(data, focus).is_empty())
+    }
+
     /// The rule a validation result against [`Compiled::shape`] comes from: that of its
     /// source shape, or else of the first of its `sh:detail`s that has one (a rule whose
     /// missing value passes is an `sh:or` of the node shape, whose details are the rule's).
@@ -363,6 +373,7 @@ pub fn compile_with(
         messages: HashMap::new(),
         values: Vec::new(),
         edge: None,
+        edge_paths: Vec::new(),
     };
     let shape: Term = root.map_or_else(blank, Term::from);
     add(&mut c.g, &shape, rdf::TYPE, sh::NODE_SHAPE.into_owned());
@@ -372,12 +383,19 @@ pub fn compile_with(
         .extend(predicates.iter().map(|p| p.as_str().to_owned()));
     let (mut checked, mut skipped) = (0, 0);
     let mut compared = Vec::new();
+    let mut edge_paths: Vec<Path> = Vec::new();
     for rule in nodes {
         c.rule = Some(rule.clone());
+        c.edge_paths.clear();
         let from = c.vehicle_values.len();
         if c.rule(&rule, &shape, 0)? {
             checked += 1;
             compared.push((rule, from..c.vehicle_values.len()));
+            for path in c.edge_paths.drain(..) {
+                if !edge_paths.contains(&path) {
+                    edge_paths.push(path);
+                }
+            }
         } else {
             skipped += 1;
         }
@@ -392,6 +410,7 @@ pub fn compile_with(
         vehicle_reads: c.vehicle_reads,
         vehicle_values: c.vehicle_values,
         rules: compared,
+        edge_paths,
         sources: c.sources,
         messages: c.messages,
     })
@@ -540,6 +559,8 @@ struct Compiler<'a> {
     /// Read in place of the next rule's edge path, whose values alone are then compared: that of
     /// a `compat:value`, or the rule's `compat:fallbackPath`.
     edge: Option<Path>,
+    /// Where the top-level rule reads the edge's value.
+    edge_paths: Vec<Path>,
 }
 
 /// A path as a message shows it: in SPARQL syntax, each IRI by its local name
@@ -651,6 +672,10 @@ impl Compiler<'_> {
             Some(path) => (path, None, Vec::new()),
             None => (stated, fallback, Implied::of(rules, rule)?),
         };
+        if depth == 0 && !values_only {
+            self.edge_paths.push(edge_path.clone());
+            self.edge_paths.extend(fallback.clone());
+        }
         let kind = Kind::parse(&required(CONSTRAINT)?).ok_or_else(|| {
             bad(
                 rule,
@@ -996,6 +1021,7 @@ impl Compiler<'_> {
             messages: HashMap::new(),
             values: Vec::new(),
             edge: Some(Path::Predicate(has.clone())),
+            edge_paths: Vec::new(),
         };
         let (shape, edge) = (blank(), blank());
         add(&mut c.g, &shape, rdf::TYPE, sh::NODE_SHAPE.into_owned());
