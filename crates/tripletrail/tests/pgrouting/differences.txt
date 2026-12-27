@@ -5,6 +5,9 @@
 
 # To add.
 
+[pgr:global comes in 1.1]
+*1 dijkstraNear * global=false*
+
 [#2548: equicost]
 *1 drivingDistance * equicost=true
 
