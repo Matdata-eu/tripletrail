@@ -817,6 +817,24 @@ fn says_more(
             let words = words.lines().filter(|w| w.len() > 4);
             return words.map(|w| (w.to_owned(), value(w))).collect();
         }
+        // A page: its texts, and where its links go. The text of a link may be the end of the
+        // IRI it goes to, and says no more than that.
+        if text.starts_with("<!doctype html") {
+            let mut out = BTreeMap::new();
+            for piece in text.split('<') {
+                let (tag, shown) = piece.split_once('>').unwrap_or(("", piece));
+                let link = tag.strip_prefix("a href=\"");
+                let link = link.map(|l| l.split('"').next().unwrap_or_default());
+                if let Some(link) = link {
+                    out.insert(link.to_owned(), value(link));
+                }
+                let end = link.and_then(|l| l.rsplit(['/', '#', ':']).next());
+                if !shown.trim().is_empty() && end != Some(shown) {
+                    out.insert(shown.to_owned(), value(shown));
+                }
+            }
+            return out;
+        }
         match serde_json::from_str::<Value>(text) {
             Ok(json) => {
                 let mut out = BTreeMap::new();
@@ -916,9 +934,8 @@ fn differences(
                             let mut seen = b.seen[i].clone();
                             if answer.0 != 200 {
                                 let path = decoded(&requests[place].1);
-                                let asked = |class: &str| {
-                                    format!("{path} ").contains(&format!("={class} "))
-                                };
+                                let path = path.replace(['/', '='], " ") + " ";
+                                let asked = |class: &str| path.contains(&format!(" {class} "));
                                 let its = b.properties[i].iter().filter(|(c, _)| asked(c));
                                 seen.extend(its.flat_map(|(_, names)| names.clone()));
                             }
