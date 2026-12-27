@@ -591,6 +591,10 @@ pub struct SimpleEvaluator<'a, D: QueryableDataset<'a>> {
     /// tripletrail (#897): the unknown functions the query calls, for
     /// [`set_unknown_function_handler`]'s handler to hear of each once.
     unknown_functions: Rc<RefCell<FxHashSet<NamedNode>>>,
+    /// tripletrail (#2577): in the pattern of an `EXISTS`, the variables that the row it is
+    /// evaluated for may bind. Their value takes their place in the pattern, so a zero-length
+    /// path from one is a path from a constant (see `PathEvaluator::constant_end`).
+    outer: RefCell<Vec<Variable>>,
 }
 
 impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
@@ -617,6 +621,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
             top: Cell::new(None),
             bnodes: Rc::default(),
             unknown_functions: Rc::default(),
+            outer: RefCell::default(),
         })
     }
 
@@ -1029,6 +1034,11 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                     &self.dataset,
                 )?;
                 let path = self.encode_property_path(path)?;
+                // tripletrail (#2577): inside EXISTS, a variable the row binds.
+                let outer = |term: &GroundTermPattern| {
+                    matches!(term, GroundTermPattern::Variable(v) if self.outer.borrow().contains(v))
+                };
+                let (outer_subject, outer_object) = (outer(subject), outer(object));
                 let object_selector = TupleSelector::from_ground_term_pattern(
                     object,
                     encoded_variables,
@@ -1099,8 +1109,8 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                             }
                         }
                         (Some(input_subject), None, Some(input_graph_name)) => {
-                            path_eval.constant_end =
-                                matches!(subject_selector, TupleSelector::Constant(_));
+                            path_eval.constant_end = outer_subject
+                                || matches!(subject_selector, TupleSelector::Constant(_));
                             let object_selector = object_selector.clone();
                             #[cfg(feature = "sparql-12")]
                             let dataset = dataset.clone();
@@ -1143,8 +1153,8 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                             )
                         }
                         (None, Some(input_object), Some(input_graph_name)) => {
-                            path_eval.constant_end =
-                                matches!(object_selector, TupleSelector::Constant(_));
+                            path_eval.constant_end = outer_object
+                                || matches!(object_selector, TupleSelector::Constant(_));
                             let subject_selector = subject_selector.clone();
                             #[cfg(feature = "sparql-12")]
                             let dataset = dataset.clone();
@@ -2101,8 +2111,12 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
             }
             GraphPattern::Project { inner, variables } => {
                 let mut inner_encoded_variables = variables.clone();
+                // tripletrail: a variable the sub-select doesn't return is its own.
+                let outer = self.outer.borrow().clone();
+                self.outer.borrow_mut().retain(|v| variables.contains(v));
                 let (child, child_stats) =
                     self.graph_pattern_evaluator(inner, &mut inner_encoded_variables);
+                self.outer.replace(outer);
                 stat_children.push(child_stats);
                 let child = child?;
                 let mapping = variables
@@ -2693,6 +2707,7 @@ impl<'a, D: QueryableDataset<'a>> Clone for SimpleEvaluator<'a, D> {
             top: Cell::new(None),
             bnodes: Rc::clone(&self.bnodes),
             unknown_functions: Rc::clone(&self.unknown_functions),
+            outer: self.outer.clone(),
         }
     }
 }
@@ -2730,9 +2745,12 @@ impl<'a, D: QueryableDataset<'a>> ExpressionEvaluatorContext<'a>
         &mut self,
         plan: &GraphPattern,
     ) -> Result<impl Fn(&InternalTuple<D::InternalTerm>) -> bool + 'a, QueryEvaluationError> {
+        // tripletrail: see `SimpleEvaluator::outer`.
+        let outer = self.evaluator.outer.replace(self.encoded_variables.clone());
         let (eval, stats) = self
             .evaluator
             .graph_pattern_evaluator(plan, self.encoded_variables);
+        self.evaluator.outer.replace(outer);
         self.stat_children.push(stats);
         let eval = eval?;
         // tripletrail (#2342): an error says nothing about a row, and ends the query.
@@ -3570,7 +3588,8 @@ fn cmp_triples(a: &ExpressionTriple, b: &ExpressionTriple) -> Ordering {
         },
     } {
         Ordering::Equal => match a.predicate.as_str().cmp(b.predicate.as_str()) {
-            Ordering::Equal => cmp_terms(Some(&a.object), Some(&b.object)),
+            // tripletrail: the objects are kept as written, and ordered by value (#2576).
+            Ordering::Equal => cmp_terms(Some(&a.object.value_ref()), Some(&b.object.value_ref())),
             o => o,
         },
         o => o,
@@ -3616,7 +3635,7 @@ impl<T> TupleSelector<T> {
                             ExpressionTriple::new(
                                 dataset.externalize_expression_term(subject)?,
                                 dataset.externalize_expression_term(predicate)?,
-                                dataset.externalize_expression_term(object)?,
+                                dataset.externalize_written_term(object)?,
                             )
                             .ok_or_else(|| QueryEvaluationError::InvalidStorageTripleTerm)?
                             .into(),
@@ -3686,7 +3705,7 @@ impl<T: Clone> TupleSelector<T> {
                         ExpressionTriple::new(
                             dataset.externalize_expression_term(subject)?,
                             dataset.externalize_expression_term(predicate)?,
-                            dataset.externalize_expression_term(object)?,
+                            dataset.externalize_written_term(object)?,
                         )
                         .ok_or(QueryEvaluationError::InvalidStorageTripleTerm)?
                         .into(),
@@ -3894,7 +3913,8 @@ struct PathEvaluator<'a, D: QueryableDataset<'a>> {
     /// tripletrail: whether a zero-length path matches its end term even when that term is in
     /// no triple (#814): when the end is a constant of the pattern, as SPARQL's zero-length
     /// path, Jena and the TripleTrail store have it. Not for a value bound by the rest of the
-    /// query (W3C `values_and_path`): the path alone gives only terms of the graph then.
+    /// query (W3C `values_and_path`): the path alone gives only terms of the graph then. In an
+    /// `EXISTS`, a value of the row outside stands in the pattern as a constant.
     constant_end: bool,
 }
 
@@ -3975,7 +3995,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
                 // tripletrail: a term reaches itself by the zero-length path, in the graph or not
                 // (#814).
                 if start == end {
-                    self.constant_end || self.is_subject_or_object_in_graph(start, graph_name)?
+                    self.is_end_in_graph(start, graph_name)?
                 } else {
                     look_in_transitive_closure(
                         self.dataset.cancellation_token.clone(),
@@ -3993,7 +4013,7 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
             )?,
             PropertyPath::ZeroOrOne(p) => {
                 if start == end {
-                    self.constant_end || self.is_subject_or_object_in_graph(start, graph_name)?
+                    self.is_end_in_graph(start, graph_name)?
                 } else {
                     self.eval_closed_in_graph(p, start, end, graph_name)?
                 }
@@ -4810,10 +4830,36 @@ impl<'a, D: QueryableDataset<'a>> PathEvaluator<'a, D> {
     ) -> Box<dyn Iterator<Item = Result<D::InternalTerm, QueryEvaluationError>> + 'a> {
         match self.is_subject_or_object_in_graph(term, graph_name) {
             Ok(true) => Box::new(f()),
-            Ok(false) if self.constant_end => Box::new(once(Ok(term.clone()))),
-            Ok(false) => Box::new(empty()),
+            Ok(false) => match self.is_constant_end_in_graph(graph_name) {
+                Ok(true) => Box::new(once(Ok(term.clone()))),
+                Ok(false) => Box::new(empty()),
+                Err(error) => Box::new(once(Err(error))),
+            },
             Err(error) => Box::new(once(Err(error))),
         }
+    }
+
+    /// tripletrail: whether a zero-length path from `term` to itself matches.
+    fn is_end_in_graph(
+        &self,
+        term: &D::InternalTerm,
+        graph_name: Option<&D::InternalTerm>,
+    ) -> Result<bool, QueryEvaluationError> {
+        Ok(self.is_constant_end_in_graph(graph_name)?
+            || self.is_subject_or_object_in_graph(term, graph_name)?)
+    }
+
+    /// tripletrail: whether the end is a constant that matches without a triple. In a graph
+    /// that the dataset doesn't have, nothing matches, as in Jena (#2577).
+    fn is_constant_end_in_graph(
+        &self,
+        graph_name: Option<&D::InternalTerm>,
+    ) -> Result<bool, QueryEvaluationError> {
+        Ok(self.constant_end
+            && match graph_name {
+                Some(name) => self.dataset.contains_internal_graph_name(name)?,
+                None => true,
+            })
     }
 
     fn is_subject_or_object_in_graph(

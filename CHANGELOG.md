@@ -15,6 +15,16 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   `tt:constraint` on `pgr_breadthFirstSearch` or `tt:departure` on `tt:route` (#2477).
 - **Rust programs** that build a `PropertyProfile` themselves must give its new field
   `distinct_values_all`: whether `distinct_values` are those of the whole class (#2421).
+- **`GROUP_CONCAT` over a sub-select with `ORDER BY` joins the values in that order**, as Fuseki does.
+  `SELECT (GROUP_CONCAT(?stop) AS ?route) { SELECT ?stop { … } ORDER BY ?km }` gave the stops in
+  alphabetical order. Without an `ORDER BY` in the sub-select, the order is still open
+  ([#2575](https://github.com/Matdata-eu/tripletrail/issues/2575)).
+- **A literal in a triple term keeps the text it was written with**, as Fuseki has it. After loading
+  `:r rdf:reifies <<( :track :length 1.50 )>>`, the pattern
+  `?r rdf:reifies <<( :track :length 1.50 )>>` found nothing, and neither did a
+  `DELETE WHERE` with it, because the query read `1.50` as `1.5`. Both now find the triple.
+  `OBJECT()` gives `1.50`, `=` still compares by value, and a pattern with `1.5` finds only `1.5`
+  ([#2576](https://github.com/Matdata-eu/tripletrail/issues/2576)).
 
 ### Fixed
 
@@ -103,6 +113,10 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
 - A number at the end of its range no longer overflows (#2496): `st:ST_InteriorRingN` has no value
   for the smallest integer, and routing refuses a start time whose year or hour is too large to count
   with, where it computed with a wrong time.
+- A path that can have no steps (`ex:a ex:p* ?x`) in a `GRAPH` that doesn't exist no longer gives a row,
+  whatever the path looks like, also with `FROM` and in an update. In `EXISTS`, such a path from a
+  variable that the row outside binds matches its value, also when the value is in no triple. Both
+  are as in Fuseki ([#2577](https://github.com/Matdata-eu/tripletrail/issues/2577)).
 
 ## 1.0.0-rc.1 - 2026-12-27
 
