@@ -194,7 +194,9 @@ by `pgr:path_id`. `pgr_dijkstraNearCost` returns only their costs.
 `pgr_dijkstraVia` takes the vertices to visit as repeated `pgr:via`, in the
 order written, and returns one path per leg (`pgr:path_id`) with `pgr:route_agg_cost` running
 over the whole route. A leg without a path is skipped, or empties the result with
-`pgr:strict true`.
+`pgr:strict true`. The other legs keep their number: with `pgr:path_id` 1 and 3, there is no way
+between the second and the third vertex. With `pgr:U_turn_on_edge false` a leg does not turn back
+along the edge that the one before arrived by, unless there is no other way.
 
 ### Graph analysis
 
@@ -239,9 +241,9 @@ data](#vertices-from-the-data)). All functions stop at the query's timeout.
 
 ### More shortest paths
 
-`pgr_bellmanFord` and `pgr_edwardMoore` (queue-based Bellman-Ford) accept
-negative costs: for them a negative `cost` or `reverse_cost` is an arc, not a missing one, so leave
-`?reverse_cost` unbound on one-way edges. A negative cycle gives no paths. `pgr_dagShortestPath`
+`pgr_bellmanFord` and `pgr_edwardMoore` (queue-based Bellman-Ford) give the paths of
+`pgr_dijkstra` by another algorithm; as everywhere, and as in pgRouting, a negative `cost` or
+`reverse_cost` means that there is no arc in that direction. `pgr_dagShortestPath`
 needs an acyclic graph and `pgr_binaryBreadthFirstSearch` costs of 0 and one other value.
 `pgr_breadthFirstSearch` and `pgr_depthFirstSearch` return the traversal from each
 `pgr:start_vid` (`pgr:depth`, `pgr:pred`, `pgr:node`, `pgr:edge`, `pgr:cost`, `pgr:agg_cost`),
@@ -394,8 +396,10 @@ network directory; networks with `?c_*`, `?geom` or capacity columns are not sav
 ### K shortest paths
 
 `pgr_KSP` takes `pgr:K` and optionally `pgr:heap_paths true`, and returns
-loopless paths cheapest first, numbered by `pgr:path_id` (Yen's algorithm; each spur search is an
-A* guided by exact distances to the target).
+loopless paths cheapest first (Yen's algorithm; each spur search is an
+A* guided by exact distances to the target). `pgr:path_id` numbers them on over all starts and
+ends, as in pgRouting, so with 2 starts, 1 end and `pgr:K 3` they are 1 to 6: group by it to get
+one path at a time.
 
 ### Turn restrictions
 
@@ -416,8 +420,7 @@ or one row per position, which suits restrictions stored as RDF:
 
 Without restriction rows `pgr_trsp` is plain Dijkstra. With restrictions it searches over
 (vertex, position in a restricted sequence) pairs, which costs about twice a Dijkstra.
-`pgr_trspVia` is `pgr_dijkstraVia` under restrictions; with `pgr:U_turn_on_edge false` a leg does
-not leave along the edge the previous leg arrived by. `pgr_trsp_withPoints` and
+`pgr_trspVia` is `pgr_dijkstraVia` under restrictions, with the same options. `pgr_trsp_withPoints` and
 `pgr_trspVia_withPoints` take a points sub-select as well.
 
 `pgr_turnRestrictedPath` takes the same restriction sub-select and `pgr:K`, and runs Yen's K

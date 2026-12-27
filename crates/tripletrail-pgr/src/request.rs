@@ -474,9 +474,13 @@ pub struct Request {
     pub end_vids: Vec<Term>,
     /// `via_vertices` of pgr_dijkstraVia and pgr_trspVia, in the order written.
     pub vias: Vec<Term>,
+    /// The paths of the searches before this one, when pgr_KSP runs once per start: its
+    /// `path_id` numbers on.
+    pub paths_before: i64,
     /// `strict` of the via functions: no result at all if one leg has no path.
     pub strict: bool,
-    /// `U_turn_on_edge` of pgr_trspVia: a leg may leave along the edge the last one arrived by.
+    /// `U_turn_on_edge` of the via functions: a leg may leave along the edge the last one
+    /// arrived by.
     pub u_turn_on_edge: bool,
     pub directed: bool,
     pub heuristic: i64,
@@ -1277,6 +1281,7 @@ impl Request {
             start_vids,
             end_vids,
             vias,
+            paths_before: 0,
             strict,
             u_turn_on_edge,
             directed,

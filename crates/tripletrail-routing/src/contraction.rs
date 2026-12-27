@@ -140,26 +140,23 @@ impl Work {
             let (Some(first), Some(second)) = (first, second) else {
                 continue;
             };
-            let mut contracted = vec![v];
-            contracted.extend_from_slice(&self.absorbed[v as usize]);
-            for arc in [first, second] {
-                let s = self.arcs[arc as usize].shortcut;
-                if s != NONE {
-                    contracted.extend_from_slice(&self.shortcuts[s as usize].contracted);
-                }
-            }
-            contracted.sort_unstable();
-            contracted.dedup();
             let cost = self.arcs[first as usize].cost + self.arcs[second as usize].cost;
             new.push(Shortcut {
                 source: from,
                 target: to,
                 cost,
-                contracted,
+                contracted: Vec::new(),
             });
         }
-        self.remove(v);
-        self.absorbed[v as usize].clear();
+        // All that goes with v: also what a dearer way to a neighbour had replaced.
+        let mut contracted = self.remove(v);
+        contracted.push(v);
+        contracted.append(&mut self.absorbed[v as usize]);
+        contracted.sort_unstable();
+        contracted.dedup();
+        for s in &mut new {
+            s.contracted.clone_from(&contracted);
+        }
         for s in new {
             let i = self.arcs.len() as u32;
             self.arcs.push(Arc {
@@ -187,6 +184,17 @@ pub fn contract(
     cycles: usize,
     forbidden: &[bool],
 ) -> Contracted {
+    contract_and_left(graph, directed, methods, cycles, forbidden).0
+}
+
+/// [`contract`], and which vertices are left.
+fn contract_and_left(
+    graph: &Graph,
+    directed: bool,
+    methods: &[ContractionMethod],
+    cycles: usize,
+    forbidden: &[bool],
+) -> (Contracted, Vec<bool>) {
     let n = graph.num_vertices();
     let mut work = Work {
         directed,
@@ -263,10 +271,11 @@ pub fn contract(
             shortcuts.push(work.shortcuts[arc.shortcut as usize].clone());
         }
     }
-    Contracted {
+    let contracted = Contracted {
         vertices,
         shortcuts,
-    }
+    };
+    (contracted, work.alive)
 }
 
 #[cfg(test)]
@@ -375,5 +384,45 @@ mod tests {
                 contracted: vec![1]
             }
         );
+    }
+
+    /// Every vertex is left in the network, or listed with what replaced it (#2546).
+    #[test]
+    fn no_vertex_gets_lost() {
+        let mut seed = 2546_u32;
+        let mut below = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % n
+        };
+        for round in 0..300 {
+            let n = 4 + below(9);
+            let directed = round % 2 == 0;
+            let rows: Vec<EdgeRow> = (0..n + below(5))
+                .map(|id| EdgeRow {
+                    id,
+                    // A tree, then more edges.
+                    source: if id + 1 < n { id + 1 } else { below(n) },
+                    target: if id + 1 < n { below(id + 1) } else { below(n) },
+                    cost: f64::from(below(20)),
+                    reverse_cost: Some(f64::from(below(20))),
+                })
+                .collect();
+            let g = Graph::build(n as usize, &rows, directed);
+            let mut forbidden = vec![false; n as usize];
+            forbidden[below(n) as usize] = true;
+            let methods = [ContractionMethod::DeadEnd, ContractionMethod::Linear];
+            let (c, alive) = contract_and_left(&g, directed, &methods, 2, &forbidden);
+            let mut listed = vec![false; n as usize];
+            let lists = c.vertices.iter().map(|v| &v.1);
+            for v in lists
+                .chain(c.shortcuts.iter().map(|s| &s.contracted))
+                .flatten()
+            {
+                listed[*v as usize] = true;
+            }
+            for v in 0..n as usize {
+                assert!(alive[v] != listed[v], "round {round}, vertex {v}: {c:?}");
+            }
+        }
     }
 }
