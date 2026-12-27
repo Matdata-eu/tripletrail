@@ -4,7 +4,7 @@
 // (`ui.ctx`), the datasets and the request headers from the page that shows it. An ES
 // module: the shell calls its `render(ui, name)`.
 import { t } from "../core/text.js";
-
+import { refusal, refusalBox } from "../core/kit.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const SEEDED_KEY = "tripletrail-query-seeded"; // the Query page's first visit is over
@@ -63,6 +63,17 @@ function loadMatgui() {
     });
   }
   return matguiLoading;
+}
+
+// An update refused for the shapes (#1662): what it would break, in place of the answer as
+// sent. The editor keeps the update.
+function showRefusals() {
+  const Yasr = window.Yasgui && window.Yasgui.Yasr;
+  if (!Yasr) return;
+  Yasr.defaults.errorRenderers = [...(Yasr.defaults.errorRenderers || []), async (error) => {
+    const refused = refusal(error.text);
+    return refused ? refusalBox(refused) : undefined;
+  }];
 }
 
 // What the server says about an answer besides its rows (#1763: geometries in two coordinate
@@ -157,6 +168,7 @@ async function render(shared, name) {
   try { await loadMatgui(); } catch (e) { $("#yasgui").replaceChildren(ui.el("p", { class: "error loading" }, e.message)); return; }
   if (!yasgui) {
     $("#yasgui").replaceChildren();
+    showRefusals();
     useOwnBackgrounds();
     yasgui = new window.Yasgui($("#yasgui"), {
       // The caller's headers go with a query to this server only, not to an endpoint typed in a

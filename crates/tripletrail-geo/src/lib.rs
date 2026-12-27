@@ -30,6 +30,7 @@ mod literal;
 mod mixed;
 pub mod mvt;
 mod national;
+mod offset;
 mod overlay;
 mod pipeline;
 mod postgis;

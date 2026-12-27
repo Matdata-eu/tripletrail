@@ -90,7 +90,7 @@ test("the dialog groups a dataset by task, the section in the link (#1211)", asy
   assert.equal(await page.locator(".ds-copy-endpoint").getAttribute("title"), base + "/ds/sparql");
   // The sections, one at a time; Overview first.
   const nav = page.getByRole("navigation", { name: "Dataset sections" });
-  assert.deepEqual(await nav.getByRole("button").allInnerTexts(), ["Overview", "Connect", "Add data", "Limits", "Maintenance"]);
+  assert.deepEqual(await nav.getByRole("button").allInnerTexts(), ["Overview", "Connect", "Add data", "Write checks", "Limits", "Maintenance"]);
   assert.equal(await nav.getByRole("button", { name: "Overview" }).getAttribute("aria-current"), "page");
   assert.deepEqual(await dialog.locator(".ds-group h4").allInnerTexts(), ["STORAGE", "FEATURES"], "the overview's groups");
   assert.equal(await page.locator("#ds-upload").isVisible(), false);

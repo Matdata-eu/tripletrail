@@ -496,6 +496,45 @@ fn processing() {
                 ),
                 Some("LINESTRING(0 1,9 1,9 10)"),
             ),
+            // The outer side of a corner is round, or square when asked (#2392).
+            (
+                format!(
+                    "st:ST_NPoints(st:ST_OffsetCurve({}, -1))",
+                    wkt("LINESTRING(0 0,10 0,10 10)")
+                ),
+                Some("11"),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_OffsetCurve({}, -1, 'quad_segs=4 join=mitre'))",
+                    wkt("LINESTRING(0 0,10 0,10 10)")
+                ),
+                Some("LINESTRING(0 -1,11 -1,11 10)"),
+            ),
+            // No loop where the line turns more sharply than the distance.
+            (
+                format!(
+                    "st:ST_AsText(st:ST_OffsetCurve({}, 2))",
+                    wkt("LINESTRING(0 0,10 0,10 1,20 1)")
+                ),
+                Some(
+                    "LINESTRING(0 2,8.277654958642195 2,8.33706077539491 2.1111404660392044,8.585786437626904 2.414213562373095,8.888859533960796 2.6629392246050907,9.23463313526982 2.8477590650225735,9.609819355967744 2.961570560806461,10 3,20 3)",
+                ),
+            ),
+            (
+                format!(
+                    "st:ST_IsClosed({})",
+                    wkt("LINESTRING Z(0 0 0,1 0 0,1 1 0,0 0 5)")
+                ),
+                Some("false"),
+            ),
+            (
+                format!(
+                    "st:ST_AsText(st:ST_RemoveRepeatedPoints({}, 1))",
+                    wkt("MULTIPOINT((0 0),(5 0),(1 0),(6 0),(2 0))")
+                ),
+                Some("MULTIPOINT((0 0),(5 0),(2 0))"),
+            ),
             (
                 format!(
                     "st:ST_AsText(st:ST_LineInterpolatePoints({}, 0.25))",
