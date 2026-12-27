@@ -937,6 +937,32 @@ fn policy_files_reload_and_unenforceable_rules_are_refused() {
     } else {
         assert!(error.contains("need TripleTrail Enterprise"), "{error}");
     }
+
+    // Nor with a rule whose shape refers to one that is not there: it is named.
+    #[cfg(feature = "enterprise")]
+    {
+        std::fs::write(
+            dir.join("kg.ttl"),
+            format!(
+                "{SG} @prefix sh: <http://www.w3.org/ns/shacl#> .
+                 ex:Rows a sg:Policy ; sg:agent sg:Anyone ; sg:visibleIf ex:Shape .
+                 ex:Shape sh:targetClass ex:Project ; sh:node ex:Gone ."
+            ),
+        )
+        .unwrap();
+        let error = Server::bind(
+            "127.0.0.1:0",
+            Vec::<(String, Engine)>::new(),
+            Options {
+                auth_config: Some(dir.join("guard.json")),
+                ..Options::default()
+            },
+        )
+        .err()
+        .expect("refused")
+        .to_string();
+        assert!(error.contains("http://example.org/Gone"), "{error}");
+    }
 }
 
 /// Contractors may read the release graph of "assets" (#201), the team every graph.
@@ -4403,6 +4429,28 @@ fn row_rules_are_built_previewed_and_saved_through_the_access_api() {
     );
     assert_eq!(call("PUT", "/shapes", Some(broken)).0, 400);
     assert_eq!(projects("north"), 3);
+    // Nor is a rule saved, or previewed, whose shape refers to one that is not there.
+    let id = "http://example.org/Dangling";
+    let dangling = json!({
+        "id": id,
+        "turtle": format!("<{id}> sh:targetClass <http://example.org/Project> ; sh:node <http://example.org/Gone> ."),
+    });
+    let mut ruled = policy.clone();
+    ruled["rowRules"][0]["shape"] = json!(id);
+    let (code, why) = call(
+        "POST",
+        "/preview",
+        Some(json!({ "shapes": [dangling], "policy": ruled })),
+    );
+    assert_eq!(code, 422, "{why}");
+    assert!(why.to_string().contains("http://example.org/Gone"), "{why}");
+    assert_eq!(call("PUT", "/shapes", Some(dangling)).0, 200);
+    let kept = file();
+    let (code, why) = call("PUT", "/policies", Some(ruled));
+    assert_eq!(code, 422, "{why}");
+    assert!(why.to_string().contains("http://example.org/Gone"), "{why}");
+    assert_eq!(file(), kept);
+    assert_eq!(call("DELETE", &format!("/shapes?id={id}"), None).0, 204);
 
     // Saved: the shape, then the rule. The contractors now see their own area only.
     let (code, saved) = call("PUT", "/shapes", Some(shape.clone()));

@@ -3276,8 +3276,11 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   constraints, `sh:in`, `sh:hasValue`, `sh:deactivated`, and descriptive terms); anything else
   (`sh:sparql`, `sh:closed`, `sh:lessThan`, …), a recursive shape, a `sg:hideProperties` path
   that is not a plain IRI, or a shape that is not in the files makes the file fail to load,
-  rather than show more than it says. So do unknown `sg:` terms and policies without an agent
-  or group.
+  rather than show more than it says. That holds for the shape of a rule and for each shape it
+  refers to (`sh:node`, `sh:property`, `sh:not`, `sh:and`, `sh:or`, `sh:xone`), and the error names
+  the missing one. A property shape needs a `sh:path`, and a `sg:hideProperties` shape at least one
+  `sh:property` of its own: those of shapes it refers to are not hidden, so it may not refer to
+  any. Unknown `sg:` terms and policies without an agent or group are refused as well.
 
 The file and its policy files are checked for changes every second and reloaded without a restart; a file that no
 longer parses keeps the previous configuration and the error goes to standard error. Without

@@ -11,7 +11,7 @@ Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `relea
 the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
 
-## 1.0.0-rc.1 - 2026-12-27
+## 1.0.0-rc.1 - 2026-12-28
 
 The first release candidate of 1.0: 0.7.x made faster, with the fixes of several rounds of user
 tests, and no large new features. Some answers and defaults change, so read the upgrade notes first.
@@ -25,6 +25,10 @@ for this version by name. No change to the store format is planned between this 
   To go back, stop the server and start 0.7.x on the same directory: it opens the datasets with
   everything written since, without `store rollback` or a backup. See
   [rolling back](docs/guide/13-production.md#4-roll-back).
+- **From 0.7.2** you have some of these changes already: the `408` and `431` for slow or very large
+  requests, the limit on routing answers and on long computed texts, and admin keys with `datasets`.
+  From 0.7.0 or 0.7.1, read [its section](#072---2026-12-26) too: on Linux, a query now stops when its
+  client closes its sending side.
 - **Behaviour that changes.** Check your scripts and monitoring for these:
   - **`/{dataset}/sparql` takes queries only**, as on Fuseki. A client that sends updates there gets
     `400` (a form) or `415` (`application/sparql-update`): have it send them to `/{dataset}/update`.
@@ -161,6 +165,8 @@ for this version by name. No change to the store format is planned between this 
 - Unions, intersections, differences and buffers of large or detailed shapes, with thousands of
   corners or tens of thousands of polygons in one union, can take 1.3 to 1.7 times as long as in
   0.7.1. Most of it is work that makes the answers right. 1.1 makes the unions faster (#2476).
+- Small updates with a `WHERE`, sent by several clients at once, take 1.2 to 1.3 times as long as in
+  0.7.1. This is repaired in 1.0.0 (#2595).
 - `REGEX`, `REPLACE` and `sh:pattern` do not read a few parts of XPath's patterns: `\i` and `\c`
   are not known, `[a-z-[b]]` does not leave the b out, `&&` within brackets means "in both", and
   with the flag `x`, `#` starts a comment. A later version reads them (#2562, #2567).
@@ -1438,6 +1444,104 @@ for this version by name. No change to the store format is planned between this 
 - A number at the end of its range no longer overflows (#2496): `st:ST_InteriorRingN` has no value
   for the smallest integer, and routing refuses a start time whose year or hour is too large to count
   with, where it computed with a wrong time.
+
+## 0.7.2 - 2026-12-26
+
+Writes that could be lost, and requests that could hold up or stop the server. Updating is recommended for every server, and first of all for servers that others can query. Read the changes in behaviour below before you update. The store format is unchanged: 0.7.2 opens 0.7.1 datasets as they are.
+
+### Changed
+
+- **Change in behaviour:** on Linux, a query stops when its client closes the connection, on every
+  service (SPARQL, explain, RDF4J, REST, GraphQL, search, MCP), as map and OGC API requests already
+  did. An update stops too unless it has started to commit: it writes everything or nothing. A
+  client that closes only its sending side while it waits counts as one that left: keep the
+  connection open both ways until the answer is in.
+- **Change in behaviour:** a key or user in `tripletrail:admin` that is limited to some `datasets`
+  administers those datasets only, as their `admins` do. The Access page and everything else
+  server-wide need an admin without that limit (enterprise#269). See
+  [chapter 12](docs/guide/12-access-control.md#level-2-api-keys-and-groups) of the guide.
+- **Change in behaviour:** what a routing function finds counts against the query memory. On a server
+  without `--query-memory` a routing answer above 1 GiB, such as a very large cost matrix, is now
+  refused with a 503 where 0.7.1 computed it. To allow larger answers, raise the limit: start the
+  server with `--query-memory` (such as `4G`), or set the dataset's `queryMemory`. See
+  [Routing](docs/routing.md#graph-analysis).
+- **Change in behaviour:** `--keep-alive-timeout` (60 seconds by default) also ends a request whose
+  client is stuck: a body that brings less than 240 bytes a second over that time is answered
+  408, and a connection whose client takes nothing of its answer for that long is closed. Uploads
+  and downloads that keep moving are not cut off. `0` bounds neither, as before.
+- **Change in behaviour:** a request line and its headers may be 1 MiB together. A longer one is
+  answered 431.
+- **Change in behaviour:** long texts that a query computes count against `--query-memory`, and one
+  computed value has a longest size: a quarter of that limit, at least 16 MiB and at most 256 MiB
+  (256 MiB without a limit). A query that computes a longer one is answered 400 with an error that
+  says so. See [operations](docs/server.md#operations).
+
+### Fixed
+
+- While long queries keep every worker (`--threads`) busy, health checks (`/$/ping`, `/$/ready`,
+  `/$/role/{name}`), replicas reading their leader's log, and writes no longer wait behind them.
+- A request whose client offers another protocol next to HTTP/1.1 is answered in HTTP/1.1, and
+  its connection stays open for the next one.
+- `COPY SILENT` and `MOVE SILENT` of a graph that does not exist leave their target as it is, as on
+  Fuseki. They emptied it. Without `SILENT`, `COPY` and `ADD` of such a graph answer 400 and
+  change nothing, as `MOVE` did.
+- The RDF4J API binds the values a prepared update gives its variables (`$name=`), alone and in a
+  transaction. They were ignored, so a `DELETE` with a bound subject ran for every subject.
+- Every routing function stops at the query's timeout. See [Routing](docs/routing.md#graph-analysis).
+- A SHACL validation keeps to the request's timeout and stops when its client goes away, for every
+  request that validates: the SHACL service, `validate` and `infer`, the preview of a shapes edit,
+  the check of a record that is written, and shapes that filter a route. See [Limits of a
+  validation](docs/validation-and-reasoning.md#limits-of-a-validation) (enterprise #274).
+- On a full disk a write is refused with `507` and a text that says so, and nothing of it is there
+  after a restart. A write that failed half way could be completed by the next one, or come back
+  when the server started again. The server no longer reports an internal error, stops cleanly, and
+  a start that fails ends the process with the reason instead of leaving the dataset "still being
+  opened". A bulk load that cannot be saved is undone, and a checkpoint that cannot be written
+  leaves no files behind (tripletrail-enterprise#260).
+- REST and OGC API: a record or feature read and sent back with `PUT` stays as it was. Its values
+  that no read shows, such as a geometry or an address on a blank node without a shape, were
+  deleted without a word. A `PUT` that would still delete such data, by changing an object with more
+  below it than the record gives, is refused with a 422 that names the key. Values sent back as
+  they were read also keep their form (`1.50`) and their graph (#2002).
+- A GeoSPARQL function of two geometries in different coordinate systems does a bounded amount of work
+  for every geometry. `st:ST_Segmentize` gives no value when it would add more than 10 million points
+  (#1966).
+- A request body that the server leaves unread is dropped in small pieces.
+- The sub-selects of a routing call (`SERVICE <http://w3id.org/tripletrail/pgr>`) stop at the
+  query's timeout and when its client leaves, and keep to the query's memory limit, as those of
+  the other built-in services do.
+- A relation triple such as `?b geo:sfWithin ?zone` now takes about as much memory and time as the
+  same query with a `FILTER`, also when the zone has many vertices.
+- A store on disk opens again after a lenient load (`lenient=True` in Python) of IRIs that are not
+  valid, such as one with a space, and after an update that uses them. It ended with "corrupt store
+  file", and the commits after it could not be reached. Stores in that state open now, except
+  where an IRI holds a line break or `<`. An error about a damaged log names the line, and [the
+  documentation](docs/server.md#upgrading-tripletrail) says how to correct it (#2225).
+- Requests whose clients send their body or take their answer slowly no longer hold up others: a
+  thread that waits for its client gets a stand-in.
+- Request bodies sent in chunks are read more strictly: the lines between the chunks have a limit, a body
+  that is cut or not valid is refused with `400`, and the rest of a body that is not read is dropped.
+
+## 0.7.1 - 2026-12-24
+
+Four fixes: distances that came back empty in some joins, faster filtered feature lists on the map, a rare crash during an online compaction, and a replica that said too early that it was caught up. The store format is unchanged: 0.7.1 opens 0.7.0 datasets as they are.
+
+### Fixed
+
+- A distance bound with `BIND` and tested in the `FILTER` of a join came back empty in every
+  row when one side of the join was a sub-select and most of its resources had several matches.
+  An `ORDER BY` or `MIN` of that distance was then wrong too, and a second test of it could leave
+  out every row (#1690).
+- The map's feature list (`/{ds}/tiles/features`) of a large area with a facet filter or a named
+  graph no longer runs a query over the area's features once the map is warmed up: the filters are
+  tested in the map's facet index, as its facets do (#1619). In 0.7.0 such a list could take
+  several times longer than in 0.6.1, once that query passed its share of the query memory.
+- An online compaction waits for a build of the spatial index and for the end of a write, as it
+  does for queries. Before, a build in the background could panic when the compaction replaced
+  the data under it (#1611).
+- A read replica no longer says that it is caught up (`behindBytes` and `lagSeconds` 0) before its
+  leader has told it how long the log is that it reads next: after a new base, a checkpoint of the
+  leader, or a restart. `behindBytes` is null until then (#1610).
 
 ## 0.7.0 - 2026-12-23
 
