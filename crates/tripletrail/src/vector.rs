@@ -931,7 +931,10 @@ impl VectorIndex {
                 // Saved after it is in use; still under the turn, so saves do not overlap.
                 if let Some(path) = &file {
                     if let Err(e) = graph.save(path, &property, &rows) {
-                        eprintln!("saving the vector graph {}: {e}", path.display());
+                        tripletrail_geo::messages::warning(format_args!(
+                            "saving the vector graph {}: {e}",
+                            path.display()
+                        ));
                     }
                     if let Some(shared) = shared.upgrade() {
                         lock(&shared.graphs).entry(dim).or_default().building = false;

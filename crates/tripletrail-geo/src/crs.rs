@@ -200,7 +200,9 @@ fn bundled_bd72_grid() -> Option<crate::grid::Grid> {
     match crate::grid::Grid::parse(BUNDLED_BD72_GRID) {
         Ok(grid) => Some(grid),
         Err(e) => {
-            eprintln!("warning: the built-in BD72 grid: {e}; the 7-parameter shift is used");
+            crate::messages::warning(format_args!(
+                "warning: the built-in BD72 grid: {e}; the 7-parameter shift is used"
+            ));
             None
         }
     }
@@ -261,9 +263,9 @@ fn bd72_grid() -> Option<&'static crate::grid::Grid> {
             {
                 Ok(grid) => Some(grid),
                 Err(e) => {
-                    eprintln!(
+                    crate::messages::warning(format_args!(
                         "warning: TRIPLETRAIL_BD72_GRID: {e}; not used, the built-in BD72 grid is"
-                    );
+                    ));
                     bundled_bd72_grid()
                 }
             }

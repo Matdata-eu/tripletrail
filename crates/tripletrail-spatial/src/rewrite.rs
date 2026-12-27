@@ -2611,11 +2611,11 @@ const SLOW_JOIN: Duration = Duration::from_secs(5);
 fn note_slow(start: Instant, step: impl FnOnce() -> String) {
     let elapsed = start.elapsed();
     if elapsed >= SLOW_JOIN {
-        eprintln!(
+        tripletrail_geo::messages::warning(format_args!(
             "tripletrail-spatial: slow join, at {:.1} s: {}",
             elapsed.as_secs_f64(),
             step()
-        );
+        ));
     }
 }
 
