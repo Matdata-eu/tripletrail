@@ -752,6 +752,8 @@ dependencies = [
 [[package]]
 name = "i_overlay"
 version = "4.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8dd314b4668e2b3a12508f2e125558c82a6c0a8636fa5107a900f79ce414e450"
 dependencies = [
  "i_float",
  "i_key_sort",
@@ -1754,18 +1756,40 @@ dependencies = [
  "geo",
  "geo-traits",
  "h3o",
- "i_overlay",
  "num-traits",
  "proj4rs",
  "quick-xml",
  "robust",
  "rstar 0.14.0",
  "serde_json",
+ "tripletrail-geo-overlay",
+ "tripletrail-i_overlay",
  "tripletrail-oxigraph",
  "tripletrail-routing",
  "tripletrail-spareval",
  "wkt",
  "zmij",
+]
+
+[[package]]
+name = "tripletrail-geo-overlay"
+version = "0.33.1"
+dependencies = [
+ "geo",
+ "geo-types",
+ "num-traits",
+ "tripletrail-i_overlay",
+]
+
+[[package]]
+name = "tripletrail-i_overlay"
+version = "4.5.2"
+dependencies = [
+ "i_float",
+ "i_key_sort",
+ "i_shape",
+ "i_tree",
+ "rayon",
 ]
 
 [[package]]

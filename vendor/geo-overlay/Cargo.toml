@@ -1,0 +1,29 @@
+[package]
+edition = "2024"
+# tripletrail: two modules of geo as a crate of their own (#1879).
+name = "tripletrail-geo-overlay"
+version = "0.33.1"
+description = "The polygon overlays and buffers of geo, on TripleTrail's copy of i_overlay"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/georust/geo"
+
+[lib]
+name = "geo_overlay"
+
+[dependencies]
+geo = "0.33.1"
+geo-types = "0.7.19"
+num-traits = "0.2"
+
+[dependencies.i_overlay]
+package = "tripletrail-i_overlay"
+version = "4.5.2"
+path = "../i_overlay"
+default-features = false
+# As geo's own feature `multithreading` does, which is on by default: without it every overlay runs
+# on one core.
+features = ["allow_multithreading"]
+
+[dev-dependencies]
+wkt = "0.14.0"
+pretty_env_logger = "0.4"

@@ -9,11 +9,11 @@ use crate::functions::{Func, ST, func};
 use crate::literal::{Crs, Geom, geom_literal};
 use crate::postgis_processing::from_wkb;
 use crate::ticking::{fits, tick};
-use geo::algorithm::buffer::{Buffer, BufferStyle, LineCap, LineJoin};
 use geo::{
     BoundingRect, Coord, CoordsIter, Geometry, LineString, MapCoords, MultiLineString,
     MultiPolygon, Polygon,
 };
+use geo_overlay::buffer::{Buffer, BufferStyle, LineCap, LineJoin};
 use oxigraph::model::Term;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -183,6 +183,10 @@ fn outline(spec: &str) -> MultiPolygon<f64> {
     let style = BufferStyle::new(HALF_STROKE)
         .line_cap(LineCap::Square)
         .line_join(LineJoin::Miter(1.2));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the few strokes of one built-in glyph"
+    )]
     let mut shape = MultiLineString(lines).buffer_with_style(style);
     for dot in strokes.iter().filter(|s| s.len() == 1) {
         shape = crate::overlay::overlay(

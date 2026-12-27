@@ -1012,7 +1012,7 @@ mod tests {
     }
 
     /// An area on one side of a straight border and four on the other. This fails with the
-    /// published i_overlay 4.5.2, so also when `[patch.crates-io]` no longer applies: see
+    /// published i_overlay 4.5.2, so also when the overlays don't run on our copy: see
     /// vendor/i_overlay/TRIPLETRAIL.md.
     #[test]
     fn a_long_straight_border_goes() {

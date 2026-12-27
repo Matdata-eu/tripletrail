@@ -29,7 +29,7 @@ name: Release
 # npm can only give an existing package a trusted publisher, so its first version is
 # published once by hand (CONTRIBUTING.md, "Releasing"). A pre-release (`v1.2.3-rc.1`) goes to
 # npm under the `next` tag, so `latest` stays on the last release. The Rust crates are not
-# published: they need the patched Oxigraph crates in vendor/, which crates.io cannot use.
+# published: they need the copies in vendor/, which are not on crates.io either.
 #
 # When GitHub has no macOS machine, it cancels the macOS jobs after a while. A tag's release then
 # goes ahead without the macOS files, and says which ones are missing in its log and its notes

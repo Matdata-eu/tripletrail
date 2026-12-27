@@ -3,9 +3,10 @@
 Base: i_overlay 4.5.2
 
 This is [i_overlay](https://crates.io/crates/i_overlay) 4.5.2 (MIT OR Apache-2.0, by Nail Sharipov
-and contributors; used here under the MIT license, see `LICENSE-MIT`), used through
-`[patch.crates-io]` in the workspace. It does the unions, intersections, differences and buffers of
-the `geo` crate, whose version decides which major version this is. Every change is marked with a
+and contributors; used here under the MIT license, see `LICENSE-MIT`), built as
+`tripletrail-i_overlay`, a name of its own (#1879). It does the unions, intersections, differences and
+buffers: `vendor/geo-overlay`, a copy of the two modules of `geo` that need it, calls it. The version
+of `geo` decides which major version this is. Every change is marked with a
 `tripletrail:` comment. The integration tests and pictures of the release are left out.
 
 Issue ent#317: the union of some borders.

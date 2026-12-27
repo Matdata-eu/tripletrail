@@ -11,7 +11,8 @@
 
 [package]
 edition = "2024"
-name = "i_overlay"
+# tripletrail: a name of its own (#1879).
+name = "tripletrail-i_overlay"
 version = "4.5.2"
 authors = ["Nail Sharipov <nailxsharipov@gmail.com>"]
 build = false

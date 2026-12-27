@@ -56,7 +56,3 @@ path = "fuzz_targets/routing.rs"
 test = false
 doc = false
 bench = false
-
-[patch.crates-io]
-# i_overlay 4.5.2, the overlays behind `geo`: see vendor/i_overlay/TRIPLETRAIL.md.
-i_overlay = { path = "../vendor/i_overlay" }
