@@ -398,20 +398,17 @@ fn a_typed_shape_is_refused_as_saving_it_is() {
             .contains("<urn:x:Odd>"),
         "{got}"
     );
-    // A shape that no file has, and one that meets itself.
-    for (other, reason) in [("urn:x:Gone", "no shape"), ("urn:x:S", "recursive")] {
-        let text = uses.replace("urn:x:Odd", other);
-        let (_, got) = post(
-            "check",
-            json!({ "id": "urn:x:S", "turtle": text, "kind": "visibleIf" }),
-        );
-        assert!(
-            got["problems"][0]["message"]
-                .as_str()
-                .is_some_and(|m| m.contains(reason)),
-            "{other}: {got}"
-        );
-    }
+    // One that meets itself.
+    let text = uses.replace("urn:x:Odd", "urn:x:S");
+    let ask = json!({ "id": "urn:x:S", "turtle": text, "kind": "visibleIf" });
+    let (_, got) = post("check", ask);
+    assert!(got.to_string().contains("recursive"), "{got}");
+    // A shape that another one uses stays, so that this one never asks less unseen.
+    put("urn:x:S", &uses.replace("urn:x:Odd", open));
+    let gone = ureq::delete(&format!("{base}/$/access/datasets/rinf/shapes")).query("id", open);
+    let (status, got) = call(as_key(gone, "admin"), None);
+    assert_eq!(status, 422, "{got}");
+    assert!(got.to_string().contains("used by another shape"), "{got}");
 }
 
 /// The dataset's own shapes, for a row rule to copy, and what became of a copy's source

@@ -3515,8 +3515,8 @@ the API the access pages use:
   A change of the source never changes a rule. `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
   Turtle may use the file's prefixes and must describe only that shape and its blank nodes,
   and is written again from its triples (`sh:` and `sg:` prefixes are added when missing).
-  `DELETE …/shapes?id=IRI` removes one; a shape a rule still uses cannot be removed (422,
-  naming the policy). These calls write shapes only: an id the file types as `sg:Policy`, and
+  `DELETE …/shapes?id=IRI` removes one; a shape that a rule or another shape still uses cannot be removed (422,
+  naming the policy of a rule). These calls write shapes only: an id the file types as `sg:Policy`, and
   Turtle with a predicate or a type from the `sg:` vocabulary, are refused (422), as is
   removing anything that is not a `sh:NodeShape` of the file. Changing a file that has row rules needs a licence that covers `row-policies`.
 - `POST /$/access/datasets/{name}/check` (TripleTrail Enterprise) says what saving a row rule's shape

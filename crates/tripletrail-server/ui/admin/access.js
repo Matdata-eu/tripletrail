@@ -535,7 +535,9 @@ window.TripleTrailAccess = (function () {
             editable ? el("button", { type: "button", class: "btn small", onclick: async () => {
               try {
                 if (!(await saveRules(p, RULES().withoutRule(p.rowRules, r)))) return;
-                const used = policies.some((x) => (x.rowRules || []).some((y) => y.shape === r.shape));
+                // By another rule, or by a shape that asks to meet it too.
+                const used = policies.some((x) => (x.rowRules || []).some((y) => y.shape === r.shape))
+                  || offered.shapes.some((x) => x.id !== r.shape && x.turtle.includes(`<${r.shape}>`));
                 if (!used && shape) await ui.api("DELETE", `/$/access/datasets/${ds}/shapes`, { params: { id: r.shape } });
                 ui.toast("Rule removed.", "good");
                 offered = await ui.api("GET", `/$/access/datasets/${ds}/shapes`);

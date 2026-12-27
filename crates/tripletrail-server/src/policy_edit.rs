@@ -818,6 +818,18 @@ pub fn remove_shape(text: &str, id: &str) -> Result<String, String> {
             t.subject
         ));
     }
+    // Another shape that a resource must also meet with it (`sh:node`, or in a list): without
+    // this one, that would ask less.
+    if all.iter().any(|t| {
+        matches!(&t.object, Term::NamedNode(n) if n.as_str() == id)
+            && !matches!(&t.subject, NamedOrBlankNode::NamedNode(n) if n.as_str() == id)
+            && (t.predicate.as_str().starts_with(SHACL)
+                || t.predicate.as_str() == format!("{RDF}first"))
+    }) {
+        return Err(format!(
+            "Shape {id} is used by another shape of the file: change that one first"
+        ));
+    }
     let spans = spans_about(text, id)?;
     if spans.is_empty() {
         return Err(format!("No shape {id} in the file"));
