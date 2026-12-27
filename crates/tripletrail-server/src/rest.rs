@@ -150,6 +150,9 @@ struct Field {
     names: Vec<(Option<String>, String)>,
     /// The JSON Schema of one value.
     schema: Value,
+    /// `sh:in` of a shape that is not generated (#2019): the values a write is flagged for
+    /// leaving. Empty when there is no such list.
+    allowed: Vec<Term>,
     /// The keys of the values' node shape: blank nodes, and IRIs that are no dataset's
     /// records, are embedded objects with these keys.
     embed: Option<Arc<Vec<Field>>>,
@@ -220,11 +223,24 @@ fn sets_heap(sets: &[ApiSet]) -> usize {
         .sum()
 }
 
+/// An IRI, or a literal's text.
+fn term_text(t: &Term) -> &str {
+    match t {
+        Term::NamedNode(n) => n.as_str(),
+        Term::Literal(l) => l.value(),
+        _ => "",
+    }
+}
+
 fn field_heap(f: &Field) -> usize {
     size_of::<Field>()
         + f.key.capacity()
         + f.path.capacity()
         + crate::memory::json_bytes(&f.schema)
+        + f.allowed
+            .iter()
+            .map(|t| size_of::<Term>() + term_text(t).len())
+            .sum::<usize>()
         + f.embed
             .as_ref()
             .map_or(0, |e| e.iter().map(field_heap).sum())
@@ -772,7 +788,7 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
     // A preview's shapes, made each time: a preview is looked at, not served at volume.
     if let Some(files) = PREVIEW.with(|p| p.borrow().clone()) {
         let shapes = crate::shapes::projected_with(state, entry, reader, view, &files)?;
-        let mut sets = make_sets(&shapes);
+        let mut sets = make_sets(&shapes, &Graph::new());
         file_most_specific(state, entry, view, &shapes, &mut sets)?;
         return Ok(Arc::new(sets));
     }
@@ -804,7 +820,8 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
     if reader == Reader::Search && view.fingerprint().is_none() {
         crate::ogc::index_text_facets(state, entry);
     }
-    let mut sets = make_sets(&shapes);
+    let declared = crate::shapes::declared(state, entry, reader)?.unwrap_or_default();
+    let mut sets = make_sets(&shapes, &declared);
     leave_out_inferred(entry, view, &mut sets);
     file_most_specific(state, entry, view, &shapes, &mut sets)?;
     let sets = Arc::new(sets);
@@ -991,8 +1008,10 @@ pub(crate) fn node_title(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> Optio
 }
 
 /// The datasets of a projected shape graph: one per node shape with a target class, in slug
-/// order; a slug taken twice keeps the first.
-fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
+/// order; a slug taken twice keeps the first. `declared`: the shapes of the dataset's pack and
+/// its own set, which tell what someone wrote of a generated property shape (see
+/// [`write::own`]).
+fn make_sets(shapes: &Graph, declared: &Graph) -> Vec<ApiSet> {
     let sh = |local: &str| NamedNode::new_unchecked(format!("{SH}{local}"));
     let tts = |local: &str| NamedNode::new_unchecked(format!("{TTS}{local}"));
     let text = |s: NamedOrBlankNodeRef<'_>, p: &NamedNode| -> Option<String> {
@@ -1033,7 +1052,7 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
         let label = shapes
             .object_for_subject_predicate(node, &tts("labelPath"))
             .and_then(|p| sparql_path(shapes, p));
-        let fields = fields_of(shapes, &by_class, &mut memo, node, 0);
+        let fields = fields_of(shapes, declared, &by_class, &mut memo, node, 0);
         out.push(ApiSet {
             node: node.into_owned().into(),
             title: node_title(shapes, node)
@@ -1077,7 +1096,8 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
 /// The keys of the records of node shape `node` in `shapes`, as the API names them: for the
 /// shapes editor's check of `tts:iriTemplate` (#1098).
 pub(crate) fn record_keys(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> Vec<String> {
-    fields_of(shapes, &HashMap::new(), &mut HashMap::new(), node, 0)
+    let none = Graph::new();
+    fields_of(shapes, &none, &HashMap::new(), &mut HashMap::new(), node, 0)
         .into_iter()
         .map(|f| f.key)
         .collect()
@@ -1219,6 +1239,68 @@ fn shape_name(shapes: &Graph, shape: NamedOrBlankNodeRef<'_>) -> Option<String> 
         .map(|l| l.value().to_owned())
 }
 
+/// The values that `sh:in` of the property shape `p` lists, when someone wrote that list:
+/// the one of a generated property shape describes the data, unless `declared` has it too.
+/// `None` without a list, or for one with values that a record cannot name.
+fn allowed_values(
+    shapes: &Graph,
+    declared: &Graph,
+    p: NamedOrBlankNodeRef<'_>,
+) -> Option<Vec<Term>> {
+    let list = NamedNode::new_unchecked(format!("{SH}in"));
+    let head = shapes.object_for_subject_predicate(p, &list)?;
+    if p.to_string().starts_with("<urn:tripletrail:shape:")
+        && declared.object_for_subject_predicate(p, &list).is_none()
+    {
+        return None;
+    }
+    let values: Vec<Term> = crate::ogc::rdf_list(shapes, head)?
+        .into_iter()
+        .map(TermRef::into_owned)
+        .collect();
+    let named = |t: &Term| match t {
+        Term::NamedNode(_) => true,
+        Term::Literal(l) => l.language().is_none(),
+        _ => false,
+    };
+    (!values.is_empty() && values.iter().all(named)).then_some(values)
+}
+
+/// Writes the values a shape allows into a key's JSON Schema, as its `enum` (#2019). Without
+/// a datatype in the shapes, `type` is what those values are.
+fn list_values(schema: &mut Value, allowed: &[Term]) {
+    let values: Vec<Value> = allowed.iter().filter_map(value).collect();
+    if values.is_empty() {
+        return;
+    }
+    let mut kinds: BTreeSet<&str> = values
+        .iter()
+        .map(|v| match v {
+            Value::Bool(_) => "boolean",
+            Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+            Value::Number(_) => "number",
+            _ => "string",
+        })
+        .collect();
+    if kinds.contains("number") {
+        kinds.remove("integer"); // which is a number too
+    }
+    let said = schema["type"].as_str().unwrap_or_default();
+    let fits = kinds
+        .iter()
+        .all(|k| *k == said || (said == "number" && *k == "integer"));
+    if !fits {
+        schema["type"] = kinds.into_iter().collect::<Vec<_>>().into();
+        if let Some([one]) = schema["type"].as_array().map(Vec::as_slice) {
+            schema["type"] = one.clone();
+        }
+    }
+    if allowed.iter().all(Term::is_named_node) {
+        schema["format"] = "uri".into();
+    }
+    schema["enum"] = values.into();
+}
+
 /// The class of the records that the values of property shape `p` are by its `sh:node`: the
 /// target class of that node shape, when it has records of its own.
 fn class_of_node(
@@ -1247,6 +1329,7 @@ type Embeds = HashMap<(NamedOrBlankNode, usize), Option<Arc<Vec<Field>>>>;
 /// `sh:class`) gets that shape's keys, for the values it embeds.
 fn fields_of(
     shapes: &Graph,
+    declared: &Graph,
     by_class: &HashMap<NamedNode, NamedOrBlankNode>,
     memo: &mut Embeds,
     node: NamedOrBlankNodeRef<'_>,
@@ -1314,6 +1397,24 @@ fn fields_of(
         .filter(|p| requires(p.shape))
         .map(|p| p.path.as_str())
         .collect();
+    // The values a shape of the dataset's own lists, like the required keys (#2019): those the
+    // generated shape found in the data are no rule. Of several lists of a path, what all have.
+    let mut allowed_at: HashMap<&str, Vec<Term>> = HashMap::new();
+    for p in &properties {
+        let Some(list) = allowed_values(shapes, declared, p.shape) else {
+            continue;
+        };
+        match allowed_at.entry(p.path.as_str()) {
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(list);
+            }
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                e.get_mut().retain(|t| list.contains(t));
+                // The shapes come in no fixed order, so neither list's order can be kept.
+                e.get_mut().sort_by_cached_key(ToString::to_string);
+            }
+        }
+    }
     let mut fields: Vec<Field> = Vec::new();
     for (at, key) in keys {
         let Keyed {
@@ -1339,6 +1440,7 @@ fn fields_of(
             _ => None,
         };
         let datatypes = datatypes_of(shapes, p);
+        let allowed = allowed_at.get(path.as_str()).cloned().unwrap_or_default();
         // A link says its class with `sh:class`, or with the node shape its values have
         // (`sh:node`), as those drawn in the Shapes page's Diagram did (#2207).
         let class = named("class").or_else(|| {
@@ -1348,8 +1450,13 @@ fn fields_of(
                 .then(|| class_of_node(shapes, by_class, p))
                 .flatten()
         });
-        // The values of an inverse path are resources too: the subjects (#1735).
+        // The values of an inverse path are resources too: the subjects (#1735). So are those
+        // of a list of IRIs, where nothing else says what the values are.
         let iri = class.is_some()
+            || (datatypes.is_empty()
+                && named("nodeKind").is_none()
+                && !allowed.is_empty()
+                && allowed.iter().all(Term::is_named_node))
             || named("nodeKind").is_some_and(|k| k == sh("IRI"))
             || predicate.as_ref().is_some_and(|(_, inverse)| *inverse);
         // The shape of the values: `sh:node` when it has keys, else their class's.
@@ -1376,7 +1483,8 @@ fn fields_of(
                 match known {
                     Some(known) => known,
                     None => {
-                        let nested = fields_of(shapes, by_class, memo, s.as_ref(), depth + 1);
+                        let nested =
+                            fields_of(shapes, declared, by_class, memo, s.as_ref(), depth + 1);
                         let nested = (!nested.is_empty()).then(|| Arc::new(nested));
                         memo.insert((s, depth + 1), nested.clone());
                         nested
@@ -1385,8 +1493,11 @@ fn fields_of(
             }
             _ => None,
         };
+        let mut schema = property_schema(shapes, p, &key);
+        list_values(&mut schema, &allowed);
         fields.push(Field {
-            schema: property_schema(shapes, p, &key),
+            schema,
+            allowed,
             names: crate::ogc::names_of(shapes, p),
             key,
             path,
@@ -2352,7 +2463,11 @@ fn input_schema(sets: &[ApiSet], field: &Field) -> Value {
     if field.lang() {
         return key_schema(sets, field);
     }
-    let iri = json!({ "type": "string", "format": "uri", "description": "The IRI of a resource" });
+    let mut iri =
+        json!({ "type": "string", "format": "uri", "description": "The IRI of a resource" });
+    if let Some(values) = field.schema.get("enum") {
+        iri["enum"] = values.clone();
+    }
     let link = json!({
         "type": "object",
         "description": "A link to a resource, as a record gives it: only id is read",
@@ -3236,7 +3351,7 @@ mod tests {
         for quad in RdfParser::from_format(RdfFormat::Turtle).for_slice(shapes.as_bytes()) {
             graph.insert(&Triple::from(quad.unwrap()));
         }
-        let mut keys: Vec<_> = super::make_sets(&graph)[0]
+        let mut keys: Vec<_> = super::make_sets(&graph, &Graph::new())[0]
             .fields
             .iter()
             .map(|f| {
@@ -3312,7 +3427,7 @@ mod tests {
         for quad in RdfParser::from_format(RdfFormat::Turtle).for_slice(shapes.as_bytes()) {
             graph.insert(&Triple::from(quad.unwrap()));
         }
-        let sets = make_sets(&graph);
+        let sets = make_sets(&graph, &Graph::new());
         let set = &sets[0];
         let key = |path: &str| {
             let path = path.replace("ex:", "http://example.org/");
