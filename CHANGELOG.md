@@ -157,6 +157,9 @@ for this version by name. No change to the store format is planned between this 
 - `ST_Contains`, `ST_Relate` and the other relations can be wrong for a geometry collection with
   members of different kinds (#2391), and in rare cases for a line that crosses a polygon or another
   line (#2400). Polygons with polygons are right.
+- Unions, intersections, differences and buffers of large or detailed shapes, with thousands of
+  corners or tens of thousands of polygons in one union, can take 1.3 to 2.5 times as long as in
+  0.7.1. Most of it is work that makes the answers right. 1.1 makes the unions faster (#2476).
 
 ### Changed
 
