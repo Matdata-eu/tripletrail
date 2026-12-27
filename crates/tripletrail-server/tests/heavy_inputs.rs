@@ -1806,6 +1806,7 @@ fn asked_of_routes() -> Vec<(&'static str, &'static str, String, &'static str, S
         ("/{}/import/**", "POST", "/ds/import?name=a.csv".into(), "text/csv", "⟦csv⟧".into()),
         get("/{}/search/labels", "/ds/search/labels?limit=100&q=1".into()),
         get("/{}/search/classes", "/ds/search/classes".into()),
+        get("/{}/search/graphs", "/ds/search/graphs?class=Thing".into()),
         get("/{}/search/results", format!("/ds/search/results?limit=1000&m={}", percent("{\"class\":\"Thing\"}"))),
         get("/{}/search/sparql", format!("/ds/search/sparql?m={}", percent("{\"class\":\"Thing\"}"))),
         get("/{}/search/values", format!("/ds/search/values?key=val&m={}", percent("{\"class\":\"Thing\"}"))),
