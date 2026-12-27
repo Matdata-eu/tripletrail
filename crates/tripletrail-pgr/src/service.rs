@@ -1535,12 +1535,12 @@ impl PgrService {
                     };
                     // Name each component by its smallest vertex term, as pgRouting names it
                     // by its smallest vertex id; list components and their vertices in that
-                    // order. Terms are compared by their text, through ranks.
+                    // order: numbers by value, others by their text.
                     let local;
                     let rank: &[u32] = if std::ptr::eq(g, &network.graph) {
-                        network.text_ranks()
+                        network.vertex_ranks()
                     } else {
-                        local = crate::network::text_ranks(&g.vertices);
+                        local = crate::network::vertex_ranks(&g.vertices);
                         &local
                     };
                     let mut name: std::collections::HashMap<u32, usize> = Default::default();
@@ -1720,13 +1720,13 @@ impl PgrService {
                     }
                 }
                 PgrFunction::FloydWarshall | PgrFunction::Johnson => {
-                    // All pairs: one full search from every vertex, in the order of the
-                    // vertices' text, as the rows are.
+                    // All pairs: one full search from every vertex, in pgRouting's id order,
+                    // as the rows are.
                     let local;
                     let rank: &[u32] = if std::ptr::eq(g, &network.graph) {
-                        network.text_ranks()
+                        network.vertex_ranks()
                     } else {
-                        local = crate::network::text_ranks(&g.vertices);
+                        local = crate::network::vertex_ranks(&g.vertices);
                         &local
                     };
                     let mut order: Vec<u32> = (0..graph.num_vertices() as u32).collect();

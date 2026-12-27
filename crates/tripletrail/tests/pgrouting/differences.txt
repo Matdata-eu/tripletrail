@@ -3,20 +3,20 @@
 # see `essence` in ../pgrouting_answers.rs.
 # The test fails when a line here is no longer different: take it out.
 
-# To correct.
-
-[#2547: pgr_withPointsDD without the points it passes, names of components, unknown starts]
-*1 withPointsDD *
-*1 connectedComponents *
-*1 strongComponents *
-*1 drivingDistance * start=99 *
-*1 kruskalDD * start=99 *
-*1 primDD * start=99 *
+# To add.
 
 [#2548: equicost]
 *1 drivingDistance * equicost=true
 
 # To keep. The ones that users notice are in docs/routing.md, "Differences from pgRouting".
+
+[the points on the way are rows, as with details=true]
+*1 withPointsDD *
+
+[a start that is not in the network gives no row; pgRouting gives the start itself]
+*1 drivingDistance * start=99 *
+*1 kruskalDD * start=99 *
+*1 primDD * start=99 *
 
 [two edges between the same vertices are two paths here; pgRouting takes only the cheaper one]
 multi1 KSP *
