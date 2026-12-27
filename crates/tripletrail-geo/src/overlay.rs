@@ -194,9 +194,10 @@ pub(crate) fn tree(boxes: &[Rect<f64>]) -> Boxes {
     RTree::bulk_load(boxes.iter().enumerate().map(leaf).collect())
 }
 
-/// Whether two edges meet elsewhere than where one follows the other.
+/// Whether two edges meet elsewhere than at an end that both have. The library cuts neither of them
+/// there, however many edges come together in one corner.
 fn cross(a: &Line<f64>, b: &Line<f64>) -> bool {
-    if a.end == b.start || a.start == b.end {
+    if a.end == b.start || a.start == b.end || a.start == b.start || a.end == b.end {
         return false;
     }
     let side = |l: &Line<f64>, c: Coord<f64>| RobustKernel::orient2d(l.start, l.end, c);
@@ -410,6 +411,7 @@ fn add_lines(g: &Geometry<f64>, out: &mut Vec<LineString<f64>>) {
 mod tests {
     use super::*;
     use crate::cancel::{Budget, Control};
+    use geo::Area;
     use std::sync::Arc;
 
     /// Whether the sides of thin triangles, `n` lying and `n` standing ones that cross or, with
@@ -451,6 +453,38 @@ mod tests {
             }
         };
         (0..=n).map(at).collect()
+    }
+
+    /// `n` thin triangles around the corner that they have in common.
+    fn around_a_corner(n: u32) -> Vec<Polygon<f64>> {
+        let at = |i: f64| {
+            let turn = i / f64::from(n) * std::f64::consts::TAU;
+            (1000.0 * turn.cos(), 1000.0 * turn.sin())
+        };
+        (0..n)
+            .map(|i| vec![(0.0, 0.0), at(f64::from(i)), at(f64::from(i) + 0.4)])
+            .map(|ring| Polygon::new(LineString::from(ring), vec![]))
+            .collect()
+    }
+
+    /// Areas with a corner in common, and no more, are all parts of their union.
+    #[test]
+    fn areas_around_a_corner_stay_apart() {
+        for n in [400, 800] {
+            let all = Geometry::MultiPolygon(MultiPolygon(around_a_corner(n)));
+            let one = crate::setops::unary_union(&all);
+            let Geometry::MultiPolygon(parts) = &one else {
+                panic!("one area of {n}");
+            };
+            assert_eq!(parts.0.len(), n as usize);
+            assert!(crate::valid::is_valid(&one), "{n}");
+            let (area, whole) = (one.unsigned_area(), all.unsigned_area());
+            assert!((area - whole).abs() < 1e-6 * whole, "{area} {whole}");
+        }
+        // However many there are, that is no reason to make the union of smaller ones.
+        let edges = edges(around_a_corner(8_000).iter());
+        let boxes: Vec<_> = edges.iter().map(BoundingRect::bounding_rect).collect();
+        assert!(few_pairs(&boxes, 0, |i, j| cross(&edges[i], &edges[j])));
     }
 
     /// The count from runs is the count of the pairs (#2442).
