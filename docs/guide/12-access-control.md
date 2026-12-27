@@ -442,6 +442,12 @@ Save as `rows-auth.json`:
 tripletrail serve --load network.ttl --auth-config rows-auth.json
 ```
 
+SHACL was made to check data, so most of its conditions let a missing value pass. `sh:in`,
+`sh:maxInclusive`, `sh:datatype` and the like only judge the values that are there: a section
+with no `ex:line` at all conforms to `ex:Lines25And36`, and Bob would see it. Every section
+here has a line. Where some may not, ask for a value too, with `sh:minCount 1` in the same
+property shape; `sh:hasValue` needs its value to be there anyway.
+
 Ann and Bob count the sections:
 
 <!-- test: enterprise run -->
@@ -648,8 +654,8 @@ one:
    at all also passes *is one of* and *is at most*: the page says so, and *has a value* beside
    them leaves those resources out. And both ask it of every value: a resource with two lines
    passes *is one of* only when both are in the list, while *is* needs one value to match.
-3. Check the shape's Turtle, which you may also edit, or pick a shape the policy file already
-   has.
+3. Check the shape's Turtle, which you may also edit. Or choose a shape that is already there,
+   under **Use an existing shape** (see [below](#use-a-shape-of-the-dataset)).
 4. **Preview** for a caller, then **Save rule**: the shape and the rule go into the policy
    file, as `PUT /$/access/datasets/{ds}/shapes` and `…/policies` write them.
 
@@ -674,10 +680,31 @@ a date, and a code the data keeps as text, such as the line `"25"` above, as tex
 matches it. The guide's `ex:Line25` and `ex:Lines25And36` open in the builder too.
 
 The builder writes only the SHACL that row rules accept, so a saved rule always loads. To
-change a rule, **Edit** beside it in the list (or **Open in the builder** after picking its
+change a rule, **Edit** beside it in the list (or **Open in the builder** after choosing its
 shape) fills the builder with the shape's class, conditions and groups; saving rewrites that
 shape, for every rule that uses it. A shape written by hand with more than the builder knows,
 such as a label or `sh:minCount 2`, is shown as Turtle only.
+
+### Use a shape of the dataset
+
+**Use an existing shape** lists, with a search by name or class, the shapes of the policy file
+and the dataset's own: those of its shape pack, those in its data, and those written on the
+[Shapes page](10-maps-and-apis.md#the-shapes-page). A shape that no such rule can have, for example one with
+`sh:closed` or one that is deactivated, is there with the reason. The shapes that TripleTrail
+generates from the data are not: they say what the data already is.
+
+A shape of the policy file is used as it is. One of the dataset's is **copied** into the policy
+file, with what it refers to and a note of its source (`prov:wasDerivedFrom`). People change the
+dataset's shapes to validate data, and that must not decide who sees what, so a later change
+to the shape does not change the rule. The list of rules says what became of the source:
+
+- the same as it is now;
+- changed: **Show the difference** compares the two, and **Take the dataset's version over**
+  opens it in the builder, to preview and save as any other change;
+- gone: the rule goes on with the copy.
+
+Read a shape as a rule before you use it. One written for validation often lets a missing value
+pass, as above, and the page names the properties for which this one does.
 
 ### Policies the sparql-guard proxy also enforces
 

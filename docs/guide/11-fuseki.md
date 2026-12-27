@@ -1085,6 +1085,104 @@ total,average
 1,0.1
 ```
 
+### Answers that differ from Fuseki
+
+TripleTrail is compared with Apache Jena 6.4.0 on hundreds of random queries and updates, and on
+every function with values of every kind. The answers are the same but for the ones here, where
+Jena's depends on how the query is written, or is not what SPARQL says.
+
+**The order of patterns with a path.** This is one that many queries meet: the classes of a thing
+with their superclasses, when the class hierarchy is in a named graph of its own.
+
+<!-- test: file classes.trig -->
+```trig
+@prefix ex: <https://example.org/rail#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:signal7 a ex:Signal .
+ex:shed2 a ex:Shed .
+ex:ontology { ex:Signal rdfs:subClassOf ex:Asset . }
+```
+
+<!-- test: run -->
+```sh
+tripletrail query --data classes.trig --format csv \
+  --query 'PREFIX ex: <https://example.org/rail#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?thing ?class WHERE {
+  ?thing a ?own .
+  GRAPH ex:ontology { ?own rdfs:subClassOf* ?class }
+} ORDER BY ?thing ?class'
+```
+
+<!-- test: output contains -->
+```text
+thing,class
+https://example.org/rail#signal7,https://example.org/rail#Asset
+https://example.org/rail#signal7,https://example.org/rail#Signal
+```
+
+`ex:Shed` is not in the ontology graph, so the path finds nothing for it. Fuseki also gives
+`ex:shed2` with `ex:Shed`, but only when the patterns are in this order. With the `GRAPH` pattern
+first, it gives the two rows above, too:
+
+<!-- test: run -->
+```sh
+tripletrail query --data classes.trig --format csv \
+  --query 'PREFIX ex: <https://example.org/rail#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?thing ?class WHERE {
+  GRAPH ex:ontology { ?own rdfs:subClassOf* ?class }
+  ?thing a ?own .
+} ORDER BY ?thing ?class'
+```
+
+<!-- test: output contains -->
+```text
+thing,class
+https://example.org/rail#signal7,https://example.org/rail#Asset
+https://example.org/rail#signal7,https://example.org/rail#Signal
+```
+
+To have the class itself always, ask for it apart, and use `+` for the ones above it. This gives the
+same answer on both servers:
+
+<!-- test: run -->
+```sh
+tripletrail query --data classes.trig --format csv \
+  --query 'PREFIX ex: <https://example.org/rail#> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?thing ?class WHERE {
+  { ?thing a ?class }
+  UNION
+  { ?thing a ?own . GRAPH ex:ontology { ?own rdfs:subClassOf+ ?class } }
+} ORDER BY ?thing ?class'
+```
+
+<!-- test: output contains -->
+```text
+thing,class
+https://example.org/rail#shed2,https://example.org/rail#Shed
+https://example.org/rail#signal7,https://example.org/rail#Asset
+https://example.org/rail#signal7,https://example.org/rail#Signal
+```
+
+**The others** are rare in real queries:
+
+| Query | TripleTrail | Fuseki |
+|---|---|---|
+| `ex:a ex:p* ex:a`, and `ex:a` is in no triple | matches, as SPARQL has it | no match, but `ex:a ex:p* ?x` gives `ex:a` |
+| `WITH ex:new INSERT { … } WHERE { }`, and `ex:new` does not exist | inserts | inserts nothing, though a `WHERE` with only an `OPTIONAL` does on a TDB2 dataset |
+| `?x IN ()` when `?x` has no value | false | an error |
+| `"NaN"^^xsd:double > 1`, and `<=` or `>=` between two of `NaN` | false, as in XPath | true |
+| `STR()` of a triple term or a blank node | no value | a text |
+| `SUBSTR("hello", 0)` | `hello`: positions count from 1 | `hell` |
+| `CEIL`, `FLOOR`, `ROUND` and `+` before an `xsd:int` | an `xsd:integer` | an `xsd:int` |
+| `"a" + "b"` | an error: use `CONCAT` | `ab` |
+| `YEAR()` to `SECONDS()` of a duration | an error | the part of the duration |
+| `langMatches("en"@en, "en")` | an error: use `langMatches(LANG(?x), "en")` | true |
+| `STRLANG("x", "not a tag")` | an error | a literal with that tag |
+| `xsd:integer("7"@en)`, `xsd:integer("2024"^^xsd:gYear)` | an error | a number |
+| `xsd:string()` of `01` or `1E20` | the value: `1`, `100000000000000000000` (`STR()` keeps the text) | the text |
+| `"2024-04-30T24:00:00Z"^^xsd:dateTime` | the first moment of 1 May | 30 April, hour 24 |
+| durations of different kinds, such as `"P1Y"` and `"PT90M"` | compared by their length | an error |
+
 The full table, with backups, blue-green releases and the rest of the admin API, is in
 [coming from Fuseki](../server.md#coming-from-fuseki).
 

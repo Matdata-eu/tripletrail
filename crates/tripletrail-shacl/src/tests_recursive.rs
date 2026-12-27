@@ -167,6 +167,44 @@ fn a_dense_network_is_checked_once() {
     assert!(results(PERSON, &data).len() > 100);
 }
 
+/// A node that reads many others, of which one after the other turns out not to conform, is not
+/// checked again for each: the work grows with the number of nodes, not with its square.
+#[test]
+fn a_node_that_reads_many_is_not_checked_for_each() {
+    let asked = |nodes: usize, min: usize| {
+        let shapes = format!(
+            "ex:S a sh:NodeShape ; sh:targetNode ex:hub ; sh:or (
+                [ sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+                  sh:property [ sh:path ex:next ; sh:node ex:S ] ]
+                [ sh:property [ sh:path ex:reads ; sh:qualifiedValueShape ex:S ;
+                    sh:qualifiedMinCount {min} ] ] ) ."
+        );
+        let shapes = Shapes::compile(&graph(&shapes)).unwrap();
+        // A chain whose last node has no name, and a node that reads all of it.
+        let mut data = String::new();
+        for i in 0..nodes {
+            data += &format!(
+                "ex:hub ex:reads ex:n{i} . ex:n{i} ex:next ex:n{} .\n",
+                i + 1
+            );
+            data += &format!("ex:n{i} ex:name \"N\" .\n");
+        }
+        let (_store, data) = stored(&graph(&data));
+        let v = Validator::new(&shapes, &data);
+        let mut found = Vec::new();
+        v.report(&mut |r| found.push(r.focus_node.to_string()));
+        assert_eq!(found, ["<http://example.com/hub>"], "{nodes} {min}");
+        v.answers_asked()
+    };
+    for min in [1, 100] {
+        let (few, many) = (asked(200, min), asked(1_600, min));
+        assert!(
+            many < 12 * few,
+            "{few} answers for 200 nodes, {many} for 1600"
+        );
+    }
+}
+
 /// A write at the end of a chain is judged for its beginning too.
 #[test]
 fn a_change_is_followed_back_along_a_chain() {

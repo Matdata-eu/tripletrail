@@ -21,7 +21,11 @@ const templates = require("./policy-templates.json");
 const kinds = (p) => rows.valueKind(templates.properties.find((x) => x.path === p[p.length - 1]));
 // The examples, and the rules that the page's templates make (enterprise#329).
 const examples = [...require("./policy-examples.json").examples, ...templates.cases.map((c, i) => ({
-  name: `template-${i + 1}-${c.template}`, id: templates.shape, kind: c.kind, form: rows.fromTemplate(c.template, c.given) }))];
+  name: `template-${i + 1}-${c.template}`, id: templates.shape, kind: c.kind, form: rows.fromTemplate(c.template, c.given) })),
+// A copy of a dataset's shape with the note of its source, as the server writes it (enterprise#330).
+{ name: "copy", id: "urn:test:copy", kind: "visibleIf", copy: `@prefix sh: <http://www.w3.org/ns/shacl#> .
+<urn:test:copy> a sh:NodeShape ; <http://www.w3.org/ns/prov#wasDerivedFrom> <http://example.org/Known> ;
+  sh:targetClass <http://example.org/Section> ; sh:property [ sh:path <http://example.org/line> ; sh:in ( "25" "36" ) ] .` }];
 const NATIVE = require("../native-terms.json").terms;
 
 const cli = process.env.SPARQL_GUARD_CLI;
@@ -36,7 +40,7 @@ const freePort = () => new Promise((resolve, reject) => {
 
 /** A policy file with one read-only policy whose rule uses the builder's shape. */
 function policyFile(example) {
-  const shape = rows.turtle({ ...example.form, kind: example.kind, id: example.id }, kinds);
+  const shape = example.copy || rows.turtle({ ...example.form, kind: example.kind, id: example.id }, kinds);
   assert.strictEqual(rows.nativeRule(example.kind, NATIVE), undefined, example.name);
   return `${shape}
 @prefix sg: <${SG}> .

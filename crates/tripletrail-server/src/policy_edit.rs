@@ -682,6 +682,19 @@ fn shape_block(
     })
 }
 
+/// The shape `id` of `triples`, in their order, as Turtle with its own prefixes.
+pub(crate) fn shape_turtle(id: &str, triples: Vec<Triple>) -> Result<String, String> {
+    let prefixes = [("sh", SHACL), ("sg", SG)].map(|(p, n)| (p.to_owned(), n.to_owned()));
+    let head: String = prefixes
+        .iter()
+        .map(|(p, n)| format!("@prefix {p}: <{n}> .\n"))
+        .collect();
+    Ok(format!(
+        "{head}\n{}\n",
+        shape_block(id, &triples, &prefixes)?
+    ))
+}
+
 /// Every triple of a policy file's text.
 fn file_triples(text: &str) -> Result<Vec<Triple>, String> {
     RdfParser::from_format(RdfFormat::Turtle)
@@ -814,6 +827,8 @@ pub struct Shape {
     pub turtle: String,
     /// The row rule builder's fields, or `None` when it could not write the shape back.
     pub form: Option<serde_json::Value>,
+    /// Those about it and the blank nodes under it.
+    pub triples: Vec<Triple>,
 }
 
 /// The node shapes of a policy file's text, each as Turtle written from its triples (see
@@ -854,6 +869,7 @@ pub fn shapes(text: &str) -> Result<Vec<Shape>, String> {
                     form: crate::row_form::form(id.as_str(), &keep),
                     id: id.as_str().to_owned(),
                     turtle: block,
+                    triples: keep,
                 });
             }
         }

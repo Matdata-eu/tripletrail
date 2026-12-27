@@ -46,7 +46,7 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   `tt:constraint` included, takes one value: a second, different one answers 400 naming the
   parameter (#1717). Join several conditions with `&&` in one `tt:constraint`.
 - The parameters that are true or false (`pgr:directed`, `pgr:strict`, `pgr:U_turn_on_edge`,
-  `tt:wait`, `pgr:heap_paths`, `pgr:stop_on_first`) take `true`, `false`, `1` or `0`, also as a
+  `tt:wait`, `pgr:equicost`, `pgr:heap_paths`, `pgr:stop_on_first`) take `true`, `false`, `1` or `0`, also as a
   string. Anything else, such as `"yes"` or `"True"`, answers 400: `pgr:directed must be true or
   false, not "yes"` (#1718).
 - The parameters that count something (`pgr:K`, `pgr:cap`, `pgr:max_depth`, `tt:max_paths`,
@@ -314,6 +314,12 @@ data](#vertices-from-the-data)). All functions stop at the query's timeout.
 `pgr_dijkstra` by another algorithm; as everywhere, and as in pgRouting, a negative `cost` or
 `reverse_cost` means that there is no arc in that direction. `pgr_dagShortestPath`
 needs an acyclic graph and `pgr_binaryBreadthFirstSearch` costs of 0 and one other value.
+`pgr_drivingDistance` and `pgr_withPointsDD` return every vertex within `pgr:distance` of each
+`pgr:start_vid`, with the way to it: `pgr:start_vid`, `pgr:depth` (the number of edges from the
+start), `pgr:pred`, `pgr:node`, `pgr:edge`, `pgr:cost`, `pgr:agg_cost`. With `pgr:equicost true` a
+vertex is a row of its nearest start only, and of the first one given when two are as near, so the
+starts divide the network between them.
+
 `pgr_breadthFirstSearch` and `pgr_depthFirstSearch` return the traversal from each
 `pgr:start_vid` (`pgr:depth`, `pgr:pred`, `pgr:node`, `pgr:edge`, `pgr:cost`, `pgr:agg_cost`),
 down to `pgr:max_depth`. `pgr_kruskalBFS`, `pgr_kruskalDFS`, `pgr_primBFS` and `pgr_primDFS`
@@ -410,6 +416,8 @@ These differences are meant:
 - A start that is not in the network gives no row. pgRouting's `pgr_drivingDistance`,
   `pgr_kruskalDD` and `pgr_primDD` give the start itself at distance 0, which hides a misspelt
   IRI.
+- With `pgr:equicost true` a vertex is always a row of its nearest start. pgRouting 3.6 leaves some
+  at a farther one, when that one reached another start before.
 - `pgr_KSP` counts two edges between the same vertices as two paths, such as two parallel tracks.
   pgRouting takes only the cheaper one.
 - An edge is one vertex in the answer of `pgr_lineGraph`, also for its way back, as an edge can be
