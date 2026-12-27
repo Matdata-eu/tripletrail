@@ -33,6 +33,22 @@ pub(crate) fn int(t: &Term) -> Option<i64> {
     (v.fract() == 0.0).then_some(v as i64)
 }
 
+/// The geometry of a function that writes one as text, and what its second argument, the number of
+/// decimals, makes of that text (#2440). Without one the text stays as it is.
+pub(crate) fn value_and_decimals(args: &[Term]) -> Option<(&Term, impl Fn(String) -> String)> {
+    let (value, decimals) = match args {
+        [value] => (value, None),
+        // Less than none is none.
+        [value, n] => (value, Some(usize::try_from(int(n)?.max(0)).ok()?)),
+        _ => return None,
+    };
+    let write = move |text: String| match decimals {
+        Some(n) => crate::wkt_out::with_decimals(&text, n),
+        None => text,
+    };
+    Some((value, write))
+}
+
 /// The EPSG code of a CRS, as PostGIS's SRID (CRS84 is 4326, unknown is 0).
 pub(crate) fn srid(crs: &Crs) -> i64 {
     match crs {
@@ -485,7 +501,6 @@ pub(crate) fn add_aliases(table: &mut FunctionTable) {
         ("ST_NDims", format!("{GEOF}coordinateDimension")),
         ("ST_ZMin", format!("{GEOF}minZ")),
         ("ST_ZMax", format!("{GEOF}maxZ")),
-        ("ST_AsGeoJSON", format!("{GEOF}asGeoJSON")),
         ("ST_AsGML", format!("{GEOF}asGML")),
         ("ST_AsKML", format!("{GEOF}asKML")),
         ("ST_NumPoints", format!("{ST}ST_NPoints")),
@@ -504,6 +519,15 @@ pub(crate) fn add_aliases(table: &mut FunctionTable) {
 
 /// Registers the functions of this module.
 pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
+    add(
+        ST,
+        "ST_AsGeoJSON",
+        func(|args| {
+            let (a, decimals) = value_and_decimals(args)?;
+            let text = decimals(crate::geosparql11::as_geojson(&*geom(a)?)?);
+            crate::geosparql11::geojson_literal(text)
+        }),
+    );
     // --- Accessors ---------------------------------------------------------------------
     add(
         ST,
