@@ -15,6 +15,11 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   `tt:constraint` on `pgr_breadthFirstSearch` or `tt:departure` on `tt:route` (#2477).
 - **Rust programs** that build a `PropertyProfile` themselves must give its new field
   `distinct_values_all`: whether `distinct_values` are those of the whole class (#2421).
+- A SHACL shape that refers to itself no longer reports valid data: two persons who know each
+  other both conform to "whoever a person knows is a valid person", and so do lists of more than
+  20 items and chains of any length. Before, a node did not conform 64 shapes down. See
+  [shapes that refer to themselves](docs/validation-and-reasoning.md#shapes-that-refer-to-themselves)
+  (#2559).
 
 ### Fixed
 

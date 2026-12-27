@@ -7,7 +7,7 @@
 //! Equal ids are the same term, so the answer is the term path's ([`Validator::check`]); the
 //! report is still written from terms, for the focus nodes that fail.
 
-use super::{MAX_DEPTH, Validator};
+use super::{At, Node, Validator, counts_are_right};
 use crate::graph::IdGraph;
 use crate::path::Path;
 use crate::shapes::{Component, KIND_BLANK, KIND_IRI, KIND_LITERAL, ShapeId, Target};
@@ -231,8 +231,8 @@ impl Validator<'_> {
     /// holds the focus node, else by terms.
     pub(super) fn check_any(&self, focus: &Term, shape: ShapeId) -> bool {
         match self.focus_id(focus) {
-            Some((ids, id)) => self.check_id(ids, id, shape, 0),
-            None => self.check(focus, shape, 0),
+            Some((ids, id)) => self.check_id(ids, id, shape, At::TOP),
+            None => self.check(focus, shape, At::TOP),
         }
     }
 
@@ -364,15 +364,27 @@ impl Validator<'_> {
         ids: &dyn IdGraph,
         focus: TermId,
         shape: ShapeId,
-        depth: usize,
+        at: At,
     ) -> bool {
-        if depth > MAX_DEPTH {
-            return false;
-        }
-        let s = self.shapes.get(shape);
-        if s.deactivated {
+        if self.shapes.get(shape).deactivated {
             return true;
         }
+        self.asked(at);
+        if self.shapes.links(shape).listed {
+            return self.check_listed_id(focus, shape, at);
+        }
+        self.holds_id(ids, focus, shape, at)
+    }
+
+    /// [`Validator::holds`] on ids.
+    pub(super) fn holds_id(
+        &self,
+        ids: &dyn IdGraph,
+        focus: TermId,
+        shape: ShapeId,
+        at: At,
+    ) -> bool {
+        let s = self.shapes.get(shape);
         if self.stopped() {
             return false;
         }
@@ -380,16 +392,26 @@ impl Validator<'_> {
             // Constant value nodes need not be in the store: check this shape on terms.
             return ids
                 .term_of(focus)
-                .is_some_and(|focus| self.check(&focus, shape, depth));
+                .is_some_and(|focus| self.holds(&focus, shape, at));
         }
-        let key = self
-            .remembers(s, depth)
-            .then_some((focus, shape.0, depth as u8));
-        if let Some(k) = &key
-            && let Some(&known) = self.known_ids.borrow().get(k)
-        {
-            return known;
-        }
+        let keep = self.remembers(shape);
+        self.kept_or(
+            keep,
+            || Node::Id(focus),
+            shape,
+            at,
+            || self.constraints_hold_id(ids, focus, shape, at.within(shape)),
+        )
+    }
+
+    fn constraints_hold_id(
+        &self,
+        ids: &dyn IdGraph,
+        focus: TermId,
+        shape: ShapeId,
+        at: At,
+    ) -> bool {
+        let s = self.shapes.get(shape);
         let plan = self.plan(ids, shape);
         let values = match &plan.path {
             Some(p) => {
@@ -407,15 +429,10 @@ impl Validator<'_> {
             focus_term: OnceCell::new(),
             value_terms: OnceCell::new(),
         };
-        let ok = s
-            .components
+        s.components
             .iter()
             .zip(&plan.constants)
-            .all(|(c, k)| self.component_id(ids, c, k, &decoded, depth));
-        if let Some(k) = key {
-            self.remember(&self.known_ids, k, ok);
-        }
-        ok
+            .all(|(c, k)| self.component_id(ids, c, k, &decoded, at))
     }
 
     fn component_id(
@@ -424,10 +441,11 @@ impl Validator<'_> {
         c: &Component,
         constant: &Constant,
         d: &Decoded<'_>,
-        depth: usize,
+        at: At,
     ) -> bool {
         let values = d.values;
-        let conforms = |v: TermId, s: ShapeId| self.check_id(ids, v, s, depth + 1);
+        let conforms = |v: TermId, s: ShapeId| self.check_id(ids, v, s, at);
+        let fails = |v: TermId, s: ShapeId| !self.check_id(ids, v, s, at.negated());
         let one = match constant {
             Constant::Id(id) => *id,
             _ => None,
@@ -450,7 +468,7 @@ impl Validator<'_> {
         // the store), so the fallback only fails on a corrupt store.
         let by_terms = || {
             d.focus()
-                .is_some_and(|focus| self.component(c, focus, d.values(), depth))
+                .is_some_and(|focus| self.component(c, focus, d.values(), at))
         };
         match c {
             Component::MinCount(n) => values.len() >= *n,
@@ -517,12 +535,12 @@ impl Validator<'_> {
                     out.iter().all(|p| allowed.contains(p))
                 })
             }
-            Component::Not(s) => values.iter().all(|&v| !conforms(v, *s)),
+            Component::Not(s) => values.iter().all(|&v| fails(v, *s)),
             Component::And(list) => values.iter().all(|&v| list.iter().all(|s| conforms(v, *s))),
             Component::Or(list) => values.iter().all(|&v| list.iter().any(|s| conforms(v, *s))),
             Component::Xone(list) => values
                 .iter()
-                .all(|&v| list.iter().filter(|s| conforms(v, **s)).count() == 1),
+                .all(|&v| self.one_of(list, |s| conforms(v, s), |s| fails(v, s))),
             Component::Node(s) | Component::Property(s) => values.iter().all(|&v| conforms(v, *s)),
             Component::Qualified {
                 shape,
@@ -531,11 +549,19 @@ impl Validator<'_> {
                 siblings,
                 ..
             } => {
-                let count = values
-                    .iter()
-                    .filter(|&&v| conforms(v, *shape) && !siblings.iter().any(|s| conforms(v, *s)))
-                    .count();
-                min.is_none_or(|m| count >= m) && max.is_none_or(|m| count <= m)
+                let sure = self.final_answers(siblings) && self.final_answers(&[*shape]);
+                counts_are_right(sure, *min, *max, |negated| {
+                    let at = if negated { at.negated() } else { at };
+                    values
+                        .iter()
+                        .filter(|&&v| {
+                            self.check_id(ids, v, *shape, at)
+                                && !siblings
+                                    .iter()
+                                    .any(|s| self.check_id(ids, v, *s, at.negated()))
+                        })
+                        .count()
+                })
             }
             _ => by_terms(),
         }
