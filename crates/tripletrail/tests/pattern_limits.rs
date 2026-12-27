@@ -1,4 +1,4 @@
-//! `REGEX`, `REPLACE` and `sh:pattern` within the limits of a query: a pattern of each row stops
+//! `REGEX`, `REPLACE` and `sh:pattern` within the limits of a query: patterns that take long stop
 //! with the query, one that is kept counts against its memory, and shapes have a limit together.
 
 use oxigraph::io::RdfFormat;
@@ -26,14 +26,19 @@ fn error_or_count(engine: &Engine, query: &str) -> Result<usize, String> {
 }
 
 #[test]
-fn a_pattern_of_each_row_stops_with_the_query() {
+fn patterns_that_take_long_stop_with_the_query() {
     let engine = engine();
     // Each takes long: the rows of one look at the token are far too many.
-    let pattern = format!("CONCAT(\"{}\", STR(?v))", "[ -\u{10FFFF}]".repeat(20));
+    let wide = "[ -\u{10FFFF}]".repeat(20);
+    let pattern = format!("CONCAT(\"{wide}\", STR(?v))");
+    let fixed: Vec<String> = (0..29)
+        .map(|i| format!("REGEX(?l, \"{wide}{i}\", \"i\")"))
+        .collect();
     for expression in [
         format!("FILTER(REGEX(?l, {pattern}, \"i\"))"),
         format!("BIND(REPLACE(?l, {pattern}, \"x\", \"i\") AS ?r)"),
         format!("BIND(IF(REGEX(?l, {pattern}, \"i\"), 1, 2) AS ?r)"),
+        format!("FILTER({})", fixed.join(" || ")),
     ] {
         let token = CancellationToken::new();
         let limited = engine.with_cancellation_token(token.clone());

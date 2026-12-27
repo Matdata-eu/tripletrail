@@ -2,6 +2,7 @@
 //! (#2562, #2567).
 
 use regex::{Regex, RegexBuilder};
+use regex_syntax::ast::{self, Ast, parse::ParserBuilder};
 use std::borrow::Cow;
 
 /// The most memory that a compiled pattern of a query may take, in bytes.
@@ -12,46 +13,38 @@ const REGEX_SIZE_LIMIT: usize = 1_000_000;
 const LONGEST_PATTERN: usize = 250_000;
 
 /// The most characters that the classes of one pattern may have the library go through to ignore
-/// case: it does so one by one, for a class within brackets again with those around it.
-const MOST_FOLDED: usize = 60_000_000;
-/// All characters: the size of a range or class that is not looked at any further.
+/// case: it does so one by one, for a class within brackets again with those around it, and all of
+/// them take about 6 ms.
+const MOST_FOLDED: usize = 28_000_000;
+/// All characters: the size of a class that is not looked at any further.
 const ALL: usize = 0x11_0000;
+/// No fewer than the letters, or the characters of words.
+const WORDS: usize = 150_000;
+
+/// Characters without a second case, which the library passes over when a range is within them.
+const CASELESS: [(char, char); 14] = [
+    ('\u{590}', '\u{109F}'),
+    ('\u{2E00}', '\u{2FEF}'),
+    ('\u{3001}', '\u{A63F}'),
+    ('\u{AC00}', '\u{D7FF}'),
+    ('\u{F900}', '\u{FAFF}'),
+    ('\u{FB20}', '\u{FDCF}'),
+    ('\u{FDF0}', '\u{FF1F}'),
+    ('\u{FF60}', '\u{FFFD}'),
+    ('\u{10000}', '\u{103FF}'),
+    ('\u{10600}', '\u{10C7F}'),
+    ('\u{10E00}', '\u{1189F}'),
+    ('\u{118E0}', '\u{16E3F}'),
+    ('\u{16F00}', '\u{1E8FF}'),
+    ('\u{1E960}', '\u{EFFFF}'),
+];
 
 /// What `\i` stands for within brackets: the characters an XML name may start with. A range is
-/// parted where letters without a second case begin or end, as the library passes over a range
-/// of those: written whole, ignoring its case takes a hundred times as long.
+/// parted where those of [`CASELESS`] begin or end: written whole, ignoring its case takes a
+/// hundred times as long.
 const NAME_START: &str = r":A-Z_a-z\u{C0}-\u{D6}\u{D8}-\u{F6}\u{F8}-\u{2FF}\u{370}-\u{37D}\u{37F}-\u{58F}\u{590}-\u{109F}\u{10A0}-\u{1FFF}\u{200C}-\u{200D}\u{2070}-\u{218F}\u{2C00}-\u{2DFF}\u{2E00}-\u{2FEF}\u{3001}-\u{A63F}\u{A640}-\u{ABFF}\u{AC00}-\u{D7FF}\u{F900}-\u{FAFF}\u{FB00}-\u{FB1F}\u{FB20}-\u{FDCF}\u{FDF0}-\u{FF1F}\u{FF20}-\u{FF5F}\u{FF60}-\u{FFFD}\u{10000}-\u{103FF}\u{10400}-\u{105FF}\u{10600}-\u{10C7F}\u{10C80}-\u{10DFF}\u{10E00}-\u{1189F}\u{118A0}-\u{118DF}\u{118E0}-\u{16E3F}\u{16E40}-\u{16EFF}\u{16F00}-\u{1E8FF}\u{1E900}-\u{1E95F}\u{1E960}-\u{EFFFF}";
 /// What `\c` stands for besides: the other characters of a name.
 const NAME_REST: &str = r"\-.0-9\u{B7}\u{300}-\u{36F}\u{203F}-\u{2040}";
-/// About as many characters of `\i` and `\c` are gone through to ignore case.
-const NAME_FOLDED: usize = 20_000;
-
-/// A pattern as it is written out for Rust.
-struct Written {
-    out: String,
-    /// The characters gone through to ignore case, if it is.
-    folded: usize,
-    /// Those of each bracket that is open, and of the ones in it.
-    open: Vec<usize>,
-}
-
-impl Written {
-    fn push(&mut self, parts: &[&str]) -> Result<(), String> {
-        self.out.extend(parts.iter().copied());
-        if self.out.len() > LONGEST_PATTERN {
-            return Err(too_long());
-        }
-        Ok(())
-    }
-
-    /// A class or range of `size` characters, in brackets or alone.
-    fn class(&mut self, size: usize) {
-        match self.open.last_mut() {
-            Some(open) => *open = (*open + size).min(ALL),
-            None => self.folded += size,
-        }
-    }
-}
 
 fn too_long() -> String {
     format!(
@@ -62,111 +55,235 @@ fn too_long() -> String {
 /// `pattern` with what XPath writes otherwise than Rust: `\i` and `\c`, the characters of XML
 /// names; `[a-z-[aeiou]]`, which leaves out; `&&` and `~~`, which are no operators; and with the
 /// flag `x` (`spaced`), `#`, which starts no comment, and spaces in brackets, which count. Not
-/// one that is too long, or that takes too long when it `folds` (ignores case). With the
-/// characters gone through for that.
-fn rust_pattern(
-    pattern: &str,
-    spaced: bool,
-    folds: bool,
-) -> Result<(Cow<'_, str>, usize), String> {
+/// one that is too long.
+fn rust_pattern(pattern: &str, spaced: bool) -> Result<Cow<'_, str>, String> {
     if pattern.len() > LONGEST_PATTERN {
         return Err(too_long());
     }
     if !pattern.contains(['\\', '[']) && !(spaced && pattern.contains('#')) {
-        return Ok((pattern.into(), 0));
+        return Ok(pattern.into());
     }
-    let mut w = Written {
-        out: String::with_capacity(pattern.len()),
-        folded: 0,
-        open: Vec::new(),
-    };
-    let mut buffer = [0; 4];
+    let mut out = String::with_capacity(pattern.len());
+    let mut brackets = 0_usize;
     let mut chars = pattern.chars().peekable();
-    // The character before this one in brackets, when it is written as itself.
-    let mut before = None;
     while let Some(c) = chars.next() {
-        let within = !w.open.is_empty();
-        let mut this = None;
         match c {
             '\\' => match chars.next() {
                 Some(name @ ('i' | 'I' | 'c' | 'C')) => {
                     // The flag `i` leaves these as they are.
-                    let (from, to) = if within { ("[", "]") } else { ("(?-i:[", "])") };
+                    let (from, to) = if brackets > 0 {
+                        ("[", "]")
+                    } else {
+                        ("(?-i:[", "])")
+                    };
                     let not = if name.is_uppercase() { "^" } else { "" };
-                    let rest = if matches!(name, 'c' | 'C') { NAME_REST } else { "" };
-                    w.push(&[from, not, NAME_START, rest, to])?;
-                    if within {
-                        w.class(if not.is_empty() { NAME_FOLDED } else { ALL });
-                    }
+                    let rest = if matches!(name, 'c' | 'C') {
+                        NAME_REST
+                    } else {
+                        ""
+                    };
+                    out.extend([from, not, NAME_START, rest, to]);
                 }
                 next => {
-                    w.out.push(c);
-                    w.out.extend(next);
-                    if matches!(next, Some('p' | 'P'))
-                        || within && matches!(next, Some('w' | 'W' | 'D' | 'S'))
-                    {
-                        w.class(ALL);
-                    }
+                    out.push(c);
+                    out.extend(next);
                 }
             },
             '[' => {
-                w.open.push(0);
-                w.out.push(c);
-                match chars.peek() {
-                    Some('^') => {
-                        w.out.extend(chars.next());
-                        // What it leaves out is few, and what it has is many for those around it.
-                        w.open.iter_mut().rev().skip(1).for_each(|o| *o = ALL);
-                    }
-                    Some(':') => w.class(ALL),
-                    _ => (),
+                brackets += 1;
+                out.push(c);
+                if chars.peek() == Some(&'^') {
+                    out.extend(chars.next());
                 }
             }
             ']' => {
-                if let Some(size) = w.open.pop() {
-                    w.folded += size;
-                    if within {
-                        if let Some(around) = w.open.last_mut() {
-                            *around = (*around + size).min(ALL);
-                        }
-                    }
-                }
-                w.out.push(c);
+                brackets = brackets.saturating_sub(1);
+                out.push(c);
             }
-            '-' if within && chars.peek() == Some(&'[') => w.push(&["--"])?,
-            '-' if within => {
-                w.out.push(c);
-                match (before, chars.peek()) {
-                    (_, Some(']')) => (),
-                    (Some(from), Some(&to)) if to != '\\' => {
-                        w.class((to as usize).saturating_sub(from as usize));
-                    }
-                    _ => w.class(ALL),
-                }
-            }
-            '&' | '~' if within => w.push(&["\\", c.encode_utf8(&mut buffer)])?,
-            '#' if spaced => w.push(&["\\#"])?,
-            ' ' | '\t' | '\n' | '\r' if spaced && within => {
-                w.push(&["\\", c.encode_utf8(&mut buffer)])?;
-            }
-            _ => {
-                w.out.push(c);
-                this = Some(c);
-            }
+            '-' if brackets > 0 && chars.peek() == Some(&'[') => out.push_str("--"),
+            '&' | '~' if brackets > 0 => out.extend(['\\', c]),
+            '#' if spaced => out.push_str("\\#"),
+            ' ' | '\t' | '\n' | '\r' if spaced && brackets > 0 => out.extend(['\\', c]),
+            _ => out.push(c),
         }
-        before = this;
-        if folds && w.folded > MOST_FOLDED {
-            return Err("the pattern has too many large classes to ignore the case of".to_owned());
+        if out.len() > LONGEST_PATTERN {
+            return Err(too_long());
         }
     }
-    w.push(&[])?;
-    Ok((w.out.into(), if folds { w.folded } else { 0 }))
+    Ok(out.into())
+}
+
+/// The characters that the library goes through to ignore the case of `pattern`, a Rust one, with
+/// the flags `i` (`ignores`) and `x` (`spaced`), or with one of its own such as `(?i)`; 0 when it
+/// does not ignore case. An error when they are too many.
+fn folded(pattern: &str, ignores: bool, spaced: bool) -> Result<usize, String> {
+    if !(ignores || pattern.contains('(') && pattern.contains('?'))
+        || !(pattern.contains('[') || pattern.contains(r"\p") || pattern.contains(r"\P"))
+    {
+        return Ok(0);
+    }
+    // Read as the library reads it, so that nothing is taken for something else.
+    let Ok(tree) = ParserBuilder::new()
+        .ignore_whitespace(spaced)
+        .build()
+        .parse(pattern)
+    else {
+        // It says itself what is wrong.
+        return Ok(0);
+    };
+    let (total, flagged) = ast::visit(
+        &tree,
+        Folding {
+            total: 0,
+            open: Vec::new(),
+            ignores,
+        },
+    )?;
+    if !flagged {
+        return Ok(0);
+    }
+    if total > MOST_FOLDED {
+        return Err("the pattern has too many large classes to ignore the case of".to_owned());
+    }
+    Ok(total)
+}
+
+/// Adds up the sizes of the classes of a pattern.
+struct Folding {
+    total: usize,
+    /// The size of each class that is open, with those in it.
+    open: Vec<usize>,
+    ignores: bool,
+}
+
+impl Folding {
+    fn add(&mut self, size: usize) {
+        match self.open.last_mut() {
+            Some(open) => *open = (*open + size).min(ALL),
+            None => self.total = self.total.saturating_add(size),
+        }
+    }
+
+    fn close(&mut self, negated: bool) {
+        let size = self.open.pop().unwrap_or(0);
+        self.total = self.total.saturating_add(size);
+        if !self.open.is_empty() {
+            // What it leaves out is few, and what it has is many for those around it.
+            self.add(if negated { ALL } else { size });
+        }
+    }
+
+    fn flags(&mut self, flags: &ast::Flags) {
+        self.ignores |= flags.flag_state(ast::Flag::CaseInsensitive) == Some(true);
+    }
+}
+
+fn unicode_size(class: &ast::ClassUnicode) -> usize {
+    use ast::ClassUnicodeKind::{Named, NamedValue, OneLetter};
+    let first = match &class.kind {
+        OneLetter(c) => Some(*c),
+        Named(name) if name.len() <= 2 => name.chars().next(),
+        Named(_) | NamedValue { .. } => None,
+    };
+    if !class.is_negated() && first.is_some_and(|c| "LMNPSZ".contains(c)) {
+        WORDS
+    } else {
+        ALL
+    }
+}
+
+impl ast::Visitor for Folding {
+    type Output = (usize, bool);
+    type Err = String;
+
+    fn finish(self) -> Result<(usize, bool), String> {
+        Ok((self.total, self.ignores))
+    }
+
+    fn visit_pre(&mut self, tree: &Ast) -> Result<(), String> {
+        match tree {
+            Ast::Flags(set) => self.flags(&set.flags),
+            Ast::Group(group) => {
+                if let Some(flags) = group.flags() {
+                    self.flags(flags);
+                }
+            }
+            Ast::ClassUnicode(class) => self.add(unicode_size(class)),
+            Ast::ClassBracketed(_) => self.open.push(0),
+            _ => (),
+        }
+        Ok(())
+    }
+
+    fn visit_post(&mut self, tree: &Ast) -> Result<(), String> {
+        if let Ast::ClassBracketed(class) = tree {
+            self.close(class.negated);
+        }
+        Ok(())
+    }
+
+    fn visit_class_set_item_pre(&mut self, item: &ast::ClassSetItem) -> Result<(), String> {
+        use ast::{ClassPerlKind, ClassSetItem as Item};
+        match item {
+            Item::Empty(_) | Item::Union(_) => (),
+            Item::Literal(_) => self.add(1),
+            Item::Range(range) => {
+                let (from, to) = (range.start.c, range.end.c);
+                if !CASELESS.iter().any(|(a, b)| *a <= from && to <= *b) {
+                    self.add((to as usize).saturating_sub(from as usize) + 1);
+                }
+            }
+            Item::Ascii(class) => self.add(if class.negated { ALL } else { 128 }),
+            Item::Unicode(class) => self.add(unicode_size(class)),
+            Item::Perl(class) => self.add(match class.kind {
+                _ if class.negated => ALL,
+                ClassPerlKind::Word => WORDS,
+                ClassPerlKind::Digit | ClassPerlKind::Space => 1,
+            }),
+            Item::Bracketed(_) => self.open.push(0),
+        }
+        Ok(())
+    }
+
+    fn visit_class_set_item_post(&mut self, item: &ast::ClassSetItem) -> Result<(), String> {
+        if let ast::ClassSetItem::Bracketed(class) = item {
+            self.close(class.negated);
+        }
+        Ok(())
+    }
+
+    /// Both sides of `--` are gone through before the class around them is.
+    fn visit_class_set_binary_op_post(
+        &mut self,
+        _: &ast::ClassSetBinaryOp,
+    ) -> Result<(), String> {
+        let sides = self.open.last().copied().unwrap_or(0);
+        self.total = self.total.saturating_add(sides);
+        Ok(())
+    }
 }
 
 /// The XPath regular expression `pattern` with `flags` among `s`, `m`, `i`, `x` and `q`; the
 /// error says what is wrong with it.
 pub fn compile_pattern(pattern: &str, flags: Option<&str>) -> Result<Regex, String> {
     compile_pattern_within(pattern, flags, REGEX_SIZE_LIMIT)
+}
+
+/// Whether [`compile_quick_pattern`] takes the pattern: one that is compiled again for each part
+/// of the work must not take long to read. One with a fault is quick to refuse.
+pub fn is_quick_pattern(pattern: &str, flags: Option<&str>) -> bool {
+    !builder(pattern, flags).is_ok_and(|(_, read)| read > QUICK_TO_READ)
+}
+
+const QUICK_TO_READ: usize = 1 << 20;
+
+/// [`compile_pattern`] of a pattern that [`is_quick_pattern`].
+pub fn compile_quick_pattern(pattern: &str, flags: Option<&str>) -> Result<Regex, String> {
+    if is_quick_pattern(pattern, flags) {
+        compile_pattern(pattern, flags)
+    } else {
+        Err("the pattern takes too long to read".to_owned())
+    }
 }
 
 /// [`compile_pattern`] that takes at most `limit` bytes when compiled.
@@ -191,7 +308,8 @@ pub fn compile_kept_pattern(
     limit: usize,
 ) -> Result<(Regex, usize), String> {
     let (mut builder, read) = builder(pattern, flags)?;
-    let mut bytes = (limit / 256).max(1);
+    // Each try reads the pattern again.
+    let mut bytes = (limit / 256).max(read).max(1);
     loop {
         bytes = bytes.min(limit);
         match builder.size_limit(bytes).build() {
@@ -222,14 +340,13 @@ fn builder(pattern: &str, flags: Option<&str>) -> Result<(RegexBuilder, usize), 
         }
         (regex::escape(pattern).into(), 0)
     } else {
-        // The library also reads flags in the pattern.
-        rust_pattern(
-            pattern,
-            spaced,
-            flags.contains('i') || pattern.contains("(?"),
-        )?
+        let pattern = rust_pattern(pattern, spaced)?;
+        let folded = folded(&pattern, flags.contains('i'), spaced)?;
+        (pattern, folded)
     };
-    let read = 64 * pattern.len() + folded / 4;
+    // A class of all characters counts as 1 MB, for the 6 ms it takes: so the limit of what is kept
+    // bounds the time of many patterns too.
+    let read = 64 * pattern.len() + folded;
     let mut builder = RegexBuilder::new(&pattern);
     builder.ignore_whitespace(spaced);
     for flag in flags.chars() {
@@ -246,7 +363,7 @@ fn builder(pattern: &str, flags: Option<&str>) -> Result<(RegexBuilder, usize), 
 
 #[cfg(test)]
 mod tests {
-    use super::{compile_kept_pattern, compile_pattern};
+    use super::{compile_kept_pattern, compile_pattern, compile_quick_pattern};
 
     #[test]
     fn patterns_are_xpaths() {
@@ -309,11 +426,17 @@ mod tests {
                 assert!(compile_kept_pattern(&pattern, Some(flags), 10 << 20).is_err());
             }
         }
-        let nested = format!("{}a-\u{10FFFF}{}", "[b".repeat(200), "]".repeat(200));
+        let nested = format!("{}a-\u{10FFFF}{}", "[b".repeat(100), "]".repeat(100));
         for (pattern, flags) in [
             ("[ -\u{10FFFF}]".repeat(10_000), "i"),
             (r"\P{Lu}".repeat(10_000), "i"),
             (format!("(?i){}", "[ -\u{10FFFF}]".repeat(10_000)), ""),
+            (format!("(?i:{})", "[ -\u{10FFFF}]".repeat(10_000)), ""),
+            (format!("(?s-m:a(?i:{}))", "[ -\u{10FFFF}]".repeat(10_000)), ""),
+            (format!("( ?i){}", "[ -\u{10FFFF}]".repeat(10_000)), "x"),
+            ("[]a-\u{10FFFF}]".repeat(10_000), "i"),
+            ("[^]a-\u{10FFFF}]".repeat(10_000), "i"),
+            ("[a-z-[ -\u{10FFFF}]]".repeat(10_000), "i"),
             (nested.repeat(50), "i"),
             ("[b[^a]]".repeat(10_000), "i"),
             (r"[a\W]".repeat(10_000), "i"),
@@ -342,6 +465,10 @@ mod tests {
         let (small, large) = (of("^a").unwrap().1, of(r"^\c{8}").unwrap().1);
         assert!(small < large, "{small} {large}");
         assert!(of(r"\c{5000}").is_err());
+        let folded = compile_kept_pattern("(?i)[ -\u{10FFFF}]", None, 1 << 20);
+        assert!(folded.unwrap().1 > 1 << 20);
+        assert!(compile_quick_pattern("[ -\u{10FFFF}]", Some("i")).is_err());
+        assert!(compile_quick_pattern(r"^\i\c*$", Some("i")).is_ok());
     }
 
     /// `\i` and `\c` have the characters of XML names, whatever the flag.
