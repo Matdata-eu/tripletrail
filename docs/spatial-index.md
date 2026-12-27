@@ -254,8 +254,8 @@ explain output shows the decision as `join ?a (n rows) x ?b (m rows) on term ids
 the sweep join turned off, on Oxigraph's store or with a query dataset, joins go the `VALUES`
 way described above. A join inside `GRAPH <g> { … }` is planned as the join of two patterns that
 each name the graph, and so on ids. For `GRAPH ?g { … }` only the tests are taken out: its two
-sides must come from the same graph, so the join finds the pairs of geometries in the index and
-the evaluation keeps those of one graph. On a synthetic graph of 90 multipolygons of up to
+sides must come from the same graph, so the join reads the geometries each side takes over all
+graphs, pairs those, and the evaluation keeps the pairs of one graph. On a synthetic graph of 90 multipolygons of up to
 10,000 vertices (147,000 characters of WKT) and 11,000 lines, each in three CRSs, in 30 named graphs read as the union
 default graph (`cargo run --release -p tripletrail --example contains_join`, with
 `GRAPHS=30`), the `sfContains` join of the EPSG:25832 literals took 0.45 s on 4 cores, where it
