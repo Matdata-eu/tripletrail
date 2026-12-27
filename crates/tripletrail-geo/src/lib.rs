@@ -6,6 +6,8 @@
 //! the pre-parsed geometry store of the architecture until the own storage layer exists.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// What a library crate has to say goes through `tripletrail_geo::messages` (#2238).
+#![cfg_attr(not(test), deny(clippy::print_stderr, clippy::print_stdout))]
 
 mod accessor;
 mod collections;
@@ -27,6 +29,7 @@ mod hull3d;
 mod jena;
 mod letters;
 mod literal;
+pub mod messages;
 mod mixed;
 pub mod mvt;
 mod national;

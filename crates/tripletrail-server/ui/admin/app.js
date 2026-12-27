@@ -1071,7 +1071,7 @@
       const misses = rows.reduce((a, { d }) => a + (d.resultCache?.misses || 0), 0);
       const total = perMinute(prev, now, "");
       stats($("#server-stats"), [
-        ["Version", info.version, info.edition === "enterprise" ? "Enterprise" : "open core", "The TripleTrail release this server runs."],
+        ["Version", info.version || "hidden", info.edition === "enterprise" ? "Enterprise" : "open core", "The TripleTrail release this server runs."],
         ["Uptime", fmtDuration(info.uptime), null, "Time since the server started."],
         ["Memory in use", fmtBytes(info.residentBytes), info.memoryLimit ? "of " + fmtBytes(info.memoryLimit) : "no limit set",
           "Resident memory of the server, against --memory-limit."],

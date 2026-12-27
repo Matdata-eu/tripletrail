@@ -1,8 +1,8 @@
 //! A write of records that the check of the shapes refuses (#625, decision record 0022): its
 //! violations as the errors that these writes answer with, by key where they are of the record.
 
-use super::ApiSet;
 use super::write::{Plan, constraint_name, default_message, field_at};
+use super::{ApiSet, sentence};
 use crate::{HttpError, Reply, View, on_violation};
 use serde_json::{Map, Value, json};
 use tripletrail::oxigraph::model::Term;
@@ -93,9 +93,21 @@ fn error(v: &SeenViolation<'_>, writes: &[(&ApiSet, &Plan)], lang: &str) -> (Opt
         let json = crate::ogc::value(value).unwrap_or_else(|| value.to_string().into());
         e.insert("value".into(), json);
     }
-    e.insert("constraint".into(), constraint_name(v.component()).into());
-    let message =
-        on_violation::message(v, lang).map_or_else(|| default_message(&e), ToOwned::to_owned);
+    let constraint = constraint_name(v.component());
+    let field = field.map(|(_, field)| field);
+    let name = sentence::name(field, None, v.result_path(), lang);
+    let message = on_violation::message(v, lang).map_or_else(
+        || {
+            let asks = field.map_or(&[][..], |f| f.asks.as_slice());
+            sentence::sentence(&constraint, asks, name.as_deref(), v.value)
+                .unwrap_or_else(|| default_message(&constraint))
+        },
+        ToOwned::to_owned,
+    );
+    e.insert("constraint".into(), constraint.into());
+    if let Some(name) = name {
+        e.insert("name".into(), name.into());
+    }
     e.insert("message".into(), message.into());
     e.insert("shape".into(), v.shape().to_string().into());
     // Else the write that names the resource, as one that uses what another record has.
