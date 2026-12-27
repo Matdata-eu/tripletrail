@@ -857,6 +857,21 @@ fn values(views: [&[Quad]; 2]) -> BTreeSet<String> {
         .collect()
 }
 
+/// The names of the properties that resources of each class have in `views`, by class, as
+/// [`value`] writes them.
+fn properties(views: [&[Quad]; 2]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for view in views {
+        for class in view.iter().filter(|q| q.p == "a") {
+            let its = view.iter().filter(|q| q.s == class.s);
+            let names = its.map(|q| value(q.p.rsplit(':').next().unwrap_or_default()));
+            let name = class.o.trim_start_matches("ex:").to_owned();
+            out.entry(name).or_default().extend(names);
+        }
+    }
+    out
+}
+
 /// What each caller got, by the request's place in the list.
 type Answers = BTreeMap<(usize, usize), Answer>;
 
@@ -864,6 +879,9 @@ type Answers = BTreeMap<(usize, usize), Answer>;
 struct Before {
     answers: Answers,
     seen: [BTreeSet<String>; 2],
+    /// The properties of each class that each caller could read or can now: a request refused
+    /// before the write, for a class that was not there, has no earlier answer to name them.
+    properties: [BTreeMap<String, BTreeSet<String>>; 2],
 }
 
 /// The differences between the server with everything and those with each caller's view, and
@@ -893,8 +911,20 @@ fn differences(
                     // The first caller again last: what the second one asked must not be what
                     // it gets.
                     for i in [0, 1, 0] {
-                        let old =
-                            before.and_then(|b| Some((b.answers.get(&(i, place))?, &b.seen[i])));
+                        let old = before.and_then(|b| {
+                            let answer = b.answers.get(&(i, place))?;
+                            let mut seen = b.seen[i].clone();
+                            if answer.0 != 200 {
+                                let path = decoded(&requests[place].1);
+                                let asked = |class: &str| {
+                                    format!("{path} ").contains(&format!("={class} "))
+                                };
+                                let its = b.properties[i].iter().filter(|(c, _)| asked(c));
+                                seen.extend(its.flat_map(|(_, names)| names.clone()));
+                            }
+                            Some((answer, seen))
+                        });
+                        let old = old.as_ref().map(|(a, seen)| (*a, seen));
                         match agreed(all, views, &requests[place], i, old) {
                             Ok(answer) => {
                                 out.lock().unwrap().1.insert((i, place), answer);
@@ -1127,8 +1157,12 @@ fn run(seed: u64, part: usize) -> Vec<String> {
         write(server, &new, &[]);
         write(server, &without(&view, &had), &without(&had, &view));
     }
-    let seen = [0, 1].map(|i| values([&views[i], &policies[i].view(&now, CALLERS[i].2)]));
-    let before = Before { answers, seen };
+    let after = [0, 1].map(|i| policies[i].view(&now, CALLERS[i].2));
+    let before = Before {
+        answers,
+        seen: [0, 1].map(|i| values([&views[i], &after[i]])),
+        properties: [0, 1].map(|i| properties([&views[i], &after[i]])),
+    };
     update(&all, &new, &gone);
     out.extend(differences(&all, &servers, &some, Some(&before)).0);
     if !out.is_empty() {
