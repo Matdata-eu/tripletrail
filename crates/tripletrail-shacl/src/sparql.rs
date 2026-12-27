@@ -12,6 +12,7 @@
 use crate::ShaclError;
 use crate::graph::DataGraph;
 use crate::path::Path;
+use crate::report::ValidationResult;
 use crate::validate::SPARQL_BATCH;
 use crate::vocab::sh;
 use oxigraph::model::{BlankNode, NamedNode, NamedNodeRef, Term, Triple};
@@ -43,6 +44,14 @@ pub trait Evaluator: Sync {
     fn hold(&self, _row: &QuerySolution) -> Result<(), String> {
         Ok(())
     }
+
+    /// Counts one more result that is kept, or says why the run may not keep more.
+    fn hold_result(&self, _result: &ValidationResult<'_>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Counts a result of [`Evaluator::hold_result`] no longer.
+    fn release_result(&self, _result: &ValidationResult<'_>) {}
 
     /// Counts one more triple that a rule made, or says why the rules may not keep more.
     fn hold_triple(&self, _triple: &Triple) -> Result<(), String> {

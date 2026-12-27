@@ -1212,8 +1212,9 @@ pub(crate) fn route(
             if let tripletrail::oxigraph::model::GraphName::NamedNode(g) = &data {
                 crate::graph_exists(&entry.engine, g)?;
             }
+            let engine = crate::with_query_memory(entry.engine.clone(), &context.limits, None);
             let target = crate::reason::Target {
-                engine: &entry.engine,
+                engine: &engine,
                 shapes,
                 data,
                 timeout: context.limits.timeout(asked),

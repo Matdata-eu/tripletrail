@@ -5792,13 +5792,9 @@ fn shacl_service(
     let data = graph
         .as_ref()
         .map_or(GraphNameRef::DefaultGraph, |g| g.as_ref().into());
-    let mut triples = Vec::new();
-    engine
-        .validate_graph_report(&shapes, data, union, focus.as_ref(), &mut |t| {
-            triples.push(t)
-        })
-        .map_err(crate::reason::shacl_error)?;
-    crate::reason::rdf_reply(out, &triples)
+    crate::reason::report_reply(&engine, out, |engine, sink| {
+        engine.validate_graph_report(&shapes, data, union, focus.as_ref(), sink)
+    })
 }
 
 /// The memory a triple of a shapes graph takes, besides its texts: the graph has six indexes, and

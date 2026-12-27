@@ -969,7 +969,7 @@ restart, a copy, a snapshot and a store backup keep it, and after a
 |---|---|
 | `422` | the write adds a violation, or leaves the shapes impossible to read |
 | `413` | a load of more than 100,000 triples, which can't be checked in one request. Load it into a new dataset, validate that and swap the alias, or set `onViolation=flag` for the load |
-| `503` | the check took longer than the request's time limit |
+| `503` | the check took longer than the request's time limit, or needed more than the [query memory](#running-it-in-production) |
 
 The `422` is `application/problem+json`. It lists at most 100 violations; `resultCount` counts
 them all:
@@ -3892,7 +3892,9 @@ version.
   own: the rows of a GeoParquet file, and the triples of a `CONSTRUCT` as RDF/JSON. The other
   formats go out row by row. In a SHACL validation the triples that rules make and the
   solutions of SPARQL constraints count together, and an inference counts the triples of its
-  rules. An `ORDER BY` under a `LIMIT`
+  rules. The report of a validation counts on its own, as the text that is sent: one that does
+  not fit fails with 503, and is never cut short. With JSON, `limit=` lists fewer results and
+  still counts them all. An `ORDER BY` under a `LIMIT`
   holds only about twice the rows the `LIMIT` and `OFFSET` read (#874). These parts of the
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
@@ -7308,7 +7310,8 @@ the data conforms, in Turtle or the format `Accept` or `format=` asks for.
 - Shapes that do not parse are a `400`, shapes that do not compile a `422`, another method
   than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query: a validation
   that runs longer stops with a `503`, and one whose client closes the connection stops too.
-  The time to parse the shapes counts, and the shapes count against the query memory.
+  The time to parse the shapes counts, and the shapes count against the query memory. So does
+  the report: one that does not fit is a `503` that names the limit, never a part of the report.
 - The data is read from one snapshot of the store, taken when the validation starts. Writes
   go on while it runs and it does not see them (it does not hold the store's dictionary lock
   for the run). The same holds for `/$/datasets/{name}/validate`.

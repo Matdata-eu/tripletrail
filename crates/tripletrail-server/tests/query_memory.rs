@@ -291,3 +291,118 @@ fn a_validation_past_the_query_memory_is_a_503() {
         assert_eq!(validate(what).0, 200);
     }
 }
+
+/// The report of a validation counts too, on every route that gives one: whole when it fits,
+/// and else a 503 that says which limit.
+#[test]
+fn a_report_past_the_query_memory_is_a_503() {
+    const THINGS: usize = 3_000;
+    let _one = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    let things: String = (0..THINGS)
+        .map(|i| format!("<urn:s{i}> a <urn:Thing> ; <urn:p> \"the text of thing {i}\" .\n"))
+        .collect();
+    let property = "sh:property [ sh:path <urn:p> ; sh:maxLength 3 ]";
+    let shapes = format!(
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         <urn:Shape> a sh:NodeShape ; sh:targetClass <urn:Thing> ; {property} , [ \
+         sh:path <urn:p> ; sh:maxLength 4 ] ."
+    );
+    let engine = || {
+        let engine = Engine::new_tripletrail();
+        let graph = tripletrail::oxigraph::model::NamedNode::new_unchecked("urn:shapes");
+        engine
+            .load_into(graph, RdfFormat::Turtle, shapes.as_bytes())
+            .unwrap();
+        engine
+    };
+    let full = engine();
+    full.load(RdfFormat::Turtle, things.as_bytes()).unwrap();
+    let dir = tripletrail_testdir::tempdir("report-memory");
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("ds".to_owned(), full), ("strict".to_owned(), engine())],
+        Options {
+            threads: 2,
+            location: Some(dir.join("data")),
+            admin_token: Some("token".to_owned()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let ask = |method: &str, path: &str, accept: &str, body: &str| {
+        let sent = ureq::request(method, &format!("{base}/{path}"))
+            .set("Authorization", "Bearer token")
+            .set("Content-Type", "text/turtle")
+            .set("Accept", accept)
+            .send_string(body);
+        match sent {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let on_dataset = "$/datasets/ds/validate?shapes=urn:shapes&limit=100000";
+    let (triples, json) = ("application/n-triples", "application/json");
+    let routes = [
+        ("ds/shacl", triples, shapes.as_str()),
+        (on_dataset, triples, ""),
+        (on_dataset, json, ""),
+    ];
+    for (path, accept, body) in routes {
+        tripletrail::set_query_memory(1 << 20);
+        let (status, message) = ask("POST", path, accept, body);
+        assert_eq!(status, 503, "{message}");
+        for part in ["more memory than its limit", "1048576", "--query-memory"] {
+            assert!(message.contains(part), "{message}");
+        }
+        // Within the limit it is the report there is without one.
+        let count = |limit: usize| {
+            tripletrail::set_query_memory(limit);
+            let (status, text) = ask("POST", path, accept, body);
+            assert_eq!(status, 200, "{text}");
+            if accept == triples {
+                return text.matches("#result> ").count();
+            }
+            let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
+            // The keys keep their order.
+            assert_eq!(answer.to_string(), text);
+            assert_eq!(answer["resultCount"], 2 * THINGS);
+            assert_eq!(answer["truncated"], false);
+            assert_eq!(answer["conforms"], false);
+            answer["results"].as_array().unwrap().len()
+        };
+        assert_eq!(count(64 << 20), 2 * THINGS);
+        assert_eq!(count(0), 2 * THINGS);
+    }
+    // A list of a few of them needs little, and still counts them all.
+    tripletrail::set_query_memory(1 << 20);
+    let few = "$/datasets/ds/validate?shapes=urn:shapes&limit=10";
+    let (status, text) = ask("POST", few, json, "");
+    assert_eq!(status, 200, "{text}");
+    let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(answer["resultCount"], 2 * THINGS);
+    assert_eq!(answer["results"].as_array().unwrap().len(), 10);
+    assert_eq!(answer["truncated"], true);
+
+    // A write that is refused lists few of its violations and counts them all.
+    let file = "$/datasets/strict/shapes/files/things.ttl";
+    assert!(ask("PUT", file, "*/*", &shapes).0 < 300);
+    let refuse = "$/datasets/strict/on-violation?onViolation=refuse";
+    let (status, text) = ask("POST", refuse, "*/*", "");
+    assert_eq!(status, 200, "{text}");
+    tripletrail::set_query_memory(8 << 20);
+    let (status, text) = ask("POST", "strict/data", json, &things);
+    assert_eq!(status, 422, "{text}");
+    let answer: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(answer["resultCount"], 2 * THINGS);
+    // One node with very many of them is past the limit; nothing is written.
+    let values: Vec<String> = (0..20_000).map(|i| format!("\"value {i}\"")).collect();
+    let one = format!("<urn:one> a <urn:Thing> ; <urn:p> {} .", values.join(", "));
+    let (status, message) = ask("POST", "strict/data", json, &one);
+    assert_eq!(status, 503, "{message}");
+    assert!(message.contains("more memory than its limit"), "{message}");
+    tripletrail::set_query_memory(0);
+    let (_, text) = ask("GET", "strict/data?default", triples, "");
+    assert_eq!(text, "");
+}

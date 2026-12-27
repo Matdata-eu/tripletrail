@@ -1,0 +1,1 @@
+- **Validation:** the report of a SHACL validation counts against `--query-memory`, and takes less memory. One that does not fit answers `503` and names the limit.

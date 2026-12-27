@@ -15,6 +15,9 @@ use rustc_hash::FxHashSet;
 /// per SHACL-SPARQL constraint.
 const BATCH: usize = 4096;
 
+/// About how many violations of a batch are held at once, to look which are new.
+const HELD: usize = 4096;
+
 /// One violation a change adds.
 #[derive(Debug)]
 pub struct Added<'a> {
@@ -74,30 +77,28 @@ impl Shapes {
                 if cancelled() {
                     return Err(ShaclError::Cancelled);
                 }
-                let mut new = violations(after, foci, shape);
-                // Those the same shape gave before first: nearly all there are in data with old
-                // errors. Then those another shape gave, for a node that became a target of
-                // this one.
-                let others = before.targeted().iter().filter(|&&s| s != shape);
-                for &earlier in std::iter::once(&shape).chain(others) {
-                    if new.is_empty() {
-                        break;
+                after.prefetch_for(shape, foci);
+                let mut new = Vec::new();
+                for (i, focus) in foci.iter().enumerate() {
+                    violations(after, focus, shape, &mut |v| {
+                        if after.hold_result(&v.added.result) {
+                            new.push(v);
+                        }
+                    });
+                    if new.len() < HELD && i + 1 < foci.len() {
+                        continue;
                     }
-                    let mut failing: Vec<Term> =
-                        new.iter().map(|v| v.added.judged.clone()).collect();
-                    failing.dedup();
-                    failing.retain(|f| before.is_focus_node(f, earlier));
-                    let known: FxHashSet<(Term, u128)> = violations(before, &failing, earlier)
-                        .into_iter()
-                        .map(|v| (v.added.judged, v.key))
-                        .collect();
-                    new.retain(|v| !known.contains(&(v.added.judged.clone(), v.key)));
-                }
-                for Violation { key, added } in new {
-                    if found.insert(key) {
-                        out.count += 1;
-                        if out.results.len() < limit {
-                            out.results.push(added);
+                    let mut new = std::mem::take(&mut new);
+                    for v in &new {
+                        after.release_result(&v.added.result);
+                    }
+                    only_new(&mut new, before, shape);
+                    for Violation { key, added } in new {
+                        if found.insert(key) {
+                            out.count += 1;
+                            if out.results.len() < limit {
+                                out.results.push(added);
+                            }
                         }
                     }
                 }
@@ -116,22 +117,46 @@ struct Violation<'a> {
     added: Added<'a>,
 }
 
-/// The results of severity `sh:Violation` of `foci` for `shape`.
-fn violations<'a>(v: &Validator<'a>, foci: &[Term], shape: ShapeId) -> Vec<Violation<'a>> {
-    let mut out = Vec::new();
-    v.prefetch_for(shape, foci);
-    for focus in foci {
-        v.report_focus(focus, shape, &mut |result| {
-            if result.severity.as_ref() == sh::VIOLATION.into() {
-                out.push(Violation {
-                    key: result.key(),
-                    added: Added {
-                        judged: focus.clone(),
-                        result,
-                    },
-                });
-            }
-        });
+/// Leaves out the violations of `shape` that `before` has too: those the same shape gave there
+/// first, which are nearly all there are in data with old errors. Then those another shape
+/// gave, for a node that became a target of this one.
+fn only_new(new: &mut Vec<Violation<'_>>, before: &Validator<'_>, shape: ShapeId) {
+    let others = before.targeted().iter().filter(|&&s| s != shape);
+    for &earlier in std::iter::once(&shape).chain(others) {
+        if new.is_empty() {
+            break;
+        }
+        let mut failing: Vec<Term> = new.iter().map(|v| v.added.judged.clone()).collect();
+        failing.dedup();
+        failing.retain(|f| before.is_focus_node(f, earlier));
+        before.prefetch_for(earlier, &failing);
+        let mut known: FxHashSet<(Term, u128)> = FxHashSet::default();
+        for focus in &failing {
+            violations(before, focus, earlier, &mut |v| {
+                known.insert((v.added.judged, v.key));
+            });
+        }
+        new.retain(|v| !known.contains(&(v.added.judged.clone(), v.key)));
     }
-    out
+}
+
+/// The results of severity `sh:Violation` of `focus` for `shape`, whose constraints ran for it
+/// ([`Validator::prefetch_for`]).
+fn violations<'a>(
+    v: &Validator<'a>,
+    focus: &Term,
+    shape: ShapeId,
+    each: &mut dyn FnMut(Violation<'a>),
+) {
+    v.report_focus(focus, shape, &mut |result| {
+        if result.severity.as_ref() == sh::VIOLATION.into() {
+            each(Violation {
+                key: result.key(),
+                added: Added {
+                    judged: focus.clone(),
+                    result,
+                },
+            });
+        }
+    });
 }
