@@ -11,6 +11,10 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
 
 ### Changed
 
+- `ofn:daysBetween` counts as GraphDB does: whole days of 24 hours, never negative. From
+  `2019-01-01T10:00:00Z` to `2019-01-02T09:00:00Z` it gives 0, where it gave 1; the other way round
+  it gives 0 too, where it gave -1. `tt:daysBetween` still counts from date to date, negative when
+  the second is earlier (#2293).
 - A routing function answers `400` for a `tt:` parameter that it would ignore, such as
   `tt:constraint` on `pgr_breadthFirstSearch` or `tt:departure` on `tt:route` (#2477).
 - **Rust programs** that build a `PropertyProfile` themselves must give its new field
