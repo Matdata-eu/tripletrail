@@ -302,6 +302,26 @@ leave it open whether a node conforms, as with "a node that doesn't conform to t
 a node conforms: a violation is only reported when there is no doubt. Other validators may
 decide otherwise.
 
+### Compared with other validators
+
+The results are compared with Apache Jena's on hundreds of random and hand-written shapes and data
+([how](../crates/tripletrail/tests/shacl_jena/README.md)), and the ways to validate with each other:
+the command line, the server, and a dataset that
+[refuses writes](server.md#refusing-writes-that-break-the-shapes). They are the same but for these:
+
+- [Shapes that refer to themselves](#shapes-that-refer-to-themselves): Jena stops when it comes back
+  to a shape, and can miss a fault further on.
+- `sh:closed` on a property shape judges the values of its path, as the specification has it. Jena
+  judges the focus node.
+- `sh:minLength` and `sh:maxLength` count characters. Jena counts some, such as emoji, as two.
+- `sh:pattern` follows XPath: `$` is the very end of the text, `\d` is a digit of any script, and
+  the flag `q` takes the pattern as plain text.
+- Value ranges: `NaN` is in no range, a number with spaces around it is not a number, and a time
+  without a time zone has no order with an equal one that has one. Durations of different kinds are
+  compared when their order is certain: a day is less than a year.
+- `sh:lessThanOrEquals` on two values that have no order, such as two IRIs, is a result also when
+  they are the same.
+
 ### The report of a refused write
 
 A server dataset can [refuse the writes that break its
