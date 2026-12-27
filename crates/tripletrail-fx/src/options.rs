@@ -127,6 +127,8 @@ pub(crate) struct Needs {
     pub one_of: Vec<crate::database::OneOf>,
     /// Most rows a database source need read (see [`crate::database::Select::limit`]).
     pub limit: Option<usize>,
+    /// The triples after which a CSV source given in slices ends one, besides `slice.rows`.
+    pub slice_quads: Option<usize>,
     /// Rows the database source gave, set when it is read.
     pub rows_read: std::cell::Cell<usize>,
 }
