@@ -5332,6 +5332,13 @@ reader's shapes, and a limited caller sees only what it can read.
 - Every `/{ds}/search/…` endpoint takes `profile=` (IRIs, repeated or comma-separated, #1367):
   the classes and properties come from the shapes of those [profiles](#profiles-on-the-readers),
   and the `describe` links keep it.
+- `GET /{ds}/search/graphs?class=` (a class's `id` or IRI) lists where a new record of the class
+  can go (#2417), for the Records page's form and its import: `{"graphs": ["default", IRI, …],
+  "proposed": …}`. `graphs` are those the caller may add to, `default` for the default graph and
+  the first 1,000 named graphs. `proposed` is the graph that holds all records of the class the
+  caller sees, when it may add to it; else the default graph; else the only graph it may add to;
+  else it is left out. `graphs` is empty when there is nothing to choose: for a caller who may not
+  write, when the default graph is not the union of all graphs, and without named graphs.
 - `GET /{ds}/search/classes` answers `{"classes": [...]}`, with `"generatedShapes": false`
   beside them when the dataset shows only the classes with shapes (#1481). It lists the
   classes to search, in the order the **Records** and **Search** pages open on the first of
@@ -6505,6 +6512,8 @@ curl http://localhost:7878/kg/api/openapi.json
     id, message, errors, violations}`, with the batch's status. A row that changes a record also
     has `before`, the values that its cells replace, all of them, by key (`{}` when nothing
     changes), and `kept`, those of the keys with an empty cell; `?dry=true` writes nothing.
+    `"graph"` in the body is the named graph that the new records go to, when the default graph is
+    the union of all graphs (#2417); a record that a row changes stays in its own graph.
     `"decimal": "comma"` or `"point"` in the body is the decimal sign of the numbers (#2100).
     Without it, that is the comma when the cells are separated by `;` and a column of a key of
     numbers has values such as `23,689` and no other text. A key of numbers then takes `23,689`
@@ -6577,7 +6586,8 @@ curl http://localhost:7878/kg/api/openapi.json
   `sh:maxCount`, the profile) are not checked (#1196). The record's triples are in the default graph. When the default graph is the
   union of all graphs, the values a write removes go from every graph that holds them, new values
   go to the graph of the record's type triple, and a new record to the default graph or
-  `?graph=`. Removing an embedded blank node removes its triples too, and so does a `DELETE`, or a
+  `?graph=` (`graph` in an operation of a batch and in the body of an import). Removing an
+  embedded blank node removes its triples too, and so does a `DELETE`, or a
   `PATCH` that sets the key to `null`, for a blank node with no node shape or type (#2412). Those of the blank
   nodes below it go as well, from every graph that holds them, when nothing else links to them once the
   record's link is gone (in any graph, those the caller can't read too; a cycle among them

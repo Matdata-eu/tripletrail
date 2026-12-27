@@ -1179,6 +1179,12 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   did not change keep theirs), **Take theirs** opens the record as it is now.
 - A new record takes the IRI you give it, else one from the shape's `tts:iriTemplate`, else a
   `urn:uuid:` IRI.
+- On a dataset whose default graph is the union of its named graphs, **Stored in** names the graph
+  that a new record goes to. At first that is the graph that holds all records of the class you
+  see, so that colleagues who may read only that graph see the new one too. Otherwise it is the
+  default graph, or the one graph you may add to. Pick another in the list, which has the graphs
+  you may add to. A record that you change stays in its own graph, and a dataset without named
+  graphs shows nothing about this.
 - **Delete…** first says how many links from other resources would be left pointing at the
   record (the links you can see: those you may not read are not counted). A record of two classes,
   such as a room that is also a space, goes from both, with its geometry. When it has values that
@@ -1222,7 +1228,9 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
     are named above the rows. In a file with `;` between the cells they are read as numbers for a
     key of numbers, and the rows show them as they will be written (23.689). **Decimal sign of its
     numbers**, under the file in the first step, changes that; choose *comma* for a file with
-    commas between the cells, where `"1,234"` may also be a thousand. A row that breaks a
+    commas between the cells, where `"1,234"` may also be a thousand. When the dataset has
+    named graphs, **New records are stored in** above the rows names the graph they go to, chosen
+    as in the form of a new record. A row that breaks a
     shape is imported anyway and listed under Validation. **All**, **New**, **Changed**, **No
     change** (when there are any), **Needs a fix** and **Breaks a shape** keep those rows. Rows are written in one transaction, so a row
     that needs a fix holds back the others: **Skip the rows that need a fix** (on at first) leaves
