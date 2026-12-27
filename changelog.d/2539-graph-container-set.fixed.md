@@ -1,0 +1,1 @@
+- A JSON-LD document with a `@set` or `@list` as the value of a term with `"@container": "@graph"` is read, instead of ending in an internal error (#2539).

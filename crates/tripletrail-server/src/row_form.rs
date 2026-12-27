@@ -6,7 +6,8 @@
 //! with only a path (properties to hide) or conditions: property shapes (all of them must hold)
 //! and `sh:or` lists of `[ sh:property … ]` ("any of" groups). A condition is a path (an IRI, or
 //! a list of two IRIs or more) with one of `sh:hasValue sg:requestingAgent` (agent),
-//! `sh:hasValue` (equals), `sh:in` (in), `sh:minCount 1` (exists) or `sh:maxCount 0` (absent).
+//! `sh:hasValue` (equals), `sh:in` (in), `sh:maxInclusive` (up to), `sh:minCount 1` (exists) or
+//! `sh:maxCount 0` (absent).
 
 use crate::policy::SG;
 use serde_json::{Value, json};
@@ -89,7 +90,9 @@ fn condition(node: &Term, triples: &[Triple]) -> Option<Value> {
     for t in triples.iter().filter(|t| t.subject == node) {
         match t.predicate.as_str().strip_prefix(SH)? {
             "path" if path.is_none() => path = Some(path_of(&t.object, triples)?),
-            "hasValue" | "in" | "minCount" | "maxCount" if test.is_none() => test = Some(t),
+            "hasValue" | "in" | "maxInclusive" | "minCount" | "maxCount" if test.is_none() => {
+                test = Some(t)
+            }
             _ => return None,
         }
     }
@@ -102,6 +105,10 @@ fn condition(node: &Term, triples: &[Triple]) -> Option<Value> {
         ("hasValue", v) => {
             let (value, kind, _) = value(v)?;
             Some(json!({ "path": path, "op": "equals", "value": value, "valueKind": kind }))
+        }
+        ("maxInclusive", v @ Term::Literal(_)) => {
+            let (value, kind, _) = value(v)?;
+            Some(json!({ "path": path, "op": "upTo", "value": value, "valueKind": kind }))
         }
         ("in", list_head) => {
             let values = list(list_head, triples)?
@@ -170,6 +177,8 @@ fn value(term: &Term) -> Option<(String, &'static str, bool)> {
                 "boolean" => (matches!(v, "true" | "false"), "literal"),
                 "integer" => (number(v, false), "literal"),
                 "decimal" => (number(v, true), "literal"),
+                "date" => (day(v).is_some_and(zone), "date"),
+                "dateTime" => (moment(v), "dateTime"),
                 _ => (false, "literal"),
             };
             // The page trims a value, and writes no empty one. Its trim (JavaScript's) also
@@ -179,6 +188,43 @@ fn value(term: &Term) -> Option<(String, &'static str, bool)> {
         }
         _ => None,
     }
+}
+
+/// What follows the day (`2027-01-31`) that `v` starts with, as the page's `DATE` reads it.
+fn day(v: &str) -> Option<&str> {
+    let (day, rest) = v.split_at_checked(10)?;
+    like(day, "0000-00-00").then_some(rest)
+}
+
+/// Whether `v` is a day, `T`, a time and perhaps parts of a second and a zone.
+fn moment(v: &str) -> bool {
+    let Some((time, rest)) = day(v).and_then(|v| v.split_at_checked(9)) else {
+        return false;
+    };
+    let rest = match rest.strip_prefix('.') {
+        Some(parts) => {
+            let zone = parts.trim_start_matches(|c: char| c.is_ascii_digit());
+            if zone.len() == parts.len() {
+                return false;
+            }
+            zone
+        }
+        None => rest,
+    };
+    like(time, "T00:00:00") && zone(rest)
+}
+
+fn zone(v: &str) -> bool {
+    matches!(v, "" | "Z") || like(v, "+00:00") || like(v, "-00:00")
+}
+
+/// Whether `v` is `form` with any digit for each `0`.
+fn like(v: &str, form: &str) -> bool {
+    v.len() == form.len()
+        && v.bytes().zip(form.bytes()).all(|(b, f)| match f {
+            b'0' => b.is_ascii_digit(),
+            f => b == f,
+        })
 }
 
 fn iri(term: &Term) -> Option<String> {
@@ -342,5 +388,64 @@ mod tests {
         assert_eq!(condition("Mixed")["value"], "25\nA1\ntrue");
         assert_eq!(condition("Mixed")["valueKind"], "string");
         assert_eq!(condition("Number")["valueKind"], "literal");
+    }
+
+    /// The page's templates (enterprise#329): every rule that one makes opens in the builder.
+    #[test]
+    fn the_rules_of_the_templates_have_a_form() {
+        let file: Value =
+            serde_json::from_str(include_str!("../ui/test/policy-templates.json")).unwrap();
+        let id = file["shape"].as_str().unwrap();
+        for case in file["cases"].as_array().unwrap() {
+            let form = form_of(case["turtle"].as_str().unwrap(), id);
+            assert!(form.is_some(), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn dates_have_a_form_when_the_page_would_write_them_the_same() {
+        let condition = |value: &str| {
+            let turtle = format!(
+                "@prefix sh: <http://www.w3.org/ns/shacl#> .
+                 @prefix xsd: <{XSD}> .
+                 <http://e/S> a sh:NodeShape ; sh:targetClass <http://e/C> ;
+                   sh:property [ sh:path <http://e/d> ; sh:maxInclusive {value} ] ."
+            );
+            form_of(&turtle, "http://e/S").map(|f| f["conditions"][0].clone())
+        };
+        for (value, text, kind) in [
+            ("\"2027-01-31\"^^xsd:date", "2027-01-31", "date"),
+            ("\"2027-01-31+01:00\"^^xsd:date", "2027-01-31+01:00", "date"),
+            (
+                "\"2027-01-31T10:00:00Z\"^^xsd:dateTime",
+                "2027-01-31T10:00:00Z",
+                "dateTime",
+            ),
+            (
+                "\"2027-01-31T10:00:00.25-05:30\"^^xsd:dateTime",
+                "2027-01-31T10:00:00.25-05:30",
+                "dateTime",
+            ),
+            ("\"2027-01-31\"", "2027-01-31", "literal"),
+            ("120", "120", "literal"),
+        ] {
+            assert_eq!(
+                condition(value),
+                Some(
+                    json!({ "path": ["http://e/d"], "op": "upTo", "value": text, "valueKind": kind })
+                )
+            );
+        }
+        for value in [
+            "<http://e/x>",
+            "\"soon\"^^xsd:date",
+            "\"12027-01-31\"^^xsd:date",
+            "\"2027-01-31é\"^^xsd:date",
+            "\"2027-01-31T10:00\"^^xsd:dateTime",
+            "\"2027-01-31T10:00:00.Z\"^^xsd:dateTime",
+            "\"2027\"^^xsd:gYear",
+        ] {
+            assert_eq!(condition(value), None, "{value}");
+        }
     }
 }

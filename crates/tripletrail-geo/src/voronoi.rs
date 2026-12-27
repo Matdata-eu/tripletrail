@@ -73,6 +73,10 @@ fn extent(sites: &[Coord<f64>], extend: Option<Rect<f64>>) -> Option<Rect<f64>> 
         .then(|| Rect::new(min, max))
 }
 
+/// The corners are kept by squares of so many times the difference that rounding makes: nearly all
+/// lie well inside of one.
+const SQUARE: f64 = 256.0;
+
 /// Gives corners that differ by rounding only one position, so that cells meet exactly.
 struct Corners {
     size: f64,
@@ -82,10 +86,12 @@ struct Corners {
 
 impl Corners {
     fn id(&mut self, c: Coord<f64>, origin: Coord<f64>) -> usize {
-        let key = |v: f64| (v / self.size).floor() as i64;
-        let (x, y) = (key(c.x - origin.x), key(c.y - origin.y));
-        for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
-            for &i in self.seen.get(&(x + dx, y + dy)).into_iter().flatten() {
+        let key = |v: f64| (v / (SQUARE * self.size)).floor() as i64;
+        let at = c - origin;
+        let (left, right) = (key(at.x - self.size), key(at.x + self.size));
+        let (low, high) = (key(at.y - self.size), key(at.y + self.size));
+        for square in (left..=right).flat_map(|x| (low..=high).map(move |y| (x, y))) {
+            for &i in self.seen.get(&square).into_iter().flatten() {
                 tick();
                 let d = self.at[i] - c;
                 if d.x.abs() <= self.size && d.y.abs() <= self.size {
@@ -94,7 +100,10 @@ impl Corners {
             }
         }
         self.at.push(c);
-        self.seen.entry((x, y)).or_default().push(self.at.len() - 1);
+        self.seen
+            .entry((key(at.x), key(at.y)))
+            .or_default()
+            .push(self.at.len() - 1);
         self.at.len() - 1
     }
 }

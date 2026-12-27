@@ -1277,7 +1277,7 @@ fn quoted(source: &str) -> Vec<String> {
 fn routing_functions() -> Vec<String> {
     let source = include_str!("../../tripletrail-pgr/src/request.rs");
     let listed = |list: &str| quoted(between(source, &format!("{list}: &[&str] = &["), "];"));
-    let borrowed = listed("const PGROUTING_FUNCTIONS")
+    let borrowed = listed("pub const PGROUTING_FUNCTIONS")
         .into_iter()
         .map(|n| format!("pgr:pgr_{n}"));
     let own = listed("pub const OWN_FUNCTIONS")
