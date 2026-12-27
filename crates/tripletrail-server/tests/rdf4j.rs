@@ -554,6 +554,37 @@ fn compressed_uploads_and_fresh_blank_nodes() {
     assert_eq!(count[0]["n"]["value"], "2");
 }
 
+/// Enterprise #289: without `--max-upload`, a small upload that unpacks to much is refused
+/// before it fills the memory.
+#[test]
+fn a_small_upload_may_not_unpack_to_much() {
+    use std::io::Write;
+    let base = start(None);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let lines = vec![b'\n'; 1 << 20];
+    for _ in 0..257 {
+        gz.write_all(&lines).unwrap();
+    }
+    let gz = gz.finish().unwrap();
+    assert!(gz.len() < 2 << 20);
+    // The same twice packed: what comes out of the first time packs no further.
+    let mut twice = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    twice.write_all(&gz).unwrap();
+    let twice = twice.finish().unwrap();
+    for (body, encoding) in [(&gz, "identity"), (&gz, "gzip"), (&twice, "gzip")] {
+        let r = write("POST", &format!("{base}/repositories/kg/statements"))
+            .set("Content-Type", "text/turtle")
+            .set("Content-Encoding", encoding)
+            .send_bytes(body);
+        let Err(ureq::Error::Status(code, r)) = r else {
+            panic!("{encoding}: {r:?}");
+        };
+        let text = r.into_string().unwrap();
+        assert_eq!(code, 413, "{text}");
+        assert!(text.contains("268435456 bytes"), "{text}");
+    }
+}
+
 /// A request sent with `Expect: 100-continue` and answered without its body being read (RDF4J's
 /// client begins transactions so) must not spoil the next request on the connection.
 #[test]

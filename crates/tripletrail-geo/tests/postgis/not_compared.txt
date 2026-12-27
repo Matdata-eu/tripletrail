@@ -1,0 +1,91 @@
+# Functions that answers.txt does not compare, with the reason.
+
+ST_HasM	only in newer versions than PostGIS 3.4
+ST_HasZ	only in newer versions than PostGIS 3.4
+ST_RemoveIrrelevantPointsForView	only in newer versions than PostGIS 3.4
+ST_RemoveSmallParts	only in newer versions than PostGIS 3.4
+ST_NumCurves	only in newer versions than PostGIS 3.4
+ST_CurveN	only in newer versions than PostGIS 3.4
+
+ST_AsWKB	not a function of PostGIS
+ST_DWithinSphere	not a function of PostGIS
+ST_IsValidDetail	not a function of PostGIS
+
+ST_AsGML	GML of version 3.2; PostGIS writes version 2 by default
+
+ST_AsBinary	bytes, which are those that ST_AsHEXEWKB is compared by
+ST_AsEWKB	bytes, which are those that ST_AsHEXEWKB is compared by
+ST_AsTWKB	bytes, which are those that ST_AsHEXEWKB is compared by
+
+ST_GeomFromEWKB	tested by reading back what the writer of the same format wrote
+ST_GeomFromGML	tested by reading back what the writer of the same format wrote
+ST_GeomFromKML	tested by reading back what the writer of the same format wrote
+ST_GeomFromMARC21	tested by reading back what the writer of the same format wrote
+ST_GeomFromTWKB	tested by reading back what the writer of the same format wrote
+ST_GeomFromWKB	tested by reading back what the writer of the same format wrote
+ST_GMLToSQL	tested by reading back what the writer of the same format wrote
+ST_WKBToSQL	tested by reading back what the writer of the same format wrote
+ST_WKTToSQL	tested by reading back what the writer of the same format wrote
+ST_LineFromWKB	tested by reading back what the writer of the same format wrote
+ST_LinestringFromWKB	tested by reading back what the writer of the same format wrote
+ST_PointFromWKB	tested by reading back what the writer of the same format wrote
+ST_GeogFromWKB	tested by reading back what the writer of the same format wrote
+ST_GeogFromText	tested by reading back what the writer of the same format wrote
+ST_GeographyFromText	tested by reading back what the writer of the same format wrote
+
+ST_AsMARC21	XML for one use, tested in tests/formats.rs and postgis_p2.rs of the crate tripletrail
+ST_AsX3D	XML for one use, tested in tests/formats.rs and postgis_p2.rs of the crate tripletrail
+
+ST_AsMVTGeom	needs a box of its own; see tests/mvt_linref.rs of the crate tripletrail
+
+ST_CPAWithin	trajectories, tested in tests/postgis_more.rs of the crate tripletrail
+ST_ClosestPointOfApproach	trajectories, tested in tests/postgis_more.rs of the crate tripletrail
+ST_DistanceCPA	trajectories, tested in tests/postgis_more.rs of the crate tripletrail
+
+ST_3DDifference	solids and surfaces, which the shapes of this test do not have
+ST_3DIntersection	solids and surfaces, which the shapes of this test do not have
+ST_3DMakeBox	solids and surfaces, which the shapes of this test do not have
+ST_3DUnion	solids and surfaces, which the shapes of this test do not have
+ST_Extrude	solids and surfaces, which the shapes of this test do not have
+ST_IsSolid	solids and surfaces, which the shapes of this test do not have
+ST_MakeSolid	solids and surfaces, which the shapes of this test do not have
+ST_PatchN	solids and surfaces, which the shapes of this test do not have
+ST_Volume	solids and surfaces, which the shapes of this test do not have
+
+ST_GeneratePoints	random points
+
+ST_H3Cells	H3 cells: an extension of its own in PostgreSQL
+
+ST_InverseTransformPipeline	a transformation pipeline, tested in tests/formats.rs of the crate tripletrail
+ST_TransformPipeline	a transformation pipeline, tested in tests/formats.rs of the crate tripletrail
+
+ST_LengthSpheroid	takes a spheroid as text
+
+ST_Letters	letters of a font of its own
+
+
+ST_Project	takes a geography
+
+geof:area	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:buffer	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:distance	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:length	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:metricBuffer	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:perimeter	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:metricSize	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:size	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:transform	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:relate	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:asGML	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:asGeoJSON	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:asKML	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:asWKT	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:geometryType	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:getSRID	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:latitude	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:longitude	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:maxZ	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:minZ	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+geof:spatialDimension	takes or gives a unit, or a text of the format, in GeoSPARQL; the function of st: with the same work is compared
+
+geof:asDGGS	no function of PostGIS does this

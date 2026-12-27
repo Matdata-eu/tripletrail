@@ -1,5 +1,6 @@
 use crate::toolkit::error::{TurtleParseError, TurtleSyntaxError};
 use crate::toolkit::lexer::{Lexer, TokenOrLineJump, TokenRecognizer};
+use crate::written::{TooLong, Written};
 use std::io::Read;
 use std::ops::Deref;
 #[cfg(feature = "async-tokio")]
@@ -30,6 +31,14 @@ pub trait RuleRecognizer: Sized {
     fn lexer_options(
         context: &Self::Context,
     ) -> &<Self::TokenRecognizer as TokenRecognizer>::Options;
+
+    /// tripletrail: what the names are written out to, in the formats that shorten them.
+    fn written(_context: &Self::Context) -> Option<&Written> {
+        None
+    }
+
+    /// tripletrail: counts the names of a result.
+    fn count(_written: &Written, _output: &Self::Output) {}
 }
 
 pub struct RuleRecognizerError {
@@ -73,6 +82,18 @@ impl<B: Deref<Target = [u8]>, RR: RuleRecognizer> Parser<B, RR> {
 
     pub fn parse_next(&mut self) -> Option<Result<RR::Output, TurtleSyntaxError>> {
         loop {
+            // tripletrail: a limit on what the names are written out to
+            if let Some(written) = RR::written(&self.context)
+                && self.state.is_some()
+            {
+                written.set_read(self.lexer.read_bytes());
+                if written.too_much() {
+                    self.state = None;
+                    self.results.clear();
+                    self.errors.clear();
+                    self.errors.push(TooLong.to_string().into());
+                }
+            }
             if let Some(error) = self.errors.pop() {
                 return Some(Err(TurtleSyntaxError::new(
                     self.lexer.last_token_location(),
@@ -83,6 +104,10 @@ impl<B: Deref<Target = [u8]>, RR: RuleRecognizer> Parser<B, RR> {
             }
             if let Some(result) = self.results.pop() {
                 return Some(Ok(result));
+            }
+            // tripletrail: nothing more to read, also when it ended before the end of the text
+            if self.state.is_none() {
+                return None;
             }
             if let Some(result) = self.lexer.parse_next(RR::lexer_options(&self.context)) {
                 match result {
@@ -95,6 +120,12 @@ impl<B: Deref<Target = [u8]>, RR: RuleRecognizer> Parser<B, RR> {
                                 &mut self.errors,
                             )
                         });
+                        // tripletrail: see above
+                        if let Some(written) = RR::written(&self.context) {
+                            for result in &self.results {
+                                RR::count(written, result);
+                            }
+                        }
                         continue;
                     }
                     Err(e) => {
@@ -127,6 +158,10 @@ impl<RR: RuleRecognizer> Parser<Vec<u8>, RR> {
     }
 
     pub fn for_reader<R: Read>(self, reader: R) -> ReaderIterator<R, RR> {
+        // tripletrail: what is read piece by piece has no limit on its names
+        if let Some(written) = RR::written(&self.context) {
+            written.from_reader();
+        }
         ReaderIterator {
             reader,
             parser: self,
@@ -138,6 +173,10 @@ impl<RR: RuleRecognizer> Parser<Vec<u8>, RR> {
         self,
         reader: R,
     ) -> TokioAsyncReaderIterator<R, RR> {
+        // tripletrail: what is read piece by piece has no limit on its names
+        if let Some(written) = RR::written(&self.context) {
+            written.from_reader();
+        }
         TokioAsyncReaderIterator {
             reader,
             parser: self,

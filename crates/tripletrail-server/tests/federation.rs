@@ -412,3 +412,125 @@ fn a_service_xml_answer_keeps_the_spaces_of_a_literal() {
     assert_eq!(select("FILTER(?l = \" a \")"), "?s\t?n\n<http://ex/a>\t3\n");
     assert_eq!(select("FILTER(?l = \"a\")"), "?s\t?n\n");
 }
+
+/// An endpoint that takes requests and never answers one whole: `drip` is sent again and again.
+fn endless_endpoint(start: &'static str, drip: &'static str) -> String {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let _ = stream.write_all(start.as_bytes());
+                while stream.write_all(drip.as_bytes()).is_ok() {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            });
+        }
+    });
+    base
+}
+
+fn serve_with_timeout(allow: Vec<String>, timeout: Option<Duration>) -> String {
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), Engine::new_tripletrail())],
+        Options {
+            threads: 4,
+            timeout,
+            remote_services: RemoteConfig {
+                allow,
+                ..RemoteConfig::default()
+            },
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    base
+}
+
+/// A query's own timeout ends its calls, however far they are, and with `SILENT` too.
+#[test]
+fn a_call_ends_at_the_timeout_of_its_query() {
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/sparql-results+json\r\n";
+    let endpoints = [
+        endless_endpoint("", ""),
+        endless_endpoint(head, "X: y\r\n"),
+        endless_endpoint(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/sparql-results+json\r\n\
+             Content-Length: 100000\r\n\r\n",
+            " ",
+        ),
+    ];
+    let base = serve_with_timeout(endpoints.to_vec(), Some(Duration::from_secs(1)));
+    let ends = |what: &str, send: &dyn Fn() -> (u16, String)| {
+        let started = std::time::Instant::now();
+        let (code, body) = send();
+        assert_eq!(code, 503, "{what}: {body}");
+        assert!(started.elapsed() < Duration::from_secs(3), "{what}");
+    };
+    for e in &endpoints {
+        for q in [
+            format!("SELECT * {{ SERVICE <{e}> {{ ?s ?p ?o }} }}"),
+            format!("SELECT * {{ SERVICE SILENT <{e}> {{ ?s ?p ?o }} }}"),
+            format!(
+                "SELECT * {{ {{ SERVICE <{e}> {{ ?s ?p ?o }} }} UNION \
+                 {{ SERVICE SILENT <{e}> {{ ?s ?p ?o }} }} }}"
+            ),
+        ] {
+            ends(&q, &|| query(&base, &q));
+        }
+    }
+    let update = format!(
+        "INSERT {{ ?s ?p ?o }} WHERE {{ SERVICE <{}> {{ ?s ?p ?o }} }}",
+        endpoints[0]
+    );
+    ends(&update, &|| match ureq::post(&format!("{base}/kg/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(&update)
+    {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().unwrap()),
+        Err(e) => panic!("{e}"),
+    });
+    // A call that fails by itself is still one empty solution with SILENT.
+    let (code, body) = query(
+        &base,
+        "SELECT ?s { SERVICE SILENT <http://127.0.0.1:1/> { ?s ?p ?o } }",
+    );
+    assert_eq!((code, body.as_str()), (200, "?s\n\n"));
+}
+
+/// Queries whose clients left don't hold the server's workers while an endpoint hangs.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_call_ends_when_its_client_leaves() {
+    use std::io::Write;
+    let endpoint = endless_endpoint("", "");
+    let base = serve_with_timeout(vec![endpoint.clone()], None);
+    let q = format!("SELECT * {{ SERVICE <{endpoint}> {{ ?s ?p ?o }} }}");
+    let clients: Vec<_> = (0..20)
+        .map(|_| {
+            let mut c = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+            write!(
+                c,
+                "POST /kg/query HTTP/1.1\r\nHost: localhost\r\n\
+                 Content-Type: application/sparql-query\r\nContent-Length: {}\r\n\r\n{q}",
+                q.len()
+            )
+            .unwrap();
+            c
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(500));
+    drop(clients);
+    let started = std::time::Instant::now();
+    let (code, body) = query(&base, "SELECT (1 AS ?one) {}");
+    assert_eq!(code, 200, "{body}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}

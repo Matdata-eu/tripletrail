@@ -230,7 +230,9 @@ pub(crate) fn draft(
         }
     }
     choose_types(&mut kinds, graph, &nodes, comma, &mut warnings);
-    choose_keys(&mut kinds, keys, graph, &nodes, &mut warnings);
+    // The numbers of a sheet that is read so are as those of a CSV file (#2415).
+    let numbers = service.contains("spreadsheet.typed-numbers=true");
+    choose_keys(&mut kinds, keys, graph, &nodes, numbers, &mut warnings);
     lost_in_arrays(&kinds, graph, &nodes, &mut warnings);
     if kinds.iter().all(Kind::is_empty) {
         warnings.push(format!(
@@ -817,12 +819,14 @@ fn key_score(name: &str) -> Option<u8> {
 
 /// Gives each kind its key column: the caller's choice, else the one that names each record. That
 /// one is on every record of the whole file, not only of the sample, with a value of its own each
-/// (#2046), and named as an id is (`id`, `code`, `key`, `…_id`, `…Code`).
+/// (#2046), and named as an id is (`id`, `code`, `key`, `…_id`, `…Code`). With `numbers`, a column
+/// of numbers may be found too.
 fn choose_keys(
     kinds: &mut [Kind],
     chosen: &HashMap<String, Option<String>>,
     graph: &FxGraph,
     nodes: &Nodes<'_>,
+    numbers: bool,
     warnings: &mut Vec<String>,
 ) {
     // The columns that may be it, the best first.
@@ -848,7 +852,7 @@ fn choose_keys(
                         .filter(|(_, c)| {
                             single(c)
                                 && c.present == kind.members
-                                && (kind.features || c.texts.is_some())
+                                && (kind.features || numbers || c.texts.is_some())
                         })
                         .filter_map(|(i, c)| key_score(&c.name).map(|s| (s, i)))
                         .collect();
