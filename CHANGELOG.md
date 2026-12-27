@@ -157,9 +157,6 @@ for this version by name. No change to the store format is planned between this 
 
 - On a server that needs a key, the Query page cannot save queries in the dataset or list the saved
   ones. Queries in its tabs work. The fix needs a later version of MatGUI (#2224).
-- `ST_Contains`, `ST_Relate` and the other relations can be wrong for a geometry collection with
-  members of different kinds (#2391), and in rare cases for a line that crosses a polygon or another
-  line (#2400). Polygons with polygons are right.
 - The union of polygons that touch in one point can be one ring that touches itself, which
   `ST_IsValid` and other GIS tools refuse. Its area is right, and `st:ST_MakeValid` repairs it (#2435).
 - Unions, intersections, differences and buffers of large or detailed shapes, with thousands of
