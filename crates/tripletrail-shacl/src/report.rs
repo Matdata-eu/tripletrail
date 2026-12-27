@@ -314,9 +314,15 @@ pub struct Cells {
     cells: Vec<(Cell, rustc_hash::FxHashSet<u64>)>,
     focus_nodes: rustc_hash::FxHashSet<u64>,
     results: u64,
+    held: usize,
 }
 
 impl Cells {
+    /// How many focus nodes are kept to count them, over all cells: about the memory of these.
+    pub fn focus_nodes_held(&self) -> usize {
+        self.held
+    }
+
     pub fn add(&mut self, r: &ValidationResult<'_>) {
         self.add_at(r, None);
     }
@@ -357,7 +363,7 @@ impl Cells {
         };
         let (cell, seen) = &mut self.cells[i];
         cell.results += 1;
-        seen.insert(focus);
+        self.held += usize::from(seen.insert(focus));
         if cell.samples.len() < CELL_SAMPLES {
             cell.samples.push(Sample {
                 focus_node: r.focus_node.clone(),
