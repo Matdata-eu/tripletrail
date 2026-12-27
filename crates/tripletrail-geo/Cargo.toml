@@ -17,6 +17,7 @@ serde_json.workspace = true
 # Inflates GeoTIFF datum-shift grids (#527).
 flate2.workspace = true
 zmij = "1"
+geo-overlay.workspace = true
 i_overlay.workspace = true
 geo-traits.workspace = true
 quick-xml.workspace = true

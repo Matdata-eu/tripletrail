@@ -18,6 +18,9 @@
 //! In the enterprise build, the same requests check row rules (enterprise #9): the caller
 //! reads every graph, row rules hide some resources and properties, and the second server
 //! holds only what they let it see, its terms loaded first in both.
+//!
+//! `leaks/random.rs` asks the same requests of random data under random policies, two callers
+//! in turn and again after a write (enterprise #334).
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -29,6 +32,9 @@ use tripletrail::oxigraph::io::RdfFormat;
 use tripletrail_server::auth::{sha256, to_hex};
 use tripletrail_server::routes::{route_of, routes};
 use tripletrail_server::{Options, Server};
+
+#[path = "leaks/random.rs"]
+mod random;
 
 const PREFIXES: &str = "@prefix geo: <http://www.opengis.net/ont/geosparql#> .
 @prefix ex: <urn:x:> .
@@ -243,13 +249,25 @@ fn ask_as(
     body: Option<(&str, &str)>,
     host: Option<&str>,
 ) -> Answer {
+    ask_with(base, method, path, body, host, "c")
+}
+
+/// An answer to a request with the API key `key`.
+fn ask_with(
+    base: &str,
+    method: &str,
+    path: &str,
+    body: Option<(&str, &str)>,
+    host: Option<&str>,
+    key: &str,
+) -> Answer {
     ASKED.lock().unwrap().push(path.to_owned());
     let mut request = ureq::request(method, &format!("{base}{path}"));
     if let Some(host) = host {
         request = request.set("X-Forwarded-Host", host);
     }
     let request = request
-        .set("X-API-Key", "c")
+        .set("X-API-Key", key)
         .set(
             "Accept",
             "application/sparql-results+json, application/n-quads;q=0.9, application/json;q=0.8, */*;q=0.1",
@@ -265,7 +283,17 @@ fn ask_as(
 }
 
 /// Keys whose values differ between any two servers (times, ids of this run).
-const VOLATILE: [&str; 6] = ["timeStamp", "attached", "ms", "created", "expires", "used"];
+/// The map's versions of the data are the count of writes, not what they wrote.
+const VOLATILE: [&str; 8] = [
+    "timeStamp",
+    "attached",
+    "ms",
+    "created",
+    "expires",
+    "used",
+    "tripletrail:dataVersion",
+    "tripletrail:tileVersion",
+];
 
 /// The answer without what differs between any two servers: the port, blank node labels
 /// (numbered in the order they come) and timestamps.
@@ -274,7 +302,15 @@ fn normal(base: &str, body: &str) -> String {
     // binary tile, where replacing them would make equal answers differ.
     let host = base.trim_start_matches("http://");
     let port = host.rsplit(':').next().unwrap();
-    let body = body.replace(host, &host.replace(port, "PORT"));
+    let mut body = body.replace(host, &host.replace(port, "PORT"));
+    // The version of the data that the map's style asks its tiles by.
+    if let Some(at) = body.find(".mvt?v=") {
+        let from = at + ".mvt?v=".len();
+        let end = body[from..]
+            .find(['"', '&'])
+            .map_or(body.len(), |i| from + i);
+        body.replace_range(from..end, "VERSION");
+    }
     let mut labels: HashMap<String, String> = HashMap::new();
     let mut relabel = |label: &str| -> String {
         let n = labels.len();
@@ -493,7 +529,6 @@ fn functions() -> tripletrail::udf::Functions {
 }
 
 fn paths() -> Vec<String> {
-    let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let mut paths = Vec::new();
     for q in QUERIES {
         let q = encode(&format!("{Q}{q}"));
@@ -608,6 +643,7 @@ fn paths() -> Vec<String> {
             "/ds/tiles/all/0/0/0.mvt?graph=urn:wip",
             "/ds/tiles/all/0/0/0.mvt?q=hid",
             // The JSON-LD REST API (#143): datasets, records, filters and one record.
+            "/ds/api",
             "/ds/api/v1",
             "/ds/api/openapi.json",
             "/ds/api/v1/Feature?limit=100",
@@ -705,7 +741,113 @@ fn paths() -> Vec<String> {
     ] {
         paths.push(format!("{feature}{rest}"));
     }
+    paths.extend(more_paths());
     paths
+}
+
+/// `s` as a value in a URL.
+fn encode(s: &str) -> String {
+    form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+/// Sub-paths and parameters of the trees that [`paths`] leaves out (enterprise #334): what the
+/// map colours, counts and sorts by, exports, dates, areas, and searches by several conditions.
+fn more_paths() -> Vec<String> {
+    let mut paths: Vec<String> = [
+        "/ds/tiles/facets/Feature?bins=4",
+        "/ds/tiles/facets/Feature?missing=true",
+        "/ds/tiles/facets/Feature?measure=length&missing=true&kind=wip",
+        "/ds/tiles/facets/Feature?color=n",
+        "/ds/tiles/facets/Feature?filtered=true&kind=rel",
+        "/ds/tiles/facets/Feature?label.text=hid",
+        "/ds/tiles/facets/Feature?n.min=1&n.max=5&bins=4",
+        "/ds/tiles/facets/Feature?area=urn%3Ax%3Awip0",
+        "/ds/tiles/facets/Feature?area=layer%3ASecret&rel=dwithin&dist=200000",
+        "/ds/tiles/facets/Feature?datetime=2026-03-01/..",
+        "/ds/tiles/facets?collection=Feature&collection=Secret&measure=length&missing=true",
+        "/ds/tiles/features?collection=Feature&q=label&sort=match",
+        "/ds/tiles/features?collection=Feature&collection=Secret&limit=3&offset=2",
+        "/ds/tiles/features?collection=Feature&area=urn%3Ax%3Arel1&rel=dwithin&dist=300000",
+        "/ds/tiles/features?collection=Feature&owner=urn%3Ax%3Ap1",
+        "/ds/tiles/all/0/0/0.mvt?color.Feature=kind",
+        "/ds/tiles/Feature/0/0/0.mvt?color=n&prop=owner&prop=status",
+        "/ds/tiles/Feature/0/0/0.mvt?kind=wip",
+        "/ds/tiles/Feature/2/2/1.mvt?bbox=2,2,7,7",
+        "/ds/tiles/all/2/2/1.mvt?area=urn%3Ax%3Awip0&rel=dwithin&dist=300000",
+        "/ds/ogc/conformance",
+        "/ds/ogc/collections/Feature/items?properties=*&limit=100",
+        "/ds/ogc/collections/Feature/items?properties=owner,secret&limit=100",
+        "/ds/ogc/collections/Feature/items?f=jsonfg&limit=100",
+        "/ds/ogc/collections/Feature/items?datetime=2026-03-01T00:00:00Z/..&limit=100",
+        "/ds/ogc/collections/Feature/items?area=urn%3Ax%3Awip0&limit=100",
+        "/ds/ogc/collections/Feature/items?area=layer%3ASecret&rel=dwithin&dist=200000&limit=100",
+        "/ds/ogc/collections/Feature/items?bbox=200000,200000,800000,800000&bbox-crs=http%3A%2F%2Fwww.opengis.net%2Fdef%2Fcrs%2FEPSG%2F0%2F3857&crs=http%3A%2F%2Fwww.opengis.net%2Fdef%2Fcrs%2FEPSG%2F0%2F3857&limit=100",
+        "/ds/ogc/collections/Feature/items?filter-lang=cql2-json&filter=%7B%22op%22%3A%22isNull%22%2C%22args%22%3A%5B%7B%22property%22%3A%22owner%22%7D%5D%7D&limit=100",
+        "/ds/ogc/collections/Feature/items/urn%3Ax%3Arel1?properties=*",
+        "/ds/ogc/collections/Feature/items/urn%3Ax%3Awip1?f=html",
+        "/ds/ogc/collections/Person/items?limit=100",
+        "/ds/ogc/collections/Secret/items?properties=*&limit=100",
+        "/ds/api/openapi.yaml",
+        "/ds/api/v1/Feature?limit=100&f=json",
+        "/ds/api/v1/Feature?limit=100&f=geojson",
+        "/ds/api/v1/Feature?limit=100&f=csv",
+        "/ds/api/v1/Feature?limit=100&f=jsonld",
+        "/ds/api/v1/Feature?bbox=2,2,7,7&limit=100",
+        "/ds/api/v1/Feature?owner=urn%3Ax%3Ap1",
+        "/ds/api/v1/Feature?limit=3&offset=2",
+        "/ds/api/v1/Feature/urn%3Ax%3Arel1?f=json",
+        "/ds/api/v1/Secret/urn%3Ax%3Asec1",
+        "/ds/api/v1/Person/urn%3Ax%3Ap1",
+        "/ds/search/labels?q=la&limit=3",
+        "/ds/tiles/style.json",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    // The features of the numbers that a generalised tile gives them: a hash of the IRI, so
+    // anyone can work out the number of an IRI they guess.
+    let numbers: Vec<String> = ["rel0", "rel1", "rel3", "wip0", "wip1", "dft0", "sec1", "p1"]
+        .iter()
+        .map(|id| format!("id={}", feature_number(&format!("urn:x:{id}"))))
+        .collect();
+    for collection in ["Feature", "Secret", "Person"] {
+        paths.push(format!("/ds/tiles/iris/{collection}?{}", numbers.join("&")));
+    }
+    for m in [
+        r#"{"class":"Feature","show":["owner","secret","day"],"sort":{"key":"n","desc":true}}"#,
+        r#"{"class":"Feature","where":[{"key":"owner","op":"is","value":"urn:x:p1"}],"show":["owner"]}"#,
+        r#"{"class":"Feature","where":[{"key":"day","op":"from","value":"2026-03-01"}],"show":["day"]}"#,
+        r#"{"class":"Feature","where":[{"key":"n","op":"between","value":"1 5"}]}"#,
+        r#"{"class":"Feature","q":"hidden"}"#,
+        r#"{"class":"Feature","ids":["urn:x:rel1","urn:x:wip0","urn:x:sec1","urn:x:p1"],"show":["label"]}"#,
+        r#"{"class":"Feature","area":{"geometry":"urn:x:wip0","rel":"dwithin","dist":500000},"sort":{"distance":"area"}}"#,
+        r#"{"class":"Feature","near":{"class":"Secret","dist":500000},"sort":{"distance":"near"}}"#,
+    ] {
+        let m = encode(m);
+        paths.push(format!("/ds/search/results?limit=1000&m={m}"));
+        paths.push(format!("/ds/search/results?limit=1000&f=csv&m={m}"));
+        paths.push(format!("/ds/search/values?key=n&buckets=5&m={m}"));
+        paths.push(format!("/ds/search/values?key=owner&limit=100&m={m}"));
+        paths.push(format!("/ds/search/values?key=label&limit=100&q=hid&m={m}"));
+        paths.push(format!("/ds/search/values?key=kind&at=0&limit=100&m={m}"));
+    }
+    for q in [
+        "{ features(first: 100, q: \"hidden\") { nodes { id owner { id name } day status } } }",
+        "{ features(first: 100, filter: {owner: \"urn:x:p1\"}) { nodes { id } } }",
+        "{ secrets(first: 100) { nodes { id label hasGeometry } } }",
+        "{ person(id: \"urn:x:p1\") { id name } }",
+    ] {
+        paths.push(format!("/ds/graphql?query={}", encode(q)));
+    }
+    paths
+}
+
+/// The number of a feature in a generalised tile, as the server works it out: 40 bits of the
+/// FNV-1a hash of its IRI.
+fn feature_number(iri: &str) -> u64 {
+    let hash = iri.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    hash & 0xff_ffff_ffff
 }
 
 /// Asks the server at `base` for the OGC API's collections until each has its extent. They are
@@ -839,9 +981,10 @@ fn compare(pair: &Pair) {
             check(format!("POST search/similar {form}"), a, b);
         }
     }
-    // Most requests are answered (not refused), so the comparison says something.
+    // Most requests are answered (not refused), so the comparison says something. Some name what
+    // is hidden, and are answered as those for something that does not exist.
     let least = if pair.reads_release {
-        paths().len() * 3 / 2
+        paths().len() * 4 / 3
     } else {
         paths().len()
     };
@@ -1256,6 +1399,139 @@ fn arms(source: &str, marker: &str, prefix: &str) -> Vec<String> {
         );
     }
     out
+}
+
+/// The routers of a dataset's trees, each one entry of the route table: the source, and the
+/// function and the path below which it routes.
+const TREES: &[(&str, &str, &str)] = &[
+    (include_str!("../src/ogc.rs"), "\nfn answer(", "/ds/ogc"),
+    (
+        include_str!("../src/tiles.rs"),
+        "\npub(crate) fn route(",
+        "/ds/tiles",
+    ),
+    (
+        include_str!("../src/rest.rs"),
+        "\npub(crate) fn route(",
+        "/ds/api",
+    ),
+];
+
+/// Paths of the trees that the suite does not ask with everything else, with the reason.
+const EXEMPT_BELOW: &[(&str, &str)] = &[
+    (
+        "/ds/tiles/version",
+        "a hash of the store and its count of writes, which differ between any two servers",
+    ),
+    (
+        "/ds/tiles/preview/{}/**",
+        "the tiles above with shapes that an editor of the shapes is trying out",
+    ),
+];
+
+/// Parameters the suite does not give, with the reason.
+const EXEMPT_PARAMS: &[(&str, &str)] = &[
+    ("timeout", "how long it may take"),
+    ("lang", "which of the labels the caller may read"),
+    (
+        "preview",
+        "shapes that an editor of the shapes is trying out",
+    ),
+    ("filter-crs", "how the numbers of `filter` are read"),
+    ("v", "the version of the data a tile is asked by"),
+];
+
+/// The paths that the function at `marker` in `source` tells apart, as patterns below `prefix`: in
+/// an arm (`["collections", id] =>`), a comparison (`rest == ["search"]`) or a binding
+/// (`let ["iris", id] = rest`).
+fn below(source: &str, marker: &str, prefix: &str) -> Vec<String> {
+    let from = source.find(marker).expect("a router");
+    let to = from + source[from..].find("\n}\n").expect("its end");
+    let mut out = Vec::new();
+    for line in source[from..to].lines().map(str::trim) {
+        let patterns = if let Some((_, right)) = line.split_once("rest == ") {
+            right
+        } else if let Some((left, _)) = line.split_once(" = rest") {
+            left
+        } else if line.starts_with('[')
+            && let Some((left, _)) = line.split_once("=>")
+        {
+            left
+        } else {
+            continue;
+        };
+        for pattern in patterns
+            .split('[')
+            .skip(1)
+            .filter_map(|p| p.split(']').next())
+        {
+            let segments = pattern.split(',').map(str::trim).filter(|s| !s.is_empty());
+            let path: Vec<&str> = segments
+                .map(|s| match s.strip_prefix('"') {
+                    Some(literal) => literal.trim_end_matches('"'),
+                    None if s.ends_with("..") => "**",
+                    None => "{}",
+                })
+                .collect();
+            out.push(format!("{prefix}/{}", path.join("/")));
+        }
+    }
+    out
+}
+
+/// A new path below a dataset's trees, or a new parameter of one, fails this test until the
+/// suite asks it, as a new route does (enterprise #334).
+#[test]
+fn every_path_and_parameter_of_the_trees_is_asked() {
+    let asked = paths();
+    let mut missing = Vec::new();
+    let mut found = 0;
+    for (source, marker, prefix) in TREES {
+        for pattern in below(source, marker, prefix) {
+            found += 1;
+            // The literal ones first: `collections/{}` does not stand for `collections`.
+            let is_asked = asked.iter().any(|p| {
+                let path = p.split('?').next().unwrap_or_default();
+                tripletrail_server::routes::matches(&pattern, path)
+            });
+            if !is_asked && !EXEMPT_BELOW.iter().any(|(e, _)| *e == pattern) {
+                missing.push(pattern);
+            }
+        }
+    }
+    assert!(found > 20, "only {found} paths found: has a router moved?");
+    let sources = TREES.iter().map(|(s, ..)| *s).chain([
+        include_str!("../src/tiles/features.rs"),
+        include_str!("../src/rest/search.rs"),
+    ]);
+    let mut names = std::collections::BTreeSet::new();
+    for source in sources {
+        let source = source.split("\nmod tests {").next().unwrap_or_default();
+        let after = |marker: &'static str| source.split(marker).skip(1);
+        names.extend(after("params.get(\"").filter_map(|s| s.split('"').next()));
+        for list in after("_PARAMS: &[&str] = &[") {
+            let list = list.split("];").next().unwrap_or_default();
+            names.extend(list.split('"').skip(1).step_by(2));
+        }
+    }
+    assert!(
+        names.len() > 25,
+        "only {names:?}: are they read another way?"
+    );
+    for name in names {
+        let given = [format!("?{name}="), format!("&{name}=")];
+        if !asked.iter().any(|p| given.iter().any(|g| p.contains(g)))
+            && !EXEMPT_PARAMS.iter().any(|(e, _)| *e == name)
+        {
+            missing.push(format!("?{name}="));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "paths and parameters that the leak suite does not ask: {}\n\
+         Add each to paths() in tests/leaks.rs, or exempt it with the reason",
+        missing.join(", ")
+    );
 }
 
 #[test]

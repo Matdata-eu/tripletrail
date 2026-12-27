@@ -364,3 +364,118 @@ fn decimal_products_are_exact_as_jena() {
     );
     assert_eq!(r, [d("0.0152415787625361999")]);
 }
+
+/// #2573: `xsd:decimal` of a type derived from `xsd:integer`, or of an integer outside 64 bits,
+/// gave no value.
+#[test]
+fn every_integer_type_is_a_number_to_the_casts_and_functions() {
+    let types = [
+        "integer",
+        "long",
+        "int",
+        "short",
+        "byte",
+        "nonNegativeInteger",
+        "positiveInteger",
+        "unsignedLong",
+        "unsignedInt",
+        "unsignedShort",
+        "unsignedByte",
+        "-integer",
+        "-long",
+        "-int",
+        "-short",
+        "-byte",
+        "-nonPositiveInteger",
+        "-negativeInteger",
+    ];
+    let literals: Vec<String> = types
+        .iter()
+        .map(|t| match t.strip_prefix('-') {
+            Some(t) => format!("\"-5\"^^xsd:{t}"),
+            None => format!("\"5\"^^xsd:{t}"),
+        })
+        .collect();
+    let engine = Engine::new_tripletrail();
+    let prefixes = "PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+        PREFIX fn: <http://www.w3.org/2005/xpath-functions#>
+        PREFIX math: <http://www.w3.org/2005/xpath-functions/math#>\n";
+    engine
+        .update(&format!(
+            "{prefixes} INSERT DATA {{ {} }}",
+            (0..)
+                .zip(&literals)
+                .map(|(i, l)| format!("<urn:s{i}> <urn:v> {l} ."))
+                .collect::<String>()
+        ))
+        .unwrap();
+    let values = format!("VALUES ?v {{ {} }}", literals.join(" "));
+    for from in ["?s <urn:v> ?v", values.as_str()] {
+        let count = |filter: &str| {
+            column(
+                &engine,
+                &format!("{prefixes} SELECT (STR(COUNT(*)) AS ?r) {{ {from} FILTER({filter}) }}"),
+            )
+        };
+        for right in [
+            "xsd:decimal(?v) = ?v && DATATYPE(xsd:decimal(?v)) = xsd:decimal",
+            "xsd:decimal(?v) + 1 = ?v + 1",
+            "xsd:integer(?v) = ?v",
+            "xsd:double(?v) = ?v",
+            "xsd:byte(?v) = ?v",
+            "fn:round(?v, 1) = ?v",
+            "math:pow(?v, 2) = 25",
+            "fn:numeric-integer-divide(?v, 2) IN (2, -2)",
+        ] {
+            assert_eq!(count(right), ["\"18\""], "{right} of {from}");
+        }
+    }
+
+    // Outside 64 bits, and values that are not in their type.
+    let one = |expression: &str| {
+        column(
+            &engine,
+            &format!("{prefixes} SELECT (STR({expression}) AS ?r) {{}}"),
+        )
+        .remove(0)
+    };
+    let long = "\"18446744073709551615\"^^xsd:unsignedLong";
+    for (expression, value) in [
+        (format!("xsd:decimal({long})"), "\"18446744073709551615\""),
+        (
+            format!("xsd:unsignedLong({long})"),
+            "\"18446744073709551615\"",
+        ),
+        (
+            "xsd:nonNegativeInteger(12345678901234567890)".into(),
+            "\"12345678901234567890\"",
+        ),
+        (
+            "xsd:negativeInteger(-12345678901234567890)".into(),
+            "\"-12345678901234567890\"",
+        ),
+        ("xsd:long(12345678901234567890)".into(), "-"),
+        ("xsd:int(\"300\"^^xsd:byte)".into(), "\"300\""),
+        (format!("fn:round({long}, 0)"), "\"18446744073709551615\""),
+        (
+            format!("fn:round-half-to-even({long}, -1)"),
+            "\"18446744073709551620\"",
+        ),
+        ("fn:round-half-to-even(25, -1)".into(), "\"20\""),
+        ("fn:round(25, -1)".into(), "\"30\""),
+        ("fn:round(-25, -1)".into(), "\"-20\""),
+        (format!("fn:round({long}, -40)"), "\"0\""),
+        (format!("fn:numeric-mod({long}, 10)"), "\"5\""),
+        (
+            format!("fn:numeric-integer-divide({long}, 2)"),
+            "\"9223372036854775807\"",
+        ),
+        (format!("math:sqrt({long})"), "\"4294967296\""),
+        ("xsd:decimal(\"300\"^^xsd:byte)".into(), "-"),
+        ("xsd:decimal(\"-1\"^^xsd:unsignedInt)".into(), "-"),
+        ("math:sqrt(\"300\"^^xsd:byte)".into(), "-"),
+        ("fn:round(\"300\"^^xsd:byte, 1)".into(), "-"),
+    ] {
+        assert_eq!(one(&expression), value, "{expression}");
+    }
+}

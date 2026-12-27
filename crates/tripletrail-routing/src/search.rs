@@ -1,6 +1,6 @@
 use crate::cancel::Tally;
 use crate::graph::{Csr, Graph};
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 
 pub(crate) const NONE: u32 = u32::MAX;
@@ -39,6 +39,8 @@ pub struct SearchSpace {
     pub(crate) settled: Vec<bool>,
     touched: Vec<u32>,
     pub(crate) heap: BinaryHeap<Item>,
+    /// Edges from the start, of [`driving_distance`] only.
+    depth: Vec<u32>,
 }
 
 impl std::fmt::Debug for Item {
@@ -509,6 +511,8 @@ pub struct ReachedNode {
     pub edge: Option<u32>,
     pub cost: f64,
     pub agg_cost: f64,
+    /// The number of edges from the start vertex.
+    pub depth: u32,
 }
 
 /// All vertices reachable from `source` with `agg_cost <= max_cost` (pgr_drivingDistance).
@@ -520,6 +524,8 @@ pub fn driving_distance(
 ) -> Vec<ReachedNode> {
     space.reset(graph.num_vertices());
     space.start(source, 0.0);
+    // Not reset: a vertex's depth is written before a next vertex reads it.
+    space.depth.resize(graph.num_vertices(), 0);
     let mut out = Vec::new();
     while let Some(Item { key: d, node: u }) = space.heap.pop() {
         if crate::cancel::stopped() {
@@ -541,6 +547,11 @@ pub fn driving_distance(
                 space.pred_cost[u as usize],
             )
         };
+        let depth = match edge {
+            Some(_) => space.depth[pred as usize] + 1,
+            None => 0,
+        };
+        space.depth[u as usize] = depth;
         out.push(ReachedNode {
             start_vid: source,
             node: u,
@@ -548,6 +559,7 @@ pub fn driving_distance(
             edge,
             cost,
             agg_cost: d,
+            depth,
         });
         for (v, w, e) in graph.fwd.arcs(u) {
             let nd = d + w;
@@ -557,4 +569,81 @@ pub fn driving_distance(
         }
     }
     out
+}
+
+/// As [`driving_distance`] from each of `sources`, with every vertex once: at its nearest
+/// source, the first of them when several are as near (`equicost` of pgr_drivingDistance). The
+/// rows are by source, in the order given.
+pub fn driving_distance_equicost(
+    graph: &Graph,
+    sources: &[u32],
+    max_cost: f64,
+) -> Vec<ReachedNode> {
+    const NONE: u32 = u32::MAX;
+    let n = graph.num_vertices();
+    // The best way to a vertex so far: the cost, then the place of its source in `sources`.
+    let mut best = vec![(f64::INFINITY, NONE); n];
+    let mut last = vec![(NONE, NONE, 0.0); n];
+    let mut depth = vec![0u32; n];
+    let mut settled = vec![false; n];
+    let mut is_source = vec![false; n];
+    // The cost as its bits: costs are not negative, so these order as the numbers do.
+    let mut heap = BinaryHeap::new();
+    let mut out = Vec::new();
+    for (rank, &s) in (0u32..).zip(sources) {
+        // A source is its own, also where another one reaches it at no cost.
+        if !std::mem::replace(&mut is_source[s as usize], true) {
+            best[s as usize] = (0.0, rank);
+            heap.push(Reverse((0.0f64.to_bits(), rank, s)));
+            out.push((
+                rank,
+                ReachedNode {
+                    start_vid: s,
+                    node: s,
+                    pred: s,
+                    edge: None,
+                    cost: 0.0,
+                    agg_cost: 0.0,
+                    depth: 0,
+                },
+            ));
+        }
+    }
+    while let Some(Reverse((d, rank, u))) = heap.pop() {
+        if crate::cancel::stopped() {
+            break;
+        }
+        if std::mem::replace(&mut settled[u as usize], true) {
+            continue;
+        }
+        let d = f64::from_bits(d);
+        let (pred, edge, cost) = last[u as usize];
+        if edge != NONE {
+            depth[u as usize] = depth[pred as usize] + 1;
+        }
+        if !is_source[u as usize] {
+            out.push((
+                rank,
+                ReachedNode {
+                    start_vid: sources[rank as usize],
+                    node: u,
+                    pred,
+                    edge: Some(edge),
+                    cost,
+                    agg_cost: d,
+                    depth: depth[u as usize],
+                },
+            ));
+        }
+        for (v, w, e) in graph.fwd.arcs(u) {
+            let nd = d + w;
+            if nd <= max_cost && !settled[v as usize] && (nd, rank) < best[v as usize] {
+                best[v as usize] = (nd, rank);
+                last[v as usize] = (u, e, w);
+                heap.push(Reverse((nd.to_bits(), rank, v)));
+            }
+        }
+    }
+    out.sort_by_key(|&(rank, _)| rank);
+    out.into_iter().map(|(_, r)| r).collect()
 }

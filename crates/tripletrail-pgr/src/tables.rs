@@ -467,22 +467,16 @@ pub(crate) fn graph_table(
                     F::KruskalDfs | F::PrimDfs => depth_first(&tree, r, request.max_depth),
                     _ => {
                         let max = request.distance.unwrap_or(f64::INFINITY);
-                        let mut depth = vec![0u32; tree.num_vertices()];
                         driving_distance(&tree, &mut space, r, max)
                             .into_iter()
-                            .map(|n| {
-                                if n.node != r {
-                                    depth[n.node as usize] = depth[n.pred as usize] + 1;
-                                }
-                                TreeStep {
-                                    depth: depth[n.node as usize],
-                                    start_vid: r,
-                                    pred: n.pred,
-                                    node: n.node,
-                                    edge: n.edge,
-                                    cost: n.cost,
-                                    agg_cost: n.agg_cost,
-                                }
+                            .map(|n| TreeStep {
+                                depth: n.depth,
+                                start_vid: r,
+                                pred: n.pred,
+                                node: n.node,
+                                edge: n.edge,
+                                cost: n.cost,
+                                agg_cost: n.agg_cost,
                             })
                             .collect()
                     }

@@ -222,6 +222,56 @@ fn driving_distance() {
     );
 }
 
+/// `pgr:depth` and `pgr:equicost`, as in pgRouting 3.6 (#2548).
+#[test]
+fn driving_distance_to_the_nearest_start() {
+    let e = engine();
+    let query = |function: &str, more: &str, column: &str| {
+        let edges = "{ SELECT ?id ?source ?target ?cost WHERE {
+            VALUES (?id ?source ?target ?cost) {
+              (1 1 2 1) (2 2 3 1) (3 3 4 1) (4 4 5 1) (5 3 6 1) } } }";
+        format!(
+            "SELECT ?start ?node ?depth ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+               [] tt:function pgr:{function} ; pgr:start_vid 5, 1 ; pgr:distance 3 ;
+                  pgr:directed false ; {more} pgr:start_vid ?start ; pgr:node ?node ;
+                  pgr:{column} ?depth ; pgr:agg_cost ?agg . {edges} }} }} ORDER BY ?node ?start"
+        )
+    };
+    let refused = |q: String| match e.query(&format!("{PREFIXES}{q}")) {
+        Err(e) => e.to_string(),
+        Ok(QueryResults::Solutions(mut rows)) => {
+            rows.find_map(Result::err).expect("refused").to_string()
+        }
+        Ok(_) => unreachable!("a SELECT"),
+    };
+    let table = |lines: &[&str]| -> Vec<Vec<Option<String>>> {
+        let row = |r: &&str| r.split(' ').map(s).collect();
+        lines.iter().map(row).collect()
+    };
+    assert_eq!(
+        rows(&e, &query("pgr_drivingDistance", "", "depth")),
+        table(&[
+            "1 1 0 0", "1 2 1 1", "5 2 3 3", "1 3 2 2", "5 3 2 2", "1 4 3 3", "5 4 1 1", "5 5 0 0",
+            "1 6 3 3", "5 6 3 3"
+        ])
+    );
+    // 3 is as far from both, and 5 comes first.
+    assert_eq!(
+        rows(
+            &e,
+            &query("pgr_drivingDistance", "pgr:equicost true ;", "depth")
+        ),
+        table(&[
+            "1 1 0 0", "1 2 1 1", "5 3 2 2", "5 4 1 1", "5 5 0 0", "5 6 3 3"
+        ])
+    );
+    let said = refused(query("pgr_primDD", "pgr:equicost true ;", "depth"));
+    let only = "pgr:equicost is only for pgr_drivingDistance and pgr_withPointsDD";
+    assert!(said.contains(only), "{said}");
+    let said = refused(query("pgr_dijkstra", "pgr:end_vid 3 ;", "depth"));
+    assert!(said.contains("pgr:depth is a result column of"), "{said}");
+}
+
 #[test]
 fn astar_with_coordinates_from_geometry() {
     let e = engine();

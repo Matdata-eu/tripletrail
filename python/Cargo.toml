@@ -30,7 +30,3 @@ geoparquet = ["tripletrail/geoparquet"]
 postgres = ["tripletrail-rml/postgres"]
 # On-disk stores: Engine(path=...).
 rocksdb = ["oxigraph/rocksdb"]
-
-[patch.crates-io]
-# i_overlay 4.5.2, the overlays behind `geo`: see vendor/i_overlay/TRIPLETRAIL.md.
-i_overlay = { path = "../vendor/i_overlay" }

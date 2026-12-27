@@ -80,7 +80,9 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
 - **Graphs and rows:** a caller limited to some graphs, or under row rules (TripleTrail
   Enterprise), gets answers as if the store held only what they may read. This applies to
   queries, full-text search, map tiles, OGC API, MCP tools, counts and scores.
-  - `tests/leaks.rs` checks this against a second server holding only the readable data.
+  - `tests/leaks.rs` checks this against a second server holding only the readable data, and
+    `tests/leaks/random.rs` with random data and policies, two callers in turn, before and
+    after a write.
   - Such a caller may not call `SERVICE`.
 - **Facade-X databases are not filtered by dataset policies.** Any caller who may query a
   dataset may read what the `--fx-connection` role can read.
@@ -201,7 +203,9 @@ directory, or HTML built from data answers the security checklist in
 
 - **Leaks:** an entry in `tests/leaks.rs` for anything that reads the data. A new endpoint is
   also an entry in `crates/tripletrail-server/src/routes.rs`: the leak suite fails on a route
-  of that table it does not ask, and on a router arm missing from it (#402).
+  of that table it does not ask, and on a router arm missing from it (#402). It also fails on a
+  path or a parameter of the OGC API, the map tiles, the REST API or the search that it does not
+  ask.
 - **Auth group:** the group or dataset access the endpoint needs.
 - **Cross-site requests:** changes go through the `Origin` and `Sec-Fetch-Site` check.
 - **Outbound requests:** they go through an allowlist and set no redirects, user info or

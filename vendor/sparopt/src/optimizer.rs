@@ -1270,12 +1270,18 @@ impl Optimizer {
                 // tripletrail: with variables bound by the input (the right side of a LATERAL
                 // join), parts linked only through them are no cartesian product: each is a
                 // lookup on the bound values. Chain them as LATERAL joins, which keeps the
-                // whole pattern fit for a LATERAL join.
+                // whole pattern fit for a LATERAL join. A part is checked with what the parts
+                // before it bind: two parts can share a variable that one binds only in some
+                // rows, such as an OPTIONAL's, which is not to see the value (#2585).
                 #[cfg(feature = "sep-0006")]
-                let chain_bound = input_types.iter().any(|(_, t)| !t.undef)
-                    && output_cartesian_product_joins
-                        .iter()
-                        .all(|p| is_fit_for_for_loop_join(p, input_types, input_types));
+                let chain_bound = input_types.iter().any(|(_, t)| !t.undef) && {
+                    let mut bound = input_types.clone();
+                    output_cartesian_product_joins.iter().all(|p| {
+                        let fit = is_fit_for_for_loop_join(p, input_types, &bound);
+                        bound = infer_graph_pattern_types(p, std::mem::take(&mut bound));
+                        fit
+                    })
+                };
                 #[cfg(feature = "sep-0006")]
                 if !chain_bound
                     && output_cartesian_product_joins.len() > 1
