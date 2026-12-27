@@ -70,6 +70,33 @@ fn a_graph_container_takes_a_set_or_a_list() {
     }
 }
 
+#[test]
+fn a_type_container_may_be_a_set() {
+    for container in [r#""@type""#, r#"["@type","@set"]"#, r#"["@set","@type"]"#] {
+        let document = format!(
+            r#"{{"@context":{{"t":{{"@id":"http://e/t","@container":{container}}}}},
+                "@id":"http://e/s","t":{{"http://e/C":[{{"@id":"http://e/a"}}]}}}}"#
+        );
+        // Without the streaming profile, which wants the type before the id.
+        for quads in read_in_all_modes(&document).into_iter().take(2) {
+            let mut quads: Vec<_> = quads
+                .unwrap_or_else(|e| panic!("{container}: {e}"))
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            quads.sort();
+            assert_eq!(
+                quads,
+                [
+                    "<http://e/a> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://e/C>",
+                    "<http://e/s> <http://e/t> <http://e/a>",
+                ],
+                "{container}"
+            );
+        }
+    }
+}
+
 /// Random documents, with every container and keyword wherever a value can be.
 #[test]
 fn no_container_makes_a_read_panic() {
@@ -171,6 +198,7 @@ fn no_container_makes_a_read_panic() {
         r#"["@index","@set"]"#,
         r#""@id""#,
         r#""@type""#,
+        r#"["@type","@set"]"#,
     ];
     let terms: String = containers
         .iter()
