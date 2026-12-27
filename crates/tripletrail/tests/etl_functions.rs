@@ -223,3 +223,50 @@ fn the_service_description_lists_them_without_the_helpers() {
     }
     assert!(!names.iter().any(|n| n.ends_with("#skolemKey")));
 }
+
+#[test]
+fn formats_iso_weeks_and_names_unknown_letters() {
+    use std::sync::Arc;
+    use tripletrail::geo::{MixedCrs, noting_mixed_crs};
+
+    let e = engine();
+    for (expr, value, warning) in [
+        (
+            r#"tt:formatDate("2027-01-01"^^xsd:date, "YYYY-'W'ww")"#,
+            Some(r#""2026-W53""#),
+            None,
+        ),
+        (
+            r#"spif:dateFormat("2027-01-01T10:00:00Z"^^xsd:dateTime, "YYYY-'W'ww-e")"#,
+            Some(r#""2026-W53-5""#),
+            None,
+        ),
+        (
+            r#"tt:formatDate("2027-01-01"^^xsd:date, "yyyy G")"#,
+            None,
+            Some("tt:formatDate gives no value for a pattern with the letter G"),
+        ),
+        (
+            r#"tt:parseDate("2026-W53", "YYYY-'W'ww")"#,
+            None,
+            Some("tt:parseDate gives no value for a pattern with the letter Y"),
+        ),
+        // A date has no hours: the pattern is right.
+        (r#"tt:formatDate("2027-01-01"^^xsd:date, "HH")"#, None, None),
+    ] {
+        // The second run would miss the warning, were the answer kept.
+        for _ in 0..2 {
+            let notes = Arc::new(MixedCrs::default());
+            let got = noting_mixed_crs(Some(Arc::clone(&notes)), || eval(&e, expr));
+            assert_eq!(got.as_deref(), value, "{expr}");
+            let told = notes.warning();
+            match warning {
+                Some(w) => assert!(
+                    told.as_deref().is_some_and(|t| t.starts_with(w)),
+                    "{told:?}"
+                ),
+                None => assert_eq!(told, None, "{expr}"),
+            }
+        }
+    }
+}
