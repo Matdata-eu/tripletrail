@@ -169,9 +169,9 @@ sets the cluster up: three pods of a StatefulSet, a volume each, and the permiss
 Install it from a checkout of the release you want to run:
 
 ```sh
-git clone --depth 1 --branch v0.7.1 https://github.com/Matdata-eu/tripletrail
+git clone --depth 1 --branch v0.7.2 https://github.com/Matdata-eu/tripletrail
 cd tripletrail
-helm install mg deploy/helm/tripletrail --set image.tag=0.7.1 \
+helm install mg deploy/helm/tripletrail --set image.tag=0.7.2 \
   --set failover.enabled=true --set 'datasets={rail}' \
   --set adminToken.value="$(openssl rand -hex 32)" --set updateToken.value="$(openssl rand -hex 32)"
 ```

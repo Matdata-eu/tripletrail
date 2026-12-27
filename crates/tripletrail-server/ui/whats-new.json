@@ -1,7 +1,7 @@
 [
   {
     "version": "1.0.0-rc.1",
-    "date": "2026-12-27",
+    "date": "2026-12-28",
     "improved": [
       "The first release candidate of 1.0: faster than 0.7, with the fixes of several rounds of user tests. Some answers and defaults change: read the upgrade notes.",
       "Moving, copying and dropping large graphs is faster and needs less memory, also with a spatial index.",
@@ -23,6 +23,10 @@
       "A shapefile's .prj and a GeoJSON file's crs give the coordinate system on import, instead of being ignored.",
       "The Import page keeps the dates, whole numbers and calculated values of a spreadsheet, and can add a file to the whole dataset.",
       "Download CSV on the Records and Search pages has every value of a record, and importing the file unchanged changes nothing.",
+      "Records shows nested objects without a type, such as an address, and names the graph that a new record goes to.",
+      "Routing answers follow pgRouting: a negative cost closes an edge in every function.",
+      "Validation no longer reports valid data for shapes that refer to themselves, and compares numbers exactly.",
+      "A restarted server or replica is ready soon, also while writes go on.",
       "The results table of the Query page shows small numbers as they are, no longer as 0.00.",
       "Geometry functions give PostGIS's answers for areas that only touch, unions of lines and heights."
     ]

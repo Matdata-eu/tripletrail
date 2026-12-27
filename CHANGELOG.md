@@ -11,7 +11,7 @@ Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `relea
 the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
 
-## 1.0.0-rc.1 - 2026-12-27
+## 1.0.0-rc.1 - 2026-12-28
 
 The first release candidate of 1.0: 0.7.x made faster, with the fixes of several rounds of user
 tests, and no large new features. Some answers and defaults change, so read the upgrade notes first.
@@ -159,8 +159,10 @@ for this version by name. No change to the store format is planned between this 
 - The union of polygons that touch in one point can be one ring that touches itself, which
   `ST_IsValid` and other GIS tools refuse. Its area is right, and `st:ST_MakeValid` repairs it (#2435).
 - Unions, intersections, differences and buffers of large or detailed shapes, with thousands of
-  corners or tens of thousands of polygons in one union, can take 1.3 to 2.5 times as long as in
+  corners or tens of thousands of polygons in one union, can take 1.3 to 1.7 times as long as in
   0.7.1. Most of it is work that makes the answers right. 1.1 makes the unions faster (#2476).
+- Small updates with a `WHERE`, sent by several clients at once, take 1.2 to 1.3 times as long as in
+  0.7.1. This is repaired in 1.0.0 (#2595).
 - `REGEX`, `REPLACE` and `sh:pattern` do not read a few parts of XPath's patterns: `\i` and `\c`
   are not known, `[a-z-[b]]` does not leave the b out, `&&` within brackets means "in both", and
   with the flag `x`, `#` starts a comment. A later version reads them (#2562, #2567).
