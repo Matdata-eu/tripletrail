@@ -209,3 +209,33 @@ fn a_record_is_checked_with_the_prefixes_of_the_data_or_said_not_to_be() {
     let message = found[0]["message"].as_str().unwrap();
     assert!(message.contains("unknown prefix ex:"), "{message}");
 }
+
+/// A generated shape reports nothing on the data it was made from, also for codes that only
+/// records past its sample of 200 have (#2421).
+#[test]
+fn a_generated_shape_reports_no_rarer_code() {
+    let dir = tripletrail_testdir::tempdir("data-shapes-codes");
+    let base = start(&dir);
+    let valves: String = (0..1000)
+        .map(|i| {
+            let status = match i {
+                700 | 800 | 900 => "broken",
+                _ => ["used", "unused", "planned"][i % 3],
+            };
+            format!("<urn:v:{i:04}> a <urn:Valve> ; <urn:status> \"{status}\" .\n")
+        })
+        .collect();
+    update(&base, &format!("INSERT DATA {{ {valves} }}"));
+    let r = ureq::post(&format!(
+        "{base}/$/datasets/kg/shapes/edit?dry=true&validate=true"
+    ))
+    .set("Content-Type", "application/json")
+    .send_string(
+        r#"{"changes":[{"shape":"http://example.com/StationShape",
+            "path":"http://example.com/name","constraint":"minCount","value":1}]}"#,
+    )
+    .unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+    assert_eq!(answer["validation"]["before"], 0, "{answer}");
+    assert_eq!(answer["validation"]["after"], 0, "{answer}");
+}
