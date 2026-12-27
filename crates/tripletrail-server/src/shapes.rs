@@ -368,6 +368,22 @@ pub(crate) fn set_generated_shown(folder: &Path, shown: bool) -> std::io::Result
     set_setting(folder, "generatedShapes", Value::Bool(shown))
 }
 
+/// Whether the OGC API lists the collections without a feature (#2198): `emptyCollections`, true
+/// unless the dataset turned it off.
+pub(crate) fn lists_empty_collections(state: &State, entry: &Entry) -> bool {
+    folder(state, entry)
+        .ok()
+        .and_then(|f| fs::read_to_string(f.join(SETTINGS)).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|v| v.get("emptyCollections")?.as_bool())
+        .unwrap_or(true)
+}
+
+/// Keeps `emptyCollections` in the shapes folder `folder`, which it creates if need be.
+pub(crate) fn set_empty_collections(folder: &Path, listed: bool) -> std::io::Result<()> {
+    set_setting(folder, "emptyCollections", Value::Bool(listed))
+}
+
 /// Keeps one setting in the shapes folder `folder`, which it creates if need be.
 fn set_setting(folder: &Path, name: &str, value: Value) -> std::io::Result<()> {
     let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
