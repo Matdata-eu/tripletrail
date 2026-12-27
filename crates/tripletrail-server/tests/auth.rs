@@ -4700,6 +4700,184 @@ fn changes_are_written_to_the_audit_log() {
     assert_eq!(report.last_hash, got[14]["hash"].as_str().unwrap());
 }
 
+/// A rule with a copy of one of the dataset's shapes (enterprise#330): the preview says what the
+/// rule then does, and a change or the removal of the dataset's shape changes nothing that a
+/// caller sees until an admin takes the new version over.
+#[cfg(feature = "enterprise")]
+#[test]
+fn a_rule_keeps_its_copy_when_the_datasets_shape_changes() {
+    use serde_json::{Value, json};
+    use tripletrail_enterprise::license::{Date, License};
+    let dir = tripletrail_testdir::tempdir("auth-row-copies");
+    std::fs::write(
+        dir.join("assets.ttl"),
+        format!(
+            "{SG}ex:Contractors a sg:Policy ; sg:group \"contractor\" ; sg:readAllGraphs true ."
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [
+                {{"sha256": "{}", "agent": "http://example.org/north", "groups": ["contractor"]}},
+                {{"sha256": "{}", "agent": "http://example.org/root", "groups": ["tripletrail:admin"]}}]}},
+              "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            hash("north"),
+            hash("root"),
+        ),
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    let project = "a sh:NodeShape ; sh:targetClass ex:Project ;";
+    engine
+        .load(
+            RdfFormat::Turtle,
+            format!(
+                "@prefix ex: <http://example.org/> . @prefix sh: <http://www.w3.org/ns/shacl#> .
+                 ex:p1 a ex:Project ; ex:area ex:north . ex:p2 a ex:Project ; ex:area ex:south .
+                 ex:p3 a ex:Project ; ex:area ex:south . ex:p4 a ex:Project .
+                 ex:Known {project} sh:property ex:area-known .
+                 ex:area-known sh:path ex:area ; sh:minCount 1 ; sh:in ( ex:north ) .
+                 ex:Closed {project} sh:closed true ; sh:property [ sh:path ex:area ; sh:minCount 1 ] ."
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("assets".to_owned(), engine)],
+        Options {
+            threads: 2,
+            auth_config: Some(dir.join("guard.json")),
+            license: Ok(License {
+                id: "2026-044".into(),
+                kid: "test".into(),
+                customer: "Example Rail AS".into(),
+                issued: Date::today().plus_days(-10),
+                expires: Date::today().plus_days(300),
+                features: ["row-policies".to_owned()].into(),
+                max_nodes: None,
+                max_cores: None,
+                note: None,
+            }),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let call = |method: &str, path: &str, body: Option<Value>| -> (u16, Value) {
+        let request = ureq::request(method, &format!("{base}/$/access/datasets/assets{path}"))
+            .set("X-API-Key", "root");
+        let response = match body {
+            Some(b) => request.send_string(&b.to_string()),
+            None => request.call(),
+        };
+        match response {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => {
+                let status = r.status();
+                let text = r.into_string().unwrap();
+                (status, serde_json::from_str(&text).unwrap_or(json!(text)))
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    // What the contractors see, by the query itself.
+    let seen = || -> usize {
+        let r = ureq::get(&format!("{base}/assets/query"))
+            .query("query", "SELECT ?p { ?p a <http://example.org/Project> }")
+            .set("X-API-Key", "north")
+            .set("Accept", "text/csv")
+            .call()
+            .unwrap();
+        r.into_string().unwrap().lines().count() - 1
+    };
+    let update = |text: &str| {
+        ureq::post(&format!("{base}/assets/update"))
+            .set("X-API-Key", "root")
+            .set("Content-Type", "application/sparql-update")
+            .send_string(&format!(
+                "PREFIX ex: <http://example.org/> PREFIX sh: <http://www.w3.org/ns/shacl#> {text}"
+            ))
+            .unwrap();
+    };
+    let id = "urn:policy:known";
+    let policy = json!({
+        "id": "http://example.org/Contractors",
+        "groups": ["contractor"],
+        "readAllGraphs": true,
+        "rowRules": [{ "rule": "sg:visibleIf", "shape": id }],
+    });
+    // How many projects the preview says the contractors see: now, and with `turtle`.
+    let preview = |turtle: &Value| -> (Value, Value) {
+        let change = json!({ "agent": "http://example.org/north", "groups": ["contractor"],
+            "shapes": [{ "id": id, "turtle": turtle }], "policy": policy });
+        let (code, answer) = call("POST", "/preview", Some(change));
+        assert_eq!(code, 200, "{answer}");
+        let classes = answer["classes"].as_array().unwrap();
+        let c = classes
+            .iter()
+            .find(|c| c["class"] == "http://example.org/Project")
+            .unwrap();
+        (c["visibleNow"].clone(), c["visibleAfter"].clone())
+    };
+    let save = |turtle: &Value| {
+        let shape = json!({ "id": id, "turtle": turtle });
+        assert_eq!(call("PUT", "/shapes", Some(shape)).0, 200);
+        assert_eq!(call("PUT", "/policies", Some(policy.clone())).0, 200);
+    };
+
+    // The list: one that a rule can use, and one with a term that rules do not have.
+    let (_, listed) = call("GET", "/shapes", None);
+    let offered = &listed["datasetShapes"];
+    assert_eq!(offered[0]["shape"], "http://example.org/Closed", "{listed}");
+    let why = offered[0]["refused"]["visibleIf"].as_str().unwrap();
+    assert!(
+        why.contains("http://example.org/Closed") && why.contains("sh:closed"),
+        "{why}"
+    );
+    assert_eq!(offered[1]["shape"], "http://example.org/Known");
+    assert_eq!(offered[1]["refused"], json!({}));
+
+    // Used: the preview and what is then enforced agree.
+    let copy = format!("/shapes?copy=http://example.org/Known&id={id}");
+    let first = call("GET", &copy, None).1["turtle"].clone();
+    assert_eq!(preview(&first), (json!(4), json!(1)));
+    assert_eq!(seen(), 4);
+    save(&first);
+    assert_eq!(seen(), 1);
+    let copy_of = || call("GET", "/shapes", None).1["shapes"][0]["copyOf"].clone();
+    assert_eq!(copy_of()["state"], "same");
+
+    // Changed: whoever may edit the data adds an area, and the contractors see no more.
+    update(
+        "DELETE { ex:area-known sh:in ?l } INSERT { ex:area-known sh:in ( ex:north ex:south ) }
+         WHERE { ex:area-known sh:in ?l }",
+    );
+    assert_eq!(seen(), 1);
+    let changed = copy_of();
+    assert_eq!(changed["state"], "changed", "{changed}");
+    assert_eq!(changed["refused"], json!({}));
+    // Taking it over is a change with its preview.
+    assert_eq!(preview(&changed["turtle"]), (json!(1), json!(3)));
+    assert_eq!(seen(), 1);
+    save(&changed["turtle"]);
+    assert_eq!(seen(), 3);
+    assert_eq!(copy_of()["state"], "same");
+
+    // Changed into one that no rule can have: said, and the copy stays in force.
+    update("INSERT DATA { ex:Known sh:closed true }");
+    let why = copy_of()["refused"]["visibleIf"].clone();
+    assert!(why.as_str().unwrap().contains("sh:closed"), "{why}");
+    assert_eq!(seen(), 3);
+
+    // Gone: the same.
+    update("DELETE WHERE { ex:Known ?p ?o }");
+    assert_eq!(copy_of()["state"], "gone");
+    assert_eq!(seen(), 3);
+}
+
 /// The row rule builder's API (enterprise#8): the classes and properties of the data, a
 /// preview of a rule before it is saved (the file stays as it was), then the shape and the
 /// rule saved, enforced, listed with the policy, and kept by a client that leaves them out.
