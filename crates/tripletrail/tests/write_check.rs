@@ -660,3 +660,19 @@ fn a_refusal_names_the_node_that_was_judged() {
         "{v:?}"
     );
 }
+
+/// A shape that refers to itself (#2559): links that close a circle are no violation, and a
+/// write is refused for the nodes that lead to what it breaks.
+#[test]
+fn shapes_that_refer_to_themselves() {
+    let shapes = "ex:Person a sh:NodeShape ; sh:targetClass ex:Person ;
+        sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+        sh:property [ sh:path ex:knows ; sh:node ex:Person ] .";
+    let data = "ex:a a ex:Person ; ex:name \"A\" ; ex:knows ex:b .
+        ex:b a ex:Person ; ex:name \"B\" ; ex:knows ex:c .
+        ex:c a ex:Person ; ex:name \"C\" .";
+    let e = checked(shapes, data);
+    update(&e, "INSERT DATA { ex:c ex:knows ex:a }").unwrap();
+    let found = violations(update(&e, "DELETE DATA { ex:c ex:name \"C\" }"));
+    assert_eq!(found, ["a: Node", "b: Node", "c: MinCount", "c: Node"]);
+}
