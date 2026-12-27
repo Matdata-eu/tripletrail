@@ -641,6 +641,12 @@ fn markdown(
     );
     let _ = writeln!(
         out,
+        "Beside the suites, SHACL Core is compared with Apache Jena on random shapes and data, \
+         through every way to validate (#2556): see [Compared with other \
+         validators](validation-and-reasoning.md#compared-with-other-validators).\n"
+    );
+    let _ = writeln!(
+        out,
         "The [GeoSPARQL Compliance Benchmark]({GSB_REPO}) (Jovanovik, Homburg and Spasić, \
          [2021](https://www.mdpi.com/2220-9964/10/7/487)) has 206 queries on one dataset that \
          cover the requirements of GeoSPARQL 1.0, and is what GeoSPARQL support of RDF stores \

@@ -52,6 +52,7 @@ mod delta;
 mod graph;
 mod inferred;
 mod path;
+mod recursion;
 mod report;
 mod rules;
 mod shapes;
@@ -305,5 +306,7 @@ mod tests;
 mod tests_affected;
 #[cfg(test)]
 mod tests_ids;
+#[cfg(test)]
+mod tests_recursive;
 #[cfg(test)]
 mod tests_sparql;
