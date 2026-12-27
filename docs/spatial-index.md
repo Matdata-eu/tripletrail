@@ -80,14 +80,24 @@ group is planned in there, in one join with the tests it already has. Around a s
 `LIMIT`, an `OFFSET` or a `GROUP BY`, it is a test of the rows that the sub-select gives.
 
 A join on a geometry that a `BIND` computes with a `geof:` or `st:` function, such as
-`BIND(geof:buffer(?rw, 500, uom:metre) AS ?buf) FILTER(geof:sfWithin(?w, ?buf))`, evaluates the
-side with the `BIND` once, and each computed geometry then searches the index as a constant one
-does (#1796). The call written in the FILTER itself,
+`BIND(geof:buffer(?rw, 500, uom:metre) AS ?buf) FILTER(geof:sfWithin(?w, ?buf))`, computes each
+geometry once for its box, as the box of a stored geometry is read, and once more when the join
+tests it (#1796, #2438). The computed geometries are not held, so any number of them fits the
+query's memory as stored ones do. With 40,069 buildings and 44,521 parcels, "the centroid lies in
+the parcel" takes 0.17 s, against 0.11 s for "the building lies in the parcel". Where the query
+also reads the computed geometry and its side has at most 10,000 rows by the estimate, that side is
+evaluated once, its geometries probe the index, and the block holds them. The call written in the FILTER itself,
 `FILTER(geof:sfWithin(?w, geof:buffer(?rw, 500, uom:metre)))`, is planned the same way (#1914). It does not matter where in the group the `BIND` stands, as long as what it reads
-is not connected to the other geometry. The evaluator still tests every pair when that side has
-more than 10,000 rows by the estimate, when the call gives no value for one of them, when the `BIND`
-stands in a sub-select or under an `OPTIONAL`, when both geometries of the test are calls written
-in the FILTER, and for the tests that hold between empty geometries (`sfEquals`).
+is not connected to the other geometry, and both geometries of the test may be computed. The
+evaluator still tests every pair when the `BIND` stands under an `OPTIONAL`, for the tests that
+hold between empty geometries (`sfEquals`), and, past 10,000 rows, when that side has a `UNION`, an
+`OPTIONAL`, a `MINUS` or another `BIND` that the computed geometry does not read, or in a query with a dataset of its own (`FROM`) or of a user who
+may read some graphs only.
+
+A geometry that a sub-select computes (`{ SELECT ?d (st:ST_Union(?g) AS ?u) { … } GROUP BY ?d }`)
+or that one of TripleTrail's own services gives, such as the cells of `st:ST_SquareGrid`, probes
+the index as well: that side is evaluated once and the block holds its rows, up to 10,000 of them
+(#2438). With more, or with a blank node among them, every pair is tested.
 
 It then replaces `FILTER(e) { P }` with `FILTER(e') { VALUES ?w { candidates } P }`. Every
 candidate has passed the test itself, on the geometry parsed once for the index, so the test is

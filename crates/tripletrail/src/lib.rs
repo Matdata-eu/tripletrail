@@ -10,6 +10,7 @@ mod aggregate;
 mod argument_counts;
 mod bind;
 mod bindings;
+mod computed_side;
 pub use bind::{ParallelBindStats, parallel_bind_stats};
 mod cache;
 pub mod canon;
@@ -6448,6 +6449,32 @@ impl SpatialContext for Engine {
         let Dataset::TripleTrail(store) = &self.store else {
             return None;
         };
+        // A geometry computed from the side's rows (#2438): the rows, then the geometry of each.
+        if let Some(side) = computed_side::Computed::of(pattern, var) {
+            // The ids of a computed geometry are read in its own side only: a call on one can't
+            // be computed from them, and the rewrite writes such a chain as one call.
+            if computed_side::Computed::of(&side.pattern, &side.reads).is_some() {
+                return None;
+            }
+            let source = self.geometry_source();
+            let token = self.cancellation.clone();
+            let stopped: tripletrail_geo::cancel::Check =
+                Arc::new(move || token.as_ref().is_some_and(CancellationToken::is_cancelled));
+            let mut failed = false;
+            let done = self.side_ids_each(&side.pattern, &side.reads, bytes, &mut |rows| {
+                let computed = computed_side::computed(
+                    rows,
+                    var,
+                    side.call,
+                    store.snapshot(),
+                    source.clone(),
+                    Arc::clone(&stopped),
+                );
+                failed = computed.is_none();
+                computed.is_some_and(&mut *each)
+            })?;
+            return (!failed).then_some(done);
+        }
         // Under the union default graph (#784) the side reads every graph, and its rows are
         // made distinct below: a triple in several graphs is one triple of the union.
         let union = self.union_default_graph();
