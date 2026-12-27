@@ -104,14 +104,15 @@ pub struct Geom {
 }
 
 /// What is derived from a geometry and kept with it, built on first use: the
-/// [`crate::fast::Prepared`] form of a polygonal geometry, its metric area (#703), and where the
-/// stretches of a large one lie (#2400). Equal to any other (it is derived from the geometry), and
+/// [`crate::fast::Prepared`] form of a polygonal geometry, its metric area (#703), where the
+/// stretches of a large one lie (#2400), and the polygons of [`Geom::parts`]. Equal to any other (it is derived from the geometry), and
 /// cloned with it.
 #[derive(Default, Clone)]
 pub struct PreparedCell(
     OnceLock<Option<Arc<crate::fast::Prepared>>>,
     OnceLock<f64>,
     OnceLock<Option<Arc<crate::collections::Boxes>>>,
+    OnceLock<Option<Arc<[Geom]>>>,
 );
 
 impl PartialEq for PreparedCell {
@@ -156,6 +157,20 @@ impl Geom {
         self.prepared
             .0
             .get_or_init(|| crate::fast::Prepared::new(&self.geometry).map(Arc::new))
+            .as_deref()
+    }
+
+    /// The polygons of a multipolygon that share an edge or overlap, such as a zone made of tiles
+    /// (#2492): the relations take it as their union, where its edges alone say that a shared edge
+    /// is one of the zone. `None` for any other geometry. Looked up once and kept with it.
+    pub(crate) fn parts(&self) -> Option<&[Geom]> {
+        let Geometry::MultiPolygon(m) = &self.geometry else {
+            return None;
+        };
+        let part = |p: &geo::Polygon<f64>| Self::new(p.clone().into(), self.crs.clone());
+        self.prepared
+            .3
+            .get_or_init(|| crate::valid::parts_meet(m).then(|| m.0.iter().map(part).collect()))
             .as_deref()
     }
 
