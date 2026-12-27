@@ -210,8 +210,7 @@ impl Segments {
     pub(crate) fn beside(&self, p: Coord<f64>, tolerance: f64, mut f: impl FnMut(usize)) {
         let mut look = |i: usize| {
             tick();
-            let l = &self.all[i];
-            if l.start != p && l.end != p && Euclidean.distance(l, &Point(p)) <= tolerance {
+            if is_beside(&self.all[i], p, tolerance) {
                 f(i);
             }
         };
@@ -742,6 +741,11 @@ pub(crate) struct Clipped {
     pub(crate) outside: Vec<LineString<f64>>,
     /// The points where a line outside the area touches it.
     pub(crate) touches: Vec<Coord<f64>>,
+}
+
+/// Whether `p` is within `tolerance` of `l`, and none of its ends.
+pub(crate) fn is_beside(l: &Line<f64>, p: Coord<f64>, tolerance: f64) -> bool {
+    l.start != p && l.end != p && Euclidean.distance(l, &Point(p)) <= tolerance
 }
 
 /// The coordinate as a key: the same for coordinates that are equal.
