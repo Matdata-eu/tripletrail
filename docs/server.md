@@ -6243,8 +6243,8 @@ answers the same error at once. Other failures (a memory limit) are tried again 
   It reads every feature of the class (RINF's sections of line: 21 ms).
 - `/{ds}/tiles/features?collection=A&collection=B` lists the features that the facets' filters
   keep (#447): it takes every parameter `/{ds}/tiles/facets?collection=…` takes, read the same
-  way, plus `limit` (100 by default, at most 500; more is `400`), `offset` (0 by default) and
-  `lang`. The answer is `{"total", "bbox", "limit", "offset", "features"}`. `features` holds
+  way, plus `limit` (100 by default, at most 500; more is `400`), `offset` (0 by default),
+  `sort` and `lang`. The answer is `{"total", "bbox", "limit", "offset", "features"}`. `features` holds
   one row per collection a feature is in (a feature of two of the classes is listed under
   each), the collections in the order named and their features by IRI, with `iri`,
   `collection`, `class`, `label` (the label the map shows, as `/{ds}/tiles/search` gives it,
@@ -6265,6 +6265,15 @@ answers the same error at once. Other failures (a memory limit) are tried again 
   `"stale": true` (a box filter keeps features by those boxes too), and is not kept. The first
   page for all of RINF's collections then takes 0.74 s instead of 15.1 s (0.5 s once warm). The same access as
   the facets: a collection the caller cannot see is `404`.
+  With `q`, `sort=match` puts the features whose label matches best first, over all the
+  collections together (#2197): a label that equals `q`, then one that starts with it, then one
+  with all its words, then the features found by another text. Case, accents and punctuation are
+  folded as the search folds them (`Paris Nord` equals `Paris-Nord`), the last word of `q` may be
+  the start of a word, and what `tts:labelStrip` matches is left out. Of a feature with several
+  labels, in several languages say, the best one counts. Features that match as well keep the
+  usual order, and `offset` pages over the whole. Without a word in `q`, `sort=match` changes
+  nothing; another value is `400`, unless a named collection has a facet of the key `sort`, which
+  it then filters by.
 - `/{ds}/tiles/search?q=…` finds the map's features by name, with the
   [full-text index](full-text-search.md): those with a label holding every word of `q` (the
   last as a prefix, so it works while typing; case and accents aside), labels with the
