@@ -8,6 +8,8 @@
 //! followed by UTF-16BE; version 2 writes both lengths and ids as variable-length integers (7
 //! bits a byte, low bits first) and strings in the declared charset (UTF-8).
 
+use oxttl::written::{TooLong, Written};
+use std::collections::HashMap;
 use tripletrail::oxigraph::model::{
     BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Term,
 };
@@ -29,14 +31,13 @@ const DATATYPE_LITERAL_VALUE: u8 = 5;
 const VALUE_REF: u8 = 6;
 const TRIPLE_VALUE: u8 = 7;
 
-/// Most values one document may declare, so a hostile id cannot make it allocate gigabytes.
-const MAX_DECLARED: usize = 1 << 24;
-
 struct Reader<'a> {
     data: &'a [u8],
     at: usize,
     version: u32,
-    declared: Vec<Option<Term>>,
+    declared: HashMap<usize, Option<Term>>,
+    /// What the values take that the document gives once and refers to.
+    written: Written,
 }
 
 /// The statements of a binary RDF document.
@@ -48,7 +49,8 @@ pub fn parse(data: &[u8]) -> Result<Vec<Quad>, String> {
         data,
         at: 4,
         version: 0,
-        declared: Vec::new(),
+        declared: HashMap::new(),
+        written: Written::new(data.len()),
     };
     r.version = r.u32()?;
     match r.version {
@@ -74,14 +76,8 @@ pub fn parse(data: &[u8]) -> Result<Vec<Quad>, String> {
             }
             VALUE_DECL => {
                 let id = r.id()?;
-                if id >= MAX_DECLARED {
-                    return Err(format!("Value id {id} is too large"));
-                }
                 let value = r.value()?;
-                if r.declared.len() <= id {
-                    r.declared.resize(id + 1, None);
-                }
-                r.declared[id] = value;
+                r.declared.insert(id, value);
             }
             STATEMENT => {
                 let subject = match r.value()? {
@@ -173,11 +169,21 @@ impl Reader<'_> {
             NULL_VALUE => return Ok(None),
             VALUE_REF => {
                 let id = self.id()?;
-                return self
+                let value = self
                     .declared
-                    .get(id)
-                    .cloned()
-                    .ok_or_else(|| format!("Undeclared value {id}"));
+                    .get(&id)
+                    .ok_or_else(|| format!("Undeclared value {id}"))?;
+                if let Some(term) = value {
+                    self.written.term(term);
+                    // A literal's text is in the document once too.
+                    if let Term::Literal(l) = term {
+                        self.written.name(l.value());
+                    }
+                    if self.written.too_much() {
+                        return Err(TooLong.to_string());
+                    }
+                }
+                return Ok(value.clone());
             }
             URI_VALUE => self.iri()?.into(),
             BNODE_VALUE => {
@@ -288,5 +294,35 @@ mod tests {
 
         assert!(parse(b"BRDF\0\0\0\x02").is_err());
         assert!(parse(b"nope").is_err());
+    }
+
+    #[test]
+    fn the_limits_of_the_other_formats_hold() {
+        let start = || {
+            let mut d = b"BRDF".to_vec();
+            d.extend_from_slice(&2u32.to_be_bytes());
+            v2_string(&mut d, "UTF-8");
+            d
+        };
+        let mut d = start();
+        d.extend_from_slice(&[VALUE_DECL, 0xff, 0xff, 0xff, 0xff, 0x07, NULL_VALUE]);
+        d.push(END_OF_DATA);
+        assert_eq!(parse(&d), Ok(vec![]));
+        let referring = |times: usize| {
+            let mut d = start();
+            d.extend_from_slice(&[VALUE_DECL, 1, URI_VALUE]);
+            v2_string(&mut d, "urn:a");
+            d.extend_from_slice(&[VALUE_DECL, 2, PLAIN_LITERAL_VALUE]);
+            v2_string(&mut d, &"x".repeat(1 << 20));
+            for _ in 0..times {
+                d.extend_from_slice(&[
+                    STATEMENT, VALUE_REF, 1, VALUE_REF, 1, VALUE_REF, 2, NULL_VALUE,
+                ]);
+            }
+            d.push(END_OF_DATA);
+            parse(&d)
+        };
+        assert_eq!(referring(40).unwrap().len(), 40);
+        assert_eq!(referring(1000), Err(TooLong.to_string()));
     }
 }
