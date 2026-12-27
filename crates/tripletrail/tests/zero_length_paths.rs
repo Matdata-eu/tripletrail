@@ -159,6 +159,10 @@ fn zero_length_paths_in_exists_from_a_value_of_the_row() {
             ("?x ex:p? ?v", true),
             ("?v (ex:q|ex:p*) ?x", true),
             ("?v ex:p+ ?x", false),
+            // Both ends are the row's value.
+            ("?v ex:p* ?v", true),
+            ("?v ex:p? ?v", true),
+            ("?v ex:p+ ?v", false),
             ("GRAPH ex:g { ?v ex:p* ?x }", true),
             ("GRAPH ex:none { ?v ex:p* ?x }", false),
             ("{ SELECT ?v { ?v ex:p* ?x } }", true),
