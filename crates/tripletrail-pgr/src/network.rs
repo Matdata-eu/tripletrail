@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::sync::LockUnpoisoned;
 use tripletrail_routing::{Cch, Graph, GraphBuilder, InternedGraph};
-use tripletrail_store::{Dataset, RowView};
+use tripletrail_store::{Dataset, HeldTables, RowView};
 
 /// The state of a built network, as `tt:networkInfo` reports it.
 #[derive(Debug, Clone)]
@@ -241,12 +241,16 @@ impl Network {
                 held,
             )?]
         } else {
+            // The calling query's tables, which the spatial rewrite puts in a branch.
+            let tables = &HeldTables::of_thread();
             std::thread::scope(|scope| {
                 let workers: Vec<_> = parts
                     .iter()
                     .map(|part| {
                         scope.spawn(move || {
-                            edge_rows(store, dataset, rows, evaluator(), part, prefix, held)
+                            tables.scope(|| {
+                                edge_rows(store, dataset, rows, evaluator(), part, prefix, held)
+                            })
                         })
                     })
                     .collect();

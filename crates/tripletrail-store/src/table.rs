@@ -113,6 +113,32 @@ pub fn table_scope<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// The tables registered on a thread, for what is evaluated later or on another one: a query's
+/// services, and the threads they start.
+#[derive(Clone, Default)]
+pub struct HeldTables(Vec<Pending>);
+
+impl HeldTables {
+    /// The tables registered on this thread so far.
+    pub fn of_thread() -> Self {
+        Self(PENDING.with_borrow(Vec::clone))
+    }
+
+    /// Runs `f` in a [`table_scope`] in which these tables are registered too.
+    pub fn scope<R>(&self, f: impl FnOnce() -> R) -> R {
+        table_scope(|| {
+            PENDING.with_borrow_mut(|pending| {
+                for table in &self.0 {
+                    if pending.iter().all(|(n, ..)| *n != table.0) {
+                        pending.push(table.clone());
+                    }
+                }
+            });
+            f()
+        })
+    }
+}
+
 /// Whether `iri` is a column of a table of rows ([`register_table`]): its values are the
 /// table's, not triples of the store.
 pub fn is_table_column(iri: &str) -> bool {
