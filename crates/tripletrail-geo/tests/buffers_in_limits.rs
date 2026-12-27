@@ -104,6 +104,20 @@ fn knots(n: usize, k: usize) -> Term {
     )
 }
 
+/// Areas of these sizes around one place, with `n` corners in the border of each.
+fn towns(n: usize, sizes: &[f64]) -> Term {
+    let area = |size: &f64| {
+        let corner = |i: usize| {
+            let turn = 2.0 * PI * (i % n) as f64 / n as f64;
+            let r = size * (1.0 + 0.02 * (i % n % 2) as f64);
+            (4.0 + r * turn.cos(), 50.0 + r * turn.sin())
+        };
+        format!("(({}))", list((0..=n).map(corner)))
+    };
+    let areas: Vec<_> = sizes.iter().map(area).collect();
+    wkt("MULTIPOLYGON", &areas.join(","))
+}
+
 /// A line to and fro over most of the globe.
 fn zigzag(n: usize) -> Term {
     wkt(
@@ -168,6 +182,15 @@ fn a_buffer_of_lines_that_meet_keeps_to_its_limits() {
     assert!(parts.held < 48 << 20, "{} bytes", parts.held);
     let (whole, parts) = (area(whole.value.unwrap()), area(parts.value.unwrap()));
     assert!((whole / parts - 1.0).abs() < 1e-4, "{whole} {parts}");
+
+    // An area that lies in a larger one takes nothing from it.
+    let smaller = |sizes: &[f64]| {
+        let areas = metres(&towns(20_000, sizes), -1000.0);
+        let run = run("geosparql/buffer", &areas, 1 << 30, LONG);
+        area(run.value.expect("with enough memory"))
+    };
+    let (one, two) = (smaller(&[0.5]), smaller(&[0.5, 0.2]));
+    assert!((one / two - 1.0).abs() < 1e-6, "{one} {two}");
 
     let soon = Duration::from_secs(if cfg!(debug_assertions) { 15 } else { 2 });
     let timeout = Duration::from_millis(if cfg!(debug_assertions) { 2_000 } else { 500 });

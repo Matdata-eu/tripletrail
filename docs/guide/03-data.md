@@ -375,6 +375,9 @@ https://example.org/rail#S04,200
 
 On the Query page of the web UI, an update runs like a query: one that succeeds says
 "Update done" and the time it took under the editor, and one that fails shows the server's error.
+On a dataset that
+[refuses writes that break its shapes](06-validation-and-reasoning.md#refuse-writes-that-break-the-shapes),
+a refused update or upload shows a table of what it would break.
 
 From the command line, send an update the same way as a query, as `update=`:
 
@@ -810,6 +813,32 @@ others) and `tt:periodIntersects` compare two periods. A date or a date-time wit
 timezone is read in UTC; when the data's dates are local days, as RINF's are, start the server
 with `--time-offset +01:00` (or `--time-offset rail=+01:00` for one dataset) to read them at
 that offset. See [the temporal functions](../function-matrix.md#d4-temporal-300).
+
+### How long in all
+
+The difference of two date-times is a duration, and durations add up. `SUM` and `AVG` give a
+duration, `* 2` and `/ 2` too, and a duration divided by a duration gives a number. This is how
+long each platform is in use, and in hours:
+
+<!-- test: query rail -->
+```sparql
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?platform (SUM(?end - ?start) AS ?inUse) (AVG(?end - ?start) AS ?average)
+       (SUM(?end - ?start) / "PT1H"^^xsd:dayTimeDuration AS ?hours) WHERE {
+  VALUES (?platform ?start ?end) {
+    ("1" "2026-12-14T06:00:00Z"^^xsd:dateTime "2026-12-14T06:45:00Z"^^xsd:dateTime)
+    ("1" "2026-12-14T08:00:00Z"^^xsd:dateTime "2026-12-14T09:30:00Z"^^xsd:dateTime)
+    ("2" "2026-12-14T07:00:00Z"^^xsd:dateTime "2026-12-14T07:30:00Z"^^xsd:dateTime)
+  }
+} GROUP BY ?platform ORDER BY ?platform
+```
+
+<!-- test: output -->
+```text
+platform,inUse,average,hours
+1,PT2H15M,PT1H7M30S,2.25
+2,PT30M,PT30M,0.5
+```
 
 ### Say once where validity is
 

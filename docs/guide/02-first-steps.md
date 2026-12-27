@@ -81,6 +81,8 @@ left switches between the sections, one at a time:
   button that copies it.
 - **Add data**: drop files to load or lift (see [Add data while the server
   runs](03-data.md#add-data-while-the-server-runs)).
+- **Write checks**: whether a write that breaks the dataset's shapes is written or refused (see
+  [Refuse writes that break the shapes](06-validation-and-reasoning.md#refuse-writes-that-break-the-shapes)).
 - **Limits**: the dataset's limits, when the server has a limits file.
 - **Maintenance**: back up, snapshot or detach.
 
@@ -107,7 +109,8 @@ the backup or the directory was made with. The Shapes page switches it later
 Wherever a page shows an IRI, such as `https://example.org/rail#BXC` beside the station you
 clicked, the small button after it copies the IRI. **Share** in the top bar copies a link to
 what you see: a colleague who opens it gets the same page, with the same query, map position,
-filters, open feature or shape. They still need their own access to the dataset.
+filters, open feature or shape. They still need their own access to the dataset. When the link
+names a dataset that has been renamed or removed, the page says so and asks for one of the others.
 
 ## Ask a question
 

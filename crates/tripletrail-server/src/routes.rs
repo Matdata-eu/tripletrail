@@ -34,8 +34,8 @@ pub(crate) const DATASET_SERVICES: [&str; 15] = [
 pub(crate) const DATASET_TREES: [&str; 5] = ["ogc", "tiles", "api", "search", "import"];
 
 /// What `/{ds}/search/{what}` answers.
-pub(crate) const SEARCH: [&str; 7] = [
-    "labels", "classes", "results", "sparql", "values", "similar", "vectors",
+pub(crate) const SEARCH: [&str; 8] = [
+    "labels", "classes", "graphs", "results", "sparql", "values", "similar", "vectors",
 ];
 
 /// The routes below `/$/` (`admin.rs`).

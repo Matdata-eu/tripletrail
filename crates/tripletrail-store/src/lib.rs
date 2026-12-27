@@ -1635,7 +1635,7 @@ impl Store {
         // A follower takes what its leader took.
         self.keep_entailed(&mut txn, !from_leader)?;
         if !from_leader {
-            self.check_write(&txn)?;
+            self.check_write(&txn, true)?;
         }
         // One list from here on: it is the log, the commit and the changes returned (#1563).
         let fold = txn.fold;
@@ -2592,7 +2592,7 @@ impl Store {
             txn.insert_ids(ids);
         }
         self.keep_entailed(&mut txn, true)?;
-        self.check_write(&txn)?;
+        self.check_write(&txn, true)?;
         self.log_and_commit(txn, writer)?;
         Ok(added)
     }
@@ -4322,19 +4322,11 @@ impl<'a> Transaction<'a> {
     }
 
     pub fn view(&self) -> Snapshot {
-        let mut quads = self.base.clone();
-        for (q, present) in self.pending.iter() {
-            if present {
-                quads.insert(q);
-            } else {
-                quads.remove(q);
-            }
-        }
         Snapshot {
             inner: Arc::clone(&self.store().inner),
             // The writer lock the transaction holds keeps the data.
             data: self.store().inner.d_full(),
-            quads,
+            quads: self.pending.applied(&self.base),
             ephemeral: Arc::default(),
             stored_default: Arc::default(),
             all_graphs: false,

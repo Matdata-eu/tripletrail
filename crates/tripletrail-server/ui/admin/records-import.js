@@ -269,9 +269,12 @@
     const keys = props.filter((p) => p.kind !== "geometry");
     const prop = (key) => props.find((p) => p.key === key);
     const url = "/" + enc(ctx.ds) + "/api/import";
-    const s = { step: 1, file: null, parsed: null, chosen: [], how: [], linkBy: [], by: "id", report: null, filter: "all", skip: true, done: null, labels: {}, geo: null, decimal: "", found: "", commas: new Set() };
+    const s = { step: 1, file: null, parsed: null, chosen: [], how: [], linkBy: [], by: "id", report: null, filter: "all", skip: true, done: null, labels: {}, geo: null, decimal: "", found: "", commas: new Set(), where: { graphs: [] }, graph: null };
     // The geometry is imported when the OGC API writes the class's (#1496).
     const geoWritable = !!cls.collection;
+    // The graph that new records go to (#2417): asked for at once, drawn in the review.
+    const Edit = window.TripleTrailRecordEdit;
+    const asked = Edit.graphsFor(ui, ctx.ds, cls);
     const geoUsed = () => geometryColumns(s.geo);
     const geoSet = () => !!geometryBody(s.geo, s.parsed ? s.parsed.header : []);
 
@@ -529,6 +532,7 @@
         method: "POST", headers: h,
         body: JSON.stringify({ dataset: cls.rest, csv: csvOf(s.parsed, rows), columns: columnsBody(s.parsed.header, chosen, s.linkBy),
           ...(geoSet() ? { geometry: geometryBody(s.geo, s.parsed.header) } : {}),
+          ...(Edit.graphParam(s.graph) ? { graph: s.graph } : {}),
           ...(s.decimal || s.found ? { decimal: s.decimal || s.found } : {}) }),
       });
       const text = await r.text();
@@ -549,10 +553,12 @@
       s.found = first.decimal || "";
       s.commas = new Set((first.columns || []).flatMap((c, i) => (c.decimal === "comma" ? [i] : [])));
       s.warnings = first.warnings || [];
+      s.refusals = first.errors || [];
       const result = p.rows.map((row, i) => ({ row, r: first.rows.find((x) => x.row === i + 1) || { action: "create" } }));
       const good = result.filter((x) => x.r.action !== "reject");
       if (good.length < result.length && good.length) {
         const again = await send(true, good.map((x) => x.row));
+        s.refusals = again.errors || [];
         good.forEach((x, i) => { x.r = again.rows.find((y) => y.row === i + 1) || x.r; });
       }
       // The links the file sets, and those it replaces, by their labels (one query, as a form
@@ -579,17 +585,30 @@
     }
     const idOf = (row) => { const i = s.chosen.indexOf("id"); return i >= 0 && s.by === "id" ? row.cells[i].trim() : ""; };
 
-    /** What a row does: `bad`, `new`, `chg`, or `same` for a record that stays as it is. */
-    const kind = (x) => (x.r.action === "reject" ? "bad" : x.r.action !== "update" ? "new"
+    /** What a row does: `bad` (also what the dataset refuses for its shapes, #1662), `new`, `chg`, or `same` for a record that stays as it is. */
+    const kind = (x) => (x.r.action === "reject" || x.r.refused ? "bad" : x.r.action !== "update" ? "new"
       : x.r.geometry || !x.r.before || changed(x.r, x.row, s.chosen, prop, s.commas).length ? "chg" : "same");
-    const notChecked = (r) => window.TripleTrailRecordEdit.notChecked(r.violations);
-    const breaks = (x) => (x.r.violations || []).length > 0 && !notChecked(x.r);
+    const notChecked = (r) => Edit.notChecked(r.violations);
+    const breaks = (x) => (x.r.violations || []).length > 0 && !notChecked(x.r) && !x.r.refused;
     const FILTERS = [["all", "All", () => true], ["new", "New", (x) => kind(x) === "new"], ["chg", "Changed", (x) => kind(x) === "chg"],
       ["same", "No change", (x) => kind(x) === "same"],
       ["bad", "Needs a fix", (x) => kind(x) === "bad"], ["warn", "Breaks a shape", breaks]];
 
     async function drawReview() {
       next.disabled = true;
+      if (s.graph === null) {
+        s.where = await asked;
+        if (s.graph === null) s.graph = s.where.proposed || "";
+        if (s.step !== 3) return;
+      }
+      const goesTo = () => el("p", { class: "small", id: "records-import-goes-to" }, el("label", { for: "records-import-graph" }, "New records are stored in "),
+        Edit.graphPicker(el, s.where, s.graph, "records-import-graph", (g) => { s.graph = g; s.report = null; drawReview(); }));
+      if (s.where.graphs.length && !s.graph) {
+        body.replaceChildren(goesTo());
+        note.textContent = "Choose the graph that new records go to.";
+        next.textContent = "Import";
+        return;
+      }
       if (!s.report) {
         body.replaceChildren(el("p", { class: "muted", id: "records-import-checking" }, "Checking every row against the shapes…"));
         note.textContent = "";
@@ -635,7 +654,7 @@
           geo ? geoCell(x, wrong.get("geometry")) : null);
         const notes = [];
         if (k === "bad") {
-          const reasons = (x.r.errors || []).map((e) => plain(e, prop(e.key)));
+          const reasons = (x.r.errors || []).map((e) => (e.focusNode && !e.key ? Edit.said(e, id) : plain(e, prop(e.key))));
           notes.push(el("tr", { class: "ri-why" + (skipped ? " ri-skipped" : "") }, el("td", {}), el("td", { colspan: String(cols.length + 2 + (geo ? 1 : 0)), class: "ri-why-bad" },
             reasons.length ? reasons.join(" ") : plain({ message: x.r.message }, null))));
         }
@@ -651,8 +670,11 @@
           geo ? el("th", {}, "Geometry") : null)),
         el("tbody", {}, rows.length ? rows : el("tr", {}, el("td", { colspan: String(cols.length + 3 + (geo ? 1 : 0)), class: "muted" }, "No row here.")))));
       const out = [chips, table];
+      if (s.where.graphs.length && all.some((x) => x.r.action === "create" || kind(x) === "bad")) out.unshift(goesTo());
       if (unchecked) out.unshift(el("p", { class: "warn", role: "status", id: "records-import-unchecked" }, unchecked));
       if ((s.warnings || []).length) out.unshift(el("div", { id: "records-import-warnings", role: "status" }, s.warnings.map((w) => el("p", { class: "warn" }, w))));
+      // What the shapes refuse at no row (#1662).
+      if ((s.refusals || []).length) out.unshift(el("p", { class: "error", role: "alert", id: "records-import-refused" }, Edit.REFUSED + " " + s.refusals.map((e) => Edit.said(e)).join("; ")));
       if (bad.length) {
         const box = el("input", { type: "checkbox", id: "records-import-skip", checked: s.skip ? "" : null,
           onchange: () => { s.skip = box.checked; drawReview(); } });
@@ -699,6 +721,7 @@
       const x = s.done;
       const n = x.created + x.updated + x.same;
       const parts = [`${x.created} new and ${x.updated} changed, in one transaction.`];
+      if (x.created && s.where.graphs.length) parts.push(`${x.created === 1 ? "The new one is" : "The new ones are"} in ${Edit.graphName(s.graph)}.`);
       if (x.same) parts.push(plural(x.same, "record") + (x.same === 1 ? " stayed as it was." : " stayed as they were."));
       if (x.skipped.length) parts.push(`${x.skipped.length === 1 ? "Line" : "Lines"} ${x.skipped.map((y) => y.row.line).join(", ")} ${x.skipped.length === 1 ? "was" : "were"} skipped.`);
       const out = [el("span", { class: "ri-tick", "aria-hidden": "true" }, "✓"),
