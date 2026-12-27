@@ -6532,7 +6532,9 @@ curl http://localhost:7878/kg/api/openapi.json
     (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
     id, message, errors, violations}`, with the batch's status. A row that changes a record also
     has `before`, the values that its cells replace, all of them, by key (`{}` when nothing
-    changes), and `kept`, those of the keys with an empty cell; `?dry=true` writes nothing.
+    changes), and `kept`, those of the keys with an empty cell. A geometry that the record has
+    already, to about a centimetre when the file gives it in another coordinate system, is not
+    written again: it is in `kept.geometry`, not in `geometry` (#2420). `?dry=true` writes nothing.
     `"graph"` in the body is the named graph that the new records go to, when the default graph is
     the union of all graphs (#2417); a record that a row changes stays in its own graph.
     `"decimal": "comma"` or `"point"` in the body is the decimal sign of the numbers (#2100).

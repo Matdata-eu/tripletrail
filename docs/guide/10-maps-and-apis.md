@@ -1249,7 +1249,8 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
 
   A row whose `id` is a record already changes it, and its empty cells leave those keys as they
   are. So do cells that say what the record has: a file from **Download CSV**, corrected in a
-  spreadsheet, changes only what you corrected. Any other row is a new record. A key that takes several values takes them in one cell,
+  spreadsheet, changes only what you corrected. The review counts the rows that change nothing under
+  *No change*, also when their geometry is where it was, and leaves them out of the import. Any other row is a new record. A key that takes several values takes them in one cell,
   separated by `|`, and a key of texts with a language takes a column per language, mapped as
   `label@nl`.
 - A link with `field` opens a record's form at that field, marked and with the cursor in it:
