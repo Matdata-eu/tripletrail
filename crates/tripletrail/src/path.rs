@@ -91,6 +91,8 @@ pub struct PathService {
     dataset: Option<oxigraph::sparql::QueryDataset>,
     /// What a caller under row rules sees (#202): the search reads only those rows.
     rows: Option<tripletrail_store::RowView>,
+    /// How its sub-selects are planned.
+    sub_selects: tripletrail_store::SubSelects,
 }
 
 impl PathService {
@@ -107,6 +109,7 @@ impl PathService {
             cancellation,
             dataset: None,
             rows: None,
+            sub_selects: tripletrail_store::SubSelects::default(),
         }
     }
 
@@ -128,6 +131,30 @@ impl PathService {
             rows: Some(rows),
             ..self
         }
+    }
+
+    /// The same service, its sub-selects planned as `sub_selects` says.
+    #[must_use]
+    pub fn with_sub_selects(self, sub_selects: tripletrail_store::SubSelects) -> Self {
+        Self {
+            sub_selects,
+            ..self
+        }
+    }
+
+    /// The results of a sub-select: what this service's caller may see.
+    fn evaluate(
+        &self,
+        query: spargebra::Query,
+    ) -> Result<QueryResults<'static>, oxigraph::sparql::QueryEvaluationError> {
+        self.sub_selects.evaluate(
+            &self.store,
+            self.sub_select_evaluator(),
+            query,
+            self.dataset.as_ref(),
+            self.rows.as_ref(),
+            None,
+        )
     }
 
     /// Quads matching a pattern, of what this service may read.
@@ -489,17 +516,7 @@ impl PathService {
             base_iri: None,
         };
         let QueryResults::Solutions(solutions) = self
-            .store
-            .execute_in(
-                {
-                    let mut prepared = self.sub_select_evaluator().for_query(query);
-                    if let Some(d) = &self.dataset {
-                        *prepared.dataset_mut() = d.clone();
-                    }
-                    prepared
-                },
-                self.rows.as_ref(),
-            )
+            .evaluate(query)
             .map_err(|e| PathError::Input(Box::new(e)))?
         else {
             return Err(bad("the sub-select must be a SELECT"));
@@ -834,17 +851,7 @@ impl PathService {
             base_iri: None,
         };
         let QueryResults::Solutions(solutions) = self
-            .store
-            .execute_in(
-                {
-                    let mut prepared = self.sub_select_evaluator().for_query(query);
-                    if let Some(d) = &self.dataset {
-                        *prepared.dataset_mut() = d.clone();
-                    }
-                    prepared
-                },
-                self.rows.as_ref(),
-            )
+            .evaluate(query)
             .map_err(|e| PathError::Input(Box::new(e)))?
         else {
             return Err(bad("the sub-select must be a SELECT"));

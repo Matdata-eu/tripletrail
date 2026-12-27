@@ -10,8 +10,8 @@ use crate::{PGR, PGR_SERVICE, RAIL, TT, bound, geometry, local_name, shapes, tim
 use geo::Coord;
 use oxigraph::model::{GraphName, Literal, NamedNode, Term};
 use oxigraph::sparql::{
-    CancellationToken, PreparedSparqlQuery, QueryDataset, QueryEvaluationError, QueryResults,
-    QuerySolution, QuerySolutionIter, ServiceHandler, SparqlEvaluator, Variable,
+    CancellationToken, QueryDataset, QueryEvaluationError, QueryResults, QuerySolution,
+    QuerySolutionIter, ServiceHandler, SparqlEvaluator, Variable,
 };
 use oxiri::Iri;
 use spargebra::algebra::GraphPattern;
@@ -31,7 +31,7 @@ use tripletrail_routing::{
     minimum_spanning_forest, staged_routes, strong_components, td_dijkstra, trsp, trsp_avoiding,
     turn_restricted_path,
 };
-use tripletrail_store::{Dataset, RowView};
+use tripletrail_store::{Dataset, RowView, SubSelects};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PgrError {
@@ -180,6 +180,8 @@ pub struct PgrService {
     /// Whether the default graph is the union of all graphs (#949): `dataset` is then that
     /// union, not a caller's limit, and the shape filters read every graph.
     union: bool,
+    /// How its sub-selects are planned.
+    sub_selects: SubSelects,
 }
 
 impl PgrService {
@@ -199,6 +201,7 @@ impl PgrService {
             limited: false,
             rows: None,
             union: false,
+            sub_selects: SubSelects::default(),
         }
     }
 
@@ -252,13 +255,31 @@ impl PgrService {
         }
     }
 
-    /// `query` prepared with `evaluator` on this service's dataset.
-    fn prepare(&self, evaluator: SparqlEvaluator, query: spargebra::Query) -> PreparedSparqlQuery {
-        let mut prepared = evaluator.for_query(query);
-        if let Some(d) = &self.dataset {
-            *prepared.dataset_mut() = d.clone();
+    /// The same service, its sub-selects planned as `sub_selects` says.
+    #[must_use]
+    pub fn with_sub_selects(&self, sub_selects: SubSelects) -> Self {
+        Self {
+            sub_selects,
+            ..self.clone()
         }
-        prepared
+    }
+
+    /// The results of a sub-select: what this service's caller may see.
+    fn evaluate(
+        &self,
+        evaluator: SparqlEvaluator,
+        query: spargebra::Query,
+    ) -> Result<QueryResults<'static>, PgrError> {
+        self.sub_selects
+            .evaluate(
+                &self.store,
+                evaluator,
+                query,
+                self.dataset.as_ref(),
+                self.rows.as_ref(),
+                None,
+            )
+            .map_err(|e| PgrError::EdgeQuery(Box::new(e)))
     }
 
     /// A network cache key: `key`, and the dataset when there is one.
@@ -378,6 +399,7 @@ impl PgrService {
             dataset,
             rows,
             &*self.evaluator,
+            &self.sub_selects,
             pattern,
             directed,
             prefix,
@@ -486,11 +508,7 @@ impl PgrService {
             pattern: pattern.clone(),
             base_iri: None,
         };
-        let QueryResults::Solutions(solutions) = self
-            .store
-            .execute_in(self.prepare((self.evaluator)(), query), self.rows.as_ref())
-            .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?
-        else {
+        let QueryResults::Solutions(solutions) = self.evaluate((self.evaluator)(), query)? else {
             unreachable!()
         };
         let position = |name: &str| {
@@ -578,11 +596,7 @@ impl PgrService {
             pattern: pattern.clone(),
             base_iri: None,
         };
-        let QueryResults::Solutions(solutions) = self
-            .store
-            .execute_in(self.prepare((self.evaluator)(), query), self.rows.as_ref())
-            .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?
-        else {
+        let QueryResults::Solutions(solutions) = self.evaluate((self.evaluator)(), query)? else {
             unreachable!()
         };
         let position = |name: &str| {
@@ -623,11 +637,7 @@ impl PgrService {
         };
         let evaluator = (self.evaluator)()
             .with_service_handler(NamedNode::new_unchecked(PGR_SERVICE), self.clone());
-        let QueryResults::Solutions(solutions) = self
-            .store
-            .execute_in(self.prepare(evaluator, query), self.rows.as_ref())
-            .map_err(|e| PgrError::EdgeQuery(Box::new(e)))?
-        else {
+        let QueryResults::Solutions(solutions) = self.evaluate(evaluator, query)? else {
             unreachable!()
         };
         let variables = solutions.variables().to_vec();

@@ -233,6 +233,68 @@ WHERE { <${EX}BXC> geo:hasGeometry ?g . ?g geo:asWKT ?w }`;
   assert.equal(await system.inputValue(), "stored");
 });
 
+test("a new geometry is typed in the CRS its class is kept in (#2517)", async (t) => {
+  const base = await serve();
+  const GRID = "<http://www.opengis.net/def/crs/EPSG/0/31370>";
+  // Every station in the grid; a station without a geometry.
+  const update = `PREFIX geo: <http://www.opengis.net/ont/geosparql#> PREFIX ex: <${EX}>
+DELETE { ?g geo:asWKT ?w } INSERT { ?g geo:asWKT "${GRID} POINT(148105.501 170012.123456)"^^geo:wktLiteral }
+WHERE { ?s a ex:Station ; geo:hasGeometry ?g . ?g geo:asWKT ?w }`;
+  const u = await fetch(base + "/ds/update", { method: "POST", headers: { "Content-Type": "application/sparql-update" }, body: update });
+  assert.ok(u.ok, `update: ${u.status}`);
+  const made = await fetch(base + "/ds/api/v1/Station", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: EX + "NONE", label: "No geometry", code: "NON" }),
+  });
+  assert.equal(made.status, 201, await made.text());
+  const { context, page, errors } = await open(base, "/$/ui/records/ds?class=Station");
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const system = page.getByLabel("Coordinate system of");
+  const outside = page.locator(".records-edit-problem", { hasText: "outside the area of EPSG:31370" });
+
+  // A new record.
+  await page.click("#records-new");
+  const wkt = page.locator("#records-edit-hasGeometry");
+  await wkt.waitFor();
+  assert.equal(await system.inputValue(), "wgs84");
+  await system.selectOption({ label: "EPSG:31370 (as stored)" });
+  assert.equal(await wkt.inputValue(), "");
+  await page.fill("#records-edit-iri", EX + "NEW");
+  await page.fill("#records-edit-label-0", "New station");
+  await page.fill("#records-edit-code-0", "NEW");
+  // Longitude and latitude are no place in the grid: said at the field, and nothing is made.
+  await wkt.fill("POINT (4.33 51.28)");
+  await page.click("#records-save");
+  await outside.waitFor();
+  assert.equal((await fetch(base + "/ds/api/v1/Station/" + encodeURIComponent(EX + "NEW"))).status, 404);
+  await wkt.fill("POINT(147500 219010)");
+  await page.locator(".records-edit-status", { hasText: "Ready to save" }).waitFor();
+  await page.click("#records-save");
+  await page.locator(".toast", { hasText: "Created" }).waitFor();
+  assert.deepEqual(await stored(base, "NEW"), [GRID + " POINT(147500 219010)"]);
+
+  // A record without a geometry; the page remembered the grid.
+  const box = await edit(page, base, "NONE");
+  assert.equal(await system.inputValue(), "stored");
+  await box.fill("POINT(147500 219010)");
+  await page.locator(".records-edit-status", { hasText: "Ready to save" }).waitFor();
+  await page.click("#records-save");
+  await page.locator(".toast", { hasText: "Saved" }).waitFor();
+  assert.deepEqual(await stored(base, "NONE"), [GRID + " POINT(147500 219010)"]);
+
+  // One station in WGS 84: the class is in two systems, and a new one has no list.
+  const mixed = await fetch(base + "/ds/update", { method: "POST", headers: { "Content-Type": "application/sparql-update" },
+    body: `PREFIX geo: <http://www.opengis.net/ont/geosparql#> INSERT DATA { <${EX}W> a <${EX}Station> ; geo:hasGeometry [ geo:asWKT "POINT(4.4 50.9)"^^geo:wktLiteral ] }` });
+  assert.ok(mixed.ok, `update: ${mixed.status}`);
+  await page.goto(base + "/$/ui/records/ds?class=Station");
+  await page.click("#records-new");
+  await wkt.waitFor();
+  assert.equal(await system.count(), 0);
+});
+
 test("a new record is saved with a geometry, and a record without one is given one", async (t) => {
   const base = await serve();
   // A station without a geometry, made through the REST API.

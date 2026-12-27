@@ -1012,7 +1012,26 @@ https://example.org/rail#NetworkElement
 https://example.org/rail#Station
 ```
 
-`--owl-rl ds` does the same with the OWL 2 RL rules (equivalent classes, inverse and transitive
+To ask for the nearest class only, write `sesame:directType`, as in RDF4J and GraphDB:
+
+<!-- test: query -->
+```sparql
+PREFIX ex: <https://example.org/rail#>
+PREFIX sesame: <http://www.openrdf.org/schema/sesame#>
+SELECT ?type WHERE { ex:BRU sesame:directType ?type }
+```
+
+<!-- test: output -->
+```text
+type
+https://example.org/rail#Station
+```
+
+`?child sesame:directSubClassOf ex:NetworkElement` gives the classes one level down, for a class
+tree, and `sesame:directSubPropertyOf` does the same for properties. They also work on a
+dataset without inference, where they follow the `rdfs:subClassOf` links as they are written.
+
+`--owl-rl ds` does the same as `--rdfs ds` with the OWL 2 RL rules (equivalent classes, inverse and transitive
 properties, `owl:sameAs` and more), and `tripletrail entail --regime owl-rl` runs them once.
 
 A write that leads to more than some 10 million new triples, or whose reasoning takes longer than
