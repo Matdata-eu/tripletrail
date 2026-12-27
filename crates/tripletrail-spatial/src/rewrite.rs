@@ -1,4 +1,5 @@
 use crate::cost::{self, Estimator};
+use crate::graphs::joins_out_of_graphs;
 use crate::index::{IndexedPredicates, Search, SpatialIndex};
 use crate::sweep;
 use geo::BoundingRect;
@@ -1767,6 +1768,14 @@ fn joins_two(test: &Expression) -> bool {
     found
         .iter()
         .any(|p| matches!(p.shape(), Some(Shape::Join { .. })))
+}
+
+/// Whether a conjunct of `e` is a test the index can answer between two geometries, stored or
+/// computed.
+pub(crate) fn is_pair_test(e: &Expression) -> bool {
+    let mut conjuncts = Vec::new();
+    split_and(e.clone(), &mut conjuncts);
+    conjuncts.iter().any(|c| joins_two(&with_calls_named(c)))
 }
 
 /// `p` with the `BIND`s among its join operands applied after the join, where that gives the
@@ -6444,7 +6453,7 @@ fn has_relation(p: &GraphPattern) -> bool {
 }
 
 /// Whether `p`'s join operands hold a triple that is `wanted`.
-fn has_triple(p: &GraphPattern, wanted: fn(&TriplePattern) -> bool) -> bool {
+pub(crate) fn has_triple(p: &GraphPattern, wanted: fn(&TriplePattern) -> bool) -> bool {
     match p {
         GraphPattern::Join { left, right } => has_triple(left, wanted) || has_triple(right, wanted),
         GraphPattern::Bgp { patterns } => patterns.iter().any(wanted),
@@ -6453,7 +6462,7 @@ fn has_triple(p: &GraphPattern, wanted: fn(&TriplePattern) -> bool) -> bool {
 }
 
 /// Whether the value of `t` is computed from a geometry when the data has none.
-fn is_virtual(t: &TriplePattern) -> bool {
+pub(crate) fn is_virtual(t: &TriplePattern) -> bool {
     virtual_function(t).is_some()
 }
 
@@ -6463,7 +6472,7 @@ fn has_triple_term(t: &TriplePattern) -> bool {
 }
 
 /// Whether `t` is a GeoSPARQL relation triple.
-fn is_relation(t: &TriplePattern) -> bool {
+pub(crate) fn is_relation(t: &TriplePattern) -> bool {
     match &t.predicate {
         NamedNodePattern::NamedNode(p) => p
             .as_str()
@@ -6561,7 +6570,11 @@ pub fn rewrite_query(query: Query, ctx: &dyn SpatialContext) -> (Query, RewriteS
     let walk = |r: &mut Rewriter<'_>, dataset: &Option<spargebra::algebra::QueryDataset>, p| {
         r.scoped = usize::from(dataset.is_some());
         r.from = dataset.as_ref().map(|d| d.default.clone());
-        r.walk(p)
+        r.walk(if dataset.is_some() {
+            p
+        } else {
+            joins_out_of_graphs(p)
+        })
     };
     let query = match query {
         Query::Select {
@@ -6629,8 +6642,13 @@ pub fn rewrite_update(
             } if i == 0 => {
                 r.scoped = usize::from(using.is_some());
                 r.from = using.as_ref().map(|d| d.default.clone());
+                let pattern = if using.is_some() {
+                    *pattern
+                } else {
+                    joins_out_of_graphs(*pattern)
+                };
                 GraphUpdateOperation::DeleteInsert {
-                    pattern: Box::new(r.walk(*pattern)),
+                    pattern: Box::new(r.walk(pattern)),
                     delete,
                     insert,
                     using,
