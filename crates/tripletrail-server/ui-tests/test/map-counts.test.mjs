@@ -90,6 +90,8 @@ async function open(t) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   t.after(async () => {
+    // The map may still ask for something that a handler here fetches (#2490).
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
   });
