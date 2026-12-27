@@ -2015,6 +2015,23 @@ fn side(p: &GraphPattern, var: &Variable, other: &Variable) -> Option<GraphPatte
     side
 }
 
+/// What binds `var` in a `GRAPH ?g { … }` of `p`, in that `GRAPH`, or `None` if `other` is
+/// connected to it there by more than the graph.
+fn side_in_graphs(p: &GraphPattern, var: &Variable, other: &Variable) -> Option<GraphPattern> {
+    let mut parts = Vec::new();
+    cost::join_parts(p, &mut parts);
+    parts.into_iter().find_map(|part| match part {
+        GraphPattern::Graph {
+            name: name @ NamedNodePattern::Variable(_),
+            inner,
+        } if in_scope(&inner).contains(var) => Some(GraphPattern::Graph {
+            name,
+            inner: Box::new(side(&inner, var, other)?),
+        }),
+        _ => None,
+    })
+}
+
 /// Whether `e` is a call of a geometry function (`geof:buffer`, `st:ST_Buffer`, ...) on
 /// variables, constants and other such calls: the same value each time for the same row.
 fn is_geometry_call(e: &Expression) -> bool {
@@ -4644,6 +4661,29 @@ impl<'a> Rewriter<'a> {
             self.stats.lookup += start.elapsed();
             return None;
         }
+        // Two sides in one `GRAPH ?g`: the geometries each takes over all graphs. The triples
+        // stay, so that the join keeps the pairs of one graph.
+        let in_graphs;
+        let known = if side_a.is_none() && side_b.is_none() && self.scoped == 0 {
+            let mut sets = known.clone();
+            for (var, other) in [(a, b), (b, a)] {
+                if !sets.contains_key(var)
+                    && let Some(side) = side_in_graphs(inner, var, other)
+                {
+                    self.stats.sides_evaluated += 1;
+                    let values = self.ctx.values_of(&side, var)?;
+                    let literals = values.into_iter().filter_map(|t| match t {
+                        Term::Literal(l) => Some(l),
+                        _ => None,
+                    });
+                    sets.insert(var.clone(), literals.collect());
+                }
+            }
+            in_graphs = sets;
+            &in_graphs
+        } else {
+            known
+        };
         // One side clearly smaller: probe from it, evaluated if need be, without evaluating
         // the other, whose candidates the final join checks anyway.
         let clear = match (rows_a, rows_b) {
