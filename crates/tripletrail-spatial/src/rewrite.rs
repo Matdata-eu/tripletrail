@@ -1546,6 +1546,214 @@ fn is_spatial_test(test: &Expression) -> bool {
     !found.is_empty()
 }
 
+/// The operands of a join that give at least the rows of `p`, with the tests on them: what
+/// `p` leaves out (`OPTIONAL`, `MINUS`), computes (`BIND`), or tests between two geometries or
+/// with `EXISTS` is dropped, and so is an operand that may give other rows the next time
+/// (`LIMIT`, `SERVICE`). `false` when nothing of `p` can be used.
+fn at_least(p: &GraphPattern, parts: &mut Vec<GraphPattern>, tests: &mut Vec<Expression>) -> bool {
+    use GraphPattern as G;
+    let whole = |p: &GraphPattern| {
+        let (mut parts, mut tests) = (Vec::new(), Vec::new());
+        at_least(p, &mut parts, &mut tests).then(|| tested(parts, tests))?
+    };
+    match p {
+        G::Bgp { patterns } if patterns.is_empty() => {}
+        G::Bgp { .. } | G::Path { .. } | G::Values { .. } => cost::join_parts(p, parts),
+        G::Join { left, right } => {
+            let left = at_least(left, parts, tests);
+            return at_least(right, parts, tests) || left;
+        }
+        G::LeftJoin { left: inner, .. }
+        | G::Minus { left: inner, .. }
+        | G::Lateral { left: inner, .. }
+        | G::Extend { inner, .. }
+        | G::Distinct { inner }
+        | G::Reduced { inner }
+        | G::OrderBy { inner, .. } => return at_least(inner, parts, tests),
+        G::Filter { expr, inner } => {
+            let (mut own, mut conjuncts) = (Vec::new(), Vec::new());
+            if !at_least(inner, &mut own, tests) {
+                return false;
+            }
+            split_and(expr.clone(), &mut conjuncts);
+            // Read above the group, a variable must have the value it has in it.
+            let bound: HashSet<Variable> = own.iter().flat_map(certain).collect();
+            tests.extend(conjuncts.into_iter().filter(|c| {
+                let mut read = HashSet::new();
+                same_each_time(c)
+                    && !joins_two(&with_calls_named(c))
+                    && expression_variables(c, &mut read)
+                    && read.is_subset(&bound)
+            }));
+            parts.extend(own);
+        }
+        G::Union { left, right } => {
+            let (Some(left), Some(right)) = (whole(left), whole(right)) else {
+                return false;
+            };
+            parts.push(union(left, right));
+        }
+        G::Graph { name, inner } => {
+            let Some(inner) = whole(inner) else {
+                return false;
+            };
+            parts.push(G::Graph {
+                name: name.clone(),
+                inner: Box::new(inner),
+            });
+        }
+        // The keys of the groups are those of the rows.
+        G::Project { inner, variables }
+        | G::Group {
+            inner, variables, ..
+        } => {
+            let Some(inner) = whole(inner) else {
+                return false;
+            };
+            let given = in_scope(&inner);
+            parts.push(G::Project {
+                variables: variables
+                    .iter()
+                    .filter(|v| given.contains(*v))
+                    .cloned()
+                    .collect(),
+                inner: Box::new(inner),
+            });
+        }
+        G::Slice { .. } | G::Service { .. } => return false,
+    }
+    true
+}
+
+/// The join of `parts` under those of `tests` whose variables it binds in every row.
+fn tested(parts: Vec<GraphPattern>, tests: Vec<Expression>) -> Option<GraphPattern> {
+    let inner = cost::rejoin(parts)?;
+    let bound = certain(&inner);
+    let tests = tests.into_iter().filter(|t| {
+        let mut read = HashSet::new();
+        expression_variables(t, &mut read) && read.is_subset(&bound)
+    });
+    Some(match all_of(tests.collect()) {
+        Some(expr) => GraphPattern::Filter {
+            expr,
+            inner: Box::new(inner),
+        },
+        None => inner,
+    })
+}
+
+/// `values` joined to `p`, with the rows that pass `tests`. Where the spatial tests only read
+/// what `p` binds before an `OPTIONAL`, a `MINUS` or a `BIND`, and these read nothing of
+/// `values`, the join is made below them: the same rows, joined on the triples themselves.
+fn joined_below(
+    values: GraphPattern,
+    p: GraphPattern,
+    tests: Vec<Expression>,
+) -> Option<GraphPattern> {
+    use GraphPattern as G;
+    // The pattern below the last of them, and what applies above it.
+    let (below, bound) = match &p {
+        G::LeftJoin { left, .. } | G::Minus { left, .. } => (left, certain(left)),
+        G::Extend {
+            inner,
+            variable,
+            expression,
+        } if same_each_time(expression) => {
+            let mut bound = in_scope(inner);
+            bound.remove(variable);
+            (inner, bound)
+        }
+        _ => {
+            return Some(G::Filter {
+                expr: all_of(tests)?,
+                inner: Box::new(join(values, p)),
+            });
+        }
+    };
+    let own = in_scope(&p);
+    let (inside, above): (Vec<_>, Vec<_>) = tests.into_iter().partition(|t| {
+        let mut read = HashSet::new();
+        expression_variables(t, &mut read)
+            && read.iter().all(|v| bound.contains(v) || !own.contains(v))
+    });
+    if above.iter().any(|t| joins_two(&with_calls_named(t))) {
+        return Some(G::Filter {
+            expr: all_of(inside.into_iter().chain(above).collect())?,
+            inner: Box::new(join(values, p)),
+        });
+    }
+    let inside = Box::new(joined_below(values, (**below).clone(), inside)?);
+    let p = match p {
+        G::LeftJoin {
+            right, expression, ..
+        } => G::LeftJoin {
+            left: inside,
+            right,
+            expression,
+        },
+        G::Minus { right, .. } => G::Minus {
+            left: inside,
+            right,
+        },
+        G::Extend {
+            variable,
+            expression,
+            ..
+        } => G::Extend {
+            inner: inside,
+            variable,
+            expression,
+        },
+        p => p,
+    };
+    Some(match all_of(above) {
+        Some(expr) => G::Filter {
+            expr,
+            inner: Box::new(p),
+        },
+        None => p,
+    })
+}
+
+/// `test` with its calls of geometry functions named, as [`Rewriter::filter`] plans it.
+fn with_calls_named(test: &Expression) -> Expression {
+    let mut n = 0;
+    let mut name = || {
+        n += 1;
+        Variable::new_unchecked(format!("_tripletrail_c{n}"))
+    };
+    calls_named(test, &mut name, &mut HashMap::new())
+}
+
+/// How many tests between two geometries are left in the FILTERs of `p`: those no join
+/// answered, each evaluated for every pair.
+fn pair_tests(p: &GraphPattern) -> usize {
+    use GraphPattern as G;
+    match p {
+        G::Filter { expr, inner } => {
+            let mut conjuncts = Vec::new();
+            split_and(expr.clone(), &mut conjuncts);
+            let own = conjuncts.iter().filter(|c| joins_two(&with_calls_named(c)));
+            own.count() + pair_tests(inner)
+        }
+        G::Join { left, right }
+        | G::LeftJoin { left, right, .. }
+        | G::Lateral { left, right }
+        | G::Union { left, right }
+        | G::Minus { left, right } => pair_tests(left) + pair_tests(right),
+        G::Graph { inner, .. }
+        | G::Extend { inner, .. }
+        | G::OrderBy { inner, .. }
+        | G::Project { inner, .. }
+        | G::Distinct { inner }
+        | G::Reduced { inner }
+        | G::Slice { inner, .. }
+        | G::Group { inner, .. }
+        | G::Service { inner, .. } => pair_tests(inner),
+        G::Bgp { .. } | G::Path { .. } | G::Values { .. } => 0,
+    }
+}
+
 /// Whether `test` is one the index can answer between the geometries of two variables.
 fn joins_two(test: &Expression) -> bool {
     let mut found = Vec::new();
@@ -1856,13 +2064,15 @@ fn calls_named(
     }
 }
 
-/// Whether evaluating `p` once more gives the same rows: triples, paths, `VALUES`, and
-/// `BIND`s of constants and geometry functions.
+/// Whether evaluating `p` once more gives the same rows: triples, paths, `VALUES`,
+/// `BIND`s of constants and geometry functions, and tests and projections of those.
 fn is_repeatable(p: &GraphPattern) -> bool {
     use GraphPattern as G;
     match p {
         G::Bgp { .. } | G::Path { .. } | G::Values { .. } => true,
         G::Join { left, right } => is_repeatable(left) && is_repeatable(right),
+        G::Filter { expr, inner } => same_each_time(expr) && is_repeatable(inner),
+        G::Project { inner, .. } | G::Distinct { inner } => is_repeatable(inner),
         G::Extend {
             inner, expression, ..
         } => {
@@ -3020,10 +3230,16 @@ struct Rewriter<'a> {
     met: bool,
     /// The bytes of the literals put in `VALUES` blocks of constant tests so far (#1551).
     injected: usize,
+    /// How many joins made of an `OPTIONAL` or `EXISTS` the pattern being rewritten is in (see
+    /// [`Rewriter::beside`]).
+    beside: usize,
 }
 
+/// The most of them: a pattern no join is found for is rewritten once more, at every level.
+const MAX_BESIDE: usize = 3;
+
 /// How often each variable name is written in `query`.
-fn mentions(query: &Query) -> HashMap<String, usize> {
+fn mentions(query: &impl std::fmt::Display) -> HashMap<String, usize> {
     let text = query.to_string();
     let mut out = HashMap::new();
     let mut chars = text.char_indices().peekable();
@@ -3119,6 +3335,7 @@ impl<'a> Rewriter<'a> {
             distance_bound: None,
             met: false,
             injected: 0,
+            beside: 0,
         }
     }
 
@@ -5261,6 +5478,163 @@ impl<'a> Rewriter<'a> {
         }
     }
 
+    /// The right side of `left OPTIONAL { right FILTER(tests) }`, or the pattern of an `EXISTS`
+    /// for the rows of `left`, as a join of its own (#2437): a spatial test between a geometry
+    /// of `left` and one of `right` was evaluated for every pair of them.
+    ///
+    /// The geometries of `left` go into the join as a sub-select of their distinct values, each
+    /// of which gives its rows once, and the result meets the rows of `left` on them. It binds
+    /// what `right` does and those variables of `left`, which are returned with it. `None`
+    /// where the two sides share another variable (looked up from it, the rows are few), where
+    /// `left` may leave the geometry unbound, or where the index answers no test of the join.
+    fn beside(
+        &mut self,
+        left: &GraphPattern,
+        right: &GraphPattern,
+        tests: Vec<Expression>,
+    ) -> Option<(GraphPattern, Vec<Variable>)> {
+        if self.exists > 0
+            || self.scoped > 0
+            || self.beside >= MAX_BESIDE
+            || !tests.iter().any(|t| joins_two(&with_calls_named(t)))
+        {
+            return None;
+        }
+        let (outer, inner) = (in_scope(left), in_scope(right));
+        let in_right = mentions(right);
+        if outer.iter().any(|v| in_right.contains_key(v.as_str())) {
+            return None;
+        }
+        let mut read = HashSet::new();
+        if !tests
+            .iter()
+            .all(|t| same_each_time(t) && expression_variables(t, &mut read))
+        {
+            return None;
+        }
+        let mut given: Vec<Variable> = read.difference(&inner).cloned().collect();
+        given.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let always = certain(left);
+        if given.is_empty() || !given.iter().all(|v| always.contains(v)) {
+            return None;
+        }
+        // The operands of `left` that bind them, together: two that nothing joins would give
+        // every pair of their rows.
+        let (mut parts, mut own) = (Vec::new(), Vec::new());
+        if !at_least(left, &mut parts, &mut own) {
+            return None;
+        }
+        let (taken, reached) = cost::connected(&parts, &HashSet::from([cost::var_name(&given[0])]));
+        if !given.iter().all(|v| reached.contains(&cost::var_name(v))) {
+            return None;
+        }
+        let parts = parts.into_iter().zip(taken).filter(|(_, t)| *t);
+        let values = tested(parts.map(|(p, _)| p).collect(), own)?;
+        let bound = certain(&values);
+        if !given.iter().all(|v| bound.contains(v)) {
+            return None;
+        }
+        let values = GraphPattern::Distinct {
+            inner: Box::new(GraphPattern::Project {
+                inner: Box::new(values),
+                variables: given.clone(),
+            }),
+        };
+        // Of `right`, what is read outside it: a geometry that only the test reads need not
+        // leave the join.
+        let in_tests = mentions(&all_of(tests.clone())?);
+        let count = |m: &HashMap<String, usize>, v: &Variable| m.get(v.as_str()).copied();
+        let mut variables: Vec<Variable> = inner
+            .into_iter()
+            .filter(|v| {
+                let here = count(&in_right, v).unwrap_or(0) + count(&in_tests, v).unwrap_or(0);
+                count(&self.mentions, v).is_none_or(|all| all > here)
+            })
+            .collect();
+        variables.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        variables.extend(given.iter().cloned());
+
+        let given_values = mentions(&values);
+        let pairs = joined_below(values, right.clone(), tests)?;
+        let before = (self.stats.clone(), self.injected, self.mentions.clone());
+        for (v, n) in given_values
+            .into_iter()
+            .chain(variables.iter().map(|v| (v.as_str().to_owned(), 1)))
+        {
+            *self.mentions.entry(v).or_insert(0) += n;
+        }
+        let pairs = GraphPattern::Project {
+            inner: Box::new(pairs),
+            variables,
+        };
+        let tests = pair_tests(&pairs);
+        self.beside += 1;
+        let pairs = self.walk(pairs);
+        self.beside -= 1;
+        if pair_tests(&pairs) < tests {
+            return Some((pairs, given));
+        }
+        (self.stats, self.injected, self.mentions) = before;
+        None
+    }
+
+    /// The tests of a FILTER over `inner` that are an `EXISTS` or `NOT EXISTS` with a spatial
+    /// test between a geometry of `inner` and one of its own, planned as joins (see
+    /// [`Self::beside`]): the other tests, and for each of them the values of `inner` for which
+    /// it has a row, with whether those rows stay or go.
+    fn exists_beside(
+        &mut self,
+        expr: Expression,
+        inner: &GraphPattern,
+    ) -> (Option<Expression>, Vec<(GraphPattern, bool)>) {
+        let mut conjuncts = Vec::new();
+        split_and(expr, &mut conjuncts);
+        let pattern = |c: &Expression| match c {
+            Expression::Exists(p) => Some((p.clone(), true)),
+            Expression::Not(e) => match &**e {
+                Expression::Exists(p) => Some((p.clone(), false)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (exists, mut rest): (Vec<_>, Vec<_>) =
+            conjuncts.into_iter().partition(|c| pattern(c).is_some());
+        let left = match all_of(rest.clone()) {
+            Some(expr) if !exists.is_empty() => GraphPattern::Filter {
+                expr,
+                inner: Box::new(inner.clone()),
+            },
+            _ => inner.clone(),
+        };
+        let mut found = Vec::new();
+        for c in exists {
+            let planned = match pattern(&c) {
+                Some((p, stay)) => match *p {
+                    GraphPattern::Filter { expr, inner } => {
+                        let mut tests = Vec::new();
+                        split_and(expr, &mut tests);
+                        self.beside(&left, &inner, tests).map(|p| (p, stay))
+                    }
+                    _ => None,
+                },
+                None => None,
+            };
+            match planned {
+                Some(((pairs, variables), stay)) => found.push((
+                    GraphPattern::Distinct {
+                        inner: Box::new(GraphPattern::Project {
+                            inner: Box::new(pairs),
+                            variables,
+                        }),
+                    },
+                    stay,
+                )),
+                None => rest.push(c),
+            }
+        }
+        (all_of(rest), found)
+    }
+
     /// `e` with the patterns of its `EXISTS` rewritten as any other: relation triples in
     /// `FILTER (NOT) EXISTS { ?g geo:sfWithin ?r }` are inferred too.
     fn walk_exists(&mut self, e: Expression) -> Expression {
@@ -5313,6 +5687,26 @@ impl<'a> Rewriter<'a> {
                 inner: b(self.walk(*inner)),
             },
             G::Filter { expr, inner } => {
+                let (expr, found) = self.exists_beside(expr, &inner);
+                if !found.is_empty() {
+                    let rows = self.walk(match expr {
+                        Some(expr) => G::Filter { expr, inner },
+                        None => *inner,
+                    });
+                    return found.into_iter().fold(rows, |rows, (values, stay)| {
+                        if stay {
+                            join(rows, values)
+                        } else {
+                            G::Minus {
+                                left: b(rows),
+                                right: b(values),
+                            }
+                        }
+                    });
+                }
+                let Some(expr) = expr else {
+                    return self.walk(*inner);
+                };
                 let expr = self.walk_exists(expr);
                 // A distance, its bound or its unit given through a BIND or a one-row VALUES
                 // of the group is read as written in the FILTER (#727), so the tests below
@@ -5410,11 +5804,31 @@ impl<'a> Rewriter<'a> {
                 left,
                 right,
                 expression,
-            } => G::LeftJoin {
-                left: b(self.walk(*left)),
-                right: b(self.walk(*right)),
-                expression: expression.map(|e| self.walk_exists(e)),
-            },
+            } => {
+                // The tests that only read `right`, or that join its geometries to those of
+                // `left`, hold inside `right` as well; the others are left to the OPTIONAL.
+                let mut conjuncts = Vec::new();
+                if let Some(e) = &expression {
+                    split_and(e.clone(), &mut conjuncts);
+                }
+                let own = in_scope(&right);
+                let (tests, rest): (Vec<_>, Vec<_>) = conjuncts.into_iter().partition(|c| {
+                    let mut read = HashSet::new();
+                    joins_two(&with_calls_named(c))
+                        || (same_each_time(c)
+                            && expression_variables(c, &mut read)
+                            && read.is_subset(&own))
+                });
+                let (right, expression) = match self.beside(&left, &right, tests) {
+                    Some((pairs, _)) => (pairs, all_of(rest)),
+                    None => (self.walk(*right), expression),
+                };
+                G::LeftJoin {
+                    left: b(self.walk(*left)),
+                    right: b(right),
+                    expression: expression.map(|e| self.walk_exists(e)),
+                }
+            }
             G::Lateral { left, right } => G::Lateral {
                 left: b(self.walk(*left)),
                 right: b(self.walk(*right)),

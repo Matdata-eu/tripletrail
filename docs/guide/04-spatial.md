@@ -265,7 +265,43 @@ Brussels-Central,Brussels-North,1654
 Brussels-Central,Brussels-South,1880
 ```
 
-The spatial index turns such a filter into a search of the index rather than a comparison of
+To count what is near each one, zeros included, put the second set and the filter in an
+`OPTIONAL`. The other stations within 2.5 km of each station:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX uom:  <http://www.opengis.net/def/uom/OGC/1.0/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?name (COUNT(?other) AS ?near) WHERE {
+  ?station a ex:Station ; rdfs:label ?name ; geo:hasGeometry/geo:asWKT ?p .
+  OPTIONAL {
+    ?other a ex:Station ; geo:hasGeometry/geo:asWKT ?q .
+    FILTER(geof:distance(?p, ?q, uom:metre) < 2500 && ?other != ?station)
+  }
+}
+GROUP BY ?name
+ORDER BY DESC(?near) ?name
+LIMIT 5
+```
+
+<!-- test: output -->
+```text
+name,near
+Brussels-Central,2
+Brussels-North,1
+Brussels-South,1
+Antwerp-Central,0
+Ghent-Sint-Pieters,0
+```
+
+`FILTER EXISTS { … }` with the same pattern keeps the stations that have another one nearby, and
+`FILTER NOT EXISTS { … }` those that have none.
+
+The spatial index turns such a filter, also inside `OPTIONAL`, `EXISTS` and `NOT EXISTS`, into a
+search of the index rather than a comparison of
 every pair, so the same query stays fast on millions of geometries. It does so too when a
 `BIND` computes the distance and the `FILTER` compares it
 (`BIND(geof:distance(?p, ?q, uom:metre) AS ?d) FILTER(?d < 2500)`), or when the bound, the unit

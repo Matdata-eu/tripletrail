@@ -98,8 +98,8 @@ geographic data is converted to degrees conservatively (110 km per degree, widen
 by the latitude). Geometries in other CRSs are candidates too, as described under [CRSs](#crss).
 
 The Egenhofer and RCC8 relations are rewritten like their Simple Features counterparts. Not
-rewritten: `sfDisjoint`, `ehDisjoint` and `rcc8dc` (most geometries qualify), `?w` bound only
-inside an OPTIONAL or by BIND, and anything inside a `SERVICE`.
+rewritten: `sfDisjoint`, `ehDisjoint` and `rcc8dc` (most geometries qualify), a test in the group
+around an `OPTIONAL` of a `?w` that only the `OPTIONAL` binds, and anything inside a `SERVICE`.
 
 ### Joins between two variables
 
@@ -259,6 +259,27 @@ On benchmark v2 (large set, 4 cores), against the previous `VALUES` path:
 | `join_signal_ne_20m` (316k pairs) | 5.4 s | 1.5 s | 1.07 s | 3.6 s |
 | `join_op_region` | 0.56 s | 0.17 s | 0.06 s | 0.45 s |
 | `agg_length_region` | 5.9 s | 1.9 s | 5.2 s | |
+
+### Joins inside OPTIONAL, EXISTS and NOT EXISTS
+
+`?p … ?wp OPTIONAL { ?b … ?wb FILTER(geof:sfWithin(?wb, ?wp)) }` tests a geometry of the group
+around it. The evaluator would test every pair, so the join gets both sides (#2437): the distinct
+values of `?wp`, from the triples of the group around it, are a sub-select inside the `OPTIONAL`,
+the test is planned there as any join between two variables, and the result meets the outer rows
+on `?wp`. `FILTER NOT EXISTS` with such a test becomes a `MINUS` of the values of `?wp` that have a
+match, and `FILTER EXISTS` a join with them. With 28,900 parcels and 26,010 buildings, one
+building in each of nine parcels in ten, the plain join takes 0.08 s, and the parcels with their
+buildings and the parcels without one 0.18 s each.
+
+The query is evaluated as written, pair by pair, when:
+
+- the two sides share another variable, such as `?b ex:parcel ?p`: its rows are looked up from it;
+- the outer rows may leave the geometry unbound, compute it with a `BIND`, or come only from a
+  sub-select with a `LIMIT` or from a `SERVICE`;
+- the test is not a conjunct of the FILTER of the `OPTIONAL` or `EXISTS`, or the `EXISTS` itself
+  is not one of its FILTER (`?x || EXISTS { … }`), or another conjunct of that `EXISTS` reads
+  `RAND()` or a user-defined function;
+- all of it is inside a `GRAPH`.
 
 ### Relation triples
 
