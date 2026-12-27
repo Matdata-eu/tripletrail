@@ -290,6 +290,8 @@ pub(crate) struct Answer<'a> {
     pub(crate) basemap: Option<(&'a str, &'a str)>,
     /// The server's name, favicon and footer links (#262), for the HTML page.
     pub(crate) brand: &'a crate::branding::Branding,
+    /// Where the page's scripts are ([`crate::ui::page_scripts`]).
+    pub(crate) scripts: String,
     /// The dataset's name, for the page's links to its map and Explore page.
     pub(crate) dataset: &'a str,
 }
@@ -425,6 +427,7 @@ fn page(
                     .collect(),
                 live_map: answer.ui,
                 tools: answer.tools,
+                scripts: &answer.scripts,
                 offered: &answer.offered,
                 basemap: answer.basemap,
                 dataset: Some(answer.dataset),

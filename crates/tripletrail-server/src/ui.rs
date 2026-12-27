@@ -274,8 +274,8 @@ const WORKBENCH_VENDOR: &[(&str, &str, &[u8], bool)] = &[
 ];
 
 /// Where the page loads MatGUI from when no `--matgui-url` is given.
-fn embedded_base() -> String {
-    format!("{}vendor/matgui/", admin_assets())
+fn embedded_base(options: &crate::Options) -> String {
+    format!("{}vendor/matgui/", admin_assets(options))
 }
 
 fn page(content_type: &str, body: &str) -> Reply {
@@ -355,8 +355,9 @@ pub(crate) fn serve(
                     });
                 }
             }
-            #[cfg(not(feature = "enterprise"))]
-            drop(caller);
+            if crate::admin::hides_version(state, request, caller.as_ref()) {
+                config.as_object_mut().map(|c| c.remove("version"));
+            }
             let mut reply = crate::json_reply(200, &config);
             reply.headers.push((
                 "Cache-Control",
@@ -410,7 +411,7 @@ pub(crate) fn serve(
                         format!("{u}/")
                     }
                 })
-                .unwrap_or_else(embedded_base);
+                .unwrap_or_else(|| embedded_base(&state.options));
             let topbar = match &brand.name {
                 Some(name) => format!("<b>{}</b>", html_attribute(name)),
                 None => "<b>TripleTrail</b> server".to_owned(),
@@ -429,8 +430,25 @@ pub(crate) fn serve(
             // The operator's text goes in last, so that it is never read as a placeholder.
             let html = INDEX
                 .replace("{{MATGUI}}", &html_attribute(&base))
-                .replace("{{ASSETS}}", &admin_assets())
-                .replace("{{VERSION}}", env!("CARGO_PKG_VERSION"))
+                .replace("{{ASSETS}}", &admin_assets(&state.options))
+                // With `--hide-version` the page, which a browser asks for without its key,
+                // names none: guide.js asks for it with the key.
+                .replace(
+                    " {{VERSION}}",
+                    if state.options.hide_version {
+                        ""
+                    } else {
+                        concat!(" ", env!("CARGO_PKG_VERSION"))
+                    },
+                )
+                .replace(
+                    "{{VERSION}}",
+                    if state.options.hide_version {
+                        ""
+                    } else {
+                        env!("CARGO_PKG_VERSION")
+                    },
+                )
                 .replace("{{FAVICON}}", brand.favicon_href())
                 .replace("{{BRAND_STYLE}}", &brand.style())
                 .replace("{{LOGO}}", &brand.logo_html())
@@ -513,7 +531,15 @@ pub(crate) fn serve(
         // Behind a proxy under a path (`--base-path`, #588): every page loads it first, and it
         // puts the path in front of the root paths the scripts ask for.
         ["base.js"] => base_js(state),
-        ["whats-new.json"] => Ok(page("application/json", WHATS_NEW)),
+        // The latest release in it is this one, or the one before a development build.
+        ["whats-new.json"] => {
+            let hidden = crate::admin::hides_version(state, request, caller);
+            let mut reply = page("application/json", if hidden { "[]" } else { WHATS_NEW });
+            if state.options.hide_version {
+                reply.headers = vec![("Cache-Control", "private, no-cache".to_owned())];
+            }
+            Ok(reply)
+        }
         ["icon.svg"] => Ok(page("image/svg+xml", ICON)),
         ["vendor", folder, name] => {
             let mut reply = vendor(request, folder, name)?;
@@ -525,10 +551,11 @@ pub(crate) fn serve(
         // another one asks for these. A page still open from before an upgrade gets the
         // current files too, but does not keep them.
         ["assets", version, file @ ..] if !file.is_empty() => {
-            let mut reply = tools_file(request, assets_version(), file)?;
+            let current = assets_version(&state.options);
+            let mut reply = tools_file(request, current, current, file)?;
             reply.headers.push((
                 "Cache-Control",
-                if *version == assets_version() {
+                if *version == current {
                     "public, max-age=31536000, immutable"
                 } else {
                     "no-cache"
@@ -586,19 +613,38 @@ const TOOLS: [&str; 7] = [
 /// Where the tools app's files are (#1335): a path of this version and of the files' own
 /// digest, so that a browser keeps them for a year and a new build (a release, or a
 /// development build that changed them under the same version) is new paths.
-pub(crate) fn tools_assets() -> String {
-    format!("/~/assets/{}/", assets_version())
+pub(crate) fn tools_assets(options: &crate::Options) -> String {
+    format!("/~/assets/{}/", assets_version(options))
 }
 
 /// Where the admin UI's vendor files and the describe pages' scripts are (#2430): a path of this
 /// version, as [`tools_assets`] is.
-pub(crate) fn admin_assets() -> String {
-    format!("/$/ui/assets/{}/", assets_version())
+pub(crate) fn admin_assets(options: &crate::Options) -> String {
+    format!("/$/ui/assets/{}/", assets_version(options))
+}
+
+/// Where the scripts of a describe page are: the tools app's files when it is served (#1335),
+/// else the admin UI's.
+pub(crate) fn page_scripts(options: &crate::Options) -> String {
+    if options.tools {
+        tools_assets(options)
+    } else {
+        admin_assets(options)
+    }
 }
 
 /// `{version}-{digest}`: the crate's version and the first 12 hex digits of the SHA-256 of
-/// every file the tools app serves, made once.
-fn assets_version() -> &'static str {
+/// every file the tools app serves, made once. The digest alone with `--hide-version`.
+fn assets_version(options: &crate::Options) -> &'static str {
+    let id = files_id();
+    if options.hide_version {
+        id.rsplit_once('-').map_or(id, |(_, digest)| digest)
+    } else {
+        id
+    }
+}
+
+fn files_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
         let mut all: Vec<u8> = Vec::new();
@@ -664,7 +710,7 @@ pub(crate) fn tools(
     };
     match path {
         ["assets", version, file @ ..] if !file.is_empty() => {
-            let mut reply = tools_file(request, version, file)?;
+            let mut reply = tools_file(request, assets_version(&state.options), version, file)?;
             reply.headers.push((
                 "Cache-Control",
                 "public, max-age=31536000, immutable".to_owned(),
@@ -740,13 +786,16 @@ pub(crate) fn tools(
                     .filter(|(n, _)| datasets.iter().any(|x| x["name"] == n.as_str()))
                     .map(|(n, v)| (n.clone(), serde_json::Value::from(v.clone())))
                     .collect::<serde_json::Map<_, _>>(),
-                "assets": tools_assets(),
+                "assets": tools_assets(&state.options),
                 "admin": state.options.ui,
                 // Whether the request's credentials named someone (#44): the app's key
                 // check, since a key that is not accepted gets an empty list, not a 401.
                 "signedIn": identified && caller.is_some_and(|c| c.agent.is_some()),
                 "datasets": datasets,
             });
+            if crate::admin::hides_version(state, request, caller.filter(|_| identified)) {
+                config.as_object_mut().map(|c| c.remove("version"));
+            }
             if let Some(basemaps) = shown.basemaps_json() {
                 config["basemaps"] = basemaps;
             }
@@ -874,11 +923,16 @@ fn base_js(state: &State) -> Result<Reply, HttpError> {
 /// A file of the tools app at `/~/assets/{version}/…` (#1335): the core and the tools as ES
 /// modules, the style sheet, the describe pages' scripts and the vendor files (MapLibre,
 /// MatGUI). Another build's path is a 404: its files are not this binary's.
-fn tools_file(request: &Request, version: &str, file: &[&str]) -> Result<Reply, HttpError> {
-    if version != assets_version() {
+fn tools_file(
+    request: &Request,
+    current: &str,
+    version: &str,
+    file: &[&str],
+) -> Result<Reply, HttpError> {
+    if version != current {
         return Err(HttpError(
             404,
-            format!("This server serves the files of {}", assets_version()),
+            format!("This server serves the files of {current}"),
         ));
     }
     let js = |text: &str| {
@@ -961,11 +1015,9 @@ fn tools_csp(options: &crate::Options) -> String {
 
 /// `html` with the brand's images and style sheet, and the icon, at the tools app's own paths
 /// (#1335): a page of the app asks for nothing under `/$/`.
-pub(crate) fn tools_brand_paths(html: &str) -> String {
-    html.replace("\"/$/ui/brand/", "\"/~/brand/").replace(
-        "\"/$/ui/icon.svg\"",
-        &format!("\"{}icon.svg\"", tools_assets()),
-    )
+pub(crate) fn tools_brand_paths(html: &str, assets: &str) -> String {
+    html.replace("\"/$/ui/brand/", "\"/~/brand/")
+        .replace("\"/$/ui/icon.svg\"", &format!("\"{assets}icon.svg\""))
 }
 
 /// The tools app's page; with `missing`, its "not found or not for you" state (status 404),
@@ -1029,7 +1081,7 @@ fn tools_page_with(state: &State, request: &Request, status: u16, attrs: &str) -
 /// The tools app's page for the server's options; `attrs` go on its root element.
 fn tools_html(options: &crate::Options, attrs: &str) -> String {
     let brand = options.tools_brand();
-    let assets = tools_assets();
+    let assets = tools_assets(options);
     let matgui = options
         .matgui_url
         .as_deref()
@@ -1071,7 +1123,7 @@ fn tools_html(options: &crate::Options, attrs: &str) -> String {
         .replace("{{ASSETS}}", &assets)
         .replace("{{MISSING}}", attrs)
         .replace("{{SITE_NAME}}", &html_attribute(brand.name()));
-    tools_brand_paths(&html)
+    tools_brand_paths(&html, &assets)
 }
 
 /// The version of what the tools app asks of the server (#47): the paths, `/~/config.json`
@@ -1098,7 +1150,7 @@ pub fn write_tools_bundle(
             "--base-path takes a path such as /tools, not {base_path:?}"
         )));
     }
-    let version = assets_version();
+    let version = files_id();
     let assets = format!("assets/{version}/");
     let mut written = Vec::new();
     let mut put = |name: &str, bytes: &[u8]| -> std::io::Result<()> {

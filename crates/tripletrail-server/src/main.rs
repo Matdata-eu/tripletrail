@@ -1710,7 +1710,8 @@ struct ServeUiArgs {
     #[arg(long, env = "TRIPLETRAIL_UI_CSS", value_name = "FILE")]
     ui_css: Option<String>,
     /// Leave the version out of the `Server` header (`TripleTrail` instead of
-    /// `TripleTrail/0.2.0`), for security scans that flag it.
+    /// `TripleTrail/0.2.0`) and of the answers to callers without credentials, for security
+    /// scans that flag it.
     #[arg(long, env = "TRIPLETRAIL_HIDE_VERSION")]
     hide_version: bool,
     /// A directory of example queries for the web UI's Query page: `.rq` files, each titled by
