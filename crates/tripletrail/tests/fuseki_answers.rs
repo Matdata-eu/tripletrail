@@ -127,7 +127,9 @@ fn rows(engine: &Engine, query: &str) -> Vec<String> {
             triples.into_iter().collect()
         }
         QueryResults::Solutions(found) => {
-            let any_order = query.contains("SELECT *") || query.contains("SELECT DISTINCT *");
+            let select = query.rsplit_once(">\n").map_or(query, |(_, after)| after);
+            let any_order =
+                select.starts_with("SELECT *") || select.starts_with("SELECT DISTINCT *");
             let row = |r: Result<_, _>| {
                 let r: tripletrail::oxigraph::sparql::QuerySolution = r.unwrap();
                 let value = |(v, t): (_, _)| format!("{v} {}", term(t));

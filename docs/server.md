@@ -7146,6 +7146,10 @@ node already stored, give it an IRI, or load its triples in one file.
 | `GenericRuleReasoner` rule files | `tripletrail import-jena-rules rules.txt > rules.ttl` prints them as SHACL-AF SPARQL rules for `tripletrail infer --shapes` or a dataset's shapes: the body's triples and builtins (comparisons, `noValue`, arithmetic, `strConcat`, `uriConcat`, `regex`, `makeTemp`, `now`, …) become the `WHERE`, the head the `CONSTRUCT`, and `<-` rules run forward; rules with functors, builtins in the head or `table` are left out and listed, and `@include` is not read |
 | RDFS inference assembler (`ja:reasoner`) | `tripletrail serve --rdfs ds` keeps RDFS materialised in a named graph (`urn:tripletrail:inferred`, or `--rdfs ds=GRAPH`), up to date with every write; `--owl-rl ds` the same with the OWL 2 RL rules; `tripletrail entail` materialises it once; `tripletrail infer` runs SHACL-AF rules |
 
+The answers to queries and updates are compared with Apache Jena's in a test of the repository
+(`crates/tripletrail/tests/fuseki/`). The few that differ on purpose are in
+[answers that differ from Fuseki](guide/11-fuseki.md#answers-that-differ-from-fuseki).
+
 The SPARQL endpoints follow the SPARQL 1.1 Protocol as Fuseki does: `default-graph-uri` and
 `named-graph-uri` set a query's dataset, `using-graph-uri` and `using-named-graph-uri` an
 update's, and relative IRIs resolve against the endpoint's URL. A request that repeats `query`
