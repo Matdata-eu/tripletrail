@@ -10,7 +10,7 @@
 //! a part of the requests.
 
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tripletrail::Replace;
 use tripletrail::oxigraph::io::RdfParser;
@@ -757,24 +757,137 @@ fn same(got: &Answer, expected: &Answer) -> bool {
             && unordered(&got.2) == unordered(&expected.2))
 }
 
-/// The differences between the server with everything and those with each caller's view.
-/// With `settle`, an answer from before the last write counts only when it stays.
+/// What `answer` says that neither `old` nor `new` does: a value of its JSON, or a line. An
+/// answer from just after a write may mix what the caller saw before it with what it sees
+/// now, such as the places of the features before it and their names now, and count over
+/// the two: the counts and places are left out, and only have to be right a moment later. The
+/// least or most of such a mix may be any value of `seen`, the literals the caller could read.
+fn says_more(
+    answer: &Answer,
+    old: &Answer,
+    new: &Answer,
+    seen: &BTreeSet<String>,
+) -> Option<String> {
+    const COUNTS: [&str; 16] = [
+        "stale",
+        "count",
+        "withValue",
+        "features",
+        "unlocated",
+        "total",
+        "km",
+        "bbox",
+        "query",
+        "upTo",
+        "more",
+        "text",
+        "numberMatched",
+        "numberReturned",
+        "lat",
+        "lon",
+    ];
+    fn leaves(v: &Value, key: &str, out: &mut BTreeSet<String>) {
+        match v {
+            Value::Object(o) => {
+                let told = |k: &str, v: &Value| !COUNTS.contains(&k) || v.is_array();
+                for (k, v) in o.iter().filter(|(k, v)| told(k, v) && *k != "bbox") {
+                    leaves(v, k, out);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|v| leaves(v, key, out)),
+            v if matches!(key, "min" | "max") => {
+                let v = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+                out.insert(value(&v));
+            }
+            v => {
+                out.insert(format!("{key}: {v}"));
+            }
+        }
+    }
+    let said = |(_, _, text): &Answer| -> BTreeSet<String> {
+        match serde_json::from_str::<Value>(text) {
+            Ok(json) => {
+                let mut out = BTreeSet::new();
+                leaves(&json, "", &mut out);
+                out
+            }
+            Err(_) => text
+                .replace("><", ">\n<")
+                .lines()
+                .map(str::to_owned)
+                .collect(),
+        }
+    };
+    let (old, new) = (said(old), said(new));
+    let more = said(answer).into_iter();
+    more.into_iter()
+        .find(|s| !old.contains(s) && !new.contains(s) && !seen.contains(s))
+}
+
+/// The text of a literal, a number always written alike.
+fn value(text: &str) -> String {
+    match text.parse::<f64>() {
+        Ok(n) => format!("value {n}"),
+        Err(_) => format!("value {text}"),
+    }
+}
+
+/// The literals in `views`, as [`value`] writes them.
+fn values(views: [&[Quad]; 2]) -> BTreeSet<String> {
+    let text = |o: &String| match o.strip_prefix('"') {
+        Some(rest) => value(rest.split('"').next().unwrap_or_default()),
+        None => value(o),
+    };
+    views.concat().iter().map(|q| text(&q.o)).collect()
+}
+
+/// What each caller got, by the request's place in the list.
+type Answers = BTreeMap<(usize, usize), Answer>;
+
+/// Before a write: what the callers got, and the literals each could read before it or can now.
+struct Before {
+    answers: Answers,
+    seen: [BTreeSet<String>; 2],
+}
+
+/// The differences between the server with everything and those with each caller's view, and
+/// what the callers got. After a write, with what they got `before` it, an answer may for a
+/// moment still be from before (the map's counts are), and say nothing that is in neither.
 fn differences(
     all: &Running,
     views: &[Running],
     requests: &[Request],
-    what: &str,
-    settle: bool,
-) -> Vec<String> {
+    before: Option<&Before>,
+) -> (Vec<String>, Answers) {
     let next = AtomicUsize::new(0);
-    let out = Mutex::new(Vec::new());
-    // Several at once, as a server has them.
+    let out = Mutex::new((Vec::new(), Answers::new()));
+    // Several at once, as a server has them. After the write the other way round: the paths
+    // begin with those that make the map's indexes anew.
+    let place = || {
+        let n = next.fetch_add(1, Ordering::Relaxed);
+        (n < requests.len()).then(|| match before {
+            Some(_) => requests.len() - 1 - n,
+            None => n,
+        })
+    };
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                while let Some(request) = requests.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if let Some(found) = differs(all, views, request, what, settle) {
-                        out.lock().unwrap().push(found);
+                while let Some(place) = place() {
+                    // The first caller again last: what the second one asked must not be what
+                    // it gets.
+                    for i in [0, 1, 0] {
+                        let old =
+                            before.and_then(|b| Some((b.answers.get(&(i, place))?, &b.seen[i])));
+                        match agreed(all, views, &requests[place], i, old) {
+                            Ok(answer) => {
+                                out.lock().unwrap().1.insert((i, place), answer);
+                            }
+                            Err(found) => {
+                                out.lock().unwrap().0.push(found);
+                                break;
+                            }
+                        }
                     }
                 }
             });
@@ -783,37 +896,54 @@ fn differences(
     out.into_inner().unwrap()
 }
 
-/// The first caller's answers to `request`, the second's and the first's again: the one that
-/// differs from that of the server with only what the caller sees.
-fn differs(
+/// The caller's answer to `request` when it is that of the server with only what the caller
+/// sees, or else how they differ.
+fn agreed(
     all: &Running,
     views: &[Running],
     request: &Request,
-    what: &str,
-    settle: bool,
-) -> Option<String> {
+    caller: usize,
+    old: Option<(&Answer, &BTreeSet<String>)>,
+) -> Result<Answer, String> {
+    let what = if old.is_some() {
+        "after a write"
+    } else {
+        "at first"
+    };
+    let key = CALLERS[caller].0;
+    let ask = || {
+        (
+            answer(&all.base, key, request),
+            answer(&views[caller].base, key, request),
+        )
+    };
+    let (first, mut expected) = ask();
+    let mut got = first.clone();
     // The extents of the collections come a moment after the server starts.
-    let settle = settle || request.1.starts_with("/ds/ogc");
-    // The first caller again last: what the second one asked must not be what it gets.
-    for i in [0, 1, 0] {
-        let key = CALLERS[i].0;
-        let ask = || {
-            (
-                answer(&all.base, key, request),
-                answer(&views[i].base, key, request),
-            )
-        };
-        let (mut got, mut expected) = ask();
-        let until = Instant::now() + Duration::from_secs(5);
-        while settle && !same(&got, &expected) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(100));
-            (got, expected) = ask();
-        }
-        if !same(&got, &expected) {
-            return Some(difference(what, key, request, &got, &expected));
-        }
+    let settle = old.is_some() || request.1.starts_with("/ds/ogc");
+    let until = Instant::now() + Duration::from_secs(5);
+    while settle && !same(&got, &expected) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+        (got, expected) = ask();
     }
-    None
+    if !same(&got, &expected) {
+        return Err(difference(what, key, request, &got, &expected));
+    }
+    if let Some((old, seen)) = old
+        && !same(&first, &expected)
+        && let Some(more) = says_more(&first, old, &expected, seen)
+    {
+        let what = format!("for a moment after a write, saying {more}");
+        return Err(difference(&what, key, request, &first, &expected));
+    }
+    Ok(got)
+}
+
+/// A path with its query string in readable form.
+fn decoded(path: &str) -> String {
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let given = form_urlencoded::parse(query.as_bytes()).map(|(k, v)| format!("{k}={v}"));
+    format!("{path} {}", given.collect::<Vec<_>>().join(" "))
 }
 
 /// The request in readable form, and both answers from just before where they part.
@@ -831,16 +961,7 @@ fn difference(
         let rest = String::from_utf8_lossy(&s.as_bytes()[from.min(s.len())..]).into_owned();
         rest.chars().take(500).collect::<String>()
     };
-    let path = form_urlencoded::parse(path.replace('+', "%2B").as_bytes())
-        .map(|(k, v)| {
-            if v.is_empty() {
-                k.into_owned()
-            } else {
-                format!("{k}={v}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("&");
+    let path = decoded(path);
     let body = body.as_ref().map_or("", |(_, text)| text);
     format!(
         "{what}, caller {key}: {method} {path} {body}\n  with everything: {} {} {}\n  with the view:   {} {} {}",
@@ -862,8 +983,15 @@ fn changes(r: &mut Random, quads: &[Quad]) -> (Vec<Quad>, Vec<Quad>) {
             about(r, &s, class, &mut new);
         }
     }
-    let new = without(&distinct(new), quads);
-    let gone = quads.iter().filter(|_| r.chance(6)).cloned().collect();
+    // Without the blank nodes, which an update could not name.
+    let named = |q: &Quad| !q.s.starts_with("_:") && !q.o.starts_with("_:");
+    let mut new = without(&distinct(new), quads);
+    new.retain(named);
+    let gone = quads
+        .iter()
+        .filter(|q| named(q) && r.chance(6))
+        .cloned()
+        .collect();
     (new, gone)
 }
 
@@ -884,6 +1012,26 @@ fn write(to: &Running, new: &[Quad], gone: &[Quad]) {
     for q in parsed(gone) {
         to.engine.remove(&q).unwrap();
     }
+}
+
+/// The same changes as one update, so that there is no state in between.
+fn update(to: &Running, new: &[Quad], gone: &[Quad]) {
+    let data = |quads: &[Quad]| -> String {
+        let each = quads.iter().map(|q| match q.g {
+            "" => format!("{} {} {} .\n", q.s, q.p, q.o),
+            g => format!("GRAPH {g} {{ {} {} {} }}\n", q.s, q.p, q.o),
+        });
+        each.collect()
+    };
+    let prefixes = trig(&[]).replace("@prefix", "PREFIX").replace(" .\n", "\n");
+    let update = format!(
+        "{prefixes} DELETE DATA {{ {} }} ; INSERT DATA {{ {} }}",
+        data(gone),
+        data(new)
+    );
+    to.engine
+        .update(&update)
+        .unwrap_or_else(|e| panic!("{e}\n{update}"));
 }
 
 /// One seed: `part` percent of the requests. The differences, with what made them.
@@ -946,11 +1094,10 @@ fn run(seed: u64, part: usize) -> Vec<String> {
         .filter(|q| !any_of_many(q) && r.chance(part))
         .collect();
     let mut servers = [only, rest];
-    let mut out = differences(&all, &servers, &some, "at first", false);
+    let (mut out, answers) = differences(&all, &servers, &some, None);
 
     // A write, and the same on servers that lose what is hidden after it.
     let (new, gone) = changes(&mut r, &ordered);
-    write(&all, &new, &gone);
     let now = [without(&ordered, &gone), new.clone()].concat();
     servers[0] = serve("again".to_owned(), &ordered, &plain);
     for (i, server) in servers.iter().enumerate() {
@@ -964,7 +1111,10 @@ fn run(seed: u64, part: usize) -> Vec<String> {
         write(server, &new, &[]);
         write(server, &without(&view, &had), &without(&had, &view));
     }
-    out.extend(differences(&all, &servers, &some, "after a write", true));
+    let seen = [0, 1].map(|i| values([&views[i], &policies[i].view(&now, CALLERS[i].2)]));
+    let before = Before { answers, seen };
+    update(&all, &new, &gone);
+    out.extend(differences(&all, &servers, &some, Some(&before)).0);
     if !out.is_empty() {
         let about = format!("seed {seed}, union default graph: {union}\n{text}");
         out.insert(0, about);
