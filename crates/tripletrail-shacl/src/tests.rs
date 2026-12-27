@@ -1837,3 +1837,37 @@ fn a_cancelled_run_stops_and_says_so() {
         .run();
     assert!(matches!(ran, Err(crate::ShaclError::Cancelled)));
 }
+
+/// Integers and decimals have any number of digits (#2560).
+#[test]
+fn numbers_of_many_digits_are_compared_exactly() {
+    let n = "123456789012345678901234567890123456789012345678";
+    let data = format!(
+        "ex:a ex:p {n}8 ; ex:q {n}9 . ex:b ex:p {n}8.0 ; ex:q {n}8 . ex:c ex:p -{n}8 ; ex:q -{n}9 ."
+    );
+    let nodes = &["a", "b", "c"];
+    for (s, expected) in [
+        (
+            "sh:path ex:p ; sh:lessThan ex:q".to_owned(),
+            [true, false, false],
+        ),
+        (
+            "sh:path ex:p ; sh:lessThanOrEquals ex:q".to_owned(),
+            [true, true, false],
+        ),
+        (
+            format!("sh:path ex:q ; sh:maxInclusive {n}8"),
+            [false, true, true],
+        ),
+        (
+            format!("sh:path ex:p ; sh:minExclusive {n}7.9999"),
+            [true, true, false],
+        ),
+        (
+            "sh:path ex:q ; sh:datatype xsd:integer".to_owned(),
+            [true, true, true],
+        ),
+    ] {
+        assert_eq!(conforms(&s, &data, nodes), expected, "{s}");
+    }
+}
