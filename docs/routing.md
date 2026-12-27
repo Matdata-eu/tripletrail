@@ -118,7 +118,7 @@ graph. With several graphs in `FROM` they need `tt:data_graph`, which names the 
 
 ### When there are no rows
 
-A start or an end that is not in the network gives no rows, as in pgRouting, and so do two
+A start or an end that is not in the network gives no rows, and so do two
 vertices without a way between them. [`/{ds}/why-empty`](server.md) (**Why empty** on the Query
 page) tells these apart (#2235):
 
@@ -230,7 +230,8 @@ source to 1 at its target. A point's `?pid` can then be used as a `pgr:start_vid
 or `pgr:via`. The edge is split at its points and each part keeps the edge's id and its share of
 the costs. Points can be added to other path functions too (`pgr_aStar`, `pgr_dijkstraNear`, and
 so on). pgRouting's `driving_side` and `details` options are not supported: a point is reached
-along its edge in each direction the edge allows.
+along its edge in each direction the edge allows, and the points on the way are rows of the
+answer, as with `details := true` in pgRouting.
 
 ### Nearest target
 
@@ -262,13 +263,15 @@ SELECT ?order ?depot ?km WHERE {
 `pgr_dijkstraVia` takes the vertices to visit as repeated `pgr:via`, in the
 order written, and returns one path per leg (`pgr:path_id`) with `pgr:route_agg_cost` running
 over the whole route. A leg without a path is skipped, or empties the result with
-`pgr:strict true`.
+`pgr:strict true`. The other legs keep their number: with `pgr:path_id` 1 and 3, there is no way
+between the second and the third vertex. With `pgr:U_turn_on_edge false` a leg does not turn back
+along the edge that the one before arrived by, unless there is no other way.
 
 ### Graph analysis
 
 `pgr_connectedComponents` (arcs in either direction) and
 `pgr_strongComponents` (following arc directions) return `pgr:component` and `pgr:node`; a
-component is named by its smallest vertex. `tt:size` gives the number of vertices of the
+component is named by its smallest vertex: numbers by value, IRIs by their text. `tt:size` gives the number of vertices of the
 component; without `pgr:node` there is one row per component. A query that groups the rows by
 `?component` and counts `?node` is answered that way, without one row per vertex. `pgr_articulationPoints` returns the vertices
 (`pgr:node`) and `pgr_bridges` the edges (`pgr:edge`) whose removal disconnects the network,
@@ -307,9 +310,9 @@ data](#vertices-from-the-data)). All functions stop at the query's timeout.
 
 ### More shortest paths
 
-`pgr_bellmanFord` and `pgr_edwardMoore` (queue-based Bellman-Ford) accept
-negative costs: for them a negative `cost` or `reverse_cost` is an arc, not a missing one, so leave
-`?reverse_cost` unbound on one-way edges. A negative cycle gives no paths. `pgr_dagShortestPath`
+`pgr_bellmanFord` and `pgr_edwardMoore` (queue-based Bellman-Ford) give the paths of
+`pgr_dijkstra` by another algorithm; as everywhere, and as in pgRouting, a negative `cost` or
+`reverse_cost` means that there is no arc in that direction. `pgr_dagShortestPath`
 needs an acyclic graph and `pgr_binaryBreadthFirstSearch` costs of 0 and one other value.
 `pgr_breadthFirstSearch` and `pgr_depthFirstSearch` return the traversal from each
 `pgr:start_vid` (`pgr:depth`, `pgr:pred`, `pgr:node`, `pgr:edge`, `pgr:cost`, `pgr:agg_cost`),
@@ -402,6 +405,11 @@ has two and every way into it continues to the other.
 These differences are meant:
 
 - The last row of a path has no `pgr:edge`, where pgRouting writes -1 or -2.
+- The points on the way are rows of the answer, in the paths and in `pgr_withPointsDD`; pgRouting
+  leaves them out unless `details` is true. `driving_side` is not taken.
+- A start that is not in the network gives no row. pgRouting's `pgr_drivingDistance`,
+  `pgr_kruskalDD` and `pgr_primDD` give the start itself at distance 0, which hides a misspelt
+  IRI.
 - `pgr_KSP` counts two edges between the same vertices as two paths, such as two parallel tracks.
   pgRouting takes only the cheaper one.
 - An edge is one vertex in the answer of `pgr_lineGraph`, also for its way back, as an edge can be
@@ -463,8 +471,10 @@ network directory; networks with `?c_*`, `?geom` or capacity columns are not sav
 ### K shortest paths
 
 `pgr_KSP` takes `pgr:K` and optionally `pgr:heap_paths true`, and returns
-loopless paths cheapest first, numbered by `pgr:path_id` (Yen's algorithm; each spur search is an
-A* guided by exact distances to the target).
+loopless paths cheapest first (Yen's algorithm; each spur search is an
+A* guided by exact distances to the target). `pgr:path_id` numbers them on over all starts and
+ends, as in pgRouting, so with 2 starts, 1 end and `pgr:K 3` they are 1 to 6: group by it to get
+one path at a time.
 
 ### Turn restrictions
 
@@ -485,8 +495,7 @@ or one row per position, which suits restrictions stored as RDF:
 
 Without restriction rows `pgr_trsp` is plain Dijkstra. With restrictions it searches over
 (vertex, position in a restricted sequence) pairs, which costs about twice a Dijkstra.
-`pgr_trspVia` is `pgr_dijkstraVia` under restrictions; with `pgr:U_turn_on_edge false` a leg does
-not leave along the edge the previous leg arrived by. `pgr_trsp_withPoints` and
+`pgr_trspVia` is `pgr_dijkstraVia` under restrictions, with the same options. `pgr_trsp_withPoints` and
 `pgr_trspVia_withPoints` take a points sub-select as well.
 
 `pgr_turnRestrictedPath` takes the same restriction sub-select and `pgr:K`, and runs Yen's K

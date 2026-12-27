@@ -166,7 +166,8 @@ pub fn trsp(
     trsp_avoiding(graph, space, restrictions, source, targets, None)
 }
 
-/// [`trsp`], except that the path may not leave `source` along edge `avoid` (pgr_trspVia with
+/// [`trsp`], except that the path may not leave `source` along the edge and to the vertex of
+/// `avoid` (pgr_trspVia with
 /// `U_turn_on_edge` false: a leg does not go back along the edge the previous leg arrived by).
 pub fn trsp_avoiding(
     graph: &Graph,
@@ -174,7 +175,7 @@ pub fn trsp_avoiding(
     restrictions: &Restrictions,
     source: u32,
     targets: &[u32],
-    avoid: Option<u32>,
+    avoid: Option<(u32, u32)>,
 ) -> Vec<Option<Path>> {
     if restrictions.is_empty() && avoid.is_none() {
         return dijkstra(graph, space, source, targets);
@@ -223,7 +224,7 @@ pub fn trsp_avoiding(
         }
         let first = u == source && state == 0 && label.pred.is_none();
         for (v, w, e) in graph.fwd.arcs(u) {
-            if first && avoid == Some(e) {
+            if first && avoid == Some((e, v)) {
                 continue;
             }
             let next = restrictions.step(state, e);
