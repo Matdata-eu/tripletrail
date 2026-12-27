@@ -282,6 +282,27 @@ impl<'a> Members<'a> {
         self.add_edges(of, p, number, &mut [].iter());
     }
 
+    /// Polygons with edges of their own, of which only those near the other geometry are read.
+    fn add_parts(&mut self, of: usize, parts: &'a [Geom]) {
+        for part in parts {
+            tick();
+            let (Geometry::Polygon(p), Some(edges)) = (&part.geometry, part.prepared()) else {
+                continue;
+            };
+            let (min, max) = edges.corners();
+            let window = self.window[of].as_ref();
+            if window.is_some_and(|w| apart(w.all, Rect::new(min, max))) {
+                // The union reaches past the other's box here, and so does its edge.
+                self.meets_outside(of, Position::Interior, 2);
+                self.meets_outside(of, Position::Boundary, 1);
+                continue;
+            }
+            let number = self.areas.len();
+            self.areas.push((of, Area::Kept(edges)));
+            self.add_edges(of, p, number, &mut [].iter());
+        }
+    }
+
     fn add_edges(
         &mut self,
         of: usize,
@@ -427,18 +448,26 @@ impl<'a> Areas<'a> {
 
 /// The DE-9IM matrix of two geometries, each taken as the union of its members.
 pub(crate) fn relate(a: &Geometry<f64>, b: &Geometry<f64>) -> IntersectionMatrix {
-    relate_kept([(a, None, None), (b, None, None)])
+    relate_kept([(a, None, None), (b, None, None)], [None; 2])
 }
 
 /// As [`relate`], with what the geometries keep.
 pub(crate) fn relate_geoms(a: &Geom, b: &Geom) -> IntersectionMatrix {
-    relate_kept([a, b].map(|g| (&g.geometry, g.prepared(), g.boxes())))
+    // The boxes of a line would leave out edges between two parts as if they were of the edge.
+    let boxes = a.parts().is_none() && b.parts().is_none();
+    let kept = |g| {
+        let g: &Geom = g;
+        let boxes = if boxes { g.boxes() } else { None };
+        (&g.geometry, g.prepared(), boxes)
+    };
+    relate_kept([kept(a), kept(b)], [a.parts(), b.parts()])
 }
 
 /// A geometry, its edges when it is polygonal, and the boxes of its stretches when it is large.
 type KeptGeometry<'a> = (&'a Geometry<f64>, Option<&'a Prepared>, Option<&'a Boxes>);
 
-fn relate_kept(both: [KeptGeometry<'_>; 2]) -> IntersectionMatrix {
+/// `parts`: the polygons of a geometry whose polygons share edges or overlap ([`Geom::parts`]).
+fn relate_kept(both: [KeptGeometry<'_>; 2], parts: [Option<&[Geom]>; 2]) -> IntersectionMatrix {
     let mut members = Members::default();
     for (of, (g, ..)) in both.iter().enumerate() {
         if !matches!(g, Geometry::GeometryCollection(_)) {
@@ -447,6 +476,10 @@ fn relate_kept(both: [KeptGeometry<'_>; 2]) -> IntersectionMatrix {
         }
     }
     for (of, (g, edges, boxes)) in both.into_iter().enumerate() {
+        if let Some(parts) = parts[of] {
+            members.add_parts(of, parts);
+            continue;
+        }
         let mut boxes = boxes.map_or(&[][..], |b| &b.0).iter();
         let polygons: &[Polygon<f64>] = match g {
             Geometry::Polygon(p) => std::slice::from_ref(p),

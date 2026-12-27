@@ -14,7 +14,9 @@ use geo::coordinate_position::CoordPos;
 use geo::dimensions::Dimensions;
 use geo::kernels::{Kernel, Orientation, RobustKernel};
 use geo::line_intersection::LineIntersection;
-use geo::{BoundingRect, Coord, Geometry, Line, LineString, MultiPolygon, Polygon, Rect};
+use geo::{
+    BoundingRect, Coord, Geometry, Intersects, Line, LineString, MultiPolygon, Polygon, Rect,
+};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
@@ -75,6 +77,71 @@ fn multi_polygon_error(m: &MultiPolygon<f64>) -> Option<InvalidMultiPolygon> {
             }
         }
     })
+}
+
+/// Whether polygons of `m`, each valid, share an edge or overlap.
+pub(crate) fn parts_meet(m: &MultiPolygon<f64>) -> bool {
+    // Most have parts that lie apart, which a look at their boxes and at a few edges tells.
+    let boxed = |p| Some((BoundingRect::<f64>::bounding_rect(p)?, p));
+    let mut parts: Vec<(Rect<f64>, &Polygon<f64>)> = m.0.iter().filter_map(boxed).collect();
+    parts.sort_by(|(a, _), (b, _)| a.min().x.total_cmp(&b.min().x));
+    let near = parts.iter().enumerate().any(|(i, a)| {
+        let beside = parts[i + 1..].iter();
+        beside
+            .inspect(|_| crate::ticking::tick())
+            .take_while(|(b, _)| b.min().x <= a.0.max().x)
+            .any(|b| can_meet(a, b))
+    });
+    near && matches!(
+        multi_polygon_error(m),
+        Some(
+            InvalidMultiPolygon::ElementsTouchOnALine(..)
+                | InvalidMultiPolygon::ElementsOverlaps(..)
+        )
+    )
+}
+
+/// `false` when two polygons with these boxes have no place in common.
+fn can_meet(
+    (of_a, a): &(Rect<f64>, &Polygon<f64>),
+    (of_b, b): &(Rect<f64>, &Polygon<f64>),
+) -> bool {
+    /// So many pairs of edges are looked at one by one.
+    const FEW: usize = 1 << 12;
+    if !of_a.intersects(of_b) {
+        return false;
+    }
+    let (p, q) = ((of_a.min(), of_a.max()), (of_b.min(), of_b.max()));
+    let common = Rect::new(
+        (p.0.x.max(q.0.x), p.0.y.max(q.0.y)),
+        (p.1.x.min(q.1.x), p.1.y.min(q.1.y)),
+    );
+    // The edges of both can only meet where the boxes do.
+    let edges = |p: &Polygon<f64>| -> Vec<(Rect<f64>, Line<f64>)> {
+        crate::ticking::tick_over(p.exterior().0.len());
+        let rings = std::iter::once(p.exterior()).chain(p.interiors());
+        let boxed = |l: Line<f64>| (Rect::new(l.start, l.end), l);
+        let edges = rings.flat_map(|r| r.lines().map(boxed));
+        edges.filter(|(e, _)| e.intersects(&common)).collect()
+    };
+    let (ea, eb) = (edges(a), edges(b));
+    if ea.len().saturating_mul(eb.len()) > FEW
+        || ea.iter().any(|x| {
+            eb.iter()
+                .any(|y| x.0.intersects(&y.0) && x.1.intersects(&y.1))
+        })
+    {
+        return true;
+    }
+    // Their edges don't meet: one of them lies in the other, or they have nothing in common.
+    let inside = |inner: &Polygon<f64>, outer: &Polygon<f64>| {
+        let first = inner.exterior().0.first();
+        first.is_some_and(|c| {
+            use geo::coordinate_position::CoordinatePosition;
+            common.intersects(c) && outer.coordinate_position(c) != CoordPos::Outside
+        })
+    };
+    inside(a, b) || inside(b, a)
 }
 
 enum Error {
@@ -631,5 +698,42 @@ mod tests {
         assert!(is_valid(&Geometry::MultiPolygon(MultiPolygon(parts))));
         // Every edge with every other one is 10,000,000,000 pairs.
         assert!(start.elapsed().as_secs() < 30);
+    }
+
+    /// The look at a few edges before the full check: it never leaves out a pair that shares an
+    /// edge or overlaps, also when one part lies in the other or fills its hole.
+    #[test]
+    fn parts_that_meet_are_found() {
+        let square = |x: i32, y: i32, n: i32| -> LineString<f64> {
+            let at = |x: i32, y: i32| (f64::from(x), f64::from(y));
+            let (r, t) = (x + n, y + n);
+            vec![at(x, y), at(r, y), at(r, t), at(x, t), at(x, y)].into()
+        };
+        let hole = Polygon::new(square(0, 0, 8), vec![square(2, 2, 4)]);
+        let whole = Polygon::new(square(0, 0, 8), Vec::new());
+        let slope: LineString<f64> = vec![(0.0, 0.0), (8.0, 0.0), (0.0, 8.0), (0.0, 0.0)].into();
+        let slope = Polygon::new(slope, Vec::new());
+        let (mut meet, mut not) = (0, 0);
+        for first in [hole, whole, slope] {
+            for i in 0..13 * 13 * 5 {
+                let (x, y, n) = (i % 13 - 2, i / 13 % 13 - 2, i / 169 + 1);
+                let second = Polygon::new(square(x, y, n), Vec::new());
+                let error = |m: &MultiPolygon<f64>| {
+                    matches!(
+                        multi_polygon_error(m),
+                        Some(
+                            InvalidMultiPolygon::ElementsTouchOnALine(..)
+                                | InvalidMultiPolygon::ElementsOverlaps(..)
+                        )
+                    )
+                };
+                let m = MultiPolygon(vec![first.clone(), second.clone()]);
+                assert_eq!(parts_meet(&m), error(&m), "{m:?}");
+                let turned = MultiPolygon(vec![second, first.clone()]);
+                assert_eq!(parts_meet(&turned), error(&m), "{turned:?}");
+                *if error(&m) { &mut meet } else { &mut not } += 1;
+            }
+        }
+        assert!(meet > 500 && not > 500, "{meet} {not}");
     }
 }

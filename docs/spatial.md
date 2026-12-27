@@ -362,6 +362,10 @@ differ on purpose, or not yet:
   others) take it as the union of its members, as GEOS does from version 3.13. An older GEOS under
   PostGIS can answer differently when members overlap or touch.
 - **Polygons that cross themselves** have no right answer. Repair them with `ST_MakeValid` first.
+- **Parts that share an edge or overlap:** a multipolygon with such parts, for example a zone made of
+  tiles, is not valid (`ST_IsValid` is false), and PostGIS promises no answer. All relations here,
+  `geof:` and `st:`, take it as one area, the union of its parts: a building across two tiles is
+  within the zone, and a point on the edge between them lies inside.
 
 The [whole list](../crates/tripletrail-geo/tests/postgis/differences.txt) names each call.
 
