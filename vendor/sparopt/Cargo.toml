@@ -12,7 +12,8 @@
 [package]
 edition = "2024"
 rust-version = "1.87"
-name = "sparopt"
+# tripletrail: a name of its own, here and in the dependencies on the other copies (#1879).
+name = "tripletrail-sparopt"
 version = "0.3.10"
 authors = ["Tpt <thomas@pellissier-tanon.fr>"]
 build = false
@@ -53,8 +54,8 @@ version = "=0.3.6"
 version = ">=0.8,<0.11"
 
 [dependencies.spargebra]
+package = "tripletrail-spargebra"
 version = "=0.4.9"
-# tripletrail: the vendored spargebra, with its bounded paths (#234), also when built alone.
 path = "../spargebra"
 
 [lints.clippy]

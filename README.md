@@ -232,8 +232,8 @@ small sample railway network. The pages below are the reference.
 | `tripletrail-testsuite` | The W3C and OGC test suites. The benchmarks are in [tripletrail-bench](https://github.com/Matdata-eu/tripletrail-bench). |
 
 The queries are parsed, optimized and evaluated by patched copies of Oxigraph's `spargebra`,
-`sparopt` and `spareval` crates under [vendor/](vendor), each with a `TRIPLETRAIL.md` that lists
-the changes.
+`sparopt` and `spareval` crates under [vendor/](vendor), each with a name of its own
+(`tripletrail-spargebra`) and a `TRIPLETRAIL.md` that lists the changes.
 
 ## License
 

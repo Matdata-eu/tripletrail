@@ -788,7 +788,12 @@ impl From<Triple> for ExpressionTriple {
         ExpressionTriple {
             subject: triple.subject,
             predicate: triple.predicate,
-            object: triple.object.into(),
+            // tripletrail: a literal inside keeps its text (#2576): <<( :a :len 1.50 )>> and
+            // <<( :a :len 1.5 )>> are two terms, as 1.50 and 1.5 are.
+            object: match triple.object {
+                Term::Literal(literal) => ExpressionTerm::from_literal_as_written(literal),
+                object => object.into(),
+            },
         }
     }
 }

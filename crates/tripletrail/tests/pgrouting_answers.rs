@@ -603,6 +603,42 @@ fn compare(
     (verdict, text)
 }
 
+/// The other searches for one path find what `pgr_dijkstra` does here, which is as in pgRouting.
+/// This also judges the calls in which pgRouting's own answer is off.
+#[test]
+fn other_searches_as_dijkstra() {
+    let (nets, columns) = read(ANSWERS);
+    let engine = Engine::new().unwrap();
+    let mut compared = 0;
+    for line in ANSWERS.lines().filter(|l| !l.starts_with('#')) {
+        let mut parts = line.split('\t');
+        let (name, text) = (parts.next().expect(line), parts.next().expect(line));
+        let call = Call::new(text);
+        let kind = [
+            "bdDijkstra",
+            "bdAstar",
+            "aStar",
+            "bellmanFord",
+            "edwardMoore",
+        ]
+        .iter()
+        .find_map(|search| call.function.strip_prefix(search));
+        let Some(kind) = kind else { continue };
+        let function = format!("dijkstra{kind}");
+        let mut dijkstra = Call::new(text);
+        dijkstra.function = &function;
+        dijkstra.given.remove("heuristic");
+        let columns = &columns[function.as_str()];
+        let [found, expected] = [&call, &dijkstra].map(|c| {
+            let rows = ours(&engine, &nets[name], c, columns).expect(text);
+            essence(&nets[name], c, &rows)
+        });
+        assert_eq!(found, expected, "{line}");
+        compared += 1;
+    }
+    assert!(compared > 300, "{compared}");
+}
+
 #[test]
 fn answers_as_pgrouting() {
     // Other networks, to look for new differences: these are printed, not judged.

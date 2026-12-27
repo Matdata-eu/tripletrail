@@ -109,8 +109,8 @@ struct Names {
     edge_ids: OnceLock<HashMap<String, u32>>,
     /// Vertex and edge ids in pgRouting's id order (see [`Network::id_order`]).
     id_order: OnceLock<(Vec<u32>, Vec<u32>)>,
-    /// Every vertex's position when the vertices are sorted by their text.
-    text_ranks: OnceLock<Vec<u32>>,
+    /// Every vertex's position in that order (see [`vertex_ranks`]).
+    vertex_ranks: OnceLock<Vec<u32>>,
 }
 
 /// The query and the data a network was built from.
@@ -1252,12 +1252,11 @@ impl Network {
         })
     }
 
-    /// Every vertex's position when the vertices are sorted by their N-Triples text. Built on
-    /// first use.
-    pub(crate) fn text_ranks(&self) -> &[u32] {
+    /// Every vertex's position in pgRouting's id order (see [`vertex_ranks`]). Built on first use.
+    pub(crate) fn vertex_ranks(&self) -> &[u32] {
         self.names
-            .text_ranks
-            .get_or_init(|| text_ranks(&self.graph.vertices))
+            .vertex_ranks
+            .get_or_init(|| vertex_ranks(&self.graph.vertices))
     }
 
     /// The first edge-set row of every edge id.
@@ -2189,13 +2188,10 @@ impl Drop for Registered<'_> {
     }
 }
 
-/// Every term's position when the terms are sorted by their N-Triples text.
-pub(crate) fn text_ranks(terms: &[Term]) -> Vec<u32> {
-    let keys: Vec<String> = terms.iter().map(Term::to_string).collect();
-    let mut order: Vec<u32> = (0..terms.len() as u32).collect();
-    order.sort_unstable_by(|&a, &b| keys[a as usize].cmp(&keys[b as usize]));
+/// Every term's position in pgRouting's id order: numbers by value, then the others by text.
+pub(crate) fn vertex_ranks(terms: &[Term]) -> Vec<u32> {
     let mut rank = vec![0; terms.len()];
-    for (i, v) in order.into_iter().enumerate() {
+    for (i, v) in crate::tables::ranks(terms).into_iter().enumerate() {
         rank[v as usize] = i as u32;
     }
     rank

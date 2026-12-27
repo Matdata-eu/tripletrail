@@ -1428,7 +1428,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
             Function::Triple => {
                 let s = build_value_evaluator(&parameters[0], context)?;
                 let p = build_value_evaluator(&parameters[1], context)?;
-                let o = build_value_evaluator(&parameters[2], context)?;
+                // tripletrail: the object as written (#2576).
+                let o = build_written_evaluator(&parameters[2], context)?;
                 Rc::new(move |tuple| {
                     Some(ExpressionTriple::new(s(tuple)?, p(tuple)?, o(tuple)?)?.into())
                 })
@@ -2241,7 +2242,12 @@ fn equals(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<bool> {
 
 #[cfg(feature = "sparql-12")]
 fn triple_equals(a: &ExpressionTriple, b: &ExpressionTriple) -> Option<bool> {
-    Some(a.subject == b.subject && a.predicate == b.predicate && equals(&a.object, &b.object)?)
+    // tripletrail: the objects are kept as written, and compared by value (#2576).
+    Some(
+        a.subject == b.subject
+            && a.predicate == b.predicate
+            && equals(&a.object.value_ref(), &b.object.value_ref())?,
+    )
 }
 
 fn is_big(t: &ExpressionTerm) -> bool {
@@ -2635,7 +2641,7 @@ fn partial_cmp_triples(a: &ExpressionTriple, b: &ExpressionTriple) -> Option<Ord
     if a.predicate != b.predicate {
         return None;
     }
-    partial_cmp(&a.object, &b.object)
+    partial_cmp(&a.object.value_ref(), &b.object.value_ref())
 }
 
 pub enum NumericBinaryOperands {

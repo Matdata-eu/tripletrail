@@ -4,8 +4,8 @@ Base: sparesults 0.3.6
 
 This is [sparesults](https://crates.io/crates/sparesults) 0.3.6, Oxigraph's parser and
 serializer of SPARQL query results (MIT OR Apache-2.0, by Tpt; used here under the MIT
-license, see `LICENSE-MIT`), used through `[patch.crates-io]` in the workspace,
-`python/Cargo.toml` and `fuzz/Cargo.toml`. Every change is marked with a `tripletrail:` comment.
+license, see `LICENSE-MIT`), built as
+`tripletrail-sparesults`, a name of its own (#1879). Every change is marked with a `tripletrail:` comment.
 
 It was vendored to move its XML results format from quick-xml 0.37 to 0.41 (#133), for the
 same advisories as oxrdfxml (see `vendor/oxrdfxml/TRIPLETRAIL.md`). 0.3.6 is on quick-xml 0.42

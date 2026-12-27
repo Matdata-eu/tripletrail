@@ -4,8 +4,8 @@ Base: oxttl 0.2.6
 
 This is [oxttl](https://crates.io/crates/oxttl) 0.2.6, Oxigraph's N-Triples, N-Quads, Turtle,
 TriG and N3 parser and serializer (MIT OR Apache-2.0, by Tpt; used here under the MIT license,
-see `LICENSE-MIT`), used through `[patch.crates-io]` in the workspace, `python/Cargo.toml` and
-`fuzz/Cargo.toml`. Every change is marked with a `tripletrail:` comment.
+see `LICENSE-MIT`), built as
+`tripletrail-oxttl`, a name of its own (#1879). Every change is marked with a `tripletrail:` comment.
 
 It is vendored to take Oxigraph's "Limit triple term nesting to 128 in the parsers" (Oxigraph
 PR 2019) before an oxttl release has it (0.2.6 does not).

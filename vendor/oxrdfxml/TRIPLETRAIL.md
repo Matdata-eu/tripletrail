@@ -4,7 +4,8 @@ Base: oxrdfxml 0.2.6
 
 This is [oxrdfxml](https://crates.io/crates/oxrdfxml) 0.2.6, Oxigraph's RDF/XML parser and
 serializer (MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`),
-used through `[patch.crates-io]` in the workspace, `python/Cargo.toml` and `fuzz/Cargo.toml`.
+built as
+`tripletrail-oxrdfxml`, a name of its own (#1879).
 Every change is marked with a `tripletrail:` comment.
 
 It was vendored to move it from quick-xml 0.37 to 0.41 (#133): 0.37 has two denial-of-service
