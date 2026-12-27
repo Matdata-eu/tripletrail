@@ -6313,6 +6313,121 @@ fn part_4_queryables_mark_the_read_only_properties() {
     assert_eq!(status, 200, "{body}");
 }
 
+/// #2220: a feature kept in a national grid is read and written in it, digit for digit.
+#[test]
+fn a_feature_is_read_and_written_in_the_crs_it_is_stored_in() {
+    const GRID: &str = "http://www.opengis.net/def/crs/EPSG/0/31370";
+    const ETRS: &str = "http://www.opengis.net/def/crs/EPSG/0/4258";
+    let ttl = format!(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:q1 a ex:Quay ; ex:name \"Quay 1\" ; geo:hasGeometry ex:g1 .\n\
+         ex:g1 geo:asWKT \"<{GRID}> POINT(148105.50 219012.003)\"^^geo:wktLiteral .\n\
+         ex:q2 a ex:Quay ; ex:name \"Quay 2\" ; geo:hasGeometry ex:g2 .\n\
+         ex:g2 geo:asWKT \"<{ETRS}> POINT(51.123456789 4.5)\"^^geo:wktLiteral .\n\
+         ex:q3 a ex:Quay ; ex:name \"Quay 3\" ; geo:hasGeometry ex:g3 .\n\
+         ex:g3 geo:asWKT \"POINT(4.5 51.1)\"^^geo:wktLiteral .\n"
+    );
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine.clone());
+    let item =
+        |q: &str| format!("{base}/kg/ogc/collections/Quay/items/http%3A%2F%2Fexample.com%2F{q}");
+    let wkt = |g: &str| -> String {
+        let q = format!(
+            "SELECT ?w {{ <http://example.com/{g}> <http://www.opengis.net/ont/geosparql#asWKT> ?w }}"
+        );
+        let tripletrail::oxigraph::sparql::QueryResults::Solutions(rows) =
+            engine.query(&q).unwrap()
+        else {
+            unreachable!()
+        };
+        let all: Vec<String> = rows
+            .map(|r| match r.unwrap().get(0) {
+                Some(tripletrail::oxigraph::model::Term::Literal(l)) => l.value().to_owned(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        all.join(" | ")
+    };
+    let read = ["TripleTrail-Stored-Crs", "Content-Crs"];
+    let (status, headers, body) = send("GET", &item("q1"), &[], None, &read);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(headers[0].as_deref(), Some(format!("<{GRID}>").as_str()));
+    let own = format!("{}?crs={GRID}", item("q1"));
+    let (status, headers, body) = send("GET", &own, &[], None, &read);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(headers[1].as_deref(), Some(format!("<{GRID}>").as_str()));
+    let feature: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        feature["geometry"],
+        json!({ "type": "Point", "coordinates": [148105.5, 219012.003] })
+    );
+    // JSON-FG: the place is in that CRS, the geometry in CRS84.
+    let (_, _, body) = send("GET", &format!("{own}&f=jsonfg"), &[], None, &[]);
+    let fg: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(fg["coordRefSys"], GRID, "{body}");
+    assert_eq!(fg["place"]["coordinates"], json!([148105.5, 219012.003]));
+    assert!(fg["geometry"]["coordinates"][0].as_f64().unwrap() < 5.0);
+
+    // Written as given: a change of half a millimetre too. What is sent back as it was read
+    // is not written again.
+    let patch = |q: &str, crs: &str, coordinates: Value| {
+        send(
+            "PATCH",
+            &item(q),
+            &[("Content-Crs", &format!("<{crs}>"))],
+            Some(&json!({ "geometry": { "type": "Point", "coordinates": coordinates } })),
+            &["Content-Crs"],
+        )
+    };
+    let (status, _, body) = patch("q1", GRID, json!([148105.5, 219012.003]));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(wkt("g1"), format!("<{GRID}> POINT(148105.50 219012.003)"));
+    let (status, headers, body) = patch("q1", GRID, json!([148105.5005, 219010.12345678]));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(headers[0].as_deref(), Some(format!("<{GRID}>").as_str()));
+    let feature: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        feature["geometry"]["coordinates"],
+        json!([148105.5005, 219010.12345678])
+    );
+    assert_eq!(
+        wkt("g1"),
+        format!("<{GRID}> POINT(148105.5005 219010.12345678)")
+    );
+
+    // Longitude and latitude are no coordinates of that grid.
+    let (status, _, body) = patch("q1", GRID, json!([4.33, 51.281]));
+    assert_eq!(status, 422, "{body}");
+    assert!(body.contains("outside the area of EPSG:31370"), "{body}");
+
+    // Latitude first, as the CRS defines it.
+    let own = format!("{}?crs={ETRS}", item("q2"));
+    let (_, _, body) = send("GET", &own, &[], None, &[]);
+    let feature: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        feature["geometry"]["coordinates"],
+        json!([51.123456789, 4.5])
+    );
+    let (status, _, body) = patch("q2", ETRS, json!([51.2, 4.600000001]));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(wkt("g2"), format!("<{ETRS}> POINT(51.2 4.600000001)"));
+
+    // Any other CRS is refused with those that are taken; a feature in CRS84 has no other.
+    let (status, _, body) = patch("q1", ETRS, json!([51.2, 4.6]));
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.contains(GRID) && body.contains("as it is stored"),
+        "{body}"
+    );
+    let (status, headers, _) = send("GET", &item("q3"), &[], None, &read);
+    assert_eq!((status, headers[0].as_deref()), (200, None));
+    let (status, _, body) = send("GET", &format!("{}?crs={GRID}", item("q3")), &[], None, &[]);
+    assert_eq!(status, 400, "{body}");
+    assert!(!body.contains("as it is stored"), "{body}");
+}
+
 #[test]
 fn part_4_needs_the_right_to_write() {
     let ttl = "@prefix ex: <http://example.com/> .\n\

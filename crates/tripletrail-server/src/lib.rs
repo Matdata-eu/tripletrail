@@ -3066,7 +3066,7 @@ fn send_reply(
             "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations, \
              TripleTrail-Tile-Version, TripleTrail-Added, TripleTrail-Removed, \
              TripleTrail-Ignored, TripleTrail-Warning, TripleTrail-Version, \
-             TripleTrail-Replicas, ETag, Location, Content-Crs",
+             TripleTrail-Replicas, ETag, Location, Content-Crs, TripleTrail-Stored-Crs",
         ));
         if *request.method() == Method::Options {
             headers.extend(header(

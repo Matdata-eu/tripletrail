@@ -3503,7 +3503,7 @@ fn items(
             if let Some(n) = matched {
                 body["numberMatched"] = json!(n);
             }
-            with_crs(json(kind, &body), crs)
+            with_crs(json(kind, &body), crs.iri())
         })
     })
 }
@@ -3967,7 +3967,17 @@ fn feature(
             format!("No feature {} in {}", iri.as_str(), collection.id),
         ));
     }
-    let crs = OutCrs::of(params, "crs")?;
+    // One feature can be asked for in the CRS that it is stored in as well (#2220): its
+    // coordinates are then those of the data, not converted there and back.
+    let stored = Stored::of(entry, collection, iri, timeout, view)?;
+    let as_stored = stored
+        .as_ref()
+        .filter(|s| params.get("crs").is_some_and(|asked| s.is_named(asked)));
+    let crs = if as_stored.is_some() {
+        OutCrs::Crs84
+    } else {
+        OutCrs::of(params, "crs").map_err(|e| or_as_stored(e, stored.as_ref()))?
+    };
     let mut geometries = geometries(
         entry,
         collection,
@@ -3976,8 +3986,15 @@ fn feature(
         timeout,
         view,
     )?;
-    let mut wgs84 = (fg && crs != OutCrs::Crs84).then(|| geometries.clone());
-    geometries.values_mut().for_each(|g| reproject(g, crs));
+    let converted = as_stored.is_some() || crs != OutCrs::Crs84;
+    let crs_iri = as_stored.map_or(crs.iri(), |s| s.0.crs.iri());
+    let mut wgs84 = (fg && converted).then(|| geometries.clone());
+    match as_stored {
+        Some(s) => {
+            geometries.insert(iri.clone(), s.json());
+        }
+        None => geometries.values_mut().for_each(|g| reproject(g, crs)),
+    }
     let mut features = features(
         entry,
         collection,
@@ -4006,8 +4023,8 @@ fn feature(
     if fg {
         feature["conformsTo"] = json!([JSON_FG_CORE]);
         feature["featureType"] = json!(collection.id);
-        if crs != OutCrs::Crs84 {
-            feature["coordRefSys"] = json!(crs.iri());
+        if converted {
+            feature["coordRefSys"] = json!(crs_iri);
         }
     }
     feature["links"] = json!([
@@ -4030,7 +4047,12 @@ fn feature(
             "The collection"
         ),
     ]);
-    let mut reply = with_crs(json(kind, &feature), crs);
+    let mut reply = with_crs(json(kind, &feature), crs_iri);
+    if let Some(s) = &stored {
+        reply
+            .headers
+            .push((STORED_CRS, format!("<{}>", s.0.crs.iri())));
+    }
     // The tag `If-Match` takes on a write (#1087).
     if let Some(tag) = write::feature_tag(entry, collection, iri, timeout, view)? {
         reply.headers.push(("ETag", tag));
@@ -4039,11 +4061,88 @@ fn feature(
 }
 
 /// The `Content-Crs` header Part 2 asks for.
-fn with_crs(mut reply: Reply, crs: OutCrs) -> Reply {
+fn with_crs(mut reply: Reply, crs: &str) -> Reply {
+    reply.headers.push(("Content-Crs", format!("<{crs}>")));
     reply
-        .headers
-        .push(("Content-Crs", format!("<{}>", crs.iri())));
-    reply
+}
+
+/// The header of a feature that says the CRS its geometry is stored in, when that is not CRS84:
+/// `crs` and `Content-Crs` take it for this feature (#2220).
+const STORED_CRS: &str = "TripleTrail-Stored-Crs";
+
+/// The geometry of a feature as the data holds it, in a CRS other than CRS84 (#2220).
+struct Stored(tripletrail::geo::Geom);
+
+impl Stored {
+    /// The geometry of `iri`; `None` when it is in CRS84, when it has none or several values,
+    /// when its CRS cannot be converted, or for a 3-D form, which GeoJSON does not hold.
+    fn of(
+        entry: &Entry,
+        collection: &Collection,
+        iri: &NamedNode,
+        timeout: Option<Duration>,
+        view: &View,
+    ) -> Result<Option<Self>, HttpError> {
+        let query = geometries_query(&collection.geometry, &[iri.to_string()], false);
+        let rows = run(entry, &query, timeout, view)?;
+        let [row] = rows.as_slice() else {
+            return Ok(None);
+        };
+        Ok(row
+            .get(1)
+            .and_then(Option::as_ref)
+            .and_then(tripletrail::geo::parse_wkt_literal)
+            .filter(|g| {
+                g.crs != tripletrail::geo::Crs::Crs84
+                    && g.surface.is_none()
+                    && tripletrail::geo::is_supported_crs(&g.crs)
+            })
+            .map(|g| Self((*g).clone())))
+    }
+
+    /// Whether `given` (`<IRI>`, or the IRI bare) names this geometry's CRS.
+    fn is_named(&self, given: &str) -> bool {
+        given.trim().trim_start_matches('<').trim_end_matches('>') == self.0.crs.iri()
+    }
+
+    /// Its coordinates as they are, in the CRS's axis order, as GeoJSON.
+    fn json(&self) -> Value {
+        let plain = tripletrail::geo::Geom {
+            crs: tripletrail::geo::Crs::Crs84,
+            ..self.0.clone()
+        };
+        let mut json = tripletrail::geo::as_geojson_value(&plain, None).unwrap_or_default();
+        self.swap(&mut json);
+        json
+    }
+
+    /// GeoJSON with coordinates in this geometry's CRS as a geometry.
+    fn read(&self, given: &Value) -> Option<tripletrail::geo::Geom> {
+        let mut lon_first = given.clone();
+        self.swap(&mut lon_first);
+        Some(tripletrail::geo::Geom {
+            crs: self.0.crs.clone(),
+            ..write::geojson(&lon_first)?
+        })
+    }
+
+    /// Between the CRS's axis order and longitude first, as a geometry in memory is.
+    fn swap(&self, geometry: &mut Value) {
+        if self.0.crs.is_lat_lon() {
+            map_coordinates(geometry, &|a, b| (b, a));
+        }
+    }
+}
+
+/// The refusal of a CRS on one feature: it could also have named the one that is `stored`.
+fn or_as_stored(e: HttpError, stored: Option<&Stored>) -> HttpError {
+    match stored {
+        Some(s) => HttpError(
+            e.0,
+            format!("{}, or {}, as it is stored", e.1, s.0.crs.iri()),
+        ),
+        None => e,
+    }
 }
 
 fn feature_url(base: &str, collection: &Collection, iri: &NamedNode) -> String {
@@ -4480,6 +4579,19 @@ fn openapi(
             ),
         ]
     };
+    // One feature is given in the CRS that it is stored in too (#2220).
+    let own_crs = |mut p: Value| {
+        if p["name"] == "crs" {
+            if let Some(schema) = p["schema"].as_object_mut() {
+                schema.remove("enum");
+            }
+            p["description"] = json!(format!(
+                "The CRS of the geometry: {}, or the one the feature is stored in (the header TripleTrail-Stored-Crs)",
+                OutCrs::ALL.map(OutCrs::iri).join(", ")
+            ));
+        }
+        p
+    };
     let mut paths = Map::new();
     paths.insert("/".into(), json!({ "get": { "summary": "Landing page", "operationId": "getLandingPage", "responses": ok(JSON, "The landing page") } }));
     paths.insert("/conformance".into(), json!({ "get": { "summary": "Conformance classes", "operationId": "getConformance", "responses": ok(JSON, "The conformance classes") } }));
@@ -4573,7 +4685,7 @@ fn openapi(
         }
         paths.insert(format!("/collections/{id}/queryables"), json!({ "get": { "summary": format!("Queryables of {id}"), "operationId": format!("getQueryables_{id}"), "responses": ok(SCHEMA, "The queryables, as a JSON Schema") } }));
         paths.insert(format!("/collections/{id}/items"), json!({ "get": { "summary": format!("Features of {id}"), "operationId": format!("getFeatures_{id}"), "parameters": items_params, "responses": ok_features("A page of features") } }));
-        paths.insert(format!("/collections/{id}/items/{{featureId}}"), json!({ "get": { "summary": format!("One feature of {id}"), "operationId": format!("getFeature_{id}"), "parameters": std::iter::once(param("featureId", "path", json!({ "type": "string" }), "The feature's IRI (or, with a base IRI, its local part), percent-encoded")).chain(feature_params(c)).collect::<Vec<_>>(), "responses": ok_feature("The feature") } }));
+        paths.insert(format!("/collections/{id}/items/{{featureId}}"), json!({ "get": { "summary": format!("One feature of {id}"), "operationId": format!("getFeature_{id}"), "parameters": std::iter::once(param("featureId", "path", json!({ "type": "string" }), "The feature's IRI (or, with a base IRI, its local part), percent-encoded")).chain(feature_params(c).into_iter().map(own_crs)).collect::<Vec<_>>(), "responses": ok_feature("The feature") } }));
         if writable.contains(id) {
             add_writes(&mut paths, c, writes, &param, &problem);
         }
@@ -4655,7 +4767,7 @@ fn add_writes(
         "Content-Crs",
         "header",
         json!({ "type": "string" }),
-        "The CRS of the body's coordinates, as <IRI> (CRS84 when absent): one the collections are offered in (see crs on /collections)",
+        "The CRS of the body's coordinates, as <IRI> (CRS84 when absent): one the collections are offered in (see crs on /collections) or, for a feature that has a geometry, the one this is stored in (the header TripleTrail-Stored-Crs of a GET)",
     );
     let feature = json!({
         "type": "object",
