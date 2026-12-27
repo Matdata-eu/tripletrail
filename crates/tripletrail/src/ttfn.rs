@@ -895,6 +895,22 @@ fn civil_days(p: &Parts) -> Option<i64> {
     Some(days_from_civil(p.year?, p.month?, p.day?))
 }
 
+/// The whole days of 24 hours between two dates or times, whichever is first, as GraphDB's
+/// `ofn:daysBetween` counts them (#2293). A date is its start; without a timezone it is in UTC.
+fn whole_days_apart(a: &Parts, b: &Parts) -> Option<i64> {
+    if a.year.is_some() != b.year.is_some() {
+        return None;
+    }
+    let nanos = |p: &Parts| {
+        let days = if p.year.is_some() { civil_days(p)? } else { 0 };
+        let minutes = p.hour.unwrap_or(0) * 60 + p.minute.unwrap_or(0) - p.tz.unwrap_or(0);
+        let fraction: i128 = format!("{:0<9.9}", p.fraction).parse().ok()?;
+        let seconds = i128::from(days) * 86_400 + i128::from(minutes * 60 + p.second.unwrap_or(0));
+        Some(seconds * 1_000_000_000 + fraction)
+    };
+    i64::try_from((nanos(b)? - nanos(a)?).abs() / 86_400_000_000_000).ok()
+}
+
 /// Whole months from `a` to `b` (negative when `b` is earlier).
 fn months_between(a: &Parts, b: &Parts) -> Option<i64> {
     let mut months = (b.year? * 12 + b.month?) - (a.year? * 12 + a.month?);
@@ -1298,9 +1314,16 @@ pub fn functions() -> Vec<(NamedNode, Func)> {
         );
     }
     add(
-        &[mg("daysBetween"), ofn("daysBetween")],
+        &[mg("daysBetween")],
         func(|a| match a {
             [x, y] => Some(Literal::from(civil_days(&parts(y)?)? - civil_days(&parts(x)?)?).into()),
+            _ => None,
+        }),
+    );
+    add(
+        &[ofn("daysBetween")],
+        func(|a| match a {
+            [x, y] => Some(Literal::from(whole_days_apart(&parts(x)?, &parts(y)?)?).into()),
             _ => None,
         }),
     );
