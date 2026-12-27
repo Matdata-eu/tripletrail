@@ -19,8 +19,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tripletrail_geo::Crs;
 use tripletrail_geo::sync::LockUnpoisoned;
+use tripletrail_geo::{Crs, EmptyCall};
 use tripletrail_routing::cancel;
 use tripletrail_routing::{
     Alternatives, Cch, CchSpace, CostMatrix, EdgeRow, Graph, Handover, Heuristic, InternedGraph,
@@ -2914,7 +2914,7 @@ impl PgrService {
         request: &Request,
     ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
         let ran = if request.vehicle_values.is_none() && request.rule_choice.is_none() {
-            self.run(request)
+            self.run_and_explain(request)
         } else {
             let mut request = request.clone();
             // Those of tt:routeStaged are of several vehicles (see [`Self::run_staged`]).
@@ -2928,13 +2928,170 @@ impl PgrService {
                 let (variables, rows) = self.select(rules)?;
                 request.choose(&variables, rows)?;
             }
-            self.run(&request)
+            self.run_and_explain(&request)
         };
         // A stopped algorithm returns what it had so far: never answer with that.
         if cancel::stopped_now() {
             return Err(PgrError::Cancelled);
         }
         ran
+    }
+
+    /// [`PgrService::run`], and why there are no rows when somebody asks.
+    fn run_and_explain(
+        &self,
+        request: &Request,
+    ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
+        let answer = self.run(request)?;
+        if answer.1.is_empty()
+            && !cancel::stopped_now()
+            && let Some(notes) = tripletrail_geo::mixed_crs_notes()
+            && notes.asks_why_empty()
+        {
+            for reason in self.why_empty(request)? {
+                notes.note_empty_call(reason);
+            }
+        }
+        Ok(answer)
+    }
+
+    /// Why `request` has no rows (#2235): its edges have none, a start or an end is not in the
+    /// network, or there is no way between them. Nothing when it is none of these.
+    fn why_empty(&self, request: &Request) -> Result<Vec<EmptyCall>, PgrError> {
+        const EXAMPLES: usize = 3;
+        let function = request.function;
+        if request.edges.is_none()
+            || function.is_topology()
+            || matches!(
+                function,
+                // Their starts and ends may be on another level of the network.
+                PgrFunction::RouteHierarchical | PgrFunction::Refine
+            )
+        {
+            return Ok(Vec::new());
+        }
+        let (network, _) = self.network(request)?;
+        if network.graph.rows.is_empty() {
+            return Ok(vec![EmptyCall {
+                kind: "edges-empty",
+                about: match &request.edges {
+                    Some(EdgeSource::Network(iri)) => format!("tt:network {iri}"),
+                    _ => "the edges query".to_owned(),
+                },
+                message: "The network has no edges: its edges query gives no rows with an ?id, \
+                          a ?source and a ?target"
+                    .to_owned(),
+                examples: Vec::new(),
+            }]);
+        }
+        let augmented;
+        let g = match &request.points {
+            Some(pattern) => {
+                let points = self.points(&network, pattern)?;
+                augmented = network.graph.with_points(&points, request.directed);
+                &augmented
+            }
+            None => &network.graph,
+        };
+        let mut reasons = Vec::new();
+        for (kind, what, terms) in [
+            ("start-not-in-network", "start", &request.start_vids),
+            ("end-not-in-network", "end", &request.end_vids),
+            ("via-not-in-network", "via", &request.vias),
+        ] {
+            let mut missing = terms.iter().filter(|t| g.vertex_id(t).is_none());
+            let Some(first) = missing.next() else {
+                continue;
+            };
+            let others = match missing.count() {
+                0 => String::new(),
+                n => format!(" (nor {n} more of the {} given)", terms.len()),
+            };
+            reasons.push(EmptyCall {
+                kind,
+                about: first.to_string(),
+                message: format!(
+                    "The {what} {first} is not in the network: it is not the ?source or ?target \
+                     of any edge{others}. The examples are vertices of the network"
+                ),
+                examples: g
+                    .vertices
+                    .iter()
+                    .take(EXAMPLES)
+                    .map(Term::to_string)
+                    .collect(),
+            });
+        }
+        if let Some(reason) = self.no_way(request, &network, g)? {
+            reasons.push(reason);
+        }
+        Ok(reasons)
+    }
+
+    /// The first start and end in the network of `request` without a way between them.
+    fn no_way(
+        &self,
+        request: &Request,
+        network: &Network,
+        g: &InternedGraph<Term>,
+    ) -> Result<Option<EmptyCall>, PgrError> {
+        // The report's own route takes no account of the rules.
+        let filtered = match request.function {
+            PgrFunction::CompatibilityReport => None,
+            _ => self.filtered(network, request)?.map(|(c, _)| c),
+        };
+        let left_out: &[bool] = filtered.as_ref().map_or(&[], |c| &c.disabled);
+        let pair = if request.function.is_via() || !request.vias.is_empty() {
+            request.vias.windows(2).find_map(|w| {
+                let (s, t) = (g.vertex_id(&w[0])?, g.vertex_id(&w[1])?);
+                (s != t
+                    && !matches!(
+                        fewest_left_out(&g.graph, left_out, None, s, &[t]).pop(),
+                        Some(Some(crossed)) if crossed.is_empty()
+                    ))
+                .then_some((s, t))
+            })
+        } else {
+            let known = |terms: &[Term]| terms.iter().find_map(|t| g.vertex_id(t));
+            known(&request.start_vids).and_then(|s| {
+                let mut ends = request.end_vids.iter().filter_map(|t| g.vertex_id(t));
+                ends.find(|t| *t != s).map(|t| (s, t))
+            })
+        };
+        let Some((s, t)) = pair else {
+            return Ok(None);
+        };
+        let crossed = fewest_left_out(&g.graph, left_out, None, s, &[t])
+            .pop()
+            .flatten();
+        let (from, to) = (&g.vertices[s as usize], &g.vertices[t as usize]);
+        let message = match crossed {
+            // There is a way: something else of the call leaves it out.
+            Some(crossed) if crossed.is_empty() => return Ok(None),
+            Some(_) => format!(
+                "{from} and {to} are in the network, but every way from the first to the second \
+                 has an edge that tt:constraint, tt:shapes or tt:vehicle leaves out: \
+                 tt:routeBlockers names these edges"
+            ),
+            None => {
+                let parts = connected_components(&g.graph);
+                if request.directed && parts[s as usize] == parts[t as usize] {
+                    format!(
+                        "{from} and {to} are in the network, but there is no way from the first \
+                         to the second in the direction of the edges: pgr:directed false lets a \
+                         route take each edge both ways"
+                    )
+                } else {
+                    format!("{from} and {to} are in the network, but there is no way between them")
+                }
+            }
+        };
+        Ok(Some(EmptyCall {
+            kind: "no-way-between",
+            about: format!("{from} to {to}"),
+            message,
+            examples: Vec::new(),
+        }))
     }
 
     /// Runs `f`, whose algorithms stop once the query is cancelled or what they found takes

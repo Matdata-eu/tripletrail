@@ -111,6 +111,20 @@ cache. The `path`, `st` and `window` services read the same graphs (#2033).
 With `FROM`, `tt:shapes`, `tt:vehicle` and the other functions that check shapes validate that
 graph. With several graphs in `FROM` they need `tt:data_graph`, which names the one to check.
 
+### When there are no rows
+
+A start or an end that is not in the network gives no rows, as in pgRouting, and so do two
+vertices without a way between them. [`/{ds}/why-empty`](server.md) (**Why empty** on the Query
+page) tells these apart (#2235):
+
+| Hint | What it means |
+|---|---|
+| `edges-empty` | the edges query gives no rows with an `?id`, a `?source` and a `?target` |
+| `start-not-in-network`, `end-not-in-network`, `via-not-in-network` | the vertex is not the `?source` or `?target` of any edge, such as a misspelt IRI |
+| `no-way-between` | both are in the network, but not connected, or only against the direction of the edges, or only over edges that `tt:constraint`, `tt:shapes` or `tt:vehicle` leaves out |
+
+A route from a vertex to itself has no rows either, and gets no hint.
+
 ### Vertices from the data
 
 `pgr:start_vid` (also `pgr:root_vid`, `pgr:root_vertex`) and `pgr:end_vid` take a variable whose
