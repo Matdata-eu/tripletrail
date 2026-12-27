@@ -42,6 +42,26 @@ use std::time::Duration;
 /// Blazegraph's query hints namespace.
 pub const BLAZEGRAPH: &str = "http://www.bigdata.com/queryHints#";
 
+/// The most `REGEX` and `REPLACE` of a request that the id executor and the rewrites to it may
+/// compute. They compile the patterns again for each part of the work, and hold what the memory
+/// limit of the query does not count; the evaluator compiles each once and counts it.
+const MOST_PATTERNS: usize = 30;
+
+/// How many `REGEX` and `REPLACE` are in `text`, those in comments and texts too.
+fn pattern_calls(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let starts = |i: usize, name: &[u8]| {
+        bytes
+            .get(i..i + name.len())
+            .is_some_and(|b| b.eq_ignore_ascii_case(name))
+    };
+    (0..bytes.len())
+        .filter(|&i| {
+            matches!(bytes[i], b'r' | b'R') && (starts(i, b"regex") || starts(i, b"replace"))
+        })
+        .count()
+}
+
 /// The hints of one request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Hints {
@@ -58,8 +78,15 @@ pub struct Hints {
 }
 
 impl Hints {
-    /// The hints of a query or update text, from its `#pragma tt.…` lines.
+    /// The hints of a query or update text, from its `#pragma tt.…` lines. One with more than
+    /// [`MOST_PATTERNS`] is as with `tt.id-rewrites off`.
     pub fn parse(text: &str) -> Result<Self, String> {
+        let mut hints = Self::written(text)?;
+        hints.id_rewrites_off |= pattern_calls(text) > MOST_PATTERNS;
+        Ok(hints)
+    }
+
+    fn written(text: &str) -> Result<Self, String> {
         let mut hints = Self::default();
         let defined;
         let text = match without_defines(text)? {
@@ -556,6 +583,9 @@ mod tests {
                 .optimizer_off
         );
         assert!(Hints::parse("SELECT * { ?s ?p ?o }").unwrap().is_empty());
+        let many = |n: usize| Hints::parse(&"FILTER(regex(?a, 'b'))".repeat(n)).unwrap();
+        assert!(many(30).is_empty());
+        assert!(many(31).id_rewrites_off);
         assert!(Hints::parse("#pragma tt.nope off").is_err());
         assert!(Hints::parse("#pragma tt.optimizer maybe").is_err());
         assert!(Hints::parse("#pragma tt.timeout soon").is_err());
