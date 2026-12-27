@@ -7,6 +7,7 @@ use std::thread;
 use tripletrail::oxigraph::model::{
     Graph, GraphName, GraphNameRef, NamedNode, NamedNodeRef, Quad, Term, Triple, TripleRef,
 };
+use tripletrail::oxigraph::sparql::QueryResults;
 use tripletrail::shacl::{DataGraph, Path, Shapes, ValidationResult, Validator};
 use tripletrail::{Engine, Error, WriteRefused};
 
@@ -84,16 +85,11 @@ fn ways(shapes: &Graph, compiled: &Shapes, data: &Graph) -> Vec<(&'static str, R
             Ok(())
         }),
     ));
-    for (name, engine) in [
-        ("in the store", Engine::new_tripletrail()),
-        ("in Oxigraph's store", Engine::new().unwrap()),
-    ] {
-        let engine = loaded(engine, quads(data, &default));
-        let run = |f: &mut dyn FnMut(ValidationResult)| {
-            engine.validate_graphs_results(&[shapes], &mut |_, r| f(r))
-        };
-        out.push((name, collect(run)));
-    }
+    let engine = loaded(Engine::new_tripletrail(), quads(data, &default));
+    let run = |f: &mut dyn FnMut(ValidationResult)| {
+        engine.validate_graphs_results(&[shapes], &mut |_, r| f(r))
+    };
+    out.push(("in the store", collect(run)));
 
     if data.is_empty() {
         return out; // a graph without triples doesn't exist
@@ -132,6 +128,30 @@ fn ways(shapes: &Graph, compiled: &Shapes, data: &Graph) -> Vec<(&'static str, R
     };
     out.push(("over two graphs", collect(run)));
     out
+}
+
+/// `graph` as Oxigraph's store keeps it, and the engine that does. Numbers and booleans are kept
+/// by value: `"01"` as `1`, and an `xsd:byte` as an `xsd:integer`.
+fn kept(graph: &Graph) -> (Graph, Engine) {
+    let engine = Engine::new_oxigraph().unwrap();
+    let engine = loaded(engine, quads(graph, &GraphName::DefaultGraph));
+    let QueryResults::Graph(all) = engine.query("CONSTRUCT WHERE { ?s ?p ?o }").unwrap() else {
+        panic!("not a graph")
+    };
+    (all.map(Result::unwrap).collect(), engine)
+}
+
+/// The results in Oxigraph's store, and in memory for the same shapes and data as it keeps them.
+fn in_oxigraph(shapes: &Graph, data: &Graph) -> (Rows, Rows) {
+    let (shapes, _) = kept(shapes);
+    let (data, engine) = kept(data);
+    let found = collect(|f| engine.validate_graphs_results(&[&shapes], &mut |_, r| f(r)));
+    let compiled = Shapes::compile(&shapes).unwrap();
+    let expected = collect(|f| {
+        Validator::new(&compiled, &data as &dyn DataGraph).report(&mut |r| f(r));
+        Ok(())
+    });
+    (found, expected)
 }
 
 /// What a store that refuses writes says of the write that makes `new` of `old`.
@@ -202,6 +222,8 @@ fn differences(case: &Case) -> Vec<String> {
         for (way, other) in answers {
             assert_eq!(other, ours, "{}: {way}\n{}", case.name, case.shapes);
         }
+        let (found, expected) = in_oxigraph(&shapes, &data);
+        assert_eq!(found, expected, "{}: in Oxigraph's store", case.name);
         let jena: Rows = jena.iter().cloned().collect();
         let mut add = |who: &str, only: Vec<&String>| {
             out.extend(only.iter().map(|r| format!("{} | {who} {r}", case.name)));

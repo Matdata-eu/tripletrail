@@ -8,6 +8,9 @@ a store that refuses the writes that add a violation. `cargo test -p tripletrail
 shacl_ways` does the same through the server and the command line. Jena is only needed to write new
 answers.
 
+Oxigraph's store keeps numbers and booleans by value (`"01"` as `1`), so there the results are
+compared with those in memory of the shapes and data in that form.
+
 | File | What |
 |---|---|
 | `cases.py` | makes the cases: shapes, data and two changes of the data |
