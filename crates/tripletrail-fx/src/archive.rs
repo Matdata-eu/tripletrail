@@ -267,7 +267,7 @@ fn matcher(options: &Options) -> Result<Option<regex::Regex>, FxError> {
     let Some(pattern) = options.get("archive.matches") else {
         return Ok(None);
     };
-    regex::Regex::new(&format!("^(?:{pattern})$"))
+    spareval::compile_own_pattern(&format!("^(?:{pattern})$"))
         .map(Some)
         .map_err(|e| {
             FxError::Option(format!(

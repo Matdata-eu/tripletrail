@@ -2569,7 +2569,7 @@ fn label_strip(shapes: &Graph) -> Option<regex::Regex> {
     let mut patterns: Vec<String> = shapes
         .triples_for_predicate(&NamedNode::new_unchecked(format!("{TTS}labelStrip")))
         .filter_map(|t| match t.object {
-            TermRef::Literal(l) if regex::Regex::new(l.value()).is_ok() => {
+            TermRef::Literal(l) if spareval::compile_own_pattern(l.value()).is_ok() => {
                 Some(format!("(?:{})", l.value()))
             }
             _ => None,
@@ -2580,7 +2580,7 @@ fn label_strip(shapes: &Graph) -> Option<regex::Regex> {
     if patterns.is_empty() {
         return None;
     }
-    regex::Regex::new(&patterns.join("|")).ok()
+    spareval::compile_own_pattern(&patterns.join("|")).ok()
 }
 
 /// `label` without what `strip` matches, trimmed; `label` itself when nothing would be left.

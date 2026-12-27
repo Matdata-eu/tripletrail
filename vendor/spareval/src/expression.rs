@@ -2103,7 +2103,11 @@ fn compile_static_pattern_if_exists(
         Some(None)
     };
     if let (Some(static_pattern), Some(static_options)) = (static_pattern, static_options) {
-        // tripletrail: it is kept until the query ends, and counts against its memory.
+        // tripletrail: a query may have thousands of them, and stops before the next.
+        if token.is_some_and(crate::CancellationToken::is_cancelled) {
+            return None;
+        }
+        // It is kept until the query ends, and counts against its memory.
         let (regex, bytes) = compile_query_pattern(static_pattern, static_options).ok()?;
         if let Some(token) = token {
             token.keep_bytes(bytes);

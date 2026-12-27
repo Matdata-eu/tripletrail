@@ -35,12 +35,64 @@
 use spargebra::algebra::{AggregateExpression, Expression, GraphPattern, OrderExpression};
 use spargebra::term::{NamedNodePattern, TermPattern};
 use spargebra::{GraphUpdateOperation, Query, Update};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt;
 use std::time::Duration;
 
 /// Blazegraph's query hints namespace.
 pub const BLAZEGRAPH: &str = "http://www.bigdata.com/queryHints#";
+
+/// The most `REGEX` and `REPLACE` of a request that the id executor and the rewrites to it may
+/// compute. They compile the patterns again for each part of the work, and hold what the memory
+/// limit of the query does not count; the evaluator compiles each once and counts it.
+const MOST_PATTERNS: usize = 30;
+
+/// How many `REGEX` and `REPLACE` are in `text`, by the names of `fn:` too, and those in comments
+/// and texts.
+fn pattern_calls(text: &str) -> usize {
+    let text = unescaped(text);
+    let bytes = text.as_bytes();
+    let starts = |i: usize, name: &[u8]| {
+        bytes
+            .get(i..i + name.len())
+            .is_some_and(|b| b.eq_ignore_ascii_case(name))
+    };
+    (0..bytes.len())
+        .filter(|&i| match bytes[i] {
+            b'r' | b'R' => starts(i, b"regex") || starts(i, b"replace"),
+            b'm' => starts(i, b"matches"),
+            _ => false,
+        })
+        .count()
+}
+
+/// `text` with its `\u0041` and `\U00000041` read, which the name of a function may hold.
+fn unescaped(text: &str) -> Cow<'_, str> {
+    if !(text.contains(r"\u") || text.contains(r"\U")) {
+        return text.into();
+    }
+    let mut parts = text.split('\\');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let digits = match part.as_bytes().first() {
+            Some(b'u') => 1..5,
+            Some(b'U') => 1..9,
+            _ => 0..0,
+        };
+        let read = part
+            .get(digits.clone())
+            .and_then(|d| char::from_u32(u32::from_str_radix(d, 16).ok()?));
+        if let Some(c) = read {
+            out.push(c);
+            out.push_str(&part[digits.end..]);
+        } else {
+            out.push('\\');
+            out.push_str(part);
+        }
+    }
+    out.into()
+}
 
 /// The hints of one request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,8 +110,15 @@ pub struct Hints {
 }
 
 impl Hints {
-    /// The hints of a query or update text, from its `#pragma tt.…` lines.
+    /// The hints of a query or update text, from its `#pragma tt.…` lines. One with more than
+    /// [`MOST_PATTERNS`] is as with `tt.id-rewrites off`.
     pub fn parse(text: &str) -> Result<Self, String> {
+        let mut hints = Self::written(text)?;
+        hints.id_rewrites_off |= pattern_calls(text) > MOST_PATTERNS;
+        Ok(hints)
+    }
+
+    fn written(text: &str) -> Result<Self, String> {
         let mut hints = Self::default();
         let defined;
         let text = match without_defines(text)? {
@@ -556,6 +615,12 @@ mod tests {
                 .optimizer_off
         );
         assert!(Hints::parse("SELECT * { ?s ?p ?o }").unwrap().is_empty());
+        for call in ["regex", "fn:matches", "fn:replace", r"<urn:match\u0065s>"] {
+            let many =
+                |n: usize| Hints::parse(&format!("FILTER({call}(?a, 'b'))").repeat(n)).unwrap();
+            assert!(many(30).is_empty(), "{call}");
+            assert!(many(31).id_rewrites_off, "{call}");
+        }
         assert!(Hints::parse("#pragma tt.nope off").is_err());
         assert!(Hints::parse("#pragma tt.optimizer maybe").is_err());
         assert!(Hints::parse("#pragma tt.timeout soon").is_err());

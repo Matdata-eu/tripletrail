@@ -3552,7 +3552,7 @@ pub(crate) fn text_test_on(e: &Expression) -> Option<(&Expression, TextTest)> {
                 [f] => simple(f)?,
                 _ => "",
             };
-            let regex = spareval::compile_pattern(simple(p)?, Some(flags)).ok()?;
+            let regex = spareval::compile_quick_pattern(simple(p)?, Some(flags)).ok()?;
             Some((v, TextTest::Regex(regex)))
         }
         _ => None,

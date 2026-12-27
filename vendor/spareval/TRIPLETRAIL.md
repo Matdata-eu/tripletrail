@@ -200,7 +200,10 @@ version the rest of the workspace uses).
    executor and the SHACL validator use it too. The library's size limit counts only what a
    pattern is compiled to, so the length of the pattern written out and the characters that
    ignoring case goes through have limits here; a pattern that is kept counts against the query's
-   memory, and one of each row stops with the query.
+   memory, and those that take long stop with the query. What ignoring case goes through is
+   counted from the pattern as `regex-syntax`, the library's own parser, reads it, and what classes
+   such as `\w` take is estimated before it does. All patterns of requests, shapes and options go
+   through this file.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`
