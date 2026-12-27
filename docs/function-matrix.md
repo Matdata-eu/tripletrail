@@ -246,7 +246,8 @@ fails the query.
 
 A `st:`, `geof:` or `tt:` function that is called with a number of arguments it does not take has no
 value either, and the same log says so once for each query: `function st:ST_DWithin called with 2
-arguments, and it takes 3` (#2242).
+arguments, and it takes 3` (#2242). The answer of a query says it too, in its `TripleTrail-Warning`
+header, which the Query page shows (#2440).
 
 ### D.1 XPath and Jena functions (#231)
 

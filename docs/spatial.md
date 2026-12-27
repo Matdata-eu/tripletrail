@@ -322,6 +322,11 @@ written. A geometry in which some positions have a height and others don't is re
 `ST_AsText` writes every ordinate (`POINT Z (1 2 3)`), and `ST_AsEWKT` writes them as PostGIS does
 (`POINT(1 2 3)`, `POINTM(1 2 3)`), which `ST_GeomFromEWKT` and `ST_GeomFromText` also read.
 
+`ST_AsText`, `ST_AsEWKT` and `ST_AsGeoJSON` take the number of decimals as a second argument
+(#2440): `st:ST_AsText(?g, 2)` writes each number with at most two, rounded as PostGIS does, a half
+to the even digit. Without it every digit is written, also in GeoJSON, where PostGIS writes nine
+decimals.
+
 ### Geometry types
 
 A function of one geometry has a value for every type, except where it asks for something that
@@ -368,6 +373,25 @@ differ on purpose, or not yet:
   tiles, is not valid (`ST_IsValid` is false), and PostGIS promises no answer. All relations here,
   `geof:` and `st:`, take it as one area, the union of its parts: a building across two tiles is
   within the zone, and a point on the edge between them lies inside.
+- **Decimals:** `ST_AsText`, `ST_AsEWKT` and `ST_AsGeoJSON` never write an exponent. With a number of
+  decimals, a coordinate nearer to 0 than 0.00000001 is rounded as any other, where PostGIS writes
+  `1e-10`.
+- **Optional arguments that are not taken** (#2440). A call with one has no value, and the answer has
+  a `TripleTrail-Warning` header that says how many arguments the function takes, which the Query
+  page shows:
+  - the grid size of `ST_Union`, `ST_Intersection`, `ST_Difference`, `ST_SymDifference` and
+    `ST_Subdivide`: snap the geometries first, with `ST_SnapToGrid` or `ST_ReducePrecision`;
+  - the third argument of `ST_Simplify`, `ST_ConcaveHull`, `ST_ChaikinSmoothing` and `ST_Buffer`,
+    and the segments of `ST_MinimumBoundingCircle`;
+  - the options of `ST_AsGeoJSON` and `ST_AsX3D`, the decimals and options of `ST_AsGML` and
+    `ST_AsKML`, the precision of Z and M and the options of `ST_AsTWKB`, and the byte order of
+    `ST_AsBinary`, `ST_AsEWKB` and `ST_AsHEXEWKB`;
+  - the flags of `ST_IsValid` and `ST_IsValidReason`, and the parameters of `ST_MakeValid`;
+  - the direction of `ST_LineMerge`, the tolerance of `ST_CurveToLine`, the densified fraction of
+    `ST_FrechetDistance`, and the radius of `ST_DistanceSphere`;
+  - `ST_Expand` with a distance for each axis, `ST_Transform` with two coordinate systems,
+    `ST_SnapToGrid` with an origin geometry, `ST_TileEnvelope` with bounds or a margin,
+    `ST_BoundingDiagonal` with `fits`, and the SRID of `ST_GeomFromGML`.
 
 The [whole list](../crates/tripletrail-geo/tests/postgis/differences.txt) names each call.
 
