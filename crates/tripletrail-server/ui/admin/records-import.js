@@ -553,10 +553,12 @@
       s.found = first.decimal || "";
       s.commas = new Set((first.columns || []).flatMap((c, i) => (c.decimal === "comma" ? [i] : [])));
       s.warnings = first.warnings || [];
+      s.refusals = first.errors || [];
       const result = p.rows.map((row, i) => ({ row, r: first.rows.find((x) => x.row === i + 1) || { action: "create" } }));
       const good = result.filter((x) => x.r.action !== "reject");
       if (good.length < result.length && good.length) {
         const again = await send(true, good.map((x) => x.row));
+        s.refusals = again.errors || [];
         good.forEach((x, i) => { x.r = again.rows.find((y) => y.row === i + 1) || x.r; });
       }
       // The links the file sets, and those it replaces, by their labels (one query, as a form
@@ -583,11 +585,11 @@
     }
     const idOf = (row) => { const i = s.chosen.indexOf("id"); return i >= 0 && s.by === "id" ? row.cells[i].trim() : ""; };
 
-    /** What a row does: `bad`, `new`, `chg`, or `same` for a record that stays as it is. */
-    const kind = (x) => (x.r.action === "reject" ? "bad" : x.r.action !== "update" ? "new"
+    /** What a row does: `bad` (also what the dataset refuses for its shapes, #1662), `new`, `chg`, or `same` for a record that stays as it is. */
+    const kind = (x) => (x.r.action === "reject" || x.r.refused ? "bad" : x.r.action !== "update" ? "new"
       : x.r.geometry || !x.r.before || changed(x.r, x.row, s.chosen, prop, s.commas).length ? "chg" : "same");
-    const notChecked = (r) => window.TripleTrailRecordEdit.notChecked(r.violations);
-    const breaks = (x) => (x.r.violations || []).length > 0 && !notChecked(x.r);
+    const notChecked = (r) => Edit.notChecked(r.violations);
+    const breaks = (x) => (x.r.violations || []).length > 0 && !notChecked(x.r) && !x.r.refused;
     const FILTERS = [["all", "All", () => true], ["new", "New", (x) => kind(x) === "new"], ["chg", "Changed", (x) => kind(x) === "chg"],
       ["same", "No change", (x) => kind(x) === "same"],
       ["bad", "Needs a fix", (x) => kind(x) === "bad"], ["warn", "Breaks a shape", breaks]];
@@ -652,7 +654,7 @@
           geo ? geoCell(x, wrong.get("geometry")) : null);
         const notes = [];
         if (k === "bad") {
-          const reasons = (x.r.errors || []).map((e) => plain(e, prop(e.key)));
+          const reasons = (x.r.errors || []).map((e) => (e.focusNode && !e.key ? Edit.said(e, id) : plain(e, prop(e.key))));
           notes.push(el("tr", { class: "ri-why" + (skipped ? " ri-skipped" : "") }, el("td", {}), el("td", { colspan: String(cols.length + 2 + (geo ? 1 : 0)), class: "ri-why-bad" },
             reasons.length ? reasons.join(" ") : plain({ message: x.r.message }, null))));
         }
@@ -671,6 +673,8 @@
       if (s.where.graphs.length && all.some((x) => x.r.action === "create" || kind(x) === "bad")) out.unshift(goesTo());
       if (unchecked) out.unshift(el("p", { class: "warn", role: "status", id: "records-import-unchecked" }, unchecked));
       if ((s.warnings || []).length) out.unshift(el("div", { id: "records-import-warnings", role: "status" }, s.warnings.map((w) => el("p", { class: "warn" }, w))));
+      // What the shapes refuse at no row (#1662).
+      if ((s.refusals || []).length) out.unshift(el("p", { class: "error", role: "alert", id: "records-import-refused" }, Edit.REFUSED + " " + s.refusals.map((e) => Edit.said(e)).join("; ")));
       if (bad.length) {
         const box = el("input", { type: "checkbox", id: "records-import-skip", checked: s.skip ? "" : null,
           onchange: () => { s.skip = box.checked; drawReview(); } });

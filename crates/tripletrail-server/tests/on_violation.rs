@@ -359,6 +359,73 @@ fn record_writes_say_why_they_are_refused() {
     assert_eq!(status, 200, "{text}");
 }
 
+/// What the web UI shows (#1662): the message in the reader's language, JSON for the `Accept` of
+/// a query editor, a refused lift, and how many violations there are.
+#[test]
+fn refusals_read_well_in_the_web_ui() {
+    let dir = tripletrail_testdir::tempdir("on-violation-ui");
+    let data = "@prefix ex: <http://example.com/> . ex:odd a ex:Person ; ex:email \"odd\" .";
+    let base = serve(&dir, data, true, None);
+    let shapes = "@prefix ex: <http://example.com/> . @prefix sh: <http://www.w3.org/ns/shacl#> .
+        ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ;
+            sh:property [ sh:path ex:name ; sh:minCount 1 ;
+                sh:message \"A person has a name\"@en, \"Een persoon heeft een naam\"@nl ] ;
+            sh:property [ sh:path ex:email ; sh:pattern \"@\" ; sh:severity sh:Warning ] .";
+    put_shapes(&base, "kg", shapes);
+    let post = |path: &str, kind: &str, accept: &str, body: &str| {
+        answer(
+            ureq::post(&format!("{base}/{path}"))
+                .set("Authorization", &format!("Bearer {TOKEN}"))
+                .set("Content-Type", kind)
+                .set("Accept", accept)
+                .set("Accept-Language", "nl-BE,nl;q=0.9,en;q=0.8")
+                .send_string(body),
+        )
+    };
+    // The warning is a result, but no violation.
+    let (status, _, text) = post(
+        "$/datasets/kg/shapes/edit?dry=true&validate=true",
+        "application/json",
+        "application/json",
+        "{}",
+    );
+    assert_eq!(status, 200, "{text}");
+    let found = &serde_json::from_str::<Value>(&text).unwrap()["validation"];
+    assert_eq!(
+        (&found["after"], &found["violations"]),
+        (&json!(2), &json!(1))
+    );
+
+    assert_eq!(set(&base, "kg", "refuse").0, 200);
+    let before = all(&base, "kg");
+    let refused = |(status, kind, text): (u16, String, String)| {
+        assert_eq!(status, 422, "{text}");
+        assert_eq!(kind, "application/problem+json", "{text}");
+        let refused: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            refused["errors"][0]["message"],
+            "Een persoon heeft een naam"
+        );
+        assert_eq!(all(&base, "kg"), before);
+    };
+    refused(post(
+        "kg/update",
+        "application/sparql-update",
+        "text/plain,*/*;q=0.9",
+        "INSERT DATA { <http://example.com/new> a <http://example.com/Person> }",
+    ));
+    let (status, _, text) = post("kg/import?name=p.csv", "text/csv", "*/*", "id\n1\n");
+    assert!(status < 300, "{text}");
+    let upload: Value = serde_json::from_str(&text).unwrap();
+    let id = upload["id"].as_str().unwrap();
+    refused(post(
+        &format!("kg/import/{id}/run?graph=http://example.com/g"),
+        "application/sparql-query",
+        "*/*",
+        "CONSTRUCT { <http://example.com/new> a <http://example.com/Person> } WHERE {}",
+    ));
+}
+
 /// A blank node embedded in a record has the key it is at, and a feature of the OGC API is
 /// refused as its record is (#625).
 #[test]

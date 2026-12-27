@@ -886,6 +886,12 @@ load of more than 100,000 triples can't be checked this way and gets a 413; the
 [reference](../server.md#refusing-writes-that-break-the-shapes) says how to load it, and what a
 caller sees who may not read all the data. `onViolation=flag` lets every write pass again.
 
+In the web UI, open the dataset on the **Datasets** page and choose **Write checks**. When you pick
+**Refuse it**, the page says how many violations the data has now, before you save. After that,
+the Query page, an upload and the [Records page](10-maps-and-apis.md#edit-a-record) show a
+refused write as a table or at the fields: the resource, the property, the value and what is
+wrong with it. What you typed stays, so you can repair it and save again.
+
 ## Derive facts with SHACL rules
 
 SHACL rules ([SHACL-AF](https://www.w3.org/TR/shacl-af/)) add triples. A SPARQL rule runs a
