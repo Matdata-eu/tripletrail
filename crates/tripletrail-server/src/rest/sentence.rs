@@ -279,8 +279,10 @@ fn kind(datatype: &Term) -> String {
 /// What `v` is, when that says more than that it isn't `asked`: `5` that is kept as text can look
 /// like a number.
 fn stored_as(v: &Term, asked: &[Term]) -> Option<String> {
-    let Term::Literal(l) = v else {
-        return Some("a link".to_owned());
+    let l = match v {
+        Term::Literal(l) => l,
+        Term::BlankNode(_) => return Some("a nested record".to_owned()),
+        _ => return Some("a link".to_owned()),
     };
     let own = kind(&l.datatype().into_owned().into());
     let same = asked.iter().any(|a| kind(a) == own);
