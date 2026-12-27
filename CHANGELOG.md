@@ -94,6 +94,9 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   a nested blank node without a type or node shape (`ex:contact [ ex:phone … ]`), which stayed in the
   dataset with nothing linking to them. A nested node that something else links to stays, and
   `?dry=true` and the delete dialog say so (`stays.nested`) (#2412).
+- A number at the end of its range no longer overflows (#2496): `st:ST_InteriorRingN` has no value
+  for the smallest integer, and routing refuses a start time whose year or hour is too large to count
+  with, where it computed with a wrong time.
 
 ## 1.0.0-rc.1 - 2026-12-27
 
