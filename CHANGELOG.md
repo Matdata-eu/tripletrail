@@ -25,6 +25,8 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   same new label as in the statements around it. It kept the label that the request wrote, so the
   triple term spoke about another node (#2520).
 - Binary RDF sent to the RDF4J API keeps to the limits that other formats have.
+- The union of many areas that have one corner in common, with `st:ST_Union`, `st:ST_UnaryUnion` or
+  `geof:aggUnion`, is valid and has every one of them.
 - A spatial join of two classes inside `GRAPH <g> { … }` is planned as the same join outside it.
 - A spatial join in a sub-select of the `pgr`, `path`, `st` and `window` services no longer loses
   its rows when the sub-select is a `UNION` of edges, or when the service is evaluated while the
@@ -1361,8 +1363,6 @@ for this version by name. No change to the store format is planned between this 
 - After an upgrade, a browser loads the new version's query editor, map and table libraries at once.
   It could keep those of the old version for up to 24 hours, and the Query page then showed the
   result of an update as raw HTML (#2430).
-- The union of many areas that have one corner in common, with `st:ST_Union`, `st:ST_UnaryUnion` or
-  `geof:aggUnion`, is valid and has every one of them.
 
 ## 0.7.0 - 2026-12-23
 
