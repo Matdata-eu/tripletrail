@@ -1395,6 +1395,43 @@ fn a_wrong_number_of_arguments_is_in_the_warning() {
     }
 }
 
+/// Many areas around one corner: all of them are in the union, and the server goes on.
+#[test]
+fn the_union_of_areas_around_a_corner_keeps_them() {
+    let base = start(&["kg"], None);
+    let n = 400;
+    let at = |i: f64| {
+        let turn = i / f64::from(n) * std::f64::consts::TAU;
+        format!("{} {}", 1000.0 * turn.cos(), 1000.0 * turn.sin())
+    };
+    let areas: String = (0..n)
+        .map(|i| {
+            let (from, to) = (at(f64::from(i)), at(f64::from(i) + 0.4));
+            format!(
+                "<http://example.com/{i}> <http://www.opengis.net/ont/geosparql#asWKT> \
+                 \"POLYGON((0 0,{from},{to},0 0))\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n"
+            )
+        })
+        .collect();
+    ureq::post(&format!("{base}/kg/data"))
+        .set("Content-Type", "application/n-triples")
+        .send_string(&areas)
+        .unwrap();
+    let ask = |q: &str| {
+        let r = ureq::get(&format!("{base}/kg/query")).query("query", q);
+        body(r.set("Accept", "text/csv").call().unwrap())
+    };
+    let union = "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+        PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+        PREFIX st: <http://w3id.org/tripletrail/st#>
+        SELECT (st:ST_NumGeometries(?u) AS ?n) (st:ST_IsValid(?u) AS ?valid) {
+          { SELECT (geof:aggUnion(?g) AS ?u) { ?s geo:asWKT ?g } }
+        }";
+    assert_eq!(ask(union), "n,valid\r\n400,true\r\n");
+    let count = "SELECT (COUNT(*) AS ?n) { ?s ?p ?o }";
+    assert_eq!(ask(count), "n\r\n400\r\n");
+}
+
 #[test]
 fn repeated_queries_say_when_the_result_cache_answered() {
     let engine = Engine::new_tripletrail();

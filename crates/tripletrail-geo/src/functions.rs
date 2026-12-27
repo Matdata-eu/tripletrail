@@ -429,14 +429,18 @@ pub(crate) fn aligned<'b>(a: &Geom, b: &'b Geom) -> Option<Aligned<'b>> {
         // along it (#521). Densified first, to a hundredth of a degree (about a kilometre,
         // whose chord is within millimetres of the arc), and kept: `b` is most often a
         // query's constant, tested against every candidate.
-        return moved(b, &a.crs, true).map(Aligned::Shared);
+        return moved_densified(b, &a.crs).map(Aligned::Shared);
     }
-    use geo::CoordsIter;
-    if b.geometry.coords_count() >= MOVED_WORTH && b.surface.is_none() {
-        return moved(b, &a.crs, false).map(Aligned::Shared);
+    // A few points are transformed faster than kept.
+    if geo::CoordsIter::coords_count(&b.geometry) < KEPT_FROM {
+        return crate::crs::transform_geom(b, &a.crs).map(Aligned::Moved);
     }
-    crate::crs::transform_geom(b, &a.crs).map(Aligned::Moved)
+    b.moved(&a.crs, || crate::crs::transform_geom(b, &a.crs))
+        .map(Aligned::Shared)
 }
+
+/// From how many coordinates [`aligned`] keeps a geometry it transformed.
+const KEPT_FROM: usize = 16;
 
 /// A geometry as [`aligned`] gives it: the second one itself, or moved into the first's CRS.
 pub(crate) enum Aligned<'b> {
@@ -518,10 +522,9 @@ fn shared_length(edges: &[geo::Line<f64>]) -> f64 {
     shared
 }
 
-/// The geometries transformed lately on this thread, by their CRS, geometry and target CRS, and
-/// by whether points were added first ([`moved`]).
+/// The geographic geometries densified and transformed lately on this thread, by their CRS,
+/// geometry and target CRS ([`moved_densified`]).
 struct Moved {
-    dense: bool,
     from: Crs,
     to: Crs,
     source: geo::Geometry<f64>,
@@ -533,28 +536,23 @@ struct Moved {
 /// than to transform those (#2273).
 const MOVED_KEPT: usize = 4;
 const MOVED_LARGEST: usize = 65_536;
-/// A geometry of fewer coordinates is transformed again rather than kept, when no points are
-/// added to it.
-const MOVED_WORTH: usize = 256;
 
 thread_local! {
     static MOVED: std::cell::RefCell<Vec<Moved>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// `b` transformed into `to`; `dense` (for a geographic `b`), with points added to it first. A query's constant (the box of an
+/// The geographic `b` densified and transformed into `to`. A query's constant (the box of an
 /// OGC API `bbox`, of a tile) comes here once for each candidate: it is transformed once on
 /// each thread and kept, with its prepared form, for the next calls (#521).
-fn moved(b: &Geom, to: &Crs, dense: bool) -> Option<Arc<Geom>> {
+fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
     use geo::{BoundingRect, CoordsIter};
-    // With heights it is not kept: their transform is noted for each query.
+    // With heights it is not kept: they are not compared.
     let keep = b.zm.is_none() && b.geometry.coords_count() <= MOVED_LARGEST;
     if keep {
         let hit = MOVED.with(|m| {
             m.borrow()
                 .iter()
-                .find(|m| {
-                    m.dense == dense && m.from == b.crs && m.to == *to && m.source == b.geometry
-                })
+                .find(|m| m.from == b.crs && m.to == *to && m.source == b.geometry)
                 .map(|m| Arc::clone(&m.moved))
         });
         if hit.is_some() {
@@ -567,7 +565,7 @@ fn moved(b: &Geom, to: &Crs, dense: bool) -> Option<Arc<Geom>> {
         r.min().x >= -360.0 && r.max().x <= 360.0 && r.min().y >= -90.0 && r.max().y <= 90.0
     });
     let ready = Geom {
-        geometry: if dense && on_earth {
+        geometry: if on_earth {
             crate::postgis::densify(&b.geometry, densify_step(&b.geometry, DENSIFY_DEGREES)?)
         } else {
             b.geometry.clone()
@@ -585,7 +583,6 @@ fn moved(b: &Geom, to: &Crs, dense: bool) -> Option<Arc<Geom>> {
                 m.remove(0);
             }
             m.push(Moved {
-                dense,
                 from: b.crs.clone(),
                 to: to.clone(),
                 source: b.geometry.clone(),
@@ -2087,7 +2084,7 @@ mod tests {
         .clone();
         let points = |text: &str| {
             let g = geom(&wkt(text)).unwrap();
-            moved(&g, &zone, true).map(|g| g.geometry.coords_count())
+            moved_densified(&g, &zone).map(|g| g.geometry.coords_count())
         };
         // The input the fuzzer found: past the poles nothing is added (#1966).
         let found = "LINESTRING(0 -31, 6.2e-227 3.8e-227, 3.8e-227 3.8e-227, \
