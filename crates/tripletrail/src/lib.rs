@@ -6451,6 +6451,11 @@ impl SpatialContext for Engine {
         };
         // A geometry computed from the side's rows (#2438): the rows, then the geometry of each.
         if let Some(side) = computed_side::Computed::of(pattern, var) {
+            // The ids of a computed geometry are read in its own side only: a call on one can't
+            // be computed from them, and the rewrite writes such a chain as one call.
+            if computed_side::Computed::of(&side.pattern, &side.reads).is_some() {
+                return None;
+            }
             let source = self.geometry_source();
             let token = self.cancellation.clone();
             let stopped: tripletrail_geo::cancel::Check =

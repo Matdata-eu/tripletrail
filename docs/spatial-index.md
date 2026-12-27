@@ -84,14 +84,14 @@ A join on a geometry that a `BIND` computes with a `geof:` or `st:` function, su
 geometry once for its box, as the box of a stored geometry is read, and once more when the join
 tests it (#1796, #2438). The computed geometries are not held, so any number of them fits the
 query's memory as stored ones do. With 40,069 buildings and 44,521 parcels, "the centroid lies in
-the parcel" takes 0.17 s, against 0.09 s for "the building lies in the parcel". Where the query
+the parcel" takes 0.17 s, against 0.11 s for "the building lies in the parcel". Where the query
 also reads the computed geometry and its side has at most 10,000 rows by the estimate, that side is
 evaluated once, its geometries probe the index, and the block holds them. The call written in the FILTER itself,
 `FILTER(geof:sfWithin(?w, geof:buffer(?rw, 500, uom:metre)))`, is planned the same way (#1914). It does not matter where in the group the `BIND` stands, as long as what it reads
 is not connected to the other geometry, and both geometries of the test may be computed. The
 evaluator still tests every pair when the `BIND` stands under an `OPTIONAL`, for the tests that
-hold between empty geometries (`sfEquals`), and, past 10,000 rows, when the call reads a `BIND`
-that something else reads too, or in a query with a dataset of its own (`FROM`) or of a user who
+hold between empty geometries (`sfEquals`), and, past 10,000 rows, when that side has a `UNION`, an
+`OPTIONAL`, a `MINUS` or another `BIND` that the computed geometry does not read, or in a query with a dataset of its own (`FROM`) or of a user who
 may read some graphs only.
 
 A geometry that a sub-select computes (`{ SELECT ?d (st:ST_Union(?g) AS ?u) { … } GROUP BY ?d }`)

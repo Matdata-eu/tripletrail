@@ -314,6 +314,43 @@ fn a_computed_side_is_joined_on_term_ids() {
     }
 }
 
+/// A chain of `BIND`s, also where something else reads a geometry of its middle (#2438).
+#[test]
+fn a_chain_of_binds_keeps_what_else_is_read() {
+    let e = engine("");
+    let (en, m) = (
+        "BIND(st:ST_Envelope(?rw) AS ?en)",
+        "BIND(st:ST_Buffer(?en, 0.0005) AS ?m)",
+    );
+    let three = "BIND(st:ST_Centroid(?en) AS ?c) BIND(st:ST_Buffer(?c, 0.002) AS ?m)";
+    let within = "FILTER(geof:sfWithin(?w, ?m))";
+    for q in [
+        format!("SELECT ?r ?s {{ {RIVERS} {en} {m} {SPOTS} {within} }}"),
+        format!("SELECT ?r ?s ?en {{ {RIVERS} {en} {m} {SPOTS} {within} }}"),
+        format!("SELECT ?r ?s ?en ?m {{ {RIVERS} {en} {m} {SPOTS} {within} }}"),
+        format!("SELECT * {{ {RIVERS} {en} {m} {SPOTS} {within} }}"),
+        format!(
+            "SELECT ?r ?s {{ {RIVERS} {en} {m} {SPOTS} FILTER(geof:sfWithin(?w, ?m) && st:ST_XMin(?en) > 0) }}"
+        ),
+        format!("SELECT ?r ?s ?en {{ {RIVERS} {en} {three} {SPOTS} {within} }}"),
+        format!("SELECT ?r ?s ?c {{ {RIVERS} {en} {three} {SPOTS} {within} }}"),
+        format!("SELECT ?r ?s ?en ?c ?m {{ {RIVERS} {en} {three} {SPOTS} {within} }}"),
+        // The middle of either side's chain, where both sides are computed: on term ids.
+        format!(
+            "SELECT ?r ?s ?en ?sc {{ {RIVERS} {en} {m} {SPOTS} BIND(st:ST_Centroid(?w) AS ?sc) \
+             BIND(st:ST_Buffer(?sc, 0.0001) AS ?sb) FILTER(geof:sfIntersects(?sb, ?m)) }}"
+        ),
+        format!(
+            "SELECT ?r ?s ?en ?c ?sc ?sb {{ {RIVERS} {en} {three} {SPOTS} BIND(st:ST_Centroid(?w) AS ?sc) \
+             BIND(st:ST_Buffer(?sc, 0.0001) AS ?sb) FILTER(geof:sfIntersects(?sb, ?m)) }}"
+        ),
+    ] {
+        let (rows, joins) = check(&e, &q);
+        assert!(rows > 0, "{q}");
+        assert_eq!(joins, 1, "{q}");
+    }
+}
+
 /// A geometry that a sub-select computes, or a service gives (#2438), probes the index too.
 #[test]
 fn a_geometry_of_a_sub_select_or_a_service_probes_the_index() {

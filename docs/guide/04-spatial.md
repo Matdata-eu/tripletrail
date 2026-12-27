@@ -317,6 +317,8 @@ Some filters are still compared pair by pair, which takes long on two large sets
 
 - a relation that most pairs have (`geof:sfDisjoint`), or a test under `||` or `!`;
 - a computed geometry whose `BIND` is inside an `OPTIONAL` (write the call in the filter instead);
+- more than 10,000 computed geometries of a class that also has a `UNION`, an `OPTIONAL`, a `MINUS`
+  or another `BIND`, such as `BIND(?width / 2 AS ?half)` (write such a `BIND` last in the group);
 - more than 10,000 geometries computed by a sub-select (compute them outside it instead).
 
 The index is built the first time a query needs it (or at start, on a server) and saved with
