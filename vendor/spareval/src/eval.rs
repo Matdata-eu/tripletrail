@@ -6916,6 +6916,15 @@ impl CancellationToken {
         }
     }
 
+    /// tripletrail: counts `bytes` that the query keeps until it ends against its memory limit,
+    /// which ends it.
+    pub(crate) fn keep_bytes(&self, bytes: usize) {
+        let limit = memory_limit(self);
+        if limit != 0 && self.held.fetch_add(bytes, atomic::Ordering::Relaxed) + bytes > limit {
+            self.fail(QueryEvaluationError::MemoryLimit(limit));
+        }
+    }
+
     /// tripletrail: the error for a value the query may not have ([`CancellationToken::fits`]),
     /// and else, for a long text, its bytes counted against the memory limit until the query
     /// ends: the dataset keeps the terms a query makes. Each text once, and short texts not at

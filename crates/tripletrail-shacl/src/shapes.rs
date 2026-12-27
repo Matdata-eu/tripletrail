@@ -288,6 +288,7 @@ impl Shapes {
             components: Rc::new(Vec::new()),
             by_type: None,
             left: MAX_WRITTEN,
+            pattern_bytes: 0,
         };
         c.components = Rc::new(c.components()?);
         let mut candidates = Vec::new();
@@ -451,6 +452,8 @@ struct Compiler<'a> {
     /// How many more parts of node expressions and blank node shapes may be written out:
     /// shapes that share blank nodes repeat them ([`MAX_WRITTEN`]).
     left: usize,
+    /// What the compiled patterns take ([`PATTERNS_LIMIT`]).
+    pattern_bytes: usize,
 }
 
 /// See [`Compiler::left`]: far more than any shapes graph has.
@@ -840,8 +843,23 @@ impl Compiler<'_> {
             let Term::Literal(p) = p else {
                 return Err(bad(format!("{node}: sh:pattern must be a string")));
             };
-            let regex = compile_pattern(p.value(), &flags)
-                .map_err(|e| bad(format!("sh:pattern {:?}: {e}", p.value())))?;
+            let wrong = |e: String| {
+                let mut shown: String = p.value().chars().take(200).collect();
+                if shown.len() < p.value().len() {
+                    shown.push('…');
+                }
+                bad(format!("sh:pattern {shown:?}: {e}"))
+            };
+            let (regex, bytes) =
+                spareval::compile_kept_pattern(p.value(), Some(&flags), PATTERN_LIMIT)
+                    .map_err(wrong)?;
+            self.pattern_bytes += bytes;
+            if self.pattern_bytes > PATTERNS_LIMIT {
+                return Err(wrong(format!(
+                    "the patterns of the shapes take more than {} MB together",
+                    PATTERNS_LIMIT >> 20
+                )));
+            }
             cs.push(Component::Pattern(regex));
         }
         for l in self.objects(node, sh::LANGUAGE_IN) {
@@ -1671,6 +1689,8 @@ fn named_ancestor(g: &dyn DataGraph, t: &Term) -> Option<NamedNode> {
 
 /// The most memory that the compiled pattern of a shape may take, in bytes.
 const PATTERN_LIMIT: usize = 10 << 20;
+/// And those of all shapes of one graph.
+const PATTERNS_LIMIT: usize = 200 << 20;
 
 /// `sh:pattern` with `sh:flags`; the error says what is wrong with it.
 pub fn compile_pattern(pattern: &str, flags: &str) -> Result<Regex, String> {

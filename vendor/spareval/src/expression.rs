@@ -12,7 +12,7 @@ use oxrdf::{BlankNode, Literal, NamedNode, NamedNodeRef, Term, Variable};
 use oxsdatatypes::{Date, DayTimeDuration, Duration, Time, TimezoneOffset, YearMonthDuration};
 use oxsdatatypes::{DateTime, Decimal, Double, Float, Integer};
 use rand::random;
-use crate::pattern::compile_pattern;
+use crate::pattern::{compile_pattern, compile_query_pattern};
 use regex::Regex;
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
@@ -887,7 +887,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                 let replacement = build_value_evaluator(&parameters[2], context)?;
                 let token = context.cancellation_token();
                 if let Some(regex) =
-                    compile_static_pattern_if_exists(&parameters[1], parameters.get(3))
+                    compile_static_pattern_if_exists(&parameters[1], parameters.get(3), token.as_ref())
                 {
                     Rc::new(move |tuple| {
                         let (text, language) = to_string_and_language(arg(tuple)?)?;
@@ -908,6 +908,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         .get(3)
                         .map(|flags| build_value_evaluator(flags, context))
                         .transpose()?;
+                    let patterns = RowPatterns::default();
                     Rc::new(move |tuple| {
                         let ExpressionTerm::StringLiteral(pattern) = pattern(tuple)? else {
                             return None;
@@ -920,7 +921,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         } else {
                             None
                         };
-                        let regex = compile_pattern(&pattern, options.as_deref()).ok()?;
+                        let regex = patterns.get(&pattern, options.as_deref(), token.as_ref())?;
                         let (text, language) = to_string_and_language(arg(tuple)?)?;
                         let ExpressionTerm::StringLiteral(replacement) = replacement(tuple)? else {
                             return None;
@@ -1393,8 +1394,9 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
             }
             Function::Regex => {
                 let text = build_value_evaluator(&parameters[0], context)?;
+                let token = context.cancellation_token();
                 if let Some(regex) =
-                    compile_static_pattern_if_exists(&parameters[1], parameters.get(2))
+                    compile_static_pattern_if_exists(&parameters[1], parameters.get(2), token.as_ref())
                 {
                     Rc::new(move |tuple| {
                         let (text, _) = to_string_and_language(text(tuple)?)?;
@@ -1406,6 +1408,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         .get(2)
                         .map(|flags| build_value_evaluator(flags, context))
                         .transpose()?;
+                    let patterns = RowPatterns::default();
                     Rc::new(move |tuple| {
                         let ExpressionTerm::StringLiteral(pattern) = pattern(tuple)? else {
                             return None;
@@ -1418,7 +1421,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         } else {
                             None
                         };
-                        let regex = compile_pattern(&pattern, options.as_deref()).ok()?;
+                        let regex = patterns.get(&pattern, options.as_deref(), token.as_ref())?;
                         let (text, _) = to_string_and_language(text(tuple)?)?;
                         Some(regex.is_match(&text).into())
                     })
@@ -2050,9 +2053,52 @@ fn parse_replacement(regex: &Regex, replacement: &str) -> Option<Vec<Replacement
     Some(pieces)
 }
 
+/// tripletrail: the patterns of a `REGEX` or `REPLACE` that has one for each row. It keeps the one
+/// of the row before, as many rows may have the same.
+#[derive(Default)]
+struct RowPatterns {
+    last: std::cell::RefCell<Option<LastPattern>>,
+}
+
+struct LastPattern {
+    pattern: String,
+    flags: Option<String>,
+    regex: Option<Regex>,
+}
+
+impl RowPatterns {
+    /// `None` too when the query is to stop: rows are looked at many at a time, and a pattern
+    /// may take as long as all of them.
+    fn get(
+        &self,
+        pattern: &str,
+        flags: Option<&str>,
+        token: Option<&crate::CancellationToken>,
+    ) -> Option<Regex> {
+        let mut last = self.last.borrow_mut();
+        if let Some(l) = &*last
+            && l.pattern == pattern
+            && l.flags.as_deref() == flags
+        {
+            return l.regex.clone();
+        }
+        if token.is_some_and(crate::CancellationToken::is_cancelled) {
+            return None;
+        }
+        let regex = compile_pattern(pattern, flags).ok();
+        *last = Some(LastPattern {
+            pattern: pattern.to_owned(),
+            flags: flags.map(ToOwned::to_owned),
+            regex: regex.clone(),
+        });
+        regex
+    }
+}
+
 fn compile_static_pattern_if_exists(
     pattern: &Expression,
     options: Option<&Expression>,
+    token: Option<&crate::CancellationToken>,
 ) -> Option<Regex> {
     let static_pattern = if let Expression::Literal(pattern) = pattern {
         (pattern.datatype() == xsd::STRING).then(|| pattern.value())
@@ -2069,7 +2115,12 @@ fn compile_static_pattern_if_exists(
         Some(None)
     };
     if let (Some(static_pattern), Some(static_options)) = (static_pattern, static_options) {
-        compile_pattern(static_pattern, static_options).ok()
+        // tripletrail: it is kept until the query ends, and counts against its memory.
+        let (regex, bytes) = compile_query_pattern(static_pattern, static_options).ok()?;
+        if let Some(token) = token {
+            token.keep_bytes(bytes);
+        }
+        Some(regex)
     } else {
         None
     }
