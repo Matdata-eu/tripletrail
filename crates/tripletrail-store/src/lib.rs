@@ -3953,6 +3953,11 @@ impl<'a> Transaction<'a> {
     /// [`Transaction::insert_all`] of quads as ids of [`Transaction::intern`].
     pub(crate) fn insert_interned(&mut self, ids: Vec<[u64; 4]>) -> usize {
         use rayon::prelude::*;
+        // Here, as in `insert_all`: every update with a WHERE comes this way, most of them with
+        // no quad left, and waking the other threads for it kept the writers waiting.
+        if ids.len() < SMALL_WRITE {
+            return ids.into_iter().filter(|q| self.insert_ids(*q)).count();
+        }
         let present: Vec<bool> = self.store().on_lookup_threads(|| {
             ids.par_iter()
                 .with_min_len(LOOKUP_CHUNK)
