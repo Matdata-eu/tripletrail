@@ -18,6 +18,9 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
 
 ### Fixed
 
+- **Records, Edit cells:** on a slow page, a double-click on the next cell right after a change
+  could drop the change and leave the next cell closed. The change is kept now, and the next cell
+  opens (#2506).
 - The searches and spanning trees from a root (`pgr_breadthFirstSearch`, `pgr_depthFirstSearch`,
   the `pgr_kruskal` and `pgr_prim` functions, `pgr_lengauerTarjanDominatorTree`) answer `400` for
   `tt:constraint`, `tt:shapes` and `tt:vehicle`, which they ignored without an error. So does any
