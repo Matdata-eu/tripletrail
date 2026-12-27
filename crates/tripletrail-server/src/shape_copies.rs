@@ -360,7 +360,7 @@ pub(crate) fn passes_without(id: &NamedNode, triples: &[Triple]) -> Vec<String> 
         .collect();
     let asks = |s: &NamedOrBlankNode| {
         has(s, "hasValue").is_some()
-            || matches!(has(s, "minCount"), Some(Term::Literal(l)) if l.value().trim_start_matches(['+', '0']) != "")
+            || matches!(has(s, "minCount"), Some(Term::Literal(l)) if !l.value().trim_start_matches(['+', '0']).is_empty())
     };
     let mut out: Vec<String> = Vec::new();
     for (s, path) in &properties {

@@ -689,7 +689,7 @@ such as a label or `sh:minCount 2`, is shown as Turtle only.
 
 **Use an existing shape** lists, with a search by name or class, the shapes of the policy file
 and the dataset's own: those of its shape pack, those in its data, and those written on the
-[Shapes page](08-shapes.md). A shape that no such rule can have, for example one with
+[Shapes page](10-maps-and-apis.md#the-shapes-page). A shape that no such rule can have, for example one with
 `sh:closed` or one that is deactivated, is there with the reason. The shapes that TripleTrail
 generates from the data are not: they say what the data already is.
 
