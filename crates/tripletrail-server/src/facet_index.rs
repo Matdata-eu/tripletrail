@@ -814,14 +814,29 @@ impl Index {
 impl Column {
     /// The column of `n` features from their (feature, value) pairs.
     fn of(mut pairs: Vec<(u32, u32)>, values: Vec<Option<Term>>, numeric: bool, n: usize) -> Self {
-        // The same number written in two ways is one value (#1751).
+        // The same number written in two ways is one value (#1751). Only values that are close
+        // to the same double are written out to tell (#2603).
+        let mut near: Vec<(u64, u32)> = values
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| Some((crate::numbers::near(v.as_ref()?)?.to_bits(), i as u32)))
+            .collect();
+        near.sort_unstable();
+        let mut close: Vec<u32> = near
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter(|run| run.len() > 1)
+            .flatten()
+            .map(|&(_, i)| i)
+            .collect();
+        close.sort_unstable();
         let mut first: HashMap<String, u32> = HashMap::new();
         let mut same: HashMap<u32, u32> = HashMap::new();
-        for (i, v) in values.iter().enumerate() {
-            if let Some(text) = v.as_ref().and_then(crate::numbers::plain_term) {
-                let one = *first.entry(text).or_insert(i as u32);
-                if one != i as u32 {
-                    same.insert(i as u32, one);
+        for i in close {
+            let value = values[i as usize].as_ref();
+            if let Some(text) = value.and_then(crate::numbers::plain_term) {
+                let one = *first.entry(text).or_insert(i);
+                if one != i {
+                    same.insert(i, one);
                 }
             }
         }

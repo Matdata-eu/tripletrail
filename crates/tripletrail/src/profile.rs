@@ -65,6 +65,9 @@ pub const MAX_COUNT_CHECKS: u64 = 100_000;
 /// A candidate property with more quads than this many per instance of the class is checked
 /// with a lookup per instance rather than a read of all its quads (#1293).
 const SCAN_FACTOR: u64 = 4;
+/// The values of a property that [`Profiler::complete_code_lists`] goes over one by one, at most
+/// (#2603): each costs a few blocks, however many quads it has.
+const MAX_SKIPPED_VALUES: usize = 1024;
 /// A literal longer than this (in bytes) among the values makes a property no code list.
 const MAX_LISTED_LENGTH: usize = 256;
 
@@ -1248,25 +1251,55 @@ impl Profiler<'_> {
                 per_instance.push((id, known, list));
                 continue;
             }
-            for [s, _, o, g] in ids.quad_ids_for_pattern(None, Some(id), None, GraphSelector::All) {
-                tick(65_536)?;
-                if known.contains(&o) || !readable(g)? {
-                    continue;
-                }
-                let mut member = false;
-                for t in
-                    ids.quad_ids_for_pattern(Some(s), Some(kind), Some(class), GraphSelector::All)
+            // From one value of the property to the next, past its quads (#2603): only those of
+            // a value that is not in the list yet are read. All of them when it has many values.
+            let others: Vec<Option<TermId>> = match ids.value_counts(
+                None,
+                Some(id),
+                None,
+                GraphSelector::All,
+                2,
+                MAX_SKIPPED_VALUES,
+                &|| self.check().is_err(),
+            ) {
+                Some(values) => values
+                    .into_iter()
+                    .map(|(o, _)| o)
+                    .filter(|o| !known.contains(o))
+                    .map(Some)
+                    .collect(),
+                None => vec![None],
+            };
+            self.check()?;
+            'values: for other in others {
+                for [s, _, o, g] in
+                    ids.quad_ids_for_pattern(None, Some(id), other, GraphSelector::All)
                 {
-                    if readable(t[3])? {
-                        member = true;
-                        break;
+                    tick(65_536)?;
+                    if known.contains(&o) || !readable(g)? {
+                        continue;
                     }
-                }
-                if member {
-                    known.insert(o);
-                    list.add(ids.term(o).map_err(tripletrail_store::DatasetError::from)?);
-                    if matches!(list, CodeList::None) {
-                        break;
+                    let mut member = false;
+                    for t in ids.quad_ids_for_pattern(
+                        Some(s),
+                        Some(kind),
+                        Some(class),
+                        GraphSelector::All,
+                    ) {
+                        if readable(t[3])? {
+                            member = true;
+                            break;
+                        }
+                    }
+                    if member {
+                        known.insert(o);
+                        list.add(ids.term(o).map_err(tripletrail_store::DatasetError::from)?);
+                        if matches!(list, CodeList::None) {
+                            break 'values;
+                        }
+                        if other.is_some() {
+                            continue 'values;
+                        }
                     }
                 }
             }

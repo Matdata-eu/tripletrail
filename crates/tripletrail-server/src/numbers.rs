@@ -47,6 +47,22 @@ pub(crate) fn plain_term(t: &Term) -> Option<String> {
     plain(l.value())
 }
 
+/// A double near the number a literal holds: the same one for all that [`plain_term`] writes
+/// alike, and for little else. None where that gives none.
+pub(crate) fn near(t: &Term) -> Option<f64> {
+    number(t).filter(|n| n.is_finite())?;
+    let Term::Literal(l) = t else {
+        return None;
+    };
+    let n = if l.datatype() == tripletrail::oxigraph::model::vocab::xsd::FLOAT {
+        plain_term(t)?.parse().ok()
+    } else {
+        l.value().trim().parse::<f64>().ok()
+    };
+    // Zero has one sign.
+    Some(n? + 0.0)
+}
+
 /// A value as the facets list it: an IRI, a literal's text, or a number as [`plain`] has it.
 pub(crate) fn value_text(t: &Term) -> Option<Cow<'_, str>> {
     match t {
@@ -123,6 +139,61 @@ pub(crate) fn same_values(several: &[(usize, Vec<Term>)], var: &str) -> String {
 mod tests {
     use super::*;
     use tripletrail::oxigraph::model::{Literal, vocab::xsd};
+
+    /// What is written alike is near the same double (#2603), so no pair is missed.
+    #[test]
+    fn numbers_written_alike_are_near_the_same_double() {
+        let texts = [
+            "400",
+            "400.0",
+            "4e2",
+            "+400",
+            "0400",
+            "0",
+            "-0",
+            "-0.0",
+            "-0e0",
+            "0.1",
+            "0.10",
+            "1e-1",
+            ".1",
+            "9007199254740993",
+            "9007199254740992",
+            "9007199254740993.0",
+            "1e30",
+            "1E30",
+            "100000000000000000000",
+            "1e20",
+            "1.5e-12",
+            "0.0000000000015",
+            "3.4028235e38",
+            "16777217",
+            "0.30000000000000004",
+            "0.3",
+            "12a",
+            "INF",
+        ];
+        let kinds = [
+            xsd::INTEGER,
+            xsd::DECIMAL,
+            xsd::DOUBLE,
+            xsd::FLOAT,
+            xsd::STRING,
+        ];
+        let terms: Vec<Term> = texts
+            .iter()
+            .flat_map(|t| kinds.map(|k| Literal::new_typed_literal(*t, k).into()))
+            .collect();
+        for a in &terms {
+            assert_eq!(near(a).is_some(), plain_term(a).is_some(), "{a}");
+            for b in &terms {
+                if plain_term(a).is_some() && plain_term(a) == plain_term(b) {
+                    let bits = |t| near(t).map(f64::to_bits);
+                    assert_eq!(bits(a), bits(b), "{a} {b}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_number_is_written_in_one_way() {
