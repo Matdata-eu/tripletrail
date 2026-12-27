@@ -97,6 +97,14 @@
     if (active >= 0) input.setAttribute("aria-activedescendant", "top-search-" + active);
     else input.removeAttribute("aria-activedescendant");
   }
+  /** Why the search failed. A 503 of the server says what to wait for, such as the full-text
+   * index that is still being built; one of a proxy before it is a page, and is not shown. */
+  async function reason(r, ds) {
+    if (r.status === 401 || r.status === 403) return "Not allowed to search " + ds;
+    const plain = (r.headers.get("Content-Type") || "").startsWith("text/plain");
+    const said = r.status === 503 && plain ? (await r.text()).trim() : "";
+    return said ? "Search is not available: " + said : "The search failed (" + r.status + ")";
+  }
   async function search() {
     const q = input.value.trim();
     const ds = select.value;
@@ -106,7 +114,11 @@
       const url = "/" + encodeURIComponent(ds) + "/search/labels?q=" + encodeURIComponent(q);
       const r = await fetch(url, { headers: headers() });
       if (n !== asked) return; // an answer to an older text
-      if (!r.ok) { results = []; render(r.status === 401 || r.status === 403 ? "Not allowed to search " + ds : "The search failed (" + r.status + ")"); return; }
+      if (!r.ok) {
+        const why = await reason(r, ds);
+        if (n === asked) { results = []; render(why); }
+        return;
+      }
       results = (await r.json()).results;
       active = results.length ? 0 : -1;
       render(results.length ? null : "Nothing found in " + ds);
