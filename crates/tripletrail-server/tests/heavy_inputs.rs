@@ -1744,6 +1744,7 @@ const NO_INPUT: &[(&str, &str)] = &[
         "an administrator's copy of the store's files",
     ),
     ("/$/datasets/{}/swap", "exchanges the names of two datasets"),
+    ("/$/datasets/{}/empty-collections", "a setting"),
     ("/$/datasets/{}/generated-shapes", "a setting"),
     ("/$/datasets/{}/on-violation", "a setting"),
     (

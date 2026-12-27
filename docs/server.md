@@ -916,6 +916,7 @@ admin token is accepted there too. Queries need no token.
 | `POST /$/datasets/{name}/snapshot?location=` | save the dataset as a new dataset directory |
 | `POST /$/datasets/{name}/entailment?entailment=rdfs\|owl-rl\|none` | start keeping the RDFS or OWL 2 RL entailment (entailing once; `entailmentGraph=` as above) or stop. A graph that holds triples (and is not the one kept now) is refused with 409, because entailing replaces its content; give `replace=true` to replace it, as after a restart when it holds the old entailment. Moving it to another graph empties the old one. Stopping leaves the graph as it is, as data that no longer follows writes (`DROP GRAPH` it if it should go). A dataset on disk made or attached through `POST /$/datasets` keeps the setting across restarts ([in `.datasets.json`](#datasets-and-aliases-kept-across-restarts)); for a dataset of the start flags, give `--rdfs` or `--owl-rl` to keep it |
 | `POST /$/datasets/{name}/generated-shapes?generatedShapes=true\|false` | show every class in the data (`true`, the default) or only the classes that a node shape of the dataset's pack, own set or data targets (`false`; #1481): the generated node shapes of the others are hidden from every reader, as if each were named with `tts:hidesGenerated`. A declared class keeps what its generated shape found (geometry, value lists, counts); SPARQL and the data are unchanged. Readers see the change at their next request. Kept in the dataset's shapes folder (`settings.json`), so a restart, a copy, a snapshot and a store backup (`kind=store`) with its restore keep it, as they keep the own shapes (an N-Quads backup holds the data only); `GET /$/datasets/{name}` shows it as `generatedShapes`, and the `TripleTrail-Shapes` header of `…/shapes` adds `generatedShapes=false` |
+| `POST /$/datasets/{name}/empty-collections?emptyCollections=true\|false` | list every collection of the [OGC API](#ogc-api--features) (`true`, the default) or leave out those without a feature (`false`; #2198). Kept in the dataset's shapes folder (`settings.json`), as `generatedShapes` is, so it needs a disk dataset or `--location` (`409` otherwise); `GET /$/datasets/{name}` shows it as `emptyCollections`. Needs the admin token, or the dataset's admins |
 | `POST /$/datasets/{name}/on-violation?onViolation=refuse\|flag` | refuse the writes that add a violation of the dataset's shapes, or let them pass (`flag`, the default): see [Refusing writes that break the shapes](#refusing-writes-that-break-the-shapes) (#1660) |
 | `POST /$/backup/{name}` | write `<name>_<date>_<time>.nq.gz` to the backup directory in the background; 202 with a task id. The backup holds exactly what was committed when it started. With `kind=store`, write `<name>_<date>_<time>.store` instead: a copy of the dataset's store (see below) |
 | `GET /$/backups-list` | backup files, each with its kind (`nquads` or `store`), dataset, time and size |
@@ -5596,6 +5597,15 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   class's local name (#1916). Generated shapes
   give one per class with a geometry; a dataset's own shapes choose the classes, their ids and
   properties, and hide one with `tts:hiddenFrom tts:Reader-OgcFeatures`.
+- **Collections without a feature** are listed too, as a client may want to add the first one.
+  `POST /$/datasets/{ds}/empty-collections?emptyCollections=false` leaves them out of
+  `/{ds}/ogc/collections` (#2198), for a dataset whose shapes describe more classes than its
+  data has. What the caller may read decides what is empty, and a collection is listed again
+  after a write that gives it a feature. After a write the server looks again, in the
+  background: a list asked meanwhile waits a second at most, and then has every collection.
+  `/{ds}/ogc/collections/{id}` of an empty collection keeps answering, `/{ds}/ogc/api` still
+  describes it, and the Map page and the tiles don't change. A caller who may read only some
+  graphs never sees the collections it has no feature of, whatever the setting.
 - **Features** are the class's instances. With `tts:mostSpecificOnly true` on the
   `tts:ShapeSet` of a pack or the dataset's own set (#448), an instance is left out of a
   collection of that set when it is also an instance of the class of another shown collection

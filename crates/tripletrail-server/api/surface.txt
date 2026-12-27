@@ -1059,6 +1059,7 @@ route /$/backups/{}/verify
 route /$/compact/{}
 route /$/datasets
 route /$/datasets/{}
+route /$/datasets/{}/empty-collections
 route /$/datasets/{}/entailment
 route /$/datasets/{}/generated-shapes
 route /$/datasets/{}/infer
