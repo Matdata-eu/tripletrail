@@ -368,6 +368,7 @@
       const options = el("datalist", { id: listId });
       const input = el("input", { type: "text", id: "records-cell-" + p.key, list: listId, "aria-label": p.title || p.key,
         value: value ? value.label || value.id || "" : "", placeholder: byName ? "Find by name, or an IRI" : "IRI" });
+      const why = el("span", { class: "records-ref-why", role: "status" });
       let found = [];
       let asking = null;
       input.addEventListener("input", () => {
@@ -377,19 +378,25 @@
         else if (!t) set(null);
         else if (/^[a-z][a-z0-9+.-]*:\S+$/i.test(t)) set({ id: t, label: null });
         clearTimeout(asking);
-        if (!byName || t.length < 2 || hit) return;
+        if (!byName || t.length < 2 || hit) { why.textContent = ""; return; }
         asking = setTimeout(async () => {
           try {
             const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: t, ...(p.target ? { class: p.target } : {}), limit: "10" } });
             if (input.value.trim() !== t) return;
             found = out.results || [];
             options.replaceChildren(...found.map((r) => el("option", { value: r.label || r.iri }, r.iri)));
+            why.textContent = "";
             const exact = found.filter((r) => (r.label || r.iri).toLowerCase() === t.toLowerCase());
             if (exact.length === 1) set({ id: exact[0].iri, label: exact[0].label });
-          } catch (e) { /* no suggestions */ }
+          } catch (e) {
+            if (input.value.trim() !== t) return;
+            found = [];
+            options.replaceChildren();
+            why.textContent = Edit.noSuggestions(e);
+          }
         }, 250);
       });
-      return el("span", { class: "records-edit-ref" }, input, options);
+      return el("span", { class: "records-edit-ref" }, input, options, why);
     }
 
     /** A cell's value changed in its editor: pending when it differs from the value read. */

@@ -202,6 +202,10 @@
   /** `f` without its list of values: the field for a value that is not in it. */
   const unlisted = (f) => ({ ...f, in: null, multiple: false });
 
+  /** Why a search by name gave no suggestions (#2511). The server answers 503 with what to wait
+   *  for, such as the full-text index that is still being built. */
+  const noSuggestions = (e) => (e.status === 503 && e.message && !/^\s*</.test(e.message) ? "Search is not available: " + e.message : "The search for names failed.");
+
   /** The list of the values that the shapes allow for field `f` (#2019), for one value: `ctx`
    *  is a context of forms.js, with `nameOf(iri)`. A resource is given as `{id, label}`. */
   function listed(Forms, f, ctx) {
@@ -436,6 +440,7 @@
       const options = el("datalist", { id: listId });
       const input = el("input", { type: "text", id, list: listId, "aria-label": f.label, value: shown, size: 30, title: iriOf || null,
         placeholder: f.target ? "Find by name" : f.byName ? "Find by name, or an IRI" : "IRI" });
+      const why = el("span", { class: "records-ref-why", role: "status" });
       let found = [];
       let asking = null;
       /** Takes `hit` as the value, or `text` when it is an IRI; otherwise marks the box. */
@@ -466,11 +471,17 @@
           for (const r of found) seen[r.label || r.iri] = (seen[r.label || r.iri] || 0) + 1;
           for (const r of found) r.shown = seen[r.label || r.iri] > 1 ? (r.label || r.iri) + " (" + r.iri + ")" : r.label || r.iri;
           options.replaceChildren(...found.map((r) => el("option", { value: r.shown }, r.iri)));
-        } catch (e) { /* no suggestions */ }
+          why.textContent = "";
+        } catch (e) {
+          if (input.value.trim() !== text) return;
+          found = [];
+          options.replaceChildren();
+          why.textContent = noSuggestions(e);
+        }
       }
       input.addEventListener("input", () => {
         const text = input.value.trim();
-        if (take(text, found.find((r) => r.shown === text))) { clearTimeout(asking); return; }
+        if (take(text, found.find((r) => r.shown === text))) { clearTimeout(asking); why.textContent = ""; return; }
         clearTimeout(asking);
         if (!f.byName || text.length < 2) return;
         asking = setTimeout(() => lookup(text), 250);
@@ -487,7 +498,7 @@
         pending.add(done);
         done.finally(() => pending.delete(done));
       });
-      return el("span", { class: "records-edit-ref" }, input, options);
+      return el("span", { class: "records-edit-ref" }, input, options, why);
     }
 
     /** The key's title of `k`, or the end of an IRI (`<…>`). */
@@ -729,7 +740,7 @@
     ].filter(Boolean).join(" ");
   }
 
-  const api = { open, graphsFor, graphName, graphParam, graphPicker, staysText, recordStays, violations, said, refusedByKey, isRefusal, REFUSED, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField, listed, unlisted, shortName };
+  const api = { open, graphsFor, graphName, graphParam, graphPicker, staysText, recordStays, violations, said, refusedByKey, isRefusal, REFUSED, flagsByKey, notChecked, NOT_CHECKED, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField, listed, unlisted, shortName, noSuggestions };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);

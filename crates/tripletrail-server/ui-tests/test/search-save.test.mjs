@@ -88,7 +88,7 @@ const count = (page) => page.locator("#sb-count");
 /** A link as today's page makes it: the model as JSON in `m`. */
 const link = (m) => base + "/$/ui/search/ds?m=" + encodeURIComponent(JSON.stringify(m));
 const model = async (page) => JSON.parse(new URL(page.url()).searchParams.get("m"));
-const names = (page) => page.locator("#sb-results tbody th.name a").allInnerTexts();
+const names = (page) => page.locator("#sb-results tbody th.sb-name a").allInnerTexts();
 
 test("Save search: a named search reopens with the same results in a new browser", async (t) => {
   const page = await open(t);
