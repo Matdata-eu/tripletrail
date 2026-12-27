@@ -1,0 +1,327 @@
+{
+  "about": "The row rule templates of the Access page (enterprise#329): what each asks and is given, the shape it makes, and what a caller, ex:ann, sees of the data before and after the rule (local names). The UI's tests build each shape and compare the Turtle, the server's tests read it back into the builder's form, and tripletrail-enterprise's tests apply it to the data.",
+  "agent": "http://example.org/ann",
+  "shape": "http://example.org/Rule",
+  "data": "@prefix ex: <http://example.org/> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\nex:p1 a ex:Project ; ex:name \"One\" ; ex:owner ex:ann ; ex:region ex:North ; ex:department \"Track, north\" ; ex:status \"open\" ; ex:releaseDate \"2026-05-01\"^^xsd:date ; ex:publishedAt \"2026-05-01T12:00:00Z\"^^xsd:dateTime ; ex:contactPhone \"111\" ; ex:contactMail \"a@example.org\" .\nex:p2 a ex:Project ; ex:name \"Two\" ; ex:owner ex:bob ; ex:region ex:South ; ex:department \"Signals\" ; ex:status \"planned\" ; ex:releaseDate \"2027-01-01\"^^xsd:date ; ex:publishedAt \"2027-01-01T09:00:00Z\"^^xsd:dateTime ; ex:contactPhone \"222\" .\nex:p3 a ex:Project ; ex:name \"Three\" ; ex:owner ex:bob ; ex:region ex:East ; ex:department \"Power\" ; ex:status \"secret\" ; ex:releaseDate \"2027-01-02\"^^xsd:date ; ex:publishedAt \"2027-01-02T00:00:00Z\"^^xsd:dateTime .\nex:p4 a ex:Project ; ex:name \"Four\" .\nex:p5 a ex:Project ; ex:name \"Five\" ; ex:region ex:North , ex:West ; ex:status \"open\" , \"secret\" .\nex:m1 a ex:Memo ; ex:name \"Not a project\" .\n",
+  "properties": [
+    {
+      "path": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
+      "kind": "iri",
+      "uses": 4
+    },
+    {
+      "path": "http://example.org/name",
+      "kind": "literal",
+      "datatype": "http://www.w3.org/2001/XMLSchema#string",
+      "uses": 3
+    },
+    {
+      "path": "http://example.org/department",
+      "kind": "literal",
+      "datatype": "http://www.w3.org/2001/XMLSchema#string",
+      "uses": 3
+    },
+    {
+      "path": "http://example.org/owner",
+      "kind": "iri",
+      "uses": 3
+    },
+    {
+      "path": "http://example.org/region",
+      "kind": "iri",
+      "uses": 3
+    },
+    {
+      "path": "http://example.org/releaseDate",
+      "kind": "literal",
+      "datatype": "http://www.w3.org/2001/XMLSchema#date",
+      "uses": 3
+    },
+    {
+      "path": "http://example.org/publishedAt",
+      "kind": "literal",
+      "datatype": "http://www.w3.org/2001/XMLSchema#dateTime",
+      "uses": 3
+    },
+    {
+      "path": "http://example.org/status",
+      "kind": "literal",
+      "datatype": "http://www.w3.org/2001/XMLSchema#string",
+      "uses": 3
+    },
+    {
+      "path": "http://example.org/contactPhone",
+      "kind": "literal",
+      "datatype": "http://www.w3.org/2001/XMLSchema#string",
+      "uses": 3
+    },
+    {
+      "path": "http://example.org/contactMail",
+      "kind": "literal",
+      "datatype": "http://www.w3.org/2001/XMLSchema#string",
+      "uses": 3
+    }
+  ],
+  "cases": [
+    {
+      "name": "own records",
+      "template": "own",
+      "given": {
+        "path": [
+          "http://example.org/owner"
+        ],
+        "target": "http://example.org/Project"
+      },
+      "kind": "visibleIf",
+      "turtle": "@prefix ex: <http://example.org/> .\n@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\nex:Rule a sh:NodeShape ;\n  sh:targetClass ex:Project ;\n  sh:property [ sh:path ex:owner ; sh:hasValue sg:requestingAgent ] .\n",
+      "suggests": [
+        "owner",
+        "region"
+      ],
+      "query": "SELECT ?x WHERE { ?x a <http://example.org/Project> }",
+      "before": [
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+        "p5"
+      ],
+      "after": [
+        "p1"
+      ]
+    },
+    {
+      "name": "one region",
+      "template": "area",
+      "given": {
+        "path": [
+          "http://example.org/region"
+        ],
+        "values": [
+          "http://example.org/North"
+        ],
+        "target": "http://example.org/Project"
+      },
+      "kind": "visibleIf",
+      "turtle": "@prefix ex: <http://example.org/> .\n@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\nex:Rule a sh:NodeShape ;\n  sh:targetClass ex:Project ;\n  sh:property [ sh:path ex:region ; sh:hasValue ex:North ] .\n",
+      "suggests": [
+        "department",
+        "region",
+        "name",
+        "owner",
+        "status",
+        "contactPhone",
+        "contactMail"
+      ],
+      "query": "SELECT ?x WHERE { ?x a <http://example.org/Project> }",
+      "before": [
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+        "p5"
+      ],
+      "after": [
+        "p1",
+        "p5"
+      ]
+    },
+    {
+      "name": "two regions",
+      "template": "area",
+      "given": {
+        "path": [
+          "http://example.org/region"
+        ],
+        "values": [
+          "http://example.org/North",
+          "http://example.org/South"
+        ],
+        "target": "http://example.org/Project"
+      },
+      "kind": "visibleIf",
+      "turtle": "@prefix ex: <http://example.org/> .\n@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\nex:Rule a sh:NodeShape ;\n  sh:targetClass ex:Project ;\n  sh:or ( [ sh:property [ sh:path ex:region ; sh:hasValue ex:North ] ] [ sh:property [ sh:path ex:region ; sh:hasValue ex:South ] ] ) .\n",
+      "suggests": null,
+      "query": "SELECT ?x WHERE { ?x a <http://example.org/Project> }",
+      "before": [
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+        "p5"
+      ],
+      "after": [
+        "p1",
+        "p2",
+        "p5"
+      ]
+    },
+    {
+      "name": "departments with a comma in a name",
+      "template": "area",
+      "given": {
+        "path": [
+          "http://example.org/department"
+        ],
+        "values": [
+          "Track, north",
+          "Signals"
+        ],
+        "target": "http://example.org/Project"
+      },
+      "kind": "visibleIf",
+      "turtle": "@prefix ex: <http://example.org/> .\n@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\nex:Rule a sh:NodeShape ;\n  sh:targetClass ex:Project ;\n  sh:or ( [ sh:property [ sh:path ex:department ; sh:hasValue \"Track, north\" ] ] [ sh:property [ sh:path ex:department ; sh:hasValue \"Signals\" ] ] ) .\n",
+      "suggests": null,
+      "query": "SELECT ?x WHERE { ?x a <http://example.org/Project> }",
+      "before": [
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+        "p5"
+      ],
+      "after": [
+        "p1",
+        "p2"
+      ]
+    },
+    {
+      "name": "two statuses",
+      "template": "status",
+      "given": {
+        "path": [
+          "http://example.org/status"
+        ],
+        "values": [
+          "open",
+          "planned"
+        ],
+        "target": "http://example.org/Project"
+      },
+      "kind": "visibleIf",
+      "turtle": "@prefix ex: <http://example.org/> .\n@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\nex:Rule a sh:NodeShape ;\n  sh:targetClass ex:Project ;\n  sh:or ( [ sh:property [ sh:path ex:status ; sh:hasValue \"open\" ] ] [ sh:property [ sh:path ex:status ; sh:hasValue \"planned\" ] ] ) .\n",
+      "suggests": [
+        "status",
+        "name",
+        "department",
+        "owner",
+        "region",
+        "contactPhone",
+        "contactMail"
+      ],
+      "query": "SELECT ?x WHERE { ?x a <http://example.org/Project> }",
+      "before": [
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+        "p5"
+      ],
+      "after": [
+        "p1",
+        "p2",
+        "p5"
+      ]
+    },
+    {
+      "name": "personal data",
+      "template": "personal",
+      "given": {
+        "properties": [
+          "http://example.org/contactPhone",
+          "http://example.org/contactMail"
+        ],
+        "target": "http://example.org/Project"
+      },
+      "kind": "hideProperties",
+      "turtle": "@prefix ex: <http://example.org/> .\n@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\nex:Rule a sh:NodeShape ;\n  sh:targetClass ex:Project ;\n  sh:property [ sh:path ex:contactPhone ], [ sh:path ex:contactMail ] .\n",
+      "suggests": [
+        "contactPhone",
+        "contactMail",
+        "name",
+        "department",
+        "owner",
+        "region",
+        "releaseDate",
+        "publishedAt",
+        "status"
+      ],
+      "query": "SELECT ?x WHERE { <http://example.org/p1> ?x ?o FILTER(STRSTARTS(STR(?x), \"http://example.org/\")) }",
+      "before": [
+        "name",
+        "owner",
+        "region",
+        "department",
+        "status",
+        "releaseDate",
+        "publishedAt",
+        "contactPhone",
+        "contactMail"
+      ],
+      "after": [
+        "name",
+        "owner",
+        "region",
+        "department",
+        "status",
+        "releaseDate",
+        "publishedAt"
+      ]
+    },
+    {
+      "name": "embargo",
+      "template": "embargo",
+      "given": {
+        "path": [
+          "http://example.org/releaseDate"
+        ],
+        "date": "2027-01-01",
+        "target": "http://example.org/Project"
+      },
+      "kind": "visibleIf",
+      "turtle": "@prefix ex: <http://example.org/> .\n@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\nex:Rule a sh:NodeShape ;\n  sh:targetClass ex:Project ;\n  sh:property [ sh:path ex:releaseDate ; sh:minCount 1 ], [ sh:path ex:releaseDate ; sh:maxInclusive \"2027-01-01\"^^xsd:date ] .\n",
+      "suggests": [
+        "releaseDate",
+        "publishedAt"
+      ],
+      "query": "SELECT ?x WHERE { ?x a <http://example.org/Project> }",
+      "before": [
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+        "p5"
+      ],
+      "after": [
+        "p1",
+        "p2"
+      ]
+    },
+    {
+      "name": "embargo on a date and time",
+      "template": "embargo",
+      "given": {
+        "path": [
+          "http://example.org/publishedAt"
+        ],
+        "date": "2027-01-01",
+        "target": "http://example.org/Project"
+      },
+      "kind": "visibleIf",
+      "turtle": "@prefix ex: <http://example.org/> .\n@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\nex:Rule a sh:NodeShape ;\n  sh:targetClass ex:Project ;\n  sh:property [ sh:path ex:publishedAt ; sh:minCount 1 ], [ sh:path ex:publishedAt ; sh:maxInclusive \"2027-01-01T23:59:59.999999Z\"^^xsd:dateTime ] .\n",
+      "suggests": null,
+      "query": "SELECT ?x WHERE { ?x a <http://example.org/Project> }",
+      "before": [
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+        "p5"
+      ],
+      "after": [
+        "p1",
+        "p2"
+      ]
+    }
+  ]
+}

@@ -17,7 +17,11 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const rows = require("../admin/row-rules.js");
-const { examples } = require("./policy-examples.json");
+const templates = require("./policy-templates.json");
+const kinds = (p) => rows.valueKind(templates.properties.find((x) => x.path === p[p.length - 1]));
+// The examples, and the rules that the page's templates make (enterprise#329).
+const examples = [...require("./policy-examples.json").examples, ...templates.cases.map((c, i) => ({
+  name: `template-${i + 1}-${c.template}`, id: templates.shape, kind: c.kind, form: rows.fromTemplate(c.template, c.given) }))];
 const NATIVE = require("../native-terms.json").terms;
 
 const cli = process.env.SPARQL_GUARD_CLI;
@@ -32,7 +36,7 @@ const freePort = () => new Promise((resolve, reject) => {
 
 /** A policy file with one read-only policy whose rule uses the builder's shape. */
 function policyFile(example) {
-  const shape = rows.turtle({ ...example.form, kind: example.kind, id: example.id });
+  const shape = rows.turtle({ ...example.form, kind: example.kind, id: example.id }, kinds);
   assert.strictEqual(rows.nativeRule(example.kind, NATIVE), undefined, example.name);
   return `${shape}
 @prefix sg: <${SG}> .
