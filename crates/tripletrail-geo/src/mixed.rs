@@ -47,8 +47,8 @@ pub struct MixedCrs {
     pattern: OnceLock<String>,
     /// Why its service calls had no rows; `None` when nobody asks.
     empty_calls: Option<Mutex<Vec<EmptyCall>>>,
-    /// What the text of the query already shows.
-    query: OnceLock<String>,
+    /// What the text of the query already shows, each once.
+    query: Mutex<Vec<String>>,
 }
 
 impl MixedCrs {
@@ -98,12 +98,15 @@ impl MixedCrs {
 
     /// Notes what the query's text shows, on one line of ASCII.
     pub fn note_query(&self, text: String) {
-        self.query.get_or_init(|| text);
+        let mut query = self.query.lock_unpoisoned();
+        if !query.contains(&text) {
+            query.push(text);
+        }
     }
 
     /// Whether there is anything to tell.
     pub fn any(&self) -> bool {
-        self.query.get().is_some() || self.from_rows()
+        !self.query.lock_unpoisoned().is_empty() || self.from_rows()
     }
 
     /// Whether anything was noted while rows were evaluated: a kept answer would lose that,
@@ -169,9 +172,8 @@ impl MixedCrs {
                 name(b)
             )
         });
-        let query = self.query.get().cloned();
-        let notes: Vec<String> = [
-            query,
+        let mut notes = self.query.lock_unpoisoned().clone();
+        let from_rows = [
             refused,
             grouped,
             unmeasured,
@@ -180,10 +182,8 @@ impl MixedCrs {
             times,
             self.pattern.get().cloned(),
             self.unused_rules.get().cloned(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        ];
+        notes.extend(from_rows.into_iter().flatten());
         (!notes.is_empty()).then(|| notes.join(" "))
     }
 }
