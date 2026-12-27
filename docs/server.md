@@ -3519,6 +3519,13 @@ the API the access pages use:
   naming the policy). These calls write shapes only: an id the file types as `sg:Policy`, and
   Turtle with a predicate or a type from the `sg:` vocabulary, are refused (422), as is
   removing anything that is not a `sh:NodeShape` of the file. Changing a file that has row rules needs a licence that covers `row-policies`.
+- `POST /$/access/datasets/{name}/check` (TripleTrail Enterprise) says what saving a row rule's shape
+  would refuse, while it is typed: the Turtle view of the Access page calls it. The body is `{"id",
+  "turtle", "kind"}`, with `kind` one of `visibleIf`, `editableIf` and `hideProperties`, and may have
+  the IRI of the `policy` whose file the shape goes into. The answer has `problems`, each with its
+  `line` in the Turtle (from 1, or null for what is on no line, such as a term in another shape that
+  this one uses) and the `message` that saving gives, and the shape's `form` as the listing has it.
+  Text that does not parse has one problem, the first. Nothing is written.
 - `POST /$/access/datasets/{name}/preview` (TripleTrail Enterprise) shows what a change would
   hide from a caller before it is saved. The body: `agent` and `groups` (as explain takes
   them), and the change, `shapes` (`[{"id", "turtle"}]`) and `policy` (as `PUT …/policies`

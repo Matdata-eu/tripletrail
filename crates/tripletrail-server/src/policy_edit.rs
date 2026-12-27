@@ -543,6 +543,11 @@ fn directives(text: &str) -> String {
         .collect()
 }
 
+/// The prefixes and base that a policy file declares, each on lines of its own.
+pub(crate) fn file_directives(text: &str) -> String {
+    directives(text)
+}
+
 /// Turtle for a predicate: `a` for `rdf:type`.
 fn predicate(p: &str, prefixes: &[(String, String)]) -> String {
     if p == format!("{RDF}type") {

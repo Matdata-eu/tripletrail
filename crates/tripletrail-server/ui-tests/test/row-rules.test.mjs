@@ -416,3 +416,171 @@ test("the Access pages say what they are for, with the guide's chapter (#1222)",
   assert.match(await page.locator("#access-intro").textContent(), /this dataset's graphs/);
   assert.equal(await page.locator("#access-intro a").getAttribute("href"), "https://docs.tripletrail.eu/guide/12-access-control");
 });
+
+/** The Turtle view, open. */
+async function openTurtle(rows) {
+  const area = rows.getByLabel("The shape's Turtle");
+  if (!(await area.isVisible())) await rows.locator("summary", { hasText: "Turtle" }).click();
+  return area;
+}
+
+test("what cannot be saved is marked on its line in the Turtle view while typing (enterprise#332)", async (t) => {
+  const page = await open(t);
+  // The open build refuses every row rule without saying where, so the refusal of a term is
+  // answered here as an enterprise server does (tests/auth.rs has it for real).
+  await page.route("**/$/access/datasets/ds/check", async (route) => {
+    const { turtle, kind } = route.request().postDataJSON();
+    assert.equal(kind, "visibleIf");
+    const line = turtle.split("\n").findIndex((l) => l.includes("sh:closed")) + 1;
+    if (line) return route.fulfill({ json: { form: null, problems: [{ line, message: "sh:closed is not in the SHACL subset of row rules" }] } });
+    const response = await route.fetch();
+    const answer = await response.json();
+    return route.fulfill({ json: { ...answer, problems: answer.problems.filter((p) => p.line) } });
+  });
+  await page.goto(base + "/$/ui/access/ds");
+  const rows = page.locator(".access-rows");
+  await rows.getByText("Add or change a row rule").click();
+  await useShape(rows, "NorthStaffOrMyself");
+  await rows.getByRole("button", { name: "Open in the builder" }).click();
+  const area = await openTurtle(rows);
+  const mark = rows.locator(".access-mark");
+  const said = rows.locator(".access-problems");
+  assert.equal(await mark.count(), 0);
+
+  // A term that row rules do not support.
+  const good = await area.inputValue();
+  const lines = good.trimEnd().replace(/\.$/, ";\n    sh:closed true .");
+  await area.fill(lines);
+  await mark.waitFor();
+  const n = lines.split("\n").findIndex((l) => l.includes("sh:closed")) + 1;
+  assert.match(await mark.innerText(), /sh:closed is not in the SHACL subset/);
+  await said.getByRole("button", { name: `Line ${n}` }).waitFor();
+  assert.equal(await area.getAttribute("aria-invalid"), "true");
+  // The mark is beside that line, after its text.
+  const at = await rows.evaluate((el, line) => {
+    const box = el.querySelector(".access-editor textarea").getBoundingClientRect();
+    const mark = el.querySelector(".access-mark").getBoundingClientRect();
+    return Math.round(mark.top - (box.top + 1 + 8 + (line - 1) * 18));
+  }, n);
+  assert.ok(Math.abs(at) <= 1, `off by ${at}px`);
+  await said.getByRole("button", { name: `Line ${n}` }).click();
+  assert.equal(await area.evaluate((a) => a.value.slice(a.selectionStart, a.selectionEnd).trim()), "sh:closed true .");
+
+  // Text that does not parse, with the server's own answer: the line as typed.
+  await area.fill(good.replace("sh:targetClass", "sh:targetClass ;;"));
+  const broken = good.split("\n").findIndex((l) => l.includes("sh:targetClass")) + 1;
+  await said.getByText("The Turtle does not parse:").waitFor();
+  await said.getByRole("button", { name: `Line ${broken}`, exact: true }).waitFor();
+
+  // Repaired: no mark is left.
+  await area.fill(good);
+  await page.waitForFunction(() => !document.querySelector(".access-problems").textContent && !document.querySelector(".access-mark"));
+  await page.waitForFunction(() => document.querySelector(".access-editor textarea").getAttribute("aria-invalid") === "false");
+});
+
+test("typing in a policy of 1,000 lines stays smooth (enterprise#332)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/access/ds");
+  const rows = page.locator(".access-rows");
+  await rows.getByText("Add or change a row rule").click();
+  await useShape(rows, "NorthStaffOrMyself");
+  await rows.getByRole("button", { name: "Open in the builder" }).click();
+  const area = await openTurtle(rows);
+  const many = Array.from({ length: 1000 }, (_, i) => `    sh:property [ sh:path <http://example.org/p${i}> ; sh:minCount 1 ] ;`).join("\n");
+  await area.fill((await area.inputValue()).replace(/(a sh:NodeShape ;)/, `$1\n${many}`) + "\n# ");
+  await area.press("Control+End");
+  // What the page adds to a key, next to a plain text field of the same text: the median of 40.
+  const [ours, plain] = await area.evaluate((a) => {
+    const key = (field) => {
+      const times = [];
+      for (let i = 0; i < 40; i++) {
+        const from = performance.now();
+        field.setRangeText("x", field.value.length, field.value.length, "end");
+        field.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        field.getBoundingClientRect();
+        times.push(performance.now() - from);
+      }
+      return times.sort((x, y) => x - y)[20];
+    };
+    const other = a.cloneNode();
+    other.value = a.value;
+    a.closest(".access-builder").append(other);
+    const both = [key(a), key(other)];
+    other.remove();
+    return both;
+  });
+  assert.ok(ours < plain + 8, `${ours} ms for a key, ${plain} ms in a plain field`);
+});
+
+test("the constructs that only the Turtle view took have forms (enterprise#332)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/access/ds");
+  const rows = page.locator(".access-rows");
+  await rows.getByText("Add or change a row rule").click();
+  const set = async (label, value) => { const f = rows.getByLabel(label, { exact: true }); await f.fill(value); await f.press("Tab"); };
+  await rows.getByLabel("Class").selectOption({ label: "only the resources I name" });
+  assert.equal(await rows.getByRole("button", { name: "Save rule" }).isDisabled(), true);
+  await set("Resources the rule is about", "http://example.org/id/1\nhttp://example.org/id/2");
+  await rows.getByRole("button", { name: "Add condition", exact: true }).click();
+  await set("condition 1: property", "^http://example.org/manages");
+  await rows.getByLabel("condition 1: test").selectOption("agent");
+  await rows.getByRole("button", { name: "Add condition", exact: true }).click();
+  await set("condition 2: property", "http://example.org/level");
+  await rows.getByLabel("condition 2: test").selectOption("from");
+  await set("condition 2: value", "2");
+  await rows.getByRole("button", { name: 'Add a "none of" group' }).click();
+  await set("none of condition 1: property", "http://example.org/code");
+  await rows.getByLabel("none of condition 1: test").selectOption("pattern");
+  await set("none of condition 1: value", "^BE\\d+");
+  await rows.getByText("leaves those out too").waitFor();
+  await rows.getByRole("button", { name: "Add another shape to meet" }).click();
+  await rows.getByText("Choose the shape that a resource must also meet").waitFor();
+  await rows.getByLabel("shape 1", { exact: true }).selectOption({ label: "NorthStaffOrMyself" });
+  await openTurtle(rows);
+  const built = await rows.getByLabel("The shape's Turtle").inputValue();
+  for (const part of ["sh:targetNode <http://example.org/id/1>, <http://example.org/id/2>", "[ sh:inversePath <http://example.org/manages> ]", "sh:minInclusive 2", 'sh:pattern "^BE\\\\d+"', "sh:not [ sh:property [", `sh:node <${north.id}>`]) assert.ok(built.includes(part), `${part} in ${built}`);
+
+  // Saved in the policy file, and opened again: the same fields. The open build saves the
+  // shape alone, and no rule with it.
+  const id = built.match(/<([^>]+)> a sh:NodeShape/)[1];
+  const saved = await page.request.put(`${base}/$/access/datasets/ds/shapes`, { headers: { Authorization: "Bearer admin-secret" }, data: { id, turtle: built } });
+  assert.ok(saved.ok(), await saved.text());
+  await page.reload();
+  await rows.getByText("Add or change a row rule").click();
+  await useShape(rows, id.replace(/^.*[/#:]/, ""));
+  await rows.getByRole("button", { name: "Open in the builder" }).click();
+  assert.equal(await rows.getByLabel("Resources the rule is about").inputValue(), "http://example.org/id/1\nhttp://example.org/id/2");
+  assert.equal(await rows.getByLabel("condition 1: property", { exact: true }).inputValue(), "^http://example.org/manages");
+  assert.equal(await rows.getByLabel("none of condition 1: value").inputValue(), "^BE\\d+");
+  await openTurtle(rows);
+  assert.equal(describe(await rows.getByLabel("The shape's Turtle").inputValue(), id), describe(built, id));
+  // Changed, without the Turtle view.
+  await set("condition 2: value", "3");
+  assert.match(await rows.getByLabel("The shape's Turtle").inputValue(), /sh:minInclusive 3/);
+});
+
+test("a rule with a construct the builder does not know opens as Turtle, unchanged (enterprise#332)", async (t) => {
+  const page = await open(t);
+  // The open build takes no policy with a row rule: the answer has one.
+  const rule = { rule: "sg:visibleIf", shape: "https://example.org/rail/policy/InNorth" };
+  await page.route("**/$/access", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    for (const d of json.datasets) for (const p of d.policies) p.rowRules = [rule];
+    return route.fulfill({ response, json });
+  });
+  await page.goto(base + "/$/ui/access/ds");
+  const rows = page.locator(".access-rows");
+  await rows.locator("tr", { hasText: "InNorth" }).getByRole("button", { name: "Edit" }).click();
+  await rows.getByText("The builder has no form for all of this shape").waitFor();
+  const area = rows.getByLabel("The shape's Turtle");
+  const { shapes } = await (await page.request.get(`${base}/$/access/datasets/ds/shapes`, { headers: { Authorization: "Bearer admin-secret" } })).json();
+  const kept = shapes.find((s) => s.id === rule.shape);
+  assert.equal(kept.form, null);
+  assert.equal(await area.inputValue(), kept.turtle);
+  // No field of the builder that could write over it, also after another choice.
+  assert.equal(await rows.getByLabel("Class").count(), 0);
+  await rows.getByLabel("Rule", { exact: true }).selectOption("editableIf");
+  assert.equal(await area.inputValue(), kept.turtle);
+  assert.equal(await rows.getByLabel("Class").count(), 0);
+});

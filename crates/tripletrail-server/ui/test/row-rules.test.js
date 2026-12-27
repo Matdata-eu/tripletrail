@@ -117,6 +117,37 @@ for (const example of EXAMPLES) {
   });
 }
 
+// enterprise#332: the constructs that only the Turtle view took before.
+for (const example of require("./policy-forms.json").examples) {
+  test(`the builder writes "${example.name}" as Turtle`, () => {
+    const built = rows.turtle({ ...example.form, kind: example.kind, id: example.id });
+    assert.strictEqual(described(built, example.id), described(example.turtle, example.id));
+  });
+}
+
+test("what is not filled in yet is said, and never makes a wider rule", () => {
+  const rule = { kind: "visibleIf", id: EX + "S", target: EX + "C", conditions: [{ path: [EX + "p"], op: "exists" }], anyOf: [] };
+  assert.throws(() => rows.turtle({ ...rule, nodes: [""] }), /Choose the shape/);
+  assert.throws(() => rows.turtle({ ...rule, noneOf: [{ path: [EX + "p"], op: "pattern", value: " " }] }), /needs a pattern/);
+  assert.throws(() => rows.turtle({ ...rule, conditions: [{ path: [EX + "p"], op: "node", value: "" }] }), /Choose the shape/);
+  assert.throws(() => rows.turtle({ kind: "hideProperties", id: EX + "S", target: "", byNodes: true, targetNodes: [], properties: [EX + "p"] }), /Name the resources/);
+});
+
+test("a day as a bound of dates and times goes by its first or its last moment", () => {
+  const at = (op) => rows.turtle({ kind: "visibleIf", id: EX + "S", target: EX + "C", conditions: [{ path: [EX + "p"], op, value: "2027-01-31" }] }, () => "dateTime").match(/sh:(\w+) "([^"]+)"/).slice(1).join(" ");
+  assert.strictEqual(at("from"), "minInclusive 2027-01-31T00:00:00Z");
+  assert.strictEqual(at("below"), "maxExclusive 2027-01-31T00:00:00Z");
+  assert.strictEqual(at("above"), "minExclusive 2027-01-31T23:59:59.999999Z");
+  assert.strictEqual(at("upTo"), "maxInclusive 2027-01-31T23:59:59.999999Z");
+});
+
+test('"none of" with a test that a missing value passes is told', () => {
+  const none = (op) => rows.failsWithoutValue({ noneOf: [{ path: [EX + "p"], op, value: "x" }] });
+  assert.ok(none("pattern") && none("upTo") && none("node"));
+  assert.strictEqual(none("equals"), undefined);
+  assert.strictEqual(none("exists"), undefined);
+});
+
 test('an "any of" group needs a condition, and is a sh:or next to the other conditions', () => {
   const rule = { kind: "visibleIf", id: EX + "S", target: EX + "C", conditions: [], anyOf: [[]] };
   assert.throws(() => rows.turtle(rule), /"any of" group needs a condition/);

@@ -5,13 +5,17 @@
 //
 // A rule: { kind: "visibleIf" | "editableIf" | "hideProperties", id (the shape's IRI), target
 // (a class IRI, or "" for every resource, hideProperties only), conditions: [{ path: [IRI…]
-// (a sequence path when longer than one), op, value, valueKind? }], anyOf: [[condition…]…],
-// properties: [IRI…] (hideProperties) }. A resource meets the rule when it meets every
-// condition and, in each "any of" group (sh:or, enterprise#119), one condition or more.
+// (a sequence path when longer than one; `^IRI` is a step taken backwards), op, value,
+// valueKind? }], anyOf: [[condition…]…], noneOf?: [condition…], nodes?: [shape IRI…],
+// targetNodes?: [IRI…] (in place of a class), properties: [IRI…] (hideProperties) }. A resource
+// meets the rule when it meets every condition and shape of `nodes`, in each "any of" group
+// (sh:or, enterprise#119) one condition or more, and no condition of `noneOf` (sh:not).
 //
 // Operators: "agent" (the value is the requesting user: sg:requestingAgent), "equals" (one
 // value), "in" (values separated by commas or new lines), "upTo" (a date, number or text that
-// is at most the value), "exists", "absent". `valueKind` says how to write the value, as the
+// is at most the value), "from" (at least), "below" and "above" (without the value itself),
+// "pattern" (a regular expression finds a match), "node" (every value meets a shape of the
+// policy file), "exists", "absent". `valueKind` says how to write the value, as the
 // server reads it from a saved shape: "iri", "literal" (a number or boolean as written, else
 // text), "string" (always text, for codes such as "25", #901), "date" or "dateTime"; without
 // it the data's word (`kinds`) or the value's look decides.
@@ -31,6 +35,11 @@
     // `loose`: SHACL lets a resource with no value for the property pass too.
     { op: "in", label: "is one of", value: true, loose: true },
     { op: "upTo", label: "is at most, or on or before", value: true, loose: true },
+    { op: "from", label: "is at least, or on or after", value: true, loose: true },
+    { op: "below", label: "is less than, or before", value: true, loose: true },
+    { op: "above", label: "is more than, or after", value: true, loose: true },
+    { op: "pattern", label: "matches the pattern", value: true, loose: true },
+    { op: "node", label: "meets the shape", value: true, loose: true },
     { op: "exists", label: "has a value", value: false },
     { op: "absent", label: "has no value", value: false },
   ];
@@ -71,7 +80,8 @@
   function path(p) {
     const steps = (Array.isArray(p) ? p : [p]).map((s) => String(s).trim()).filter(Boolean);
     if (!steps.length) throw new Error("A condition needs a property");
-    return steps.length === 1 ? iri(steps[0]) : `( ${steps.map(iri).join(" ")} )`;
+    const step = (s) => (s.startsWith("^") ? `[ sh:inversePath ${iri(s.slice(1))} ]` : iri(s));
+    return steps.length === 1 ? step(steps[0]) : `( ${steps.map(step).join(" ")} )`;
   }
 
   function condition(c, kinds) {
@@ -88,15 +98,30 @@
         if (!vs.length) throw new Error("A condition needs one value or more");
         return `[ ${p} ; sh:in ( ${vs.map((v) => value(v, kind)).join(" ")} ) ]`;
       }
-      case "upTo": {
+      case "upTo":
+      case "from":
+      case "below":
+      case "above": {
         const v = String(c.value ?? "").trim();
         if (v === "") throw new Error("A condition needs a value");
-        if (kind === "iri") throw new Error("Only a date, a number or text can be at most a value");
+        if (kind === "iri") throw new Error("Only a date, a number or text can be more or less than a value");
         // What looks like a date is one, unless the data or the saved shape says otherwise.
-        // A whole day, compared with dates and times: up to its last moment, in UTC.
-        if (kind === "dateTime" && DAY.test(v)) return `[ ${p} ; sh:maxInclusive ${value(v + "T23:59:59.999999Z", kind)} ]`;
+        const bound = { upTo: "sh:maxInclusive", from: "sh:minInclusive", below: "sh:maxExclusive", above: "sh:minExclusive" }[c.op];
+        // A whole day, compared with dates and times: "up to" and "after" it go by its last
+        // moment, "from" and "before" it by its first, in UTC.
+        if (kind === "dateTime" && DAY.test(v) && (c.op === "upTo" || c.op === "above")) return `[ ${p} ; ${bound} ${value(v + "T23:59:59.999999Z", kind)} ]`;
         const guess = !c.valueKind && (!kind || kind === "literal") && DATE.test(v);
-        return `[ ${p} ; sh:maxInclusive ${value(v, guess ? "date" : kind || "literal")} ]`;
+        return `[ ${p} ; ${bound} ${value(v, guess ? "date" : kind || "literal")} ]`;
+      }
+      case "pattern": {
+        const v = String(c.value ?? "").trim();
+        if (v === "") throw new Error("A condition needs a pattern");
+        return `[ ${p} ; sh:pattern ${JSON.stringify(v)} ]`;
+      }
+      case "node": {
+        const v = String(c.value ?? "").trim();
+        if (v === "") throw new Error("Choose the shape that the values meet");
+        return `[ ${p} ; sh:node ${iri(v)} ]`;
       }
       case "exists": return `[ ${p} ; sh:minCount 1 ]`;
       case "absent": return `[ ${p} ; sh:maxCount 0 ]`;
@@ -111,8 +136,12 @@
    */
   function turtle(rule, kinds) {
     const lines = [];
+    const nodes = (rule.targetNodes || []).filter(Boolean);
+    // Asked for by name but none named: never a rule about every resource.
+    if (rule.byNodes && !nodes.length) throw new Error("Name the resources the rule is about");
     if (rule.target) lines.push(`sh:targetClass ${iri(rule.target)}`);
-    else if (rule.kind !== "hideProperties") throw new Error("Choose the class the rule is about");
+    else if (nodes.length) lines.push(`sh:targetNode ${nodes.map(iri).join(", ")}`);
+    else if (rule.kind !== "hideProperties") throw new Error("Choose the class or the resources the rule is about");
     if (rule.kind === "hideProperties") {
       const props = (rule.properties || []).filter(Boolean);
       if (!props.length) throw new Error("Choose the properties to hide");
@@ -120,7 +149,10 @@
     } else {
       const conditions = rule.conditions || [];
       const groups = rule.anyOf || [];
-      if (!conditions.length && !groups.length) throw new Error("Add a condition");
+      const none = rule.noneOf || [];
+      const shapes = rule.nodes || [];
+      if (shapes.some((s) => !s)) throw new Error("Choose the shape that a resource must also meet");
+      if (!conditions.length && !groups.length && !none.length && !shapes.length) throw new Error("Add a condition");
       for (const c of conditions) lines.push(`sh:property ${condition(c, kinds)}`);
       // An "any of" group: each condition a node shape of the sh:or list, as sparql-guard
       // writes them (`sh:or ( [ sh:property … ] [ sh:property … ] )`).
@@ -128,6 +160,8 @@
         if (!group.length) throw new Error('An "any of" group needs a condition');
         lines.push(`sh:or ( ${group.map((c) => `[ sh:property ${condition(c, kinds)} ]`).join(" ")} )`);
       }
+      for (const c of none) lines.push(`sh:not [ sh:property ${condition(c, kinds)} ]`);
+      for (const s of shapes) lines.push(`sh:node ${iri(s)}`);
     }
     const head = `@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <${SG}> .\n\n${iri(rule.id)} a sh:NodeShape`;
     return `${head} ;\n    ${lines.join(" ;\n    ")} .\n`;
@@ -239,7 +273,11 @@
     return [...all, ...(rule.anyOf || []).flat()].find((c) => c.path.length && loose(c) && !asked(all, c));
   }
 
-  const api = { KINDS, OPS, TEMPLATES, turtle, shapeId, withRule, withoutRule, isIri, nativeRule, valueKind, suggested, fromTemplate, passesWithoutValue };
+  /** The first "none of" condition that holds for a resource without a value for its property,
+   *  which the rule so leaves out, or undefined. */
+  const failsWithoutValue = (rule) => (rule.noneOf || []).find((c) => c.path.length && OPS.some((o) => o.op === c.op && o.loose));
+
+  const api = { failsWithoutValue, KINDS, OPS, TEMPLATES, turtle, shapeId, withRule, withoutRule, isIri, nativeRule, valueKind, suggested, fromTemplate, passesWithoutValue };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRowRules = api;
 })(typeof window !== "undefined" ? window : globalThis);

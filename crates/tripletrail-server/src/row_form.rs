@@ -2,12 +2,15 @@
 //! `ui/admin/row-rules.js`'s `turtle()` turns back into the same graph. A shape outside the subset the
 //! builder writes has no form, and the page shows it only as Turtle.
 //!
-//! The subset: a node shape with at most one `sh:targetClass`, then either property shapes
-//! with only a path (properties to hide) or conditions: property shapes (all of them must hold)
-//! and `sh:or` lists of `[ sh:property … ]` ("any of" groups). A condition is a path (an IRI, or
-//! a list of two IRIs or more) with one of `sh:hasValue sg:requestingAgent` (agent),
-//! `sh:hasValue` (equals), `sh:in` (in), `sh:maxInclusive` (up to), `sh:minCount 1` (exists) or
-//! `sh:maxCount 0` (absent).
+//! The subset: a node shape with at most one `sh:targetClass`, or with `sh:targetNode`s, then
+//! either property shapes with only a path (properties to hide) or conditions: property shapes
+//! (all of them must hold), `sh:or` lists of `[ sh:property … ]` ("any of" groups), `sh:not
+//! [ sh:property … ]` ("none of") and `sh:node` with a named shape (also meets). A condition is a
+//! path (a step, or a list of two steps or more; a step is an IRI or `[ sh:inversePath … ]` of one,
+//! which the form writes `^IRI`) with one of `sh:hasValue sg:requestingAgent` (agent),
+//! `sh:hasValue` (equals), `sh:in` (in), `sh:maxInclusive` (up to), `sh:minInclusive` (from),
+//! `sh:maxExclusive` (below), `sh:minExclusive` (above), `sh:pattern` (pattern), `sh:node` with a
+//! named shape (node), `sh:minCount 1` (exists) or `sh:maxCount 0` (absent).
 
 use crate::policy::SG;
 use serde_json::{Value, json};
@@ -18,8 +21,8 @@ const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 
 /// The builder's form of the shape `id`, from `triples` (those about it and the blank nodes
-/// under it): `{target, conditions, anyOf, properties}`, or `None` when the builder could not
-/// write it back as it is.
+/// under it): `{target, conditions, anyOf, properties}`, with `targetNodes`, `noneOf` and
+/// `nodes` when it has them, or `None` when the builder could not write it back as it is.
 pub(crate) fn form(id: &str, triples: &[Triple]) -> Option<Value> {
     let about = |s: NamedOrBlankNode| triples.iter().filter(move |t| t.subject == s);
     let shape = NamedOrBlankNode::NamedNode(tripletrail::oxigraph::model::NamedNode::new(id).ok()?);
@@ -28,6 +31,22 @@ pub(crate) fn form(id: &str, triples: &[Triple]) -> Option<Value> {
     let mut hidden = Vec::new();
     let mut conditions = Vec::new();
     let mut any_of = Vec::new();
+    let mut target_nodes = Vec::new();
+    let mut none_of = Vec::new();
+    let mut nodes = Vec::new();
+    // The condition of `[ sh:property … ]`.
+    let only_condition = |node: &Term| {
+        let mut inner = triples.iter().filter({
+            let node = blank(node)?;
+            move |t| t.subject == node
+        });
+        let (Some(p), None) = (inner.next(), inner.next()) else {
+            return None;
+        };
+        (p.predicate.as_str() == format!("{SH}property"))
+            .then(|| condition(&p.object, triples))
+            .flatten()
+    };
     for t in about(shape.clone()) {
         match t.predicate.as_str().strip_prefix(SH) {
             _ if t.predicate.as_str() == format!("{RDF}type") => {
@@ -37,18 +56,14 @@ pub(crate) fn form(id: &str, triples: &[Triple]) -> Option<Value> {
                 }
             }
             Some("targetClass") if target.is_none() => target = Some(iri(&t.object)?),
+            Some("targetNode") => target_nodes.push(iri(&t.object)?),
+            Some("not") => none_of.push(only_condition(&t.object)?),
+            Some("node") => nodes.push(iri(&t.object)?),
             Some("property") => properties.push(&t.object),
             Some("or") => {
                 let mut group = Vec::new();
                 for member in list(&t.object, triples)? {
-                    let mut inner = about(blank(member)?);
-                    let (Some(p), None) = (inner.next(), inner.next()) else {
-                        return None;
-                    };
-                    if p.predicate.as_str() != format!("{SH}property") {
-                        return None;
-                    }
-                    group.push(condition(&p.object, triples)?);
+                    group.push(only_condition(member)?);
                 }
                 if group.is_empty() {
                     return None;
@@ -69,17 +84,34 @@ pub(crate) fn form(id: &str, triples: &[Triple]) -> Option<Value> {
         }
     }
     // Properties to hide, or conditions: the builder writes one or the other, and conditions
-    // need a class.
-    let some_conditions = !conditions.is_empty() || !any_of.is_empty();
-    if hidden.is_empty() == !some_conditions || (some_conditions && target.is_none()) {
+    // need a class or resources. It asks for a class or for resources, not for both.
+    let some_conditions = [&conditions, &any_of, &none_of]
+        .iter()
+        .any(|l| !l.is_empty())
+        || !nodes.is_empty();
+    let named = !target_nodes.is_empty();
+    if hidden.is_empty() == !some_conditions
+        || (some_conditions && target.is_none() && !named)
+        || (target.is_some() && named)
+    {
         return None;
     }
-    Some(json!({
+    let mut form = json!({
         "target": target.unwrap_or_default(),
         "conditions": conditions,
         "anyOf": any_of,
         "properties": hidden,
-    }))
+    });
+    if named {
+        form["targetNodes"] = json!(target_nodes);
+    }
+    if !none_of.is_empty() {
+        form["noneOf"] = json!(none_of);
+    }
+    if !nodes.is_empty() {
+        form["nodes"] = json!(nodes);
+    }
+    Some(form)
 }
 
 /// A condition from a property shape: `{path, op, value?, valueKind?}`.
@@ -90,7 +122,10 @@ fn condition(node: &Term, triples: &[Triple]) -> Option<Value> {
     for t in triples.iter().filter(|t| t.subject == node) {
         match t.predicate.as_str().strip_prefix(SH)? {
             "path" if path.is_none() => path = Some(path_of(&t.object, triples)?),
-            "hasValue" | "in" | "maxInclusive" | "minCount" | "maxCount" if test.is_none() => {
+            "hasValue" | "in" | "maxInclusive" | "minInclusive" | "maxExclusive"
+            | "minExclusive" | "pattern" | "node" | "minCount" | "maxCount"
+                if test.is_none() =>
+            {
                 test = Some(t)
             }
             _ => return None,
@@ -106,9 +141,30 @@ fn condition(node: &Term, triples: &[Triple]) -> Option<Value> {
             let (value, kind, _) = value(v)?;
             Some(json!({ "path": path, "op": "equals", "value": value, "valueKind": kind }))
         }
-        ("maxInclusive", v @ Term::Literal(_)) => {
+        (
+            bound @ ("maxInclusive" | "minInclusive" | "maxExclusive" | "minExclusive"),
+            v @ Term::Literal(_),
+        ) => {
             let (value, kind, _) = value(v)?;
-            Some(json!({ "path": path, "op": "upTo", "value": value, "valueKind": kind }))
+            let op = match bound {
+                "maxInclusive" => "upTo",
+                "minInclusive" => "from",
+                "maxExclusive" => "below",
+                _ => "above",
+            };
+            Some(json!({ "path": path, "op": op, "value": value, "valueKind": kind }))
+        }
+        // The page trims what is typed, so a pattern with spaces around it stays as Turtle.
+        ("pattern", Term::Literal(l))
+            if l.datatype().as_str() == format!("{XSD}string")
+                && !l.value().is_empty()
+                && l.value().trim().trim_matches('\u{feff}') == l.value()
+                && !l.value().contains(['\n', '\r']) =>
+        {
+            Some(json!({ "path": path, "op": "pattern", "value": l.value() }))
+        }
+        ("node", Term::NamedNode(n)) => {
+            Some(json!({ "path": path, "op": "node", "value": n.as_str() }))
         }
         ("in", list_head) => {
             let values = list(list_head, triples)?
@@ -241,14 +297,29 @@ fn blank(term: &Term) -> Option<NamedOrBlankNode> {
     }
 }
 
-/// A path: one IRI, or a sequence of two IRIs or more.
-fn path_of(term: &Term, triples: &[Triple]) -> Option<Value> {
+/// A step of a path: an IRI, or `^` and an IRI for `[ sh:inversePath … ]`.
+fn step(term: &Term, triples: &[Triple]) -> Option<String> {
     if let Some(one) = iri(term) {
+        return Some(one);
+    }
+    let node = blank(term)?;
+    let mut inner = triples.iter().filter(|t| t.subject == node);
+    let (Some(t), None) = (inner.next(), inner.next()) else {
+        return None;
+    };
+    (t.predicate.as_str() == format!("{SH}inversePath"))
+        .then(|| iri(&t.object).map(|i| format!("^{i}")))
+        .flatten()
+}
+
+/// A path: one step, or a sequence of two steps or more.
+fn path_of(term: &Term, triples: &[Triple]) -> Option<Value> {
+    if let Some(one) = step(term, triples) {
         return Some(json!([one]));
     }
     let steps = list(term, triples)?
         .into_iter()
-        .map(iri)
+        .map(|t| step(t, triples))
         .collect::<Option<Vec<_>>>()?;
     (steps.len() > 1).then(|| json!(steps))
 }
@@ -303,6 +374,19 @@ mod tests {
         }
     }
 
+    /// The constructs that only the Turtle view took before enterprise#332, as the page's tests
+    /// write them.
+    #[test]
+    fn every_construct_of_the_builder_reads_back() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../ui/test/policy-forms.json")).unwrap();
+        for e in fixture["examples"].as_array().unwrap() {
+            let id = e["id"].as_str().unwrap();
+            let got = form_of(e["turtle"].as_str().unwrap(), id);
+            assert_eq!(got.as_ref(), Some(&e["form"]), "{}", e["name"]);
+        }
+    }
+
     #[test]
     fn a_shape_the_builder_cannot_write_back_has_no_form() {
         let head = "@prefix sh: <http://www.w3.org/ns/shacl#> .
@@ -319,7 +403,15 @@ mod tests {
             "rdfs:label \"Rule\" ; sh:property [ sh:path ex:a ; sh:minCount 1 ]",
             "sh:property [ sh:path ex:a ; sh:minCount 2 ]",
             "sh:property [ sh:path ex:a ; sh:hasValue ex:x ; sh:message \"m\" ]",
-            "sh:property [ sh:path [ sh:inversePath ex:a ] ; sh:minCount 1 ]",
+            "sh:property [ sh:path [ sh:zeroOrMorePath ex:a ] ; sh:minCount 1 ]",
+            "sh:property [ sh:path [ sh:inversePath ( ex:a ex:b ) ] ; sh:minCount 1 ]",
+            "sh:property [ sh:path ex:a ; sh:pattern \"a\" ; sh:flags \"i\" ]",
+            "sh:property [ sh:path ex:a ; sh:node [ sh:property [ sh:path ex:b ; sh:minCount 1 ] ] ]",
+            "sh:property [ sh:path ex:a ; sh:minInclusive 1 ; sh:maxInclusive 2 ]",
+            "sh:not [ sh:property [ sh:path ex:a ; sh:minCount 1 ], [ sh:path ex:b ; sh:minCount 1 ] ]",
+            "sh:not ex:T",
+            "sh:node [ sh:property [ sh:path ex:a ; sh:minCount 1 ] ]",
+            "sh:targetNode ex:a ; sh:property [ sh:path ex:a ; sh:minCount 1 ]",
             "sh:property [ sh:path ( ex:a ) ; sh:minCount 1 ]",
             "sh:or ( [ sh:property [ sh:path ex:a ; sh:minCount 1 ] ; sh:minCount 1 ] )",
             "sh:or ( )",

@@ -244,6 +244,7 @@ feature, `row-policies` in a licence (#818).
   without Turtle: from a template (own records, by organisation or region, by status, hide
   personal data, embargo until a date), a class and conditions on its properties, or
   a copy of one of the dataset's own shapes, which says when that shape has changed since,
+  or from Turtle, where what row rules do not support is marked while you type,
   with a preview of what a caller would see before the rule is saved (see the guide's
   [chapter 12](guide/12-access-control.md#try-a-rule-before-you-save-it)). The preview works
   without a licence; saving needs one, as above.

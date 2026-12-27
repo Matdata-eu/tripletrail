@@ -1,0 +1,295 @@
+{
+  "about": "Constructs of row rule shapes besides those of sparql-guard's examples (enterprise#332), each with the builder's form of it. The UI's tests write each form as Turtle and compare; the server's tests read each Turtle and compare the form.",
+  "examples": [
+    {
+      "name": "not: none of these",
+      "id": "https://example.org/policy/Rule1",
+      "kind": "visibleIf",
+      "turtle": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\n<https://example.org/policy/Rule1> a sh:NodeShape ;\n    sh:targetClass <https://example.org/vocab#Asset> ;\n    sh:property [ sh:path <https://example.org/vocab#region> ; sh:minCount 1 ] ;\n    sh:not [ sh:property [ sh:path <https://example.org/vocab#status> ; sh:hasValue \"draft\" ] ] ;\n    sh:not [ sh:property [ sh:path <https://example.org/vocab#secret> ; sh:minCount 1 ] ] .\n",
+      "form": {
+        "target": "https://example.org/vocab#Asset",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/vocab#region"
+            ],
+            "op": "exists"
+          }
+        ],
+        "anyOf": [],
+        "properties": [],
+        "noneOf": [
+          {
+            "path": [
+              "https://example.org/vocab#status"
+            ],
+            "op": "equals",
+            "value": "draft",
+            "valueKind": "literal"
+          },
+          {
+            "path": [
+              "https://example.org/vocab#secret"
+            ],
+            "op": "exists"
+          }
+        ]
+      }
+    },
+    {
+      "name": "not alone",
+      "id": "https://example.org/policy/Rule2",
+      "kind": "visibleIf",
+      "turtle": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\n<https://example.org/policy/Rule2> a sh:NodeShape ;\n    sh:targetClass <https://example.org/vocab#Asset> ;\n    sh:not [ sh:property [ sh:path <https://example.org/vocab#owner> ; sh:hasValue sg:requestingAgent ] ] .\n",
+      "form": {
+        "target": "https://example.org/vocab#Asset",
+        "conditions": [],
+        "anyOf": [],
+        "properties": [],
+        "noneOf": [
+          {
+            "path": [
+              "https://example.org/vocab#owner"
+            ],
+            "op": "agent"
+          }
+        ]
+      }
+    },
+    {
+      "name": "node: also meets a shape",
+      "id": "https://example.org/policy/Rule3",
+      "kind": "visibleIf",
+      "turtle": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\n<https://example.org/policy/Rule3> a sh:NodeShape ;\n    sh:targetClass <https://example.org/vocab#Asset> ;\n    sh:property [ sh:path <https://example.org/vocab#region> ; sh:minCount 1 ] ;\n    sh:node <https://example.org/policy/Open> .\n",
+      "form": {
+        "target": "https://example.org/vocab#Asset",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/vocab#region"
+            ],
+            "op": "exists"
+          }
+        ],
+        "anyOf": [],
+        "properties": [],
+        "nodes": [
+          "https://example.org/policy/Open"
+        ]
+      }
+    },
+    {
+      "name": "node on the values",
+      "id": "https://example.org/policy/Rule4",
+      "kind": "visibleIf",
+      "turtle": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\n<https://example.org/policy/Rule4> a sh:NodeShape ;\n    sh:targetClass <https://example.org/vocab#Asset> ;\n    sh:property [ sh:path <https://example.org/vocab#partOf> ; sh:node <https://example.org/policy/Open> ] .\n",
+      "form": {
+        "target": "https://example.org/vocab#Asset",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/vocab#partOf"
+            ],
+            "op": "node",
+            "value": "https://example.org/policy/Open"
+          }
+        ],
+        "anyOf": [],
+        "properties": []
+      }
+    },
+    {
+      "name": "inverse path",
+      "id": "https://example.org/policy/Rule5",
+      "kind": "visibleIf",
+      "turtle": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\n<https://example.org/policy/Rule5> a sh:NodeShape ;\n    sh:targetClass <https://example.org/vocab#Asset> ;\n    sh:property [ sh:path [ sh:inversePath <https://example.org/vocab#manages> ] ; sh:hasValue sg:requestingAgent ] .\n",
+      "form": {
+        "target": "https://example.org/vocab#Asset",
+        "conditions": [
+          {
+            "path": [
+              "^https://example.org/vocab#manages"
+            ],
+            "op": "agent"
+          }
+        ],
+        "anyOf": [],
+        "properties": []
+      }
+    },
+    {
+      "name": "inverse step in a sequence",
+      "id": "https://example.org/policy/Rule6",
+      "kind": "visibleIf",
+      "turtle": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\n<https://example.org/policy/Rule6> a sh:NodeShape ;\n    sh:targetClass <https://example.org/vocab#Asset> ;\n    sh:property [ sh:path ( [ sh:inversePath <https://example.org/vocab#contains> ] <https://example.org/vocab#region> ) ; sh:hasValue <https://example.org/data/north> ] .\n",
+      "form": {
+        "target": "https://example.org/vocab#Asset",
+        "conditions": [
+          {
+            "path": [
+              "^https://example.org/vocab#contains",
+              "https://example.org/vocab#region"
+            ],
+            "op": "equals",
+            "value": "https://example.org/data/north",
+            "valueKind": "iri"
+          }
+        ],
+        "anyOf": [],
+        "properties": []
+      }
+    },
+    {
+      "name": "named resources",
+      "id": "https://example.org/policy/Rule7",
+      "kind": "visibleIf",
+      "turtle": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\n<https://example.org/policy/Rule7> a sh:NodeShape ;\n    sh:targetNode <https://example.org/data/a>, <https://example.org/data/b> ;\n    sh:property [ sh:path <https://example.org/vocab#status> ; sh:hasValue \"open\" ] .\n",
+      "form": {
+        "target": "",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/vocab#status"
+            ],
+            "op": "equals",
+            "value": "open",
+            "valueKind": "literal"
+          }
+        ],
+        "anyOf": [],
+        "properties": [],
+        "targetNodes": [
+          "https://example.org/data/a",
+          "https://example.org/data/b"
+        ]
+      }
+    },
+    {
+      "name": "properties hidden on named resources",
+      "id": "https://example.org/policy/Rule8",
+      "kind": "hideProperties",
+      "turtle": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\n<https://example.org/policy/Rule8> a sh:NodeShape ;\n    sh:targetNode <https://example.org/data/a> ;\n    sh:property [ sh:path <https://example.org/vocab#phone> ] .\n",
+      "form": {
+        "target": "",
+        "conditions": [],
+        "anyOf": [],
+        "properties": [
+          "https://example.org/vocab#phone"
+        ],
+        "targetNodes": [
+          "https://example.org/data/a"
+        ]
+      }
+    },
+    {
+      "name": "ranges of numbers",
+      "id": "https://example.org/policy/Rule9",
+      "kind": "visibleIf",
+      "turtle": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\n<https://example.org/policy/Rule9> a sh:NodeShape ;\n    sh:targetClass <https://example.org/vocab#Asset> ;\n    sh:property [ sh:path <https://example.org/vocab#level> ; sh:minInclusive 2 ] ;\n    sh:property [ sh:path <https://example.org/vocab#level> ; sh:maxInclusive 5.5 ] ;\n    sh:property [ sh:path <https://example.org/vocab#cost> ; sh:minExclusive 0 ] ;\n    sh:property [ sh:path <https://example.org/vocab#cost> ; sh:maxExclusive 100 ] .\n",
+      "form": {
+        "target": "https://example.org/vocab#Asset",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/vocab#level"
+            ],
+            "op": "from",
+            "value": "2",
+            "valueKind": "literal"
+          },
+          {
+            "path": [
+              "https://example.org/vocab#level"
+            ],
+            "op": "upTo",
+            "value": "5.5",
+            "valueKind": "literal"
+          },
+          {
+            "path": [
+              "https://example.org/vocab#cost"
+            ],
+            "op": "above",
+            "value": "0",
+            "valueKind": "literal"
+          },
+          {
+            "path": [
+              "https://example.org/vocab#cost"
+            ],
+            "op": "below",
+            "value": "100",
+            "valueKind": "literal"
+          }
+        ],
+        "anyOf": [],
+        "properties": []
+      }
+    },
+    {
+      "name": "ranges of dates",
+      "id": "https://example.org/policy/Rule10",
+      "kind": "visibleIf",
+      "turtle": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\n<https://example.org/policy/Rule10> a sh:NodeShape ;\n    sh:targetClass <https://example.org/vocab#Asset> ;\n    sh:property [ sh:path <https://example.org/vocab#from> ; sh:minInclusive \"2027-01-01\"^^<http://www.w3.org/2001/XMLSchema#date> ] ;\n    sh:property [ sh:path <https://example.org/vocab#until> ; sh:maxExclusive \"2027-06-30T12:00:00Z\"^^<http://www.w3.org/2001/XMLSchema#dateTime> ] .\n",
+      "form": {
+        "target": "https://example.org/vocab#Asset",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/vocab#from"
+            ],
+            "op": "from",
+            "value": "2027-01-01",
+            "valueKind": "date"
+          },
+          {
+            "path": [
+              "https://example.org/vocab#until"
+            ],
+            "op": "below",
+            "value": "2027-06-30T12:00:00Z",
+            "valueKind": "dateTime"
+          }
+        ],
+        "anyOf": [],
+        "properties": []
+      }
+    },
+    {
+      "name": "pattern",
+      "id": "https://example.org/policy/Rule11",
+      "kind": "visibleIf",
+      "turtle": "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n\n<https://example.org/policy/Rule11> a sh:NodeShape ;\n    sh:targetClass <https://example.org/vocab#Asset> ;\n    sh:property [ sh:path <https://example.org/vocab#code> ; sh:pattern \"^BE\\\\d+\\\\.\\\"x\\\"\" ] ;\n    sh:or ( [ sh:property [ sh:path <https://example.org/vocab#code> ; sh:pattern \"é|\\\\\\\\\" ] ] [ sh:property [ sh:path <https://example.org/vocab#code> ; sh:maxCount 0 ] ] ) .\n",
+      "form": {
+        "target": "https://example.org/vocab#Asset",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/vocab#code"
+            ],
+            "op": "pattern",
+            "value": "^BE\\d+\\.\"x\""
+          }
+        ],
+        "anyOf": [
+          [
+            {
+              "path": [
+                "https://example.org/vocab#code"
+              ],
+              "op": "pattern",
+              "value": "é|\\\\"
+            },
+            {
+              "path": [
+                "https://example.org/vocab#code"
+              ],
+              "op": "absent"
+            }
+          ]
+        ],
+        "properties": []
+      }
+    }
+  ]
+}

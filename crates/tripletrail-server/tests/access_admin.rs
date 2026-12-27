@@ -256,6 +256,164 @@ fn the_shapes_answer_suggests_the_values_of_a_property() {
     assert_eq!(ask("contractor", &own).0, 403);
 }
 
+/// The check of a shape while it is typed (enterprise#332): problems with their lines, for admins
+/// only, and nothing is written.
+#[test]
+fn a_shape_is_checked_while_it_is_typed() {
+    let dir = tripletrail_testdir::tempdir("access-check");
+    let base = start(&dir);
+    let files = || -> Vec<_> {
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name())
+            .collect()
+    };
+    let before = files();
+    let ask = |key: &str, body: Value| {
+        let to = ureq::post(&format!("{base}/$/access/datasets/rinf/check"));
+        call(as_key(to, key), Some(&body))
+    };
+    let typed = |turtle: &str| json!({ "id": "urn:x:S", "turtle": turtle, "kind": "visibleIf" });
+    let text =
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .\n<urn:x:S> a sh:NodeShape ;\n  sh:path ;";
+    let (status, got) = ask("admin", typed(text));
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(got["problems"][0]["line"], 3, "{got}");
+    // What is asked wrongly, and by whom it may not be asked.
+    assert_eq!(ask("admin", json!({ "id": "urn:x:S" })).0, 400);
+    assert_eq!(
+        ask(
+            "admin",
+            json!({ "id": "no iri", "turtle": "", "kind": "visibleIf" })
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        ask(
+            "admin",
+            json!({ "id": "urn:x:S", "turtle": "", "kind": "x" })
+        )
+        .0,
+        400
+    );
+    assert_eq!(ask("contractor", typed(text)).0, 403);
+    assert_eq!(files(), before, "a check writes nothing");
+}
+
+/// Each term that row rules do not support is marked, with the reason that saving gives, and
+/// every construct of the builder is accepted (enterprise#332).
+#[cfg(feature = "enterprise")]
+#[test]
+fn a_typed_shape_is_refused_as_saving_it_is() {
+    let dir = tripletrail_testdir::tempdir("access-check-rows");
+    let base = start(&dir);
+    let post = |to: &str, body: Value| {
+        let to = ureq::post(&format!("{base}/$/access/datasets/rinf/{to}"));
+        call(as_key(to, "admin"), Some(&body))
+    };
+    let head = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n";
+    let put = |id: &str, turtle: &str| {
+        let to = ureq::put(&format!("{base}/$/access/datasets/rinf/shapes"));
+        let (status, got) = call(
+            as_key(to, "admin"),
+            Some(&json!({ "id": id, "turtle": turtle })),
+        );
+        assert!(status < 300, "{got}");
+    };
+    let open = "https://example.org/policy/Open";
+    put(
+        open,
+        &format!(
+            "{head}<{open}> a sh:NodeShape ; sh:property [ sh:path <urn:p> ; sh:minCount 1 ] ."
+        ),
+    );
+    let fixture: Value =
+        serde_json::from_str(include_str!("../ui/test/policy-forms.json")).unwrap();
+    for e in fixture["examples"].as_array().unwrap() {
+        let (status, got) = post(
+            "check",
+            json!({ "id": e["id"], "turtle": e["turtle"], "kind": e["kind"] }),
+        );
+        assert_eq!(
+            (status, &got["problems"]),
+            (200, &json!([])),
+            "{}: {got}",
+            e["name"]
+        );
+        assert_eq!(got["form"], e["form"], "{}", e["name"]);
+    }
+
+    let text = format!(
+        "{head}<urn:x:S> a sh:NodeShape ;\n  sh:targetClass <urn:C> ; # not sh:closed\n  \
+         sh:closed true ;\n  sh:property [ sh:path <urn:p> ;\n    sh:uniqueLang true ;\n    \
+         sh:name \"sh:sparql\" ] ;\n  sh:property [ sh:path <urn:q> ; sh:uniqueLang false ] ."
+    );
+    let (_, got) = post(
+        "check",
+        json!({ "id": "urn:x:S", "turtle": text, "kind": "visibleIf" }),
+    );
+    let lines: Vec<_> = got["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["line"].clone())
+        .collect();
+    assert_eq!(lines, [json!(4), json!(6), json!(8)], "{got}");
+    let said = got["problems"][0]["message"].as_str().unwrap();
+    assert!(
+        said.contains("sh:closed is not in the SHACL subset"),
+        "{got}"
+    );
+    assert!(!got.to_string().contains("_:"), "{got}");
+    // The rule with the shape as it would be saved is refused with that reason.
+    let policy = json!({ "id": "urn:x:P", "groups": ["g"], "readAllGraphs": true,
+        "rowRules": [{ "rule": "sg:visibleIf", "shape": "urn:x:S" }] });
+    let shape = |turtle: &str| json!({ "agent": "anonymous", "policy": policy, "shapes": [{ "id": "urn:x:S", "turtle": turtle }] });
+    let (status, refused) = post("preview", shape(&text));
+    assert_eq!(status, 422, "{refused}");
+    assert!(
+        refused.to_string().contains("is not in the SHACL subset"),
+        "{refused}"
+    );
+
+    // One that another shape of the file has is told without a line, and by that shape's name.
+    put(
+        "urn:x:Odd",
+        &format!("{head}<urn:x:Odd> a sh:NodeShape ; sh:closed true ."),
+    );
+    let uses = format!(
+        "{head}<urn:x:S> a sh:NodeShape ; sh:targetClass <urn:C> ;\n  sh:node <urn:x:Odd> ."
+    );
+    let (_, got) = post(
+        "check",
+        json!({ "id": "urn:x:S", "turtle": uses, "kind": "visibleIf" }),
+    );
+    assert_eq!(got["problems"].as_array().unwrap().len(), 1, "{got}");
+    assert_eq!(got["problems"][0]["line"], Value::Null, "{got}");
+    assert!(
+        got["problems"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("<urn:x:Odd>"),
+        "{got}"
+    );
+    // A shape that no file has, and one that meets itself.
+    for (other, reason) in [("urn:x:Gone", "no shape"), ("urn:x:S", "recursive")] {
+        let text = uses.replace("urn:x:Odd", other);
+        let (_, got) = post(
+            "check",
+            json!({ "id": "urn:x:S", "turtle": text, "kind": "visibleIf" }),
+        );
+        assert!(
+            got["problems"][0]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(reason)),
+            "{other}: {got}"
+        );
+    }
+}
+
 /// The dataset's own shapes, for a row rule to copy, and what became of a copy's source
 /// (enterprise#330).
 #[test]
