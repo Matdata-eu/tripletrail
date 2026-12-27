@@ -183,6 +183,10 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   characters of XML names; and `&&` within brackets is two times the character. With the flag `x`,
   `#` is a character and starts no comment, and spaces within brackets count.
 - The form that edits a shape takes these patterns too; it refused `\i` and `\c` (#2567).
+- **`ASK`, `EXISTS` and a query with `LIMIT` no longer find a row in `GRAPH ?g { … }` that the query
+  without them doesn't have.** It took an `OPTIONAL` and another pattern that share a variable, such as
+  `GRAPH ?g { OPTIONAL { ?g ex:next ?e } ?e ex:name ?n }`
+  ([#2585](https://github.com/Matdata-eu/tripletrail/issues/2585)).
 
 ## 1.0.0-rc.1 - 2026-12-27
 
