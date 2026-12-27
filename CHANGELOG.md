@@ -28,6 +28,8 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
 - A spatial join in a sub-select of the `pgr`, `path`, `st` and `window` services no longer loses
   its rows when the sub-select is a `UNION` of edges, or when the service is evaluated while the
   first results of the query are already read (#2524).
+- A JSON-LD document with a `@set` or `@list` as the value of a term with
+  `"@container": "@graph"` is read, instead of ending in an internal error (#2539).
 - The searches and spanning trees from a root (`pgr_breadthFirstSearch`, `pgr_depthFirstSearch`,
   the `pgr_kruskal` and `pgr_prim` functions, `pgr_lengauerTarjanDominatorTree`) answer `400` for
   `tt:constraint`, `tt:shapes` and `tt:vehicle`, which they ignored without an error. So does any
