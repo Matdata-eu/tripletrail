@@ -2302,6 +2302,32 @@ curl -s 'http://localhost:7878/ds/tiles/facets/Section?bins=4' | grep -o '"withV
 "withValue":12
 ```
 
+### Add up a number of the features
+
+The counts of the facets say how many sections have each value. `measure=sum:lengthKm` adds up what
+these sections declare as their length, in `sums` beside each count. It takes the key of any facet
+of numbers. The sections by whether they are electrified, then all of them:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?measure=sum:lengthKm' | grep -o '"count":[0-9]*,"label":null,"sums":{"lengthKm":{[^}]*}[^}]*}}},"value":"\(true\|false\)"'
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?measure=sum:lengthKm,length' | grep -o '"features":[0-9]*,"km":[0-9.]*\|"sums":{[^}]*}[^}]*}}},"unl' | tail -n 2
+```
+
+<!-- test: output -->
+```text
+"count":11,"label":null,"sums":{"lengthKm":{"none":{"count":0},"sum":343.0,"zero":{"count":0}}},"value":"true"
+"count":1,"label":null,"sums":{"lengthKm":{"none":{"count":0},"sum":60.0,"zero":{"count":0}}},"value":"false"
+"features":12,"km":370.61
+"sums":{"lengthKm":{"none":{"count":0,"km":0.0},"sum":403.0,"zero":{"count":0,"km":0.0}}},"unl
+```
+
+`sum` is in the facet's own unit and counts each feature once, by its highest number. `none` are the
+features without a number and `zero` those whose number is 0. With `length` in the list too, both
+have the kilometres of just those features as they are drawn, to add to the sum when the facet is in
+kilometres. Dates and years are not added up. Several sums go in one request:
+`measure=sum:lengthKm,sum:maxSpeed`.
+
 ### Carry more facets on each feature
 
 A tile coloured by a facet gives each feature its value as `value`. To draw a second facet too,
@@ -4228,7 +4254,7 @@ tiles draw; points and polygons add 0. The answer's `features` gets its `km` too
 `missing=true`, each facet also gets `missing`, the features that have no value of it, with
 their `count` (and `km` with `measure=length`). The filters and `bbox` apply as they do to the
 counts. Without `measure` and `missing` the answer is as before. `measure` takes a
-comma-separated list; `length` is the only measure for now.
+comma-separated list: `length`, and `sum:` with the key of a facet of numbers.
 
 `{key}.missing=true` keeps the features without a value of the facet, in the facets, the tiles
 and the feature list alike. Beside values of the same facet, a feature is kept when it has one of
@@ -4249,6 +4275,9 @@ curl -s 'http://localhost:7878/ds/tiles/facets/Section?etcs.missing=true&measure
 Level 1 is on S03 and S05, 44.6 km, and level 2 on S03, 19.5 km (PostGIS gives the same to the
 metre). A section on both levels counts in both, so the values' kilometres can add up to more
 than the network's.
+
+To add up a number that the features declare instead of their drawn length, use `measure=sum:`
+([above](#add-up-a-number-of-the-features)).
 
 The lengths are those of the facet index the map's warm-up makes, so they cost nothing per
 request; until it is made, the first request with `measure` or `missing` makes it. A collection whose

@@ -8,6 +8,7 @@ use crate::HttpError;
 use crate::View;
 use crate::admin::Entry;
 use crate::ogc::{Collection, DataVersion, Facet};
+use crate::tiles::{Adding, Tally};
 use geo::{BoundingRect, Rect};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -154,17 +155,14 @@ struct Sets {
 /// A feature without a value has no set in [`Sets`].
 const NO_SET: u32 = u32::MAX;
 
+/// Places in no list, of a value that is not asked for and of what is no value.
+const NOT_LISTED: usize = usize::MAX;
+const NO_VALUE: usize = usize::MAX - 1;
+
 /// A values facet as the per-facet query answers it: its values with how many of the features
 /// have each, most first (then by their text), the first `up_to` of them.
 pub(crate) struct Counted {
     pub(crate) values: Vec<(Option<Term>, u64)>,
-}
-
-/// A facet over the features, measured (#591): each value with how many of the features have
-/// it and the length in metres of their lines, and the same for the features without a value.
-pub(crate) struct Measured {
-    pub(crate) values: Vec<(Term, (u64, f64))>,
-    pub(crate) missing: (u64, f64),
 }
 
 /// A range facet over the features: the lowest and highest number and how many features have
@@ -556,87 +554,155 @@ impl Index {
             .is_some_and(Option::is_some)
     }
 
-    /// The length in metres of the lines of the features at `positions` (#591).
-    pub(crate) fn metres(&self, positions: &[u32]) -> f64 {
-        positions
-            .iter()
-            .filter_map(|&i| self.lengths.get(i as usize))
-            .sum()
-    }
-
-    /// The facet `key` over the features at `positions`, measured (#591): per value, the
-    /// features that have it and the length of their lines; and the features without a value,
-    /// and the length of theirs. None when the index does not hold the facet.
-    pub(crate) fn measured(&self, key: &str, positions: &[u32]) -> Option<Measured> {
-        let column = self.columns.get(key)?;
-        // By value id: a pass over the features without hashing.
-        let mut by_id: Vec<(u64, f64)> = vec![(0, 0.0); column.values.len()];
-        let mut missing = (0, 0.0);
+    /// The features at `positions`, added up (#591, #2163).
+    pub(crate) fn tally(&self, positions: &[u32], adding: &Adding) -> Tally {
+        let mut all = adding.nothing();
         for &f in positions {
-            let length = self.lengths.get(f as usize).copied().unwrap_or(0.0);
-            let (from, to) = column.span(f);
-            let mut any = false;
-            for &v in &column.ids[from..to] {
-                if column.values[v as usize].is_some() {
-                    any = true;
-                    let at = &mut by_id[v as usize];
-                    at.0 += 1;
-                    at.1 += length;
-                }
-            }
-            if !any {
-                missing.0 += 1;
-                missing.1 += length;
-            }
+            adding.add(&mut all, f, self.metres(f));
         }
-        Some(Measured {
-            values: by_id
-                .into_iter()
-                .enumerate()
-                .filter(|(_, n)| n.0 > 0)
-                .filter_map(|(v, n)| Some((column.values[v].clone()?, n)))
-                .collect(),
-            missing,
-        })
+        all
     }
 
-    /// The sets of values of the facet `key` that the features at `positions` have (#2369), each
-    /// with how many have it and, with `lengths`, the length in metres of their lines. Features
-    /// without a value are in none. None when the index does not hold the facet.
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn sets(
+    /// The length in metres of a feature's lines.
+    fn metres(&self, f: u32) -> f64 {
+        self.lengths.get(f as usize).copied().unwrap_or(0.0)
+    }
+
+    /// The facet `key` over the features at `positions`, measured (#591): those with each of the
+    /// values whose texts are `listed`, in their order, and those without a value. None when the
+    /// index does not hold the facet.
+    pub(crate) fn measured(
         &self,
         key: &str,
         positions: &[u32],
-        lengths: bool,
-    ) -> Option<Vec<(Vec<&Term>, (u64, f64))>> {
+        listed: &[&str],
+        adding: &Adding,
+    ) -> Option<(Vec<Tally>, Tally)> {
+        let column = self.columns.get(key)?;
+        // Where each value is listed, by its id: a pass over the features without hashing.
+        let places: HashMap<&str, usize> = listed
+            .iter()
+            .enumerate()
+            .map(|(i, text)| (*text, i))
+            .collect();
+        let place: Vec<usize> = column
+            .values
+            .iter()
+            .map(|v| match v {
+                None => NO_VALUE,
+                Some(v) => crate::numbers::value_text(v)
+                    .and_then(|text| places.get(text.as_ref()).copied())
+                    .unwrap_or(NOT_LISTED),
+            })
+            .collect();
+        let mut each = vec![adding.nothing(); listed.len()];
+        let mut missing = adding.nothing();
+        for &f in positions {
+            let metres = self.metres(f);
+            let (from, to) = column.span(f);
+            let mut any = false;
+            for &v in &column.ids[from..to] {
+                let place = place[v as usize];
+                any |= place != NO_VALUE;
+                if let Some(to) = each.get_mut(place) {
+                    adding.add(to, f, metres);
+                }
+            }
+            if !any {
+                adding.add(&mut missing, f, metres);
+            }
+        }
+        Some((each, missing))
+    }
+
+    /// The highest finite number of the facet `key` of each feature, by position, NaN for one
+    /// without (#2163); None when the index does not hold the facet.
+    pub(crate) fn highest(&self, key: &str) -> Option<Vec<f64>> {
+        let column = self.columns.get(key)?;
+        // Read once per distinct value, not per feature.
+        let numbers: Vec<f64> = column
+            .values
+            .iter()
+            .map(|v| match v {
+                Some(Term::Literal(l)) if is_numeric(l.datatype().as_str()) => l
+                    .value()
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|n: &f64| n.is_finite())
+                    .unwrap_or(f64::NAN),
+                _ => f64::NAN,
+            })
+            .collect();
+        Some(
+            (0..column.offsets.len().saturating_sub(1) as u32)
+                .map(|f| {
+                    let (from, to) = column.span(f);
+                    // `max` leaves a NaN out.
+                    column.ids[from..to]
+                        .iter()
+                        .map(|&v| numbers[v as usize])
+                        .fold(f64::NAN, f64::max)
+                })
+                .collect(),
+        )
+    }
+
+    /// The sets of values of the facet `key` that the features at `positions` have (#2369): each
+    /// one's number, its values and how many features have it. Features without a value are in
+    /// none. None when the index does not hold the facet.
+    pub(crate) fn sets(&self, key: &str, positions: &[u32]) -> Option<Vec<(u32, Vec<&Term>, u64)>> {
         let column = self.columns.get(key)?;
         let sets = column.sets();
-        let mut found: Vec<(u64, f64)> = vec![(0, 0.0); sets.first.len()];
+        let mut found: Vec<u64> = vec![0; sets.first.len()];
         for &f in positions {
             let set = sets.of.get(f as usize).copied().unwrap_or(NO_SET);
-            if let Some(at) = found.get_mut(set as usize) {
-                at.0 += 1;
-                if lengths {
-                    at.1 += self.lengths.get(f as usize).copied().unwrap_or(0.0);
-                }
+            if let Some(n) = found.get_mut(set as usize) {
+                *n += 1;
             }
         }
         Some(
-            found
-                .into_iter()
+            (0..)
+                .zip(found)
                 .zip(&sets.first)
-                .filter(|(n, _)| n.0 > 0)
-                .map(|(n, &f)| {
+                .filter(|((_, n), _)| *n > 0)
+                .map(|((set, n), &f)| {
                     let (from, to) = column.span(f);
                     let values = column.ids[from..to]
                         .iter()
                         .filter_map(|&v| column.values[v as usize].as_ref())
                         .collect();
-                    (values, n)
+                    (set, values, n)
                 })
                 .collect(),
         )
+    }
+
+    /// The features at `positions` added up by their set of values of the facet `key` (#2369):
+    /// those with the set number `s` in the tally `places[s]` of `n`.
+    pub(crate) fn tally_sets(
+        &self,
+        key: &str,
+        positions: &[u32],
+        places: &HashMap<u32, usize>,
+        n: usize,
+        adding: &Adding,
+    ) -> Vec<Tally> {
+        let mut each = vec![adding.nothing(); n];
+        let Some(sets) = self.columns.get(key).map(Column::sets) else {
+            return each;
+        };
+        let place: Vec<usize> = (0..sets.first.len() as u32)
+            .map(|set| places.get(&set).copied().unwrap_or(NOT_LISTED))
+            .collect();
+        for &f in positions {
+            let set = sets.of.get(f as usize).copied().unwrap_or(NO_SET);
+            let place = place.get(set as usize).copied().unwrap_or(NOT_LISTED);
+            if let Some(to) = each.get_mut(place) {
+                adding.add(to, f, self.metres(f));
+            }
+        }
+        each
     }
 
     /// Whether the index holds the facet `key` and no feature has more than one value of it.
