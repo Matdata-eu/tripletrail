@@ -161,10 +161,9 @@ for this version by name. No change to the store format is planned between this 
 - Unions, intersections, differences and buffers of large or detailed shapes, with thousands of
   corners or tens of thousands of polygons in one union, can take 1.3 to 2.5 times as long as in
   0.7.1. Most of it is work that makes the answers right. 1.1 makes the unions faster (#2476).
-- `REGEX` and `REPLACE` do not read a few parts of XPath's patterns as Fuseki does: `\i` and `\c`
+- `REGEX`, `REPLACE` and `sh:pattern` do not read a few parts of XPath's patterns: `\i` and `\c`
   are not known, `[a-z-[b]]` does not leave the b out, `&&` within brackets means "in both", and
-  with the flag `x`, `#` starts a comment. `sh:pattern` reads all of them, but
-  the form that edits a shape refuses `\i` and `\c` (#2567).
+  with the flag `x`, `#` starts a comment. A later version reads them (#2562, #2567).
 
 ### Changed
 
@@ -362,8 +361,6 @@ for this version by name. No change to the store format is planned between this 
   first only.
 - `sh:datatype xsd:double` and `xsd:float` report `"Infinity"`, `"inf"` and `"nan"`, which are not
   valid: XSD writes `INF` and `NaN` (#2562).
-- `sh:pattern` takes `\i` and `\c`, the characters of XML names, and `[a-z-[aeiou]]` leaves the
-  vowels out; it kept them in (#2562).
 - A path that can have no steps (`ex:a ex:p* ?x`) in a `GRAPH` that doesn't exist no longer gives a row,
   whatever the path looks like, also with `FROM` and in an update. In `EXISTS`, such a path from a
   variable that the row outside binds matches its value, also when the value is in no triple. Both
