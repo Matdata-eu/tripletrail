@@ -1267,14 +1267,12 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 [a, b, Term::Literal(p)] => {
                     let (a, b) = (geom(a)?, geom(b)?);
                     one_space(&a, &b).then_some(())?;
-                    let m = crate::fast::matrix_of(&a.geometry, &b.geometry);
-                    return boolean(m.matches(p.value()).ok()?);
+                    return boolean(crate::fast::matrix_of(&a, &b).matches(p.value()).ok()?);
                 }
                 _ => return None,
             };
             one_space(&a, &b).then_some(())?;
-            let m = crate::fast::matrix_of(&a.geometry, &b.geometry);
-            string(crate::fast::text(&m))
+            string(crate::fast::text(&crate::fast::matrix_of(&a, &b)))
         }),
     );
 }
