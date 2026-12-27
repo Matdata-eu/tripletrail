@@ -190,7 +190,7 @@ test("a template asks for the class and the values, and makes an ordinary rule (
   await page.getByLabel("Who the new column is for").fill("contractors");
   await page.getByLabel("Row rule to start with").selectOption("status");
   await page.getByRole("button", { name: "Add column" }).click();
-  await rows.getByText("Callers see the resources with one of the statuses that you choose.").waitFor();
+  await rows.getByText("Callers see the resources with one of the statuses that you choose, whichever others they also have.").waitFor();
   assert.equal(await rows.getByLabel("Policy", { exact: true }).locator("option:checked").innerText(), "group contractors");
   assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Class");
 
@@ -214,26 +214,33 @@ test("a template asks for the class and the values, and makes an ordinary rule (
   await rows.getByText('Filled in from "By status".').waitFor();
   await rows.getByText("The policy reads no graph yet").waitFor();
   assert.equal(await rows.getByLabel("Rule", { exact: true }).inputValue(), "visibleIf");
-  assert.equal(await rows.getByLabel("condition 1: property", { exact: true }).inputValue(), RAIL + "line");
-  assert.equal(await rows.getByLabel("condition 1: test", { exact: true }).inputValue(), "exists");
-  assert.equal(await rows.getByLabel("condition 2: test", { exact: true }).inputValue(), "in");
-  assert.equal(await rows.getByLabel("condition 2: values", { exact: true }).inputValue(), "25\n36");
-  // Without "has a value", sections with no line would be shown too: the page says so.
+  for (const [i, line] of ["25", "36"].entries()) {
+    assert.equal(await rows.getByLabel(`group 1 condition ${i + 1}: property`, { exact: true }).inputValue(), RAIL + "line");
+    assert.equal(await rows.getByLabel(`group 1 condition ${i + 1}: test`, { exact: true }).inputValue(), "equals");
+    assert.equal(await rows.getByLabel(`group 1 condition ${i + 1}: value`, { exact: true }).inputValue(), line);
+  }
+  // "Is one of" also shows sections with no line: the page says so, until "has a value" is asked.
   const loose = rows.getByText('A resource with no line at all also meets "is one of".');
   assert.equal(await loose.count(), 0);
-  await rows.getByRole("button", { name: "Remove condition 1" }).click();
+  const condition = async (n, test) => {
+    await rows.getByRole("button", { name: "Add condition", exact: true }).click();
+    await rows.getByLabel(`condition ${n}: property`, { exact: true }).fill(RAIL + "line");
+    await rows.getByLabel(`condition ${n}: property`, { exact: true }).press("Tab");
+    await rows.getByLabel(`condition ${n}: test`, { exact: true }).selectOption(test);
+  };
+  await condition(1, "in");
   await loose.waitFor();
-  await rows.getByRole("button", { name: "Add condition", exact: true }).click();
-  await rows.getByLabel("condition 2: property", { exact: true }).fill(RAIL + "line");
-  await rows.getByLabel("condition 2: property", { exact: true }).press("Tab");
-  await rows.getByLabel("condition 2: test", { exact: true }).selectOption("exists");
+  await condition(2, "exists");
   assert.equal(await loose.count(), 0);
-  assert.match(await rows.getByLabel("The shape's Turtle").inputValue(), /sh:in \( "25" "36" \)/);
+  await rows.getByRole("button", { name: "Remove condition 2" }).click();
+  await rows.getByRole("button", { name: "Remove condition 1" }).click();
+  const either = /sh:or \( \[ sh:property \[ [^\]]*sh:hasValue "25" \] \] \[ sh:property \[ [^\]]*sh:hasValue "36" \] \] \)/;
+  assert.match(await rows.getByLabel("The shape's Turtle").inputValue(), either);
 
   await rows.getByRole("button", { name: "Save rule" }).click();
   await page.getByText("Row rule saved.").waitFor();
   assert.deepEqual(sent.map(([what]) => what), ["shapes", "policies"]);
-  assert.match(sent[0][1].turtle, /sh:in \( "25" "36" \)/);
+  assert.match(sent[0][1].turtle, either);
   assert.deepEqual(sent[1][1].groups, ["contractors"]);
   assert.deepEqual(sent[1][1].rowRules, [{ rule: "sg:visibleIf", shape: sent[0][1].id }]);
 });

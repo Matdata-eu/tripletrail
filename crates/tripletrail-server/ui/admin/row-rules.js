@@ -47,11 +47,12 @@
   };
   const XSD = "http://www.w3.org/2001/XMLSchema#";
   const ZONE = "(Z|[+-]\\d\\d:\\d\\d)?";
+  const DAY = /^\d{4}-\d\d-\d\d$/;
   const DATE = new RegExp(`^\\d{4}-\\d\\d-\\d\\d${ZONE}$`);
   const DATE_TIME = new RegExp(`^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?${ZONE}$`);
   /** A date, or a date and time; a day on its own is its first moment in UTC. */
   const dated = (v, kind) => {
-    if (kind === "dateTime" && /^\d{4}-\d\d-\d\d$/.test(v)) v += "T00:00:00Z";
+    if (kind === "dateTime" && DAY.test(v)) v += "T00:00:00Z";
     if (!(kind === "date" ? DATE : DATE_TIME).test(v)) throw new Error(`Not a date, as 2027-01-31: ${v}`);
     return `"${v}"^^<${XSD}${kind}>`;
   };
@@ -92,6 +93,8 @@
         if (v === "") throw new Error("A condition needs a value");
         if (kind === "iri") throw new Error("Only a date, a number or text can be at most a value");
         // What looks like a date is one, unless the data or the saved shape says otherwise.
+        // A whole day, compared with dates and times: up to its last moment, in UTC.
+        if (kind === "dateTime" && DAY.test(v)) return `[ ${p} ; sh:maxInclusive ${value(v + "T23:59:59.999999Z", kind)} ]`;
         const guess = !c.valueKind && (!kind || kind === "literal") && DATE.test(v);
         return `[ ${p} ; sh:maxInclusive ${value(v, guess ? "date" : kind || "literal")} ]`;
       }
@@ -172,16 +175,16 @@
       about: "Callers see the resources of a class that name them, for example as owner. All others of the class are hidden.",
       fits: (p) => p.kind === "iri", likely: /owner|creator|author|assign|user|account|manager|contact|responsible/i },
     { id: "area", label: "By organisation or region", asks: "values", property: "Property with the organisation or region",
-      about: "Callers see the resources of the organisations or regions that you choose. All others of the class are hidden, also those that name none.",
+      about: "Callers see the resources of the organisations or regions that you choose, whichever others they also name. All others of the class are hidden, also those that name none.",
       fits: (p) => p.kind !== "blank" && !isDated(p), likely: /organi[sz]ation|region|area|country|department|unit|team|operator|manager|district|zone/i },
     { id: "status", label: "By status", asks: "values", property: "Property with the status",
-      about: "Callers see the resources with one of the statuses that you choose. All others of the class are hidden, also those without a status.",
+      about: "Callers see the resources with one of the statuses that you choose, whichever others they also have. All others of the class are hidden, also those without a status.",
       fits: (p) => p.kind !== "blank" && !isDated(p), likely: /status|state|phase|stage|published/i },
     { id: "personal", label: "Hide personal data", asks: "properties",
       about: "Callers see the resources, without the properties that you choose, such as a phone number.",
       fits: () => true, likely: /phone|mobile|mail|birth|address|salary|national|passport|gender|(first|last|given|family|full)_?name/i },
     { id: "embargo", label: "Embargo until a date", asks: "date", property: "Property with the release date",
-      about: "Callers see the resources whose release date is on or before the day that you give. Later ones are hidden, also those without a date. The day does not move by itself: change the rule to show more.",
+      about: "Callers see the resources whose release date is on or before the day that you give (a date and time: before the end of that day, in UTC). Later ones are hidden, also those without a date. The day does not move by itself: change the rule to show more.",
       fits: isDated, likely: /embargo|release|publi|available|valid|issued|date/i },
   ];
   const template = (id) => TEMPLATES.find((t) => t.id === id);
@@ -213,16 +216,16 @@
     if (t.asks === "property") rule.conditions = [about("agent")];
     else if (t.asks === "date") {
       if (!given.date) missing("Choose a date");
-      // SHACL lets a resource without a value pass sh:maxInclusive and sh:in, so both also ask
-      // for a value: a template never shows what its text says is hidden.
+      // SHACL lets a resource without a value pass sh:maxInclusive, so it also asks for a value:
+      // a template never shows what its text says is hidden.
       rule.conditions = [about("exists"), about("upTo", given.date)];
     } else {
       const vs = [...new Set((given.values || []).map((v) => v.trim()).filter(Boolean))];
       if (!vs.length) missing("Choose one value or more");
       if (vs.length === 1) rule.conditions = [about("equals", vs[0])];
-      // "is one of" splits its text at commas, so values that have one are asked one by one.
-      else if (vs.some((v) => v.includes(","))) rule.anyOf = [vs.map((v) => about("equals", v))];
-      else rule.conditions = [about("exists"), about("in", vs.join("\n"))];
+      // One of the values is enough, whatever others the resource has: "is one of" (sh:in) would
+      // ask it of every value.
+      else rule.anyOf = [vs.map((v) => about("equals", v))];
     }
     return rule;
   }

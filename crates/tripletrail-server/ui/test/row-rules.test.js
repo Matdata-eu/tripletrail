@@ -182,7 +182,7 @@ test("a date is written as the data has it, and nothing else passes for one", ()
   const upTo = (value, kind, valueKind) => rows.turtle({ kind: "visibleIf", id: EX + "S", target: EX + "C",
     conditions: [{ path: [EX + "d"], op: "upTo", value, ...(valueKind ? { valueKind } : {}) }] }, () => kind);
   assert.ok(upTo("2027-01-31", "date").includes(`sh:maxInclusive "2027-01-31"^^<${XSD}date> ]`));
-  assert.ok(upTo("2027-01-31", "dateTime").includes(`"2027-01-31T00:00:00Z"^^<${XSD}dateTime> ]`));
+  assert.ok(upTo("2027-01-31", "dateTime").includes(`"2027-01-31T23:59:59.999999Z"^^<${XSD}dateTime> ]`));
   assert.ok(upTo("2027-01-31T10:00:00.5+01:00", "dateTime").includes(`"2027-01-31T10:00:00.5+01:00"^^<${XSD}dateTime> ]`));
   // The data does not say: what looks like a date is one. Text in the data stays text.
   assert.ok(upTo("2027-01-31").includes(`^^<${XSD}date>`));

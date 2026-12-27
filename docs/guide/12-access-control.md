@@ -646,7 +646,8 @@ one:
    **Add an "any of" group** adds a group of which one condition or more must hold, as the
    `sh:or` above. A group with no condition cannot be saved. In SHACL a resource with no value
    at all also passes *is one of* and *is at most*: the page says so, and *has a value* beside
-   them leaves those resources out.
+   them leaves those resources out. And both ask it of every value: a resource with two lines
+   passes *is one of* only when both are in the list, while *is* needs one value to match.
 3. Check the shape's Turtle, which you may also edit, or pick a shape the policy file already
    has.
 4. **Preview** for a caller, then **Save rule**: the shape and the rule go into the policy
@@ -659,10 +660,10 @@ data, and **Fill in the rule** opens the builder with the answers:
 | Template | It asks for | Callers see |
 | --- | --- | --- |
 | Own records | A property that names the user, such as an owner | The resources that name them |
-| By organisation or region | The property, and the organisations or regions | The resources of those |
-| By status | The property, and the statuses | The resources with one of those |
+| By organisation or region | The property, and the organisations or regions | The resources that name one of those or more |
+| By status | The property, and the statuses | The resources with one of those or more |
 | Hide personal data | The properties to hide | The resources, without those properties |
-| Embargo until a date | A date property, and a day | The resources released on or before that day |
+| Embargo until a date | A date property, and a day | The resources released on or before that day (in UTC, for a date and time) |
 
 Where a template shows only some resources of the class, those without a value for the property
 are hidden too. The day of an embargo does not move by itself: change the rule to show more.
