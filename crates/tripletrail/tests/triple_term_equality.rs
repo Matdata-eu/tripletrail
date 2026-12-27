@@ -46,3 +46,31 @@ fn equal_triple_terms_with_different_literals() {
     );
     assert_eq!(rows("sameTerm(?l, ?r)"), ["<http://example/x2>"]);
 }
+
+/// `INSERT DATA` gives a blank node one new label, in a triple term and around it (#2520).
+#[test]
+fn inserted_triple_terms_share_the_blank_nodes_around_them() {
+    for engine in [Engine::new_tripletrail(), Engine::new_oxigraph().unwrap()] {
+        for _ in 0..2 {
+            engine
+                .update(
+                    "INSERT DATA { _:b <urn:says> <<( _:b <urn:p> <<( <urn:a> <urn:p> _:b )>> )>> }",
+                )
+                .unwrap();
+        }
+        let ask = |query: &str| {
+            let QueryResults::Boolean(is) = engine.query(query).unwrap() else {
+                panic!("not an ASK")
+            };
+            is
+        };
+        assert!(ask(
+            "ASK { ?b <urn:says> <<( ?b <urn:p> <<( <urn:a> <urn:p> ?b )>> )>> . \
+                   ?c <urn:says> <<( ?c <urn:p> <<( <urn:a> <urn:p> ?c )>> )>> . \
+                   FILTER(?b != ?c) }"
+        ));
+        assert!(!ask(
+            "ASK { ?b <urn:says> <<( ?c <urn:p> ?t )>> FILTER(?b != ?c) }"
+        ));
+    }
+}
