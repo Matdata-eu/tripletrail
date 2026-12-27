@@ -13,6 +13,9 @@
 //! the answers kept as facts, for the next focus nodes too: until then one may hang on another
 //! that turns.
 //!
+//! The order does decide how much work it is: a check of an entry that reads many others takes
+//! longer, and each of those may turn. So the ones that read few go first.
+//!
 //! Where a recursive shape refers to itself through `sh:not`, `sh:xone`, `sh:qualifiedMaxCount`
 //! or the siblings of `sh:qualifiedValueShapesDisjoint`, an answer that turns could turn others
 //! back. So there are two answers for each node and shape: whether it *may* conform, which
@@ -90,13 +93,15 @@ struct Entry {
     waiting: bool,
     /// The entries that read the answer.
     readers: Vec<u32>,
+    /// How many answers it read itself.
+    read: u32,
 }
 
 #[derive(Default)]
 pub(super) struct List {
     entries: Vec<Entry>,
     numbers: FxHashMap<Question, u32>,
-    waiting: VecDeque<u32>,
+    waiting: Waiting,
     /// The entry being checked.
     current: u32,
     /// `(entry, reader)`, so that a reader is noted once.
@@ -118,8 +123,9 @@ impl List {
             turned: false,
             waiting: true,
             readers: Vec::new(),
+            read: 0,
         });
-        self.waiting.push_back(n);
+        self.waiting.add(n, 0);
         n
     }
 
@@ -130,9 +136,31 @@ impl List {
             let e = &mut self.entries[reader as usize];
             if !e.turned && !e.waiting {
                 e.waiting = true;
-                self.waiting.push_back(reader);
+                self.waiting.add(reader, e.read);
             }
         }
+    }
+}
+
+/// The entries to check, those that read few answers first. One that reads thousands is then
+/// checked once for all of them that turn one after the other, not once for each.
+#[derive(Default)]
+struct Waiting {
+    /// In the order they came, for each number of binary digits of the count of answers read.
+    by_size: Vec<VecDeque<u32>>,
+}
+
+impl Waiting {
+    fn add(&mut self, entry: u32, read: u32) {
+        let size = (u32::BITS - read.leading_zeros()) as usize;
+        if self.by_size.len() <= size {
+            self.by_size.resize_with(size + 1, VecDeque::new);
+        }
+        self.by_size[size].push_back(entry);
+    }
+
+    fn next(&mut self) -> Option<u32> {
+        self.by_size.iter_mut().find_map(VecDeque::pop_front)
     }
 }
 
@@ -145,6 +173,9 @@ pub(super) struct Listed {
     lists: Vec<List>,
     /// Whether an answer was read that may still turn.
     open: bool,
+    /// How many answers were asked for: a measure of the work.
+    #[cfg(test)]
+    asked: usize,
 }
 
 impl Validator<'_> {
@@ -195,6 +226,11 @@ impl Validator<'_> {
         ok
     }
 
+    #[cfg(test)]
+    pub(crate) fn answers_asked(&self) -> usize {
+        self.listed.borrow().asked
+    }
+
     /// Whether `focus` conforms to a shape whose checks are listed ([`crate::recursion`]).
     pub(super) fn check_listed(&self, focus: &Term, shape: ShapeId, at: At) -> bool {
         let node = match self.focus_id(focus) {
@@ -216,6 +252,10 @@ impl Validator<'_> {
             .is_none_or(|f| self.shapes.links(f).group != links.group);
         let mut question = (node, shape, at.must);
         let mut listed = self.listed.borrow_mut();
+        #[cfg(test)]
+        {
+            listed.asked += 1;
+        }
         let apart = listed.lists.len() < MAX_LISTS
             && (at.from.is_none() || settled && links.reaches && at.must);
         if apart || listed.lists.is_empty() {
@@ -243,6 +283,7 @@ impl Validator<'_> {
         }
         if list.reads.insert((n, list.current)) {
             list.entries[n as usize].readers.push(list.current);
+            list.entries[list.current as usize].read += 1;
         }
         *open = true;
         !must
@@ -258,7 +299,7 @@ impl Validator<'_> {
             let Some(list) = listed.lists.last_mut() else {
                 return false;
             };
-            let Some(n) = list.waiting.pop_front() else {
+            let Some(n) = list.waiting.next() else {
                 break;
             };
             list.current = n;
