@@ -546,6 +546,8 @@ pub struct Request {
     pub group_by: Option<String>,
     /// `heap_paths` of pgr_KSP.
     pub heap_paths: bool,
+    /// `equicost` of pgr_drivingDistance: a vertex is a result of its nearest start only.
+    pub equicost: bool,
     /// `stop_on_first` of pgr_turnRestrictedPath.
     pub stop_on_first: bool,
     /// `tt:engine "ch"` (or `"cch"`): answer shortest-path searches from a customizable
@@ -660,6 +662,7 @@ impl Request {
         let mut max_handovers = None;
         let mut group_by = None;
         let mut heap_paths = false;
+        let mut equicost = false;
         let mut stop_on_first = true;
         let mut cap = 1.0;
         let mut global = true;
@@ -834,6 +837,7 @@ impl Request {
                         }
                         "group_by" => group_by = Some(value.trim_start_matches('?').to_owned()),
                         "heap_paths" => heap_paths = flag()?,
+                        "equicost" => equicost = flag()?,
                         "stop_on_first" => stop_on_first = flag()?,
                         "focus" => focus = Some(value.trim_start_matches('?').to_owned()),
                         "cap" => cap = whole()?,
@@ -1400,6 +1404,11 @@ impl Request {
                 function == PgrFunction::ParetoRoutes,
                 "tt:paretoRoutes",
             ),
+            (
+                "equicost",
+                function == PgrFunction::DrivingDistance,
+                "pgr_drivingDistance and pgr_withPointsDD",
+            ),
         ] {
             if single.contains_key(name) && !taken {
                 return Err(PgrError::Request(format!(
@@ -1455,6 +1464,7 @@ impl Request {
             max_stretch: max_stretch.unwrap_or(1.5),
             group_by,
             heap_paths,
+            equicost,
             stop_on_first,
             cap: cap as usize,
             global,
@@ -1784,7 +1794,7 @@ fn collect(
 }
 
 /// The names of the parameters a routing call takes (`pgr:name value`, `tt:name value`), any function's.
-pub(crate) const PARAMETERS: [&str; 58] = [
+pub(crate) const PARAMETERS: [&str; 59] = [
     "K",
     "U_turn_on_edge",
     "cap",
@@ -1804,6 +1814,7 @@ pub(crate) const PARAMETERS: [&str; 58] = [
     "end_id",
     "end_vid",
     "engine",
+    "equicost",
     "factor",
     "fine_end_vid",
     "fine_network",

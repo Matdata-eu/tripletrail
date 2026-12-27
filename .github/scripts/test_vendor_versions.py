@@ -30,7 +30,9 @@ class VendorVersions(unittest.TestCase):
         for doc in sorted((vv.ROOT / "vendor").glob("*/TRIPLETRAIL.md")):
             b = vv.base(doc.read_text())
             self.assertIsNotNone(b, f"{doc}: no `Base: <crate> <version>` line")
-            self.assertEqual(b[0], doc.parent.name, doc)
+            # Two modules of geo are a crate of their own (#1879).
+            folder = doc.parent.name.removesuffix("-overlay")
+            self.assertEqual(b[0], folder, doc)
 
     def test_behind_current_and_marks(self):
         self.crate("a", "# a\n\nBase: a 0.2.5\n", "// tripletrail: one\nx\n// tripletrail (#9) two\n")

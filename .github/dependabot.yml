@@ -2,8 +2,8 @@
 # arrive as a few reviewable PRs instead of a stream. The reviewers merge them like any
 # other PR (they pass "PR links an issue" without an issue).
 #
-# The crates in vendor/ are upgraded by hand. Oxigraph's other crates go along with them: the copies
-# ask for exact versions of these.
+# The crates in vendor/ are upgraded by hand. Oxigraph's other crates and geo go along with
+# them: the copies ask for exact versions of the first, and hold two modules of the second.
 # Copy and trim for the other repos (bench: cargo + actions; website: npm only if it gets
 # dependencies; demo and enterprise: cargo + actions + docker).
 version: 2
@@ -20,7 +20,7 @@ updates:
       - dependency-name: "oxrdf"
       - dependency-name: "oxsdatatypes"
       - dependency-name: "tiny_http"
-      - dependency-name: "i_overlay"
+      - dependency-name: "geo"
     groups:
       cargo-minor:
         update-types: [minor, patch]

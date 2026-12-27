@@ -25,6 +25,12 @@ This product includes software developed by third parties:
   (changes marked "tripletrail:", listed in vendor/i_overlay/TRIPLETRAIL.md), used
   under the MIT license; see vendor/i_overlay/LICENSE-MIT.
 
+- geo 0.33.1 (https://github.com/georust/geo), Copyright (c) 2017 The GeoRust
+  Project Developers: its modules bool_ops and buffer, vendored and modified in
+  vendor/geo-overlay (changes marked "tripletrail:", listed in
+  vendor/geo-overlay/TRIPLETRAIL.md), used under the MIT license; see
+  vendor/geo-overlay/LICENSE-MIT.
+
 - pyoxigraph 0.5.13, Oxigraph's Python binding: its RDF model, I/O, dataset and
   query result classes, vendored and modified in python/src/ox (changes marked
   "tripletrail:", listed in python/src/ox/README.md), used under the MIT license;

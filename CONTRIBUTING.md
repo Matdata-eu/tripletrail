@@ -116,7 +116,11 @@ approach; to work on an open issue, say so in a comment on it.
   the caller may see, and fails when the answers differ. It also fails when a route of the
   routers is not in `routes.rs`, and when a route there is not asked: add the request to
   `compare()` in `tests/leaks.rs`, or, for a route that reads no data, an entry in its
-  `EXEMPT` list with the reason.
+  `EXEMPT` list with the reason. A new path or parameter of the OGC API, the map tiles, the
+  REST API or the search goes into its `paths()`. A few random datasets and policies are asked a
+  part of the same requests. After a change to who sees what, and before a release, ask more
+  (about 25 seconds each):
+  `LEAKS_SEEDS=1..100 cargo test -p tripletrail-server --test leaks random_ -- --nocapture`.
 - A new function, aggregate, service function, endpoint or format has an input that makes it
   work hard in `crates/tripletrail-server/tests/heavy_inputs.rs`, which checks that it keeps to
   `--timeout` and `--query-memory`. `cargo test` asks a few of each kind, and fails for a name
@@ -181,7 +185,7 @@ is behind. To catch it up, replace the sources with the new release, apply every
 the release does not already have, update the `Base:` line and the list, and run the tests the
 file names. Use one pull request per crate family (decision record 0018).
 
-The Oxigraph crates have names of their own (`tripletrail-spareval`), with the library name
+These crates, all but `tiny_http`, have names of their own (`tripletrail-spareval`), with the library name
 unchanged, so the code still says `use spareval::…`. A `[patch]` section would not reach the projects
 that depend on `tripletrail`. Name a copy in `Cargo.toml` as a path dependency with `package = …`.
 
@@ -272,7 +276,7 @@ the publisher on pypi.org and npmjs.com names `Matdata-eu/tripletrail`, the work
 project exists. npm does not, so the client's first version is published once by hand, by a
 member of the `matdata` npm organisation (`cd clients/js && cp ../../LICENSE ../../NOTICE . &&
 npm publish --access public`), and its trusted publisher is added after that. The Rust crates are not published to crates.io: they
-build on the patched Oxigraph crates in `vendor/`, which a published crate cannot use. A Rust
+build on the copies in `vendor/`, which are not published either. A Rust
 project takes them from Git, as [docs/library.md](docs/library.md#add-it-to-your-project) says;
 `.github/scripts/library-project.py` builds that page's project against the checkout, in CI too.
 

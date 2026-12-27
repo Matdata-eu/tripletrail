@@ -12,9 +12,6 @@ const ANSWERS: &str = include_str!("pgrouting/answers.txt");
 const DIFFERENCES: &str = include_str!("pgrouting/differences.txt");
 const NOT_COMPARED: &str = include_str!("pgrouting/not_compared.txt");
 
-/// Columns of pgRouting that do not exist here yet (#2548).
-const NO_COLUMN: [(&str, &str); 2] = [("drivingDistance", "depth"), ("withPointsDD", "depth")];
-
 type Id = i64;
 
 /// One row of an answer: the values by column, `""` for none.
@@ -568,14 +565,9 @@ fn compare(
     all: &[&str],
     answer: &str,
 ) -> (Verdict, String) {
-    let columns: Vec<&str> = all
-        .iter()
-        .copied()
-        .filter(|c| !NO_COLUMN.contains(&(call.function, c)))
-        .collect();
-    let ours = ours(engine, net, call, &columns);
+    let ours = ours(engine, net, call, all);
     let text = match &ours {
-        Ok(rows) => show(rows, &columns),
+        Ok(rows) => show(rows, all),
         Err(e) => format!("ERROR {e}"),
     };
     let text = format!("  ours   {text}\n  theirs {answer}");
@@ -584,10 +576,7 @@ fn compare(
         Err(_) if answer.starts_with("ERROR ") => Verdict::Same,
         Ok(rows) if answer.starts_with("ERROR ") && rows.is_empty() => Verdict::Same,
         Ok(ours) if !answer.starts_with("ERROR ") => {
-            let mut theirs = theirs(call.function, answer, all);
-            for r in &mut theirs {
-                r.retain(|c, _| columns.contains(&c.as_str()));
-            }
+            let theirs = theirs(call.function, answer, all);
             if ours == theirs {
                 Verdict::Same
             } else if without(&ours, &["seq"]) == without(&theirs, &["seq"]) {
@@ -724,4 +713,42 @@ fn answers_as_pgrouting() {
         both.is_empty(),
         "compared, but in not_compared.txt: {both:?}"
     );
+}
+
+/// With `equicost`, every vertex is a row of its nearest start: the least cost of the rows that
+/// the same call gives without it, and the first such start in the order of the call.
+#[test]
+fn equicost_keeps_the_nearest_start() {
+    let (nets, columns) = read(ANSWERS);
+    let engine = Engine::new().unwrap();
+    let mut compared = 0;
+    for line in ANSWERS.lines().filter(|l| l.contains("equicost=true")) {
+        let mut parts = line.split('\t');
+        let (net, text) = (&nets[parts.next().expect(line)], parts.next().expect(line));
+        let call = Call::new(text);
+        let mut every = Call::new(text);
+        every.given.remove("equicost");
+        let columns = &columns[call.function];
+        let [found, rows] = [&call, &every].map(|c| ours(&engine, net, c, columns).expect(text));
+        let starts = call.ids("start");
+        let of = |r: &Row| {
+            let start = number(r, "start_vid") as Id;
+            let place = starts.iter().position(|s| *s == start).expect(line);
+            // A start is its own, also where another one reaches it at no cost.
+            let own = r["start_vid"] == r["node"];
+            (number(r, "agg_cost"), !own, place)
+        };
+        let mut nearest: BTreeMap<&str, (f64, bool, usize)> = BTreeMap::new();
+        for r in &rows {
+            let near = nearest.entry(&r["node"]).or_insert_with(|| of(r));
+            if of(r) < *near {
+                *near = of(r);
+            }
+        }
+        let given: BTreeMap<&str, _> = found.iter().map(|r| (r["node"].as_str(), of(r))).collect();
+        assert_eq!(given, nearest, "{line}");
+        assert_eq!(given.len(), found.len(), "{line}");
+        compared += found.len();
+    }
+    assert!(compared > 200, "{compared}");
 }

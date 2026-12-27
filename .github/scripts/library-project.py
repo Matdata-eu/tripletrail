@@ -2,7 +2,9 @@
 """Builds and runs the project that docs/library.md tells a reader to make (#1724).
 
 The page's blocks after `<!-- library-project: FILE -->` are the project's files. They are
-written to a folder outside the workspace, where Cargo does not see its [patch] section, with
+written to a folder outside the workspace, where Cargo does not see its [patch] section (which may
+name only `tiny_http`, a dependency of the server alone, so that the tests of the other crates run on
+what such a project gets), with
 each crate taken from this checkout instead of from the tagged release the page names. The
 program must print what the page says it prints.
 
@@ -83,7 +85,10 @@ def main():
     if set(blocks) != {"Cargo.toml", "src/main.rs"}:
         sys.exit(f"{PAGE}: expected the blocks Cargo.toml and src/main.rs, found {sorted(blocks)}")
     manifest = tomllib.loads(blocks["Cargo.toml"])
-    crates = {**manifest["dependencies"], **manifest["patch"]["crates-io"]}
+    crates = manifest["dependencies"]
+    patches = tomllib.loads((ROOT / "Cargo.toml").read_text())["patch"]
+    if patches.keys() != {"crates-io"} or patches["crates-io"].keys() != {"tiny_http"}:
+        sys.exit("Cargo.toml: a patch that a project with `tripletrail` as a dependency does not get")
     own = re.search(r"^ *(oxigraph = .*)$", PAGE.read_text(), re.M)
     if not own:
         sys.exit(f"{PAGE}: no line for an `oxigraph` of the project's own")
@@ -92,7 +97,7 @@ def main():
 
     def local(line):
         name = line[1]
-        folder = ROOT / ("crates" if name == "tripletrail" else "vendor") / name
+        folder = ROOT / "crates" / name
         return f'{name} = {{ path = "{folder}" }}'
 
     cargo_toml = re.sub(r"^(\S+) = \{ git = .*\}$", local, blocks["Cargo.toml"], flags=re.M)
