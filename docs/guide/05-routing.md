@@ -1107,6 +1107,47 @@ Mechelen,20
 Leuven,30
 ```
 
+With several starts, each of them gives its own rows. Add `pgr:equicost true` to give every station
+to its nearest start only, for example to divide the network between two depots. `pgr:depth` is the
+number of sections on the way:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?depot ?station ?sections ?km WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] tt:function pgr:pgr_drivingDistance ;
+       pgr:start_vid ex:ANT, ex:NAM ; pgr:distance 200 ; pgr:directed false ;
+       pgr:equicost true ;
+       pgr:start_vid ?start ; pgr:node ?node ; pgr:depth ?sections ; pgr:agg_cost ?km .
+    { SELECT ?id ?source ?target ?cost WHERE {
+        ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost .
+    } }
+  }
+  ?start rdfs:label ?depot .
+  ?node rdfs:label ?station .
+}
+ORDER BY ?depot ?km ?station
+```
+
+<!-- test: output -->
+```text
+depot,station,sections,km
+Antwerp-Central,Antwerp-Central,0,0
+Antwerp-Central,Mechelen,1,23
+Antwerp-Central,Brussels-North,2,43
+Antwerp-Central,Brussels-Central,3,45
+Antwerp-Central,Brussels-South,4,47
+Antwerp-Central,Leuven,2,47
+Antwerp-Central,Ghent-Sint-Pieters,1,60
+Namur,Namur,0,0
+Namur,Ottignies,1,33
+Namur,Liège-Guillemins,1,60
+```
+
 ## Distances between several stations
 
 `pgr_dijkstraCostMatrix` gives the cost between every pair of a set of vertices, such as the

@@ -11,8 +11,7 @@
 use oxigraph::model::vocab::{rdf, xsd};
 use oxigraph::model::{Literal, NamedNode, Term, Variable};
 use oxsdatatypes::{
-    Date, DateTime, DayTimeDuration, Decimal, Double, Duration, Float, Integer, Time,
-    TimezoneOffset,
+    Date, DateTime, DayTimeDuration, Decimal, Double, Duration, Float, Time, TimezoneOffset,
 };
 use spareval::custom_function_value_fits as value_fits;
 use spargebra::algebra::{
@@ -477,7 +476,8 @@ fn equalities_as_in(e: &Expression) -> Option<Expression> {
 /// A numeric value, in the type it came in.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Num {
-    Integer(Integer),
+    /// Of up to 128 bits, as the evaluator computes integers.
+    Integer(i128),
     Decimal(Decimal),
     Float(Float),
     Double(Double),
@@ -499,6 +499,29 @@ const INTEGER_TYPES: &[&str] = &[
     "http://www.w3.org/2001/XMLSchema#unsignedByte",
 ];
 
+/// The value of an integer literal of one of the [`INTEGER_TYPES`], if it is in the range of its
+/// type: `"300"^^xsd:byte` is not a number.
+fn integer_of_type(text: &str, datatype: &str) -> Option<i128> {
+    let i: i128 = text.parse().ok()?;
+    let in_range = match i64::try_from(i) {
+        Ok(i) => spareval::in_derived_integer_range(datatype, i),
+        Err(_) => match datatype.rsplit('#').next() {
+            Some("integer") => true,
+            Some("nonNegativeInteger" | "positiveInteger") => i > 0,
+            Some("nonPositiveInteger" | "negativeInteger") => i < 0,
+            Some("unsignedLong") => u64::try_from(i).is_ok(),
+            _ => false,
+        },
+    };
+    in_range.then_some(i)
+}
+
+/// The whole part of a decimal.
+fn whole_part(d: Decimal) -> i128 {
+    // A decimal holds its value times 10^18.
+    i128::from_be_bytes(d.to_be_bytes()) / 1_000_000_000_000_000_000
+}
+
 pub(crate) fn num(t: &Term) -> Option<Num> {
     let Term::Literal(l) = t else { return None };
     let dt = l.datatype();
@@ -510,7 +533,7 @@ pub(crate) fn num(t: &Term) -> Option<Num> {
     } else if dt == xsd::DECIMAL {
         Decimal::from_str(v).ok().map(Num::Decimal)
     } else if INTEGER_TYPES.contains(&dt.as_str()) {
-        Integer::from_str(v).ok().map(Num::Integer)
+        integer_of_type(v, dt.as_str()).map(Num::Integer)
     } else {
         None
     }
@@ -519,17 +542,20 @@ pub(crate) fn num(t: &Term) -> Option<Num> {
 impl Num {
     fn f64(self) -> f64 {
         match self {
-            Num::Integer(i) => i64::from(i) as f64,
+            Num::Integer(i) => i as f64,
             Num::Decimal(d) => d.to_string().parse().unwrap_or(f64::NAN),
             Num::Float(f) => f64::from(f32::from(f)),
             Num::Double(d) => f64::from(d),
         }
     }
 
-    /// The exact decimal value of an integer or decimal.
+    /// The exact decimal value of an integer or decimal, as far as a decimal reaches.
     fn decimal(self) -> Option<Decimal> {
         match self {
-            Num::Integer(i) => Some(i.into()),
+            Num::Integer(i) => match i64::try_from(i) {
+                Ok(i) => Some(i.into()),
+                Err(_) => i.to_string().parse().ok(),
+            },
             Num::Decimal(d) => Some(d),
             _ => None,
         }
@@ -537,7 +563,7 @@ impl Num {
 
     fn term(self) -> Term {
         match self {
-            Num::Integer(i) => Literal::from(i).into(),
+            Num::Integer(i) => Literal::new_typed_literal(i.to_string(), xsd::INTEGER).into(),
             Num::Decimal(d) => spareval::decimal_literal(d).into(),
             Num::Float(f) => Literal::from(f32::from(f)).into(),
             Num::Double(d) => Literal::from(f64::from(d)).into(),
@@ -578,7 +604,7 @@ fn str_of(t: &Term) -> Option<&str> {
 
 fn int_arg(t: &Term) -> Option<i64> {
     match num(t)? {
-        Num::Integer(i) => Some(i64::from(i)),
+        Num::Integer(i) => i64::try_from(i).ok(),
         _ => None,
     }
 }
@@ -626,6 +652,23 @@ fn round_decimal(x: Decimal, precision: i64, even: bool) -> Option<Decimal> {
     }
 }
 
+/// `x` rounded to a multiple of 10^`digits`, with ties as in [`round_decimal`].
+fn round_integer(x: i128, digits: u64, even: bool) -> Option<i128> {
+    let Some(scale) = u32::try_from(digits)
+        .ok()
+        .and_then(|d| 10_i128.checked_pow(d))
+    else {
+        return Some(0);
+    };
+    let (floor, rest) = (x.div_euclid(scale), x.rem_euclid(scale));
+    let up = match rest.cmp(&(scale - rest)) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => !even || floor % 2 != 0,
+    };
+    (floor + i128::from(up)).checked_mul(scale)
+}
+
 fn round_f64(x: f64, precision: i64, even: bool) -> f64 {
     if !x.is_finite() || precision > 15 {
         return x;
@@ -652,8 +695,7 @@ fn round(args: &[Term], even: bool) -> Option<Term> {
             if precision >= 0 {
                 x.term()
             } else {
-                let d = round_decimal(i.into(), precision, even)?;
-                Num::Integer(Integer::try_from(d).ok()?).term()
+                Num::Integer(round_integer(i, precision.unsigned_abs(), even)?).term()
             }
         }
         Num::Decimal(d) => Num::Decimal(round_decimal(d, precision, even)?).term(),
@@ -665,6 +707,9 @@ fn round(args: &[Term], even: bool) -> Option<Term> {
 }
 
 fn compare_nums(a: Num, b: Num) -> Option<std::cmp::Ordering> {
+    if let (Num::Integer(a), Num::Integer(b)) = (a, b) {
+        return Some(a.cmp(&b));
+    }
     match (a.decimal(), b.decimal()) {
         (Some(a), Some(b)) => Some(a.cmp(&b)),
         _ => a.f64().partial_cmp(&b.f64()),
@@ -711,11 +756,11 @@ pub(crate) fn numeric_mod(args: &[Term]) -> Option<Term> {
 fn integer_divide(args: &[Term]) -> Option<Term> {
     let [a, b] = args else { return None };
     let (a, b) = (num(a)?, num(b)?);
+    if let (Num::Integer(x), Num::Integer(y)) = (a, b) {
+        return Some(Num::Integer(x.checked_div(y)?).term());
+    }
     match (a.decimal(), b.decimal()) {
-        (Some(x), Some(y)) => {
-            let q = x.checked_div(y)?;
-            Some(Num::Integer(Integer::try_from(q).ok()?).term())
-        }
+        (Some(x), Some(y)) => Some(Num::Integer(whole_part(x.checked_div(y)?)).term()),
         _ => {
             let q = (a.f64() / b.f64()).trunc();
             (q.is_finite() && q.abs() < 9.2e18).then(|| Literal::from(q as i64).into())
@@ -1324,13 +1369,15 @@ fn date_time(args: &[Term]) -> Option<Term> {
 fn integer_cast(t: &Term, min: i128, max: i128) -> Option<i128> {
     let Term::Literal(l) = t else { return None };
     let dt = l.datatype();
-    let v: i128 = if let Some(n) = num(t) {
+    let v: i128 = if INTEGER_TYPES.contains(&dt.as_str()) {
+        // By its text, as Jena: `xsd:int("300"^^xsd:byte)` is 300.
+        l.value().parse().ok()?
+    } else if let Some(n) = num(t) {
         match n {
-            Num::Integer(i) => i64::from(i).into(),
-            Num::Decimal(d) => i64::from(Integer::try_from(d).ok()?).into(),
+            Num::Decimal(d) => whole_part(d),
             _ => {
                 let x = n.f64().trunc();
-                if !x.is_finite() || x.abs() > 1.8e19 {
+                if !x.is_finite() || x.abs() > 1.7e38 {
                     return None;
                 }
                 x as i128
@@ -1384,8 +1431,8 @@ fn decimal_cast(t: &Term) -> Option<Decimal> {
         shortest(format!("{f}"), Decimal::try_from(x).ok())
     } else if dt == xsd::DECIMAL || dt == xsd::STRING {
         l.value().parse().ok()
-    } else if dt == xsd::INTEGER {
-        Some(Integer::from_str(l.value()).ok()?.into())
+    } else if INTEGER_TYPES.contains(&dt.as_str()) {
+        num(t)?.decimal()
     } else if dt == xsd::BOOLEAN {
         match l.value() {
             "true" | "1" => Some(1.into()),
@@ -1696,10 +1743,10 @@ pub fn functions() -> Vec<(NamedNode, Func)> {
         ("int", i32::MIN.into(), i32::MAX.into()),
         ("short", i16::MIN.into(), i16::MAX.into()),
         ("byte", i8::MIN.into(), i8::MAX.into()),
-        ("nonNegativeInteger", 0, i64::MAX.into()),
-        ("positiveInteger", 1, i64::MAX.into()),
-        ("nonPositiveInteger", i64::MIN.into(), 0),
-        ("negativeInteger", i64::MIN.into(), -1),
+        ("nonNegativeInteger", 0, i128::MAX),
+        ("positiveInteger", 1, i128::MAX),
+        ("nonPositiveInteger", i128::MIN, 0),
+        ("negativeInteger", i128::MIN, -1),
         ("unsignedLong", 0, u64::MAX.into()),
         ("unsignedInt", 0, u32::MAX.into()),
         ("unsignedShort", 0, u16::MAX.into()),
@@ -1749,8 +1796,8 @@ pub fn functions() -> Vec<(NamedNode, Func)> {
                 Some(match x {
                     Term::Literal(l)
                         if l.datatype() == xsd::STRING
-                            || l.datatype() == xsd::INTEGER
-                            || l.datatype() == xsd::DECIMAL =>
+                            || l.datatype() == xsd::DECIMAL
+                            || INTEGER_TYPES.contains(&l.datatype().as_str()) =>
                     {
                         Literal::new_typed_literal(l.value(), xsd::DECIMAL).into()
                     }

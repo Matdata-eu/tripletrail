@@ -3,15 +3,18 @@
 # see `essence` in ../pgrouting_answers.rs.
 # The test fails when a line here is no longer different: take it out.
 
-# To add.
-
-[#2548: equicost]
-*1 drivingDistance * equicost=true
-
-# To keep. The ones that users notice are in docs/routing.md, "Differences from pgRouting".
+# The ones that users notice are in docs/routing.md, "Differences from pgRouting".
 
 [the points on the way are rows, as with details=true]
 *1 withPointsDD *
+
+[with equicost a vertex is a row of its nearest start; pgRouting leaves some at a farther one, which reached a later start first]
+simple1 drivingDistance edges=plain start=5,7,12 distance=60 directed=false equicost=true
+simple1 drivingDistance edges=plain start=8,3,10 distance=150 directed=false equicost=true
+multi1 drivingDistance edges=plain start=20,12,17 distance=150 directed=false equicost=true
+zero1 drivingDistance edges=plain start=17,6,5 distance=60 equicost=true
+zero1 drivingDistance edges=plain start=13,4,18 distance=60 directed=false equicost=true
+far1 drivingDistance edges=plain start=16,10,19 distance=150 equicost=true
 
 [a start that is not in the network gives no row; pgRouting gives the start itself]
 *1 drivingDistance * start=99 *

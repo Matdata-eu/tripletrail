@@ -108,6 +108,7 @@ fn a_boolean_parameter_is_true_or_false() {
         "u_turn_on_edge",
         "wait",
         "heap_paths",
+        "equicost",
         "stop_on_first",
     ] {
         for value in ["yes", "True", "FALSE", "2", ""] {

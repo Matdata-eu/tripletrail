@@ -116,3 +116,46 @@ fn a_write_shows_up_at_once() {
     engine.update("CLEAR GRAPH <urn:g1>").unwrap();
     assert_eq!(rows(&engine, query), ["?g=<urn:g0>", "?g=<urn:new>"]);
 }
+
+/// Parts of a `GRAPH ?g` that share a variable which an `OPTIONAL` binds: the `OPTIONAL` is not to
+/// see the value of the other part, also where the parts are looked up row by row, as they are for
+/// `LIMIT`, `ASK` and `EXISTS` (#2585).
+#[test]
+fn an_optional_does_not_see_the_parts_beside_it() {
+    let data = r#"<urn:n1> <urn:q> <urn:n2> <urn:g1> .
+        <urn:n1> <urn:p> "x" <urn:g1> .
+        <urn:g2> <urn:p> <urn:n1> <urn:g2> .
+        <urn:n1> <urn:q> <urn:n3> <urn:g2> ."#;
+    for engine in [Engine::new_tripletrail(), Engine::new_oxigraph().unwrap()] {
+        engine.load(RdfFormat::NQuads, data.as_bytes()).unwrap();
+        for (pattern, expected) in [
+            // `urn:g1`: its OPTIONAL gives `?e = "x"` for another `?g`, so there is no row.
+            (
+                "GRAPH ?g { OPTIONAL { ?g <urn:p> ?e } ?e <urn:q> ?b }",
+                vec!["?b=<urn:n3>"],
+            ),
+            (
+                "GRAPH ?g { ?e <urn:q> ?b { OPTIONAL { ?g <urn:p> ?e } } }",
+                vec!["?b=<urn:n3>"],
+            ),
+            (
+                "GRAPH ?g { OPTIONAL { ?g <urn:p> ?e } ?e <urn:q> ?b } FILTER(?g = <urn:g1>)",
+                vec![],
+            ),
+        ] {
+            let query = format!("SELECT ?b {{ {pattern} }}");
+            assert_eq!(rows(&engine, &query), expected, "{query}");
+            let limited = format!("{query} LIMIT 5");
+            assert_eq!(rows(&engine, &limited), expected, "{limited}");
+            for query in [
+                format!("ASK {{ {pattern} }}"),
+                format!("ASK {{ FILTER EXISTS {{ {pattern} }} }}"),
+            ] {
+                let QueryResults::Boolean(found) = engine.query(&query).unwrap() else {
+                    panic!()
+                };
+                assert_eq!(found, !expected.is_empty(), "{query}");
+            }
+        }
+    }
+}
