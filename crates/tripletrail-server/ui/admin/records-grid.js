@@ -233,7 +233,7 @@
       if (refused.size) {
         parts.push(el("ul", { class: "records-refused" }, [...refused].map(([iri, r]) => el("li", {},
           iri ? [el("strong", {}, (read.get(iri) && read.get(iri).label) || iri), ": "] : null,
-          r.errors.length ? r.errors.map((e) => (e.key ? e.key + ": " : "") + window.TripleTrailRecordEdit.said(e, iri)).join("; ") : r.message))));
+          r.errors.length ? r.errors.map((e) => { const m = window.TripleTrailRecordEdit.said(e, iri), name = e.key ? e.name || e.key : ""; return (m.startsWith(name) ? m : name + ": " + m).replace(/([^.!?])$/, "$1."); }).join(" ") : r.message))));
       }
       ctx.bar.replaceChildren(...parts);
       ctx.bar.hidden = false;
