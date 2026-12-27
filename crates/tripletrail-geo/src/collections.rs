@@ -776,7 +776,7 @@ mod tests {
                 .collect();
             c.dedup();
             let shape = Polygon::new(LineString(c), vec![]);
-            if crate::ticking::is_valid(&shape.clone().into()) && shape.unsigned_area() > 0.0 {
+            if crate::valid::is_valid(&shape.clone().into()) && shape.unsigned_area() > 0.0 {
                 return Geometry::Polygon(shape);
             }
         };

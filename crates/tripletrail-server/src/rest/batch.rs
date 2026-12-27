@@ -269,9 +269,9 @@ pub(crate) fn batch_with(
             });
             if method(*i) == Some(Method::Delete) {
                 r["referencedBy"] = referenced_by(entry, &p.named, timeout, view)?.into();
-                if let Some(stays) = &p.stays {
-                    r["stays"] = stays.clone();
-                }
+            }
+            if let Some(stays) = &p.stays {
+                r["stays"] = stays.clone();
             }
             let errors = refusal.as_ref().map(|r| r.of(Some(*i))).unwrap_or_default();
             if !errors.is_empty() {

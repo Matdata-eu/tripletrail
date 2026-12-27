@@ -37,10 +37,15 @@ fn load(ttl: &str) -> Engine {
 
 /// The number of rows of `function` with `parameters`, whose result column is `column`.
 fn count(engine: &Engine, function: &str, parameters: &str, column: &str) -> Result<usize, String> {
+    let name = if function.contains(':') {
+        function.to_owned()
+    } else {
+        format!("pgr:{function}")
+    };
     let query = format!(
         "{PREFIXES} SELECT ?r {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
-           [] tt:function pgr:{function} ; pgr:directed false ; {parameters} pgr:{column} ?r .
-           {{ SELECT ?id ?source ?target ?cost {{ ?id ex:from ?source ; ex:to ?target ; ex:len ?cost }} }} }} }}"
+           [] tt:function {name} ; pgr:directed false ; {parameters} pgr:{column} ?r .
+           {{ SELECT ?id ?source ?target ?cost (?cost AS ?c_len) {{ ?id ex:from ?source ; ex:to ?target ; ex:len ?cost }} }} }} }}"
     );
     let QueryResults::Solutions(rows) = engine.query(&query).map_err(|e| e.to_string())? else {
         panic!()
@@ -79,6 +84,21 @@ fn results_count_against_the_query_memory() {
     let few = format!("{ends} pgr:K 3 ;");
     assert_eq!(count(&small, "pgr_KSP", &few, "path_id").unwrap(), 3 * 59);
     assert_eq!(count(&small, "pgr_bridges", "", "edge").unwrap(), 0);
+    // Every edge is left out, so each pair has a row for each of its 40 to 58 edges.
+    let corner = |from: std::ops::Range<usize>| -> String {
+        let all = from.clone().flat_map(|i| from.clone().map(move |j| (i, j)));
+        all.map(|(i, j)| format!("ex:v{i}_{j}, ")).collect()
+    };
+    let blocked = |starts: &str, ends: &str| {
+        format!(
+            "pgr:start_vid {starts}ex:v0_0 ; pgr:end_vid {ends}ex:v29_29 ; \
+             tt:constraint \"?c_len < 1\" ;"
+        )
+    };
+    let every = blocked(&corner(0..5), &corner(25..30));
+    too_much(&small, "tt:routeBlockers", &every, "edge");
+    let one = blocked("", "");
+    assert_eq!(count(&small, "tt:routeBlockers", &one, "edge").unwrap(), 58);
     // And a larger limit for the larger answers: every pair of the 900 vertices.
     let large = engine.with_query_memory(1 << 30);
     assert_eq!(
