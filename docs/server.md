@@ -3520,7 +3520,10 @@ the API the access pages use:
 - `POST /$/access/keys` with `{"agent": IRI, "label", "groups", "datasets", "expires"}` (all
   but `agent` optional, as in `auth.apiKeys`) creates an API key: a random `mg_…` key that the
   answer (201, `{"id", "key"}`) shows once. Only its SHA-256 hash goes into the configuration's
-  `apiKeys`. An `expires` in the past is a 400. `DELETE /$/access/keys/{id}` revokes the key with
+  `apiKeys`. An `expires` in the past is a 400. A group that no policy, no `admins` or
+  `shapeEditors` list and no part of the server names, and a dataset that is not there, do not
+  stop the key, as they may come later: the answer then has `warnings`, a list with a sentence
+  for each such name (`"No policy names the group planers yet"`). `DELETE /$/access/keys/{id}` revokes the key with
   that id; 409 for a built-in token (`--admin-token`, `--update-token`) or an id that is the start
   of several hashes. Two more are a 409 (#2103): the last key that gives `tripletrail:admin` without a limit to `datasets`, when no
   user with a password and no `--admin-token` gives it either, and the key of the request itself,

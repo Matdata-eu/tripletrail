@@ -88,6 +88,64 @@ test("a name pattern is a row of its own, and the datasets it covers name it", a
   assert.match(await covered.textContent(), /policies of net\*/);
 });
 
+test("a new key is offered the known names, and says which names nothing knows", async (t) => {
+  const context = await browser.newContext({ viewport: { width: 1300, height: 1000 } });
+  await context.addInitScript(() => {
+    localStorage.setItem("tripletrail-tour", "9999");
+    localStorage.setItem("tripletrail-admin-token", "admin-secret");
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.goto(base + "/$/ui/access");
+  await page.getByText("Create an API key", { exact: true }).click();
+  const groups = page.getByRole("combobox", { name: "Groups", exact: true });
+  const datasets = page.getByRole("combobox", { name: "Datasets", exact: true });
+  const offered = (box) => box.evaluate((i) => [...i.list.options].map((o) => o.value));
+
+  assert.deepEqual(await offered(groups), ["net-builders", "net-readers", "tripletrail:admin", "tripletrail:monitor", "tripletrail:writer"]);
+  for (const name of ["net*", "net-1", "net-2"]) assert.ok((await offered(datasets)).includes(name), name);
+  // After a comma the next name is offered, behind what is there, without the names used.
+  await groups.fill("net-readers,");
+  assert.deepEqual((await offered(groups)).slice(0, 2), ["net-readers, net-builders", "net-readers, tripletrail:admin"]);
+  await groups.fill("net-readers,pla");
+  assert.equal((await offered(groups))[0], "net-readers,net-builders");
+
+  // New names can still be typed; the note stands below the key, which stays in view.
+  const create = async (g, d) => {
+    await page.getByLabel("Agent IRI").fill("https://example.org/people/new");
+    await groups.fill(g);
+    await datasets.fill(d);
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.locator("#access-new-key .access-key").waitFor();
+  };
+  await create("net-readers, planers", "net-1, watr");
+  const notes = page.locator("#access-key-notes");
+  assert.deepEqual(await notes.getByRole("listitem").allTextContents(), ["No policy names the group planers yet.", "There is no dataset watr yet."]);
+  assert.equal(await notes.getAttribute("role"), "status");
+  assert.ok(await page.locator("#access-new-key .access-key").isVisible());
+  const top = async (l) => (await l.boundingBox()).y;
+  assert.ok((await top(notes)) > (await top(page.locator("#access-new-key .access-key"))), "the note is below the key");
+
+  // Known names: no note. The mistaken group of the key before is not offered.
+  await page.getByText("Create an API key", { exact: true }).click();
+  assert.ok(!(await offered(groups)).includes("planers"));
+  const before = await page.locator("#access-new-key .access-key").textContent();
+  await create("net-readers", "net-1");
+  await page.waitForFunction((k) => document.querySelector("#access-new-key .access-key")?.textContent !== k, before);
+  assert.equal(await notes.count(), 0);
+  // The next test expects the admin's key alone.
+  const { keys } = await (await fetch(base + "/$/access", { headers: ADMIN })).json();
+  for (const key of keys.filter((k) => k.agent.endsWith("/new"))) {
+    const r = await fetch(`${base}/$/access/keys/${key.id}`, { method: "DELETE", headers: ADMIN });
+    assert.equal(r.status, 204);
+  }
+});
+
 test("the Access page says which key is one's own, and keeps the last admin key", async (t) => {
   const context = await browser.newContext({ viewport: { width: 1300, height: 1000 } });
   t.after(() => context.close());
