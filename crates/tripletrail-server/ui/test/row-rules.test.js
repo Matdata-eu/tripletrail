@@ -194,3 +194,15 @@ test("a date is written as the data has it, and nothing else passes for one", ()
   assert.throws(() => upTo("x", "iri"), /Only a date/);
   assert.strictEqual(rows.valueKind({ kind: "literal", datatype: XSD + "date" }), "date");
 });
+
+test("the builder says when a resource without a value passes too", () => {
+  const status = { path: [EX + "status"], op: "in", value: "open" };
+  const has = (op, path = EX + "status") => ({ path: [path], op, value: "x" });
+  const note = (conditions, anyOf = []) => rows.passesWithoutValue({ conditions, anyOf });
+  assert.strictEqual(note([status]), status);
+  assert.strictEqual(note([has("upTo")]).op, "upTo");
+  assert.strictEqual(note([has("exists", EX + "other")], [[status]]), status);
+  assert.strictEqual(note([status, has("exists")]), undefined);
+  assert.strictEqual(note([has("equals"), has("agent"), has("absent")]), undefined);
+  for (const c of TEMPLATES.cases) assert.strictEqual(rows.passesWithoutValue(rows.fromTemplate(c.template, c.given)), undefined, c.name);
+});

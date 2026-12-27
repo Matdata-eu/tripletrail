@@ -28,8 +28,9 @@
   const OPS = [
     { op: "agent", label: "is the requesting user", value: false },
     { op: "equals", label: "is", value: true },
-    { op: "in", label: "is one of", value: true },
-    { op: "upTo", label: "is at most, or on or before", value: true },
+    // `loose`: SHACL lets a resource with no value for the property pass too.
+    { op: "in", label: "is one of", value: true, loose: true },
+    { op: "upTo", label: "is at most, or on or before", value: true, loose: true },
     { op: "exists", label: "has a value", value: false },
     { op: "absent", label: "has no value", value: false },
   ];
@@ -212,7 +213,8 @@
     if (t.asks === "property") rule.conditions = [about("agent")];
     else if (t.asks === "date") {
       if (!given.date) missing("Choose a date");
-      // SHACL lets a resource without a value pass sh:maxInclusive, so the value is asked too.
+      // SHACL lets a resource without a value pass sh:maxInclusive and sh:in, so both also ask
+      // for a value: a template never shows what its text says is hidden.
       rule.conditions = [about("exists"), about("upTo", given.date)];
     } else {
       const vs = [...new Set((given.values || []).map((v) => v.trim()).filter(Boolean))];
@@ -220,12 +222,21 @@
       if (vs.length === 1) rule.conditions = [about("equals", vs[0])];
       // "is one of" splits its text at commas, so values that have one are asked one by one.
       else if (vs.some((v) => v.includes(","))) rule.anyOf = [vs.map((v) => about("equals", v))];
-      else rule.conditions = [about("in", vs.join("\n"))];
+      else rule.conditions = [about("exists"), about("in", vs.join("\n"))];
     }
     return rule;
   }
 
-  const api = { KINDS, OPS, TEMPLATES, turtle, shapeId, withRule, withoutRule, isIri, nativeRule, valueKind, suggested, fromTemplate };
+  /** The first condition of `rule` that a resource without a value for its property passes,
+   *  with no "has a value" beside it, or undefined. */
+  function passesWithoutValue(rule) {
+    const loose = (c) => OPS.some((o) => o.op === c.op && o.loose);
+    const asked = (list, c) => list.some((x) => ["exists", "equals", "agent"].includes(x.op) && x.path.join(" ") === c.path.join(" "));
+    const all = rule.conditions || [];
+    return [...all, ...(rule.anyOf || []).flat()].find((c) => c.path.length && loose(c) && !asked(all, c));
+  }
+
+  const api = { KINDS, OPS, TEMPLATES, turtle, shapeId, withRule, withoutRule, isIri, nativeRule, valueKind, suggested, fromTemplate, passesWithoutValue };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRowRules = api;
 })(typeof window !== "undefined" ? window : globalThis);

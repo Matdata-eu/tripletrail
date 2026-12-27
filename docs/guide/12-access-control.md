@@ -644,7 +644,9 @@ one:
    user*, *is*, *is one of*, *is at most, or on or before*, *has a value* or *has no value*. A path of several properties is
    written with ` / ` between them. The conditions under **All of these** must all hold;
    **Add an "any of" group** adds a group of which one condition or more must hold, as the
-   `sh:or` above. A group with no condition cannot be saved.
+   `sh:or` above. A group with no condition cannot be saved. In SHACL a resource with no value
+   at all also passes *is one of* and *is at most*: the page says so, and *has a value* beside
+   them leaves those resources out.
 3. Check the shape's Turtle, which you may also edit, or pick a shape the policy file already
    has.
 4. **Preview** for a caller, then **Save rule**: the shape and the rule go into the policy

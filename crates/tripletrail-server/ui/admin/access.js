@@ -739,6 +739,10 @@ window.TripleTrailAccess = (function () {
       ];
       const p = policyOf();
       const readsNothing = p && !p.readAllGraphs && !p.writeAllGraphs && !p.readGraphs.length && !p.writeGraphs.length;
+      const looseNote = () => {
+        const c = RULES().passesWithoutValue(state);
+        return c ? el("p", { class: "access-about small", role: "note" }, `A resource with no ${short(c.path[c.path.length - 1])} at all also meets "${RULES().OPS.find((o) => o.op === c.op).label}". To leave those out, add the condition "has a value" under "All of these".`) : null;
+      };
       fill(builder,
         starts(),
         state.filled ? el("p", { class: "access-about", role: "status" }, `Filled in from "${state.filled}". Check the rule, preview it for a caller, then save it.`,
@@ -762,7 +766,7 @@ window.TripleTrailAccess = (function () {
               el("textarea", { rows: 3, "aria-label": "Properties to hide", placeholder: props.slice(0, 3).map((p) => p.path).join("\n") || "http://example.org/phone",
                 onchange: (e) => { state.properties = e.target.value.split("\n").map((x) => x.trim()).filter(Boolean); drawBuilder(); } }, state.properties.join("\n")))
             : el("div", {}, el("p", { class: "muted small" }, `${state.kind === "visibleIf" ? "Shown" : "Editable"} when all of the first conditions hold and, in each "any of" group, one of its conditions or more:`),
-              conditions()),
+              conditions(), looseNote()),
           el("details", { open: state.edited }, el("summary", {}, "Turtle"),
             el("p", { class: "muted small" }, "The shape as it will be saved. Editing it here stops the builder from writing it."),
             el("textarea", { class: "access-turtle", rows: 8, spellcheck: "false", "aria-label": "The shape's Turtle",

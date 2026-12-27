@@ -215,8 +215,19 @@ test("a template asks for the class and the values, and makes an ordinary rule (
   await rows.getByText("The policy reads no graph yet").waitFor();
   assert.equal(await rows.getByLabel("Rule", { exact: true }).inputValue(), "visibleIf");
   assert.equal(await rows.getByLabel("condition 1: property", { exact: true }).inputValue(), RAIL + "line");
-  assert.equal(await rows.getByLabel("condition 1: test", { exact: true }).inputValue(), "in");
-  assert.equal(await rows.getByLabel("condition 1: values", { exact: true }).inputValue(), "25\n36");
+  assert.equal(await rows.getByLabel("condition 1: test", { exact: true }).inputValue(), "exists");
+  assert.equal(await rows.getByLabel("condition 2: test", { exact: true }).inputValue(), "in");
+  assert.equal(await rows.getByLabel("condition 2: values", { exact: true }).inputValue(), "25\n36");
+  // Without "has a value", sections with no line would be shown too: the page says so.
+  const loose = rows.getByText('A resource with no line at all also meets "is one of".');
+  assert.equal(await loose.count(), 0);
+  await rows.getByRole("button", { name: "Remove condition 1" }).click();
+  await loose.waitFor();
+  await rows.getByRole("button", { name: "Add condition", exact: true }).click();
+  await rows.getByLabel("condition 2: property", { exact: true }).fill(RAIL + "line");
+  await rows.getByLabel("condition 2: property", { exact: true }).press("Tab");
+  await rows.getByLabel("condition 2: test", { exact: true }).selectOption("exists");
+  assert.equal(await loose.count(), 0);
   assert.match(await rows.getByLabel("The shape's Turtle").inputValue(), /sh:in \( "25" "36" \)/);
 
   await rows.getByRole("button", { name: "Save rule" }).click();

@@ -159,7 +159,7 @@
         "target": "http://example.org/Project"
       },
       "kind": "visibleIf",
-      "turtle": "@prefix ex: <http://example.org/> .\n@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\nex:Rule a sh:NodeShape ;\n  sh:targetClass ex:Project ;\n  sh:property [ sh:path ex:status ; sh:in ( \"open\" \"planned\" ) ] .\n",
+      "turtle": "@prefix ex: <http://example.org/> .\n@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <https://matdata.eu/ns/sparql-guard#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\nex:Rule a sh:NodeShape ;\n  sh:targetClass ex:Project ;\n  sh:property [ sh:path ex:status ; sh:minCount 1 ], [ sh:path ex:status ; sh:in ( \"open\" \"planned\" ) ] .\n",
       "suggests": [
         "status",
         "name",
