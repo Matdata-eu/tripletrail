@@ -4179,6 +4179,40 @@ scoped to the tracks (`Track.etcs=2` on a map of several layers) leaves the sect
 rolled-up facets are the map's only: the OGC API's sections have no `etcs`. A facet computed
 with `tts:select` stays with the parts.
 
+### Show the features with several values
+
+S03 has tracks at level 1 and at level 2. A tile coloured by the level gives such a feature
+`__mixed__`, which says that it has more than one value, not which. With `combinations=true` a
+tile gives all its values as one text, and the facets count the features of each combination:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?combinations=true' | grep -o '"count":[0-9]*,"value":"\\u001f[12][^"]*"'
+curl -s 'http://localhost:7878/ds/tiles/all/8/131/85.mvt?color.Section=etcs&combinations=true' | tr '\037' '|' | grep -ao '|1|[2|]*' | sort -u
+```
+
+<!-- test: output -->
+```text
+"count":1,"value":"\u001f1\u001f"
+"count":1,"value":"\u001f1\u001f2\u001f"
+|1|
+|1|2|
+```
+
+The values are sorted, with the control character U+001F (`\u001f` in JSON, shown as `|` by the
+second command) between them and at both ends. The `value` of a combination is the text that the
+tiles carry, so a legend can list the combinations and a MapLibre style can match them:
+
+```js
+// The sections with a track at level 2, whatever their other levels.
+["in", "\u001f2\u001f", ["get", "value"]]
+```
+
+`combinations` lists the 50 most frequent, each with its `values`, their labels and a `count`; a
+feature counts in one combination only, so the counts add up to the features with a value. With
+`measure=length` each has its `km` too. A feature with more values than fit in 2,048 bytes stays
+`__mixed__`. The parameter works for `prop.` too, and leaves a range facet its highest number.
+
 ### Measure kilometres, and count features without a value
 
 A scorecard asks how much of the network meets each value, not only how many features: so many

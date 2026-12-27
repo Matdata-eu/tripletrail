@@ -198,3 +198,196 @@ fn a_tile_carries_several_facets_and_marks_a_feature_with_several_values() {
         plain
     );
 }
+
+/// `combinations=true` (#2369): a tile carries all values of a feature as one text, and the facets
+/// count these texts.
+#[test]
+fn a_tile_carries_the_combination_of_values_and_the_facets_count_them() {
+    let line = |i: usize| {
+        let x = 4.30 + i as f64 * 0.003;
+        format!(
+            "geo:hasGeometry [ geo:asWKT \"LINESTRING({x} 50.80, {} 50.81)\"^^geo:wktLiteral ]",
+            x + 0.002
+        )
+    };
+    let tracks = [
+        "ex:system ex:A , ex:B",
+        "ex:system ex:B , ex:A ; ex:speed 80",
+        "ex:system ex:A",
+        "ex:system ex:A , ex:B , \"b|c\" ; ex:speed 120",
+        "ex:system \"x\\u001Fy\"",
+        "ex:speed 160",
+    ];
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:A <http://www.w3.org/2000/01/rdf-schema#label> \"System A\" .\n",
+    );
+    for (i, t) in tracks.iter().enumerate() {
+        ttl += &format!("ex:t{i} a ex:Track ; {t} ; {} .\n", line(i));
+    }
+    ttl += &format!(
+        "ex:s0 a ex:Siding ; ex:system ex:A , ex:B ; {} .\n",
+        line(7)
+    );
+    // Outside CRS84: no facet index.
+    ttl += "ex:p0 a ex:Post ; ex:system ex:A , ex:B ; geo:hasGeometry [ geo:asWKT \
+            \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149000 170000)\"^^geo:wktLiteral ] .\n";
+    let dir = tripletrail_testdir::tempdir("tile-combinations");
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let root = format!("http://{}", server.address());
+    let base = format!("{root}/kg/tiles");
+    let handle = server.handle();
+    server.spawn();
+    let shape = |class: &str| {
+        format!(
+            "ex:{class}Shape a sh:NodeShape ; sh:targetClass ex:{class} ; tts:key \"{class}\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+               sh:property [ sh:path ex:system ; tts:key \"system\" ; tts:facet tts:Facet-Values ] ,\n\
+                 [ sh:path ex:speed ; tts:key \"speed\" ; tts:facet tts:Facet-Range ] .\n"
+        )
+    };
+    let shapes = format!(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n{}{}{}",
+        shape("Track"),
+        shape("Siding"),
+        shape("Post")
+    );
+    ureq::put(&format!("{root}/$/datasets/kg/shapes/files/mine.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(&shapes)
+        .unwrap();
+    handle.warm_map("kg").unwrap();
+    let json = |path: &str| -> serde_json::Value {
+        let answer = ureq::get(&format!("{base}/{path}")).call().unwrap();
+        serde_json::from_str(&answer.into_string().unwrap()).unwrap()
+    };
+    let system = |answer: &serde_json::Value| {
+        let facets = answer["facets"].as_array().unwrap();
+        facets
+            .iter()
+            .find(|f| f["key"] == "system")
+            .unwrap()
+            .clone()
+    };
+    let (a, b) = ("http://example.com/A", "http://example.com/B");
+    let both = format!("\u{1f}{a}\u{1f}{b}\u{1f}");
+    let three = format!("\u{1f}b|c\u{1f}{a}\u{1f}{b}\u{1f}");
+    let only = format!("\u{1f}{a}\u{1f}");
+
+    let z10 = "Track/10/524/343.mvt";
+    let url = format!("{base}/{z10}?color=system&prop=speed");
+    let before = tile(&url);
+    let drawn = features(&tile(&format!("{url}&combinations=true")));
+    // Kept apart from the tile without them.
+    assert_eq!(tile(&url), before);
+    assert_eq!(
+        features(&before)["http://example.com/t0"]["value"],
+        "__mixed__"
+    );
+    assert_eq!(features(&before)["http://example.com/t2"]["value"], a);
+    let value = |i: usize| drawn[&format!("http://example.com/t{i}")].get("value");
+    assert_eq!(value(0), Some(&both));
+    assert_eq!(value(1), Some(&both));
+    assert_eq!(value(2), Some(&only));
+    assert_eq!(value(3), Some(&three));
+    assert_eq!(value(4).unwrap(), "__mixed__");
+    assert_eq!(value(5), None);
+    // A range facet keeps its highest number.
+    assert_eq!(drawn["http://example.com/t3"]["speed"], "120");
+
+    // The facets: without the parameter as before, with it the same and the combinations.
+    let plain = json("facets/Track");
+    let answer = json("facets/Track?combinations=true");
+    let mut without = answer.clone();
+    for f in without["facets"].as_array_mut().unwrap() {
+        let f = f.as_object_mut().unwrap();
+        assert_eq!(f.remove("combinations").is_some(), f["key"] == "system");
+        f.remove("moreCombinations");
+    }
+    assert_eq!(without, plain);
+    assert_eq!(json("facets/Track"), plain, "kept apart");
+    let found = system(&answer);
+    assert_eq!(found["moreCombinations"], false);
+    let labelled = |v: &str, l: Option<&str>| serde_json::json!({ "value": v, "label": l });
+    assert_eq!(
+        found["combinations"],
+        serde_json::json!([
+            { "value": both, "values": [labelled(a, Some("System A")), labelled(b, None)], "count": 2 },
+            { "value": three, "values": [labelled("b|c", None), labelled(a, Some("System A")), labelled(b, None)], "count": 1 },
+            { "value": only, "values": [labelled(a, Some("System A"))], "count": 1 },
+            { "value": "__mixed__", "values": null, "count": 1 },
+        ])
+    );
+    // With the lengths, they and `missing` add up to the whole.
+    let measured = json("facets/Track?combinations=true&measure=length&missing=true");
+    let found = system(&measured);
+    let parts = found["combinations"].as_array().unwrap();
+    let sum = |key: &str, of: fn(&serde_json::Value) -> f64| {
+        parts.iter().map(|c| of(&c[key])).sum::<f64>() + of(&found["missing"][key])
+    };
+    let number = |v: &serde_json::Value| v.as_f64().unwrap();
+    assert_eq!(sum("count", number), 6.0);
+    assert!(
+        (sum("km", number) - number(&measured["km"])).abs() < 0.005,
+        "{found}"
+    );
+    // Under the facet's own filter too, as the legend of a filtered map.
+    let kept = json("facets/Track?combinations=true&filtered=true&speed.min=100");
+    let kept = system(&kept)["combinations"].clone();
+    assert_eq!(
+        (kept.as_array().unwrap().len(), &kept[0]["value"]),
+        (1, &three.into())
+    );
+
+    let in_shared = |answer: &serde_json::Value| {
+        let shared = answer["shared"].as_array().unwrap();
+        shared
+            .iter()
+            .find(|f| f["key"] == "system")
+            .unwrap()
+            .clone()
+    };
+    // Several collections: added up by their text.
+    let shared = json("facets?collection=Track&collection=Siding&combinations=true");
+    let shared = in_shared(&shared);
+    assert_eq!(shared["combinations"][0]["count"], 3);
+    assert_eq!(shared["combinations"][0]["values"][0]["label"], "System A");
+    assert_eq!(shared["moreCombinations"], false);
+    // Without a facet index there are none, and none shared with it.
+    let posts = system(&json("facets/Post?combinations=true"));
+    assert!(
+        posts["combinations"].is_null() && posts.get("combinations").is_some(),
+        "{posts}"
+    );
+    let shared = json("facets?collection=Track&collection=Post&combinations=true");
+    let shared = in_shared(&shared);
+    assert!(shared["combinations"].is_null() && shared.get("combinations").is_some());
+
+    for path in [format!("{z10}?color=system&"), "facets/Track?".to_owned()] {
+        match ureq::get(&format!("{base}/{path}combinations=yes")).call() {
+            Err(ureq::Error::Status(400, r)) => {
+                assert_eq!(
+                    r.into_string().unwrap().trim(),
+                    "combinations: yes is not true"
+                );
+            }
+            other => panic!("{path}: {other:?}"),
+        }
+    }
+}
