@@ -37,8 +37,9 @@ struct Arc {
     a: u32,
     b: u32,
     cost: f64,
-    /// Index into the shortcut list, for shortcuts.
-    shortcut: u32,
+    /// The vertex whose removal made this arc, for shortcuts: it stands for that vertex and all
+    /// that went with it ([`Work::under`]).
+    replaces: u32,
     alive: bool,
 }
 
@@ -48,9 +49,11 @@ struct Work {
     /// Arcs incident to each vertex (either end); dead ones are skipped.
     incident: Vec<Vec<u32>>,
     alive: Vec<bool>,
-    /// Vertices absorbed by each vertex.
-    absorbed: Vec<Vec<u32>>,
-    shortcuts: Vec<Shortcut>,
+    /// The removed vertices that belong to each vertex, each with those that belong to it in
+    /// turn: the dead ends it absorbed and, once it is removed itself, what the shortcuts that
+    /// went with it replaced. Lists are written out only for what is left at the end
+    /// ([`Self::list`]).
+    under: Vec<Vec<u32>>,
 }
 
 impl Work {
@@ -73,9 +76,10 @@ impl Work {
         out
     }
 
-    /// The cheapest live arc from `a` to `b` (either way round when undirected).
-    fn cheapest(&self, a: u32, b: u32) -> Option<u32> {
-        self.incident[a as usize]
+    /// The cheapest live arc from `a` to `b` (either way round when undirected), of those at `v`,
+    /// one of the two.
+    fn cheapest(&self, v: u32, a: u32, b: u32) -> Option<u32> {
+        self.incident[v as usize]
             .iter()
             .copied()
             .filter(|&i| {
@@ -90,27 +94,51 @@ impl Work {
             })
     }
 
-    /// Kills every arc at `v`, and `v`; returns the vertices the dead shortcuts replaced.
-    fn remove(&mut self, v: u32) -> Vec<u32> {
-        let mut freed = Vec::new();
+    /// Kills every arc at `v`, and `v`; what the dead shortcuts replaced now belongs to `v`.
+    fn remove(&mut self, v: u32) {
+        let under = &mut self.under[v as usize];
         for &i in &self.incident[v as usize] {
             let arc = &mut self.arcs[i as usize];
-            if std::mem::replace(&mut arc.alive, false) && arc.shortcut != NONE {
-                freed.extend_from_slice(&self.shortcuts[arc.shortcut as usize].contracted);
+            // The two shortcuts of a directed graph replace the same vertex, one after the other.
+            if std::mem::replace(&mut arc.alive, false)
+                && arc.replaces != NONE
+                && under.last() != Some(&arc.replaces)
+            {
+                under.push(arc.replaces);
             }
         }
         self.alive[v as usize] = false;
-        freed
+    }
+
+    /// `roots` and all that belongs to them, sorted. `seen` is all false, and is left so.
+    fn list(&self, roots: &[u32], seen: &mut [bool]) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut add = |of: &[u32], out: &mut Vec<u32>| {
+            for &v in of {
+                if !std::mem::replace(&mut seen[v as usize], true) {
+                    out.push(v);
+                }
+            }
+        };
+        add(roots, &mut out);
+        let mut next = 0;
+        while next < out.len() {
+            add(&self.under[out[next] as usize], &mut out);
+            next += 1;
+        }
+        for &v in &out {
+            seen[v as usize] = false;
+        }
+        out.sort_unstable();
+        out
     }
 
     fn dead_end(&mut self, v: u32) -> Option<u32> {
         let [u] = self.neighbours(v)[..] else {
             return None;
         };
-        let mut gone = self.remove(v);
-        gone.push(v);
-        gone.extend(std::mem::take(&mut self.absorbed[v as usize]));
-        self.absorbed[u as usize].extend(gone);
+        self.remove(v);
+        self.under[u as usize].push(v);
         Some(u)
     }
 
@@ -120,55 +148,37 @@ impl Work {
         };
         // Each way through v must be usable in full or not at all.
         let pairs = if self.directed {
-            let (uv, vw) = (self.cheapest(u, v), self.cheapest(v, w));
-            let (wv, vu) = (self.cheapest(w, v), self.cheapest(v, u));
+            let (uv, vw) = (self.cheapest(v, u, v), self.cheapest(v, v, w));
+            let (wv, vu) = (self.cheapest(v, w, v), self.cheapest(v, v, u));
             if uv.is_some() != vw.is_some() || wv.is_some() != vu.is_some() {
                 return None;
             }
             [(u, w, uv, vw), (w, u, wv, vu)]
         } else {
             [
-                (u, w, self.cheapest(u, v), self.cheapest(v, w)),
+                (u, w, self.cheapest(v, u, v), self.cheapest(v, v, w)),
                 (0, 0, None, None),
             ]
         };
         if pairs.iter().all(|p| p.2.is_none()) {
             return None;
         }
-        let mut new = Vec::new();
+        // All that belongs to v goes with it: also what a dearer way to a neighbour had replaced.
+        self.remove(v);
         for (from, to, first, second) in pairs {
             let (Some(first), Some(second)) = (first, second) else {
                 continue;
             };
-            let cost = self.arcs[first as usize].cost + self.arcs[second as usize].cost;
-            new.push(Shortcut {
-                source: from,
-                target: to,
-                cost,
-                contracted: Vec::new(),
-            });
-        }
-        // All that goes with v: also what a dearer way to a neighbour had replaced.
-        let mut contracted = self.remove(v);
-        contracted.push(v);
-        contracted.append(&mut self.absorbed[v as usize]);
-        contracted.sort_unstable();
-        contracted.dedup();
-        for s in &mut new {
-            s.contracted.clone_from(&contracted);
-        }
-        for s in new {
             let i = self.arcs.len() as u32;
             self.arcs.push(Arc {
-                a: s.source,
-                b: s.target,
-                cost: s.cost,
-                shortcut: self.shortcuts.len() as u32,
+                a: from,
+                b: to,
+                cost: self.arcs[first as usize].cost + self.arcs[second as usize].cost,
+                replaces: v,
                 alive: true,
             });
-            self.incident[s.source as usize].push(i);
-            self.incident[s.target as usize].push(i);
-            self.shortcuts.push(s);
+            self.incident[from as usize].push(i);
+            self.incident[to as usize].push(i);
         }
         Some([u, w])
     }
@@ -201,8 +211,7 @@ fn contract_and_left(
         arcs: Vec::with_capacity(graph.num_arcs()),
         incident: vec![Vec::new(); n],
         alive: vec![true; n],
-        absorbed: vec![Vec::new(); n],
-        shortcuts: Vec::new(),
+        under: vec![Vec::new(); n],
     };
     for v in 0..n as u32 {
         for (w, cost, _) in graph.fwd.arcs(v) {
@@ -215,7 +224,7 @@ fn contract_and_left(
                 a: v,
                 b: w,
                 cost,
-                shortcut: NONE,
+                replaces: NONE,
                 alive: true,
             });
             work.incident[v as usize].push(i);
@@ -256,21 +265,20 @@ fn contract_and_left(
             }
         }
     }
-    let mut vertices = Vec::new();
-    for v in 0..n as u32 {
-        let mut a = std::mem::take(&mut work.absorbed[v as usize]);
-        if work.alive[v as usize] && !a.is_empty() {
-            a.sort_unstable();
-            a.dedup();
-            vertices.push((v, a));
-        }
-    }
-    let mut shortcuts = Vec::new();
-    for arc in &work.arcs {
-        if arc.alive && arc.shortcut != NONE {
-            shortcuts.push(work.shortcuts[arc.shortcut as usize].clone());
-        }
-    }
+    let mut seen = vec![false; n];
+    let vertices = (0..n as u32)
+        .filter(|&v| work.alive[v as usize] && !work.under[v as usize].is_empty())
+        .map(|v| (v, work.list(&work.under[v as usize], &mut seen)))
+        .collect();
+    let shortcuts = (work.arcs.iter())
+        .filter(|arc| arc.alive && arc.replaces != NONE)
+        .map(|arc| Shortcut {
+            source: arc.a,
+            target: arc.b,
+            cost: arc.cost,
+            contracted: work.list(&[arc.replaces], &mut seen),
+        })
+        .collect();
     let contracted = Contracted {
         vertices,
         shortcuts,
@@ -384,6 +392,34 @@ mod tests {
                 contracted: vec![1]
             }
         );
+    }
+
+    /// A long chain becomes one shortcut (one each way when directed), at either end's cost and
+    /// with every vertex between them, whichever way its ids run.
+    #[test]
+    fn a_chain_becomes_one_shortcut() {
+        const N: u32 = 100_000;
+        let mut mixed: Vec<u32> = (0..N).collect();
+        mixed.sort_by_key(|&v| v.wrapping_mul(0x9E37_79B1));
+        for directed in [false, true] {
+            for ids in [(0..N).collect(), (0..N).rev().collect(), mixed.clone()] {
+                let edges: Vec<_> = ids.windows(2).map(|w| (w[0], w[1], 1.0)).collect();
+                let (first, last) = (ids[0], ids[N as usize - 1]);
+                let g = graph(&edges, N as usize, directed);
+                let mut ends = vec![false; N as usize];
+                ends[first as usize] = true;
+                ends[last as usize] = true;
+                let c = contract(&g, directed, &[ContractionMethod::Linear], 1, &ends);
+                assert!(c.vertices.is_empty());
+                assert_eq!(c.shortcuts.len(), if directed { 2 } else { 1 });
+                let between: Vec<u32> = (0..N).filter(|v| ![first, last].contains(v)).collect();
+                for s in &c.shortcuts {
+                    assert!([(first, last), (last, first)].contains(&(s.source, s.target)));
+                    assert_eq!(s.cost, f64::from(N - 1));
+                    assert_eq!(s.contracted, between);
+                }
+            }
+        }
     }
 
     /// Every vertex is left in the network, or listed with what replaced it (#2546).
