@@ -566,6 +566,8 @@ window.TripleTrailRecords = (function () {
     }, true);
     if (cells) {
       table.on("cellEdited", (cell) => cells.edited(cell));
+      holder.addEventListener("mousedown", cells.pressed, true);
+      holder.addEventListener("keydown", cells.typed, true);
       holder.addEventListener("keydown", (e) => {
         if (e.key !== "Enter" || e.target.closest(".records-cell-editor") || e.target.closest(".tabulator-header")) return;
         const range = table.getRanges()[0];
