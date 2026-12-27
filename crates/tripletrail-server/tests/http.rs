@@ -1356,6 +1356,45 @@ fn writes_need_the_update_token_and_cors_answers_listed_origins() {
     assert_eq!(other.header("Access-Control-Expose-Headers"), None);
 }
 
+/// A call with a number of arguments that a function does not take: the answer names each once,
+/// also when it comes from the result cache (#2440).
+#[test]
+fn a_wrong_number_of_arguments_is_in_the_warning() {
+    let engine = Engine::new_tripletrail();
+    engine.set_result_cache(1 << 20);
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let ask = |select: &str| {
+        let query = format!(
+            "PREFIX st: <http://w3id.org/tripletrail/st#>
+             PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+             SELECT {select} {{ BIND(\"LINESTRING(0 0.126,-1.005 2)\"^^geo:wktLiteral AS ?g) }}"
+        );
+        let r = ureq::get(&format!("{base}/kg/query")).query("query", &query);
+        let r = r.set("Accept", "text/csv").call().unwrap();
+        let warning = r.header("TripleTrail-Warning").map(str::to_owned);
+        (warning, body(r))
+    };
+    let decimals = "(st:ST_AsText(?g, 2) AS ?a) (st:ST_AsEWKT(?g, 0) AS ?b)";
+    let texts = "a,b\r\n\"LINESTRING(0 0.13,-1 2)\",\"SRID=4326;LINESTRING(0 0,-1 2)\"\r\n";
+    assert_eq!(ask(decimals), (None, texts.to_owned()));
+    let wrong = "(st:ST_Simplify(?g, 1, true) AS ?a) (st:ST_Union(?g, ?g, 1) AS ?b) \
+                 (st:ST_Simplify(?g, 2, true) AS ?c)";
+    let warning = "The function st:ST_Simplify called with 3 arguments, and it takes 2: such a \
+                   call has no value. The function st:ST_Union called with 3 arguments, and it \
+                   takes 2: such a call has no value.";
+    for _ in 0..2 {
+        let answer = (Some(warning.to_owned()), "a,b,c\r\n,,\r\n".to_owned());
+        assert_eq!(ask(wrong), answer);
+    }
+}
+
 #[test]
 fn repeated_queries_say_when_the_result_cache_answered() {
     let engine = Engine::new_tripletrail();
