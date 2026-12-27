@@ -261,7 +261,7 @@ test("the values a shape allows are a list in the form, by keyboard too (#2019)"
   assert.equal(await selected(line), "36");
   // A station by its name.
   const from = form.locator("select", { has: page.locator(`option[value="${EX}MEC"]`) });
-  assert.ok(!(await texts(from)).some((x) => x.includes("example.org")), String(await texts(from)));
+  assert.ok(!(await texts(from)).some((x) => x.includes("://")), String(await texts(from)));
   await from.selectOption(EX + "MEC");
   // Another value than the list's is still possible.
   const speed = form.locator("select", { has: page.locator('option[value="160"]') });
