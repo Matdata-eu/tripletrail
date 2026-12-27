@@ -9,6 +9,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod cost;
+mod graphs;
 mod index;
 mod rewrite;
 mod sweep;

@@ -25,6 +25,7 @@ Fixes after 1.0.0-rc.1, for 1.0.0.
   same new label as in the statements around it. It kept the label that the request wrote, so the
   triple term spoke about another node (#2520).
 - Binary RDF sent to the RDF4J API keeps to the limits that other formats have.
+- A spatial join of two classes inside `GRAPH <g> { … }` is planned as the same join outside it.
 - A spatial join in a sub-select of the `pgr`, `path`, `st` and `window` services no longer loses
   its rows when the sub-select is a `UNION` of edges, or when the service is evaluated while the
   first results of the query are already read (#2524).
