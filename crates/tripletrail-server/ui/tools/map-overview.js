@@ -172,9 +172,11 @@ function control(ctx) {
     const b = map.getBounds();
     return bboxOf(b.getWest(), b.getSouth(), b.getEast(), b.getNorth());
   };
-  /** The filters of every layer shown, its area, its time and the view, as `/tiles/facets` takes them. */
+  /** The filters of every layer shown, its area, its time and the view, as `/tiles/facets` takes them.
+   *  `filtered`: a property's counts under its own filter too, those of what the map draws (#2423). */
   const query = (layers) => {
     const q = ctx.filters();
+    q.set("filtered", "true");
     const box = view();
     if (box) q.set("bbox", box);
     for (const c of layers) q.append("collection", c.id);

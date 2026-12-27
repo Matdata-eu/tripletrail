@@ -134,3 +134,55 @@ fn a_long_geo_function_stops_when_cancelled() {
     let (took, _) = cancelled_after_200ms(&engine, query);
     assert!(took < Duration::from_secs(2), "{took:?}");
 }
+
+#[test]
+fn long_calls_and_the_rows_they_drop_stop_too() {
+    let engine = engine(3000);
+    let text = |step: usize| -> String {
+        (0..60_000)
+            .map(|i| char::from(b'a' + (i * step % 23 % 7) as u8))
+            .collect()
+    };
+    let (a, b) = (text(5), text(11));
+    let parts = |from: usize| -> String {
+        let all: Vec<String> = (from..from + 5000).map(|i| i.to_string()).collect();
+        all.join(";")
+    };
+    let (p, q) = (parts(0), parts(2500));
+    let tt = "PREFIX tt: <http://w3id.org/tripletrail/fn#>
+        PREFIX apf: <http://jena.apache.org/ARQ/property#>
+        PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+        PREFIX geof: <http://www.opengis.net/def/function/geosparql/>";
+    for query in [
+        format!(r#"SELECT (tt:levenshtein("{a}", "{b}") AS ?x) {{}}"#),
+        format!(r#"SELECT (tt:jaroWinkler("{a}", "{}") AS ?x) {{}}"#, "z".repeat(60_000)),
+        format!(r#"SELECT (tt:ngramSimilarity("{a}", "{b}", 30000) AS ?x) {{}}"#),
+        format!(
+            r#"SELECT (COUNT(*) AS ?n) {{ ?a apf:strSplit ("{p}" ";") . ?a apf:strSplit ("{q}" ";") }}"#
+        ),
+        // One group, whose union is made at the end.
+        r#"SELECT (geof:aggUnion(?g) AS ?u) { ?s ?p ?i
+            BIND(STRDT(CONCAT("POLYGON((", STR(?i), " 0,", STR(?i + 2900), " 1,", STR(?i + 7), " 3000,",
+                STR(?i), " 0))"), geo:wktLiteral) AS ?g) }"#
+            .to_owned(),
+    ] {
+        let (took, failed) = cancelled_after_200ms(&engine, &format!("{tt} {query}"));
+        let start = &query[..60];
+        eprintln!("{took:?} {failed} {start}");
+        assert!(failed, "{start}");
+        assert!(took < Duration::from_secs(4), "{start}: {took:?}");
+    }
+}
+
+#[test]
+fn split_texts_join_on_their_parts() {
+    let engine = engine(1);
+    let query = r#"PREFIX apf: <http://jena.apache.org/ARQ/property#>
+        SELECT ?a { ?a apf:strSplit ("é;b;;c;é;" ";") . ?a apf:strSplit ("x;c;é;y;" ";") }"#;
+    let QueryResults::Solutions(rows) = engine.query(query).unwrap() else {
+        panic!()
+    };
+    let mut found: Vec<String> = rows.map(|r| r.unwrap()["a"].to_string()).collect();
+    found.sort();
+    assert_eq!(found, ["\"c\"", "\"é\"", "\"é\""]);
+}

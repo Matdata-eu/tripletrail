@@ -6,7 +6,17 @@ use crate::split::grid_layout::{BorderVSegment, FragmentBuffer, GridLayout};
 use crate::split::line_mark::LineMark;
 use crate::split::snap_radius::SnapRadius;
 use crate::split::solver::SplitSolver;
+#[cfg(feature = "allow_multithreading")]
+use crate::watch::Shared;
+use crate::watch::{MARK_BYTES, SEGMENT_BYTES, look};
 use alloc::vec::Vec;
+
+/// How many parts an edge has at most, on average.
+const MOST_PARTS: usize = 16;
+/// So many steps go by before the watch is asked.
+const STEPS: usize = 1 << 14;
+/// The memory of a part, in a list that has grown.
+const PART_BYTES: usize = 2 * size_of::<Fragment>();
 
 impl SplitSolver {
     pub(super) fn fragment_split<C: WindingCount>(
@@ -21,6 +31,14 @@ impl SplitSolver {
             } else {
                 return self.tree_split(snap_radius, segments, solver);
             };
+
+        // tripletrail: long edges have a part in every column that they pass, and then all these parts
+        // take far more memory than the edges.
+        let parts = layout.count_parts(segments.iter().map(|it| it.x_segment));
+        if parts > MOST_PARTS * segments.len() {
+            return self.tree_split(snap_radius, segments, solver);
+        }
+        look(usize::MAX, segments.len() * SEGMENT_BYTES + parts * PART_BYTES);
 
         let mut reusable_buffer = Vec::new();
         let mut buffer = FragmentBuffer::new(layout);
@@ -93,7 +111,16 @@ impl SplitSolver {
             if group.is_empty() {
                 continue;
             }
-            let any_round = SplitSolver::bin_split(radius, group, &mut self.marks);
+            let mut steps = 0;
+            let any_round = SplitSolver::bin_split(radius, group, &mut self.marks, |work, marks| {
+                // tripletrail: see `watch`.
+                steps += work;
+                if steps >= STEPS {
+                    look(steps, marks * MARK_BYTES);
+                    steps = 0;
+                }
+                true
+            });
             is_any_round = is_any_round || any_round;
         }
         is_any_round
@@ -111,12 +138,25 @@ impl SplitSolver {
 
         let marks_capacity = self.marks.len() / buffer.groups.len();
 
+        let shared = Shared::new();
         let results: Vec<TaskResult> = buffer
             .groups
             .par_iter_mut()
             .map(|group| {
                 let mut marks = Vec::with_capacity(marks_capacity);
-                let any_round = SplitSolver::bin_split(radius, group, &mut marks);
+                let (mut steps, mut counted) = (0, 0);
+                // tripletrail: a stopped group ends early, and the overlay is left below.
+                let any_round = SplitSolver::bin_split(radius, group, &mut marks, |work, marks| {
+                    steps += work;
+                    if steps < STEPS {
+                        return true;
+                    }
+                    steps = 0;
+                    let new = marks - counted;
+                    counted = marks;
+                    shared.go_on(new)
+                });
+                shared.go_on(marks.len() - counted);
                 TaskResult { any_round, marks }
             })
             .collect();
@@ -128,6 +168,7 @@ impl SplitSolver {
             size += result.marks.len();
         }
 
+        look(usize::MAX, size * MARK_BYTES);
         if size == 0 {
             return false;
         }
@@ -144,7 +185,13 @@ impl SplitSolver {
         is_any_round
     }
 
-    fn bin_split(radius: i64, fragments: &mut [Fragment], marks: &mut Vec<LineMark>) -> bool {
+    /// `go_on` is asked after so many steps, with the number of marks.
+    fn bin_split(
+        radius: i64,
+        fragments: &mut [Fragment],
+        marks: &mut Vec<LineMark>,
+        mut go_on: impl FnMut(usize, usize) -> bool,
+    ) -> bool {
         if fragments.len() < 2 {
             return false;
         }
@@ -154,7 +201,9 @@ impl SplitSolver {
         let mut any_round = false;
 
         for (i, fi) in fragments.iter().enumerate().take(fragments.len() - 1) {
+            let mut steps = 1;
             for fj in fragments.iter().skip(i + 1) {
+                steps += 1;
                 if fi.rect.max_y < fj.rect.min_y {
                     break;
                 }
@@ -171,6 +220,9 @@ impl SplitSolver {
                 };
 
                 any_round = any_round || is_round
+            }
+            if !go_on(steps, marks.len()) {
+                break;
             }
         }
 
@@ -203,6 +255,7 @@ impl SplitSolver {
                 i += 1;
             }
             let mut j = i;
+            look(1, self.marks.len() * MARK_BYTES);
             while j < points.len() && points[j].y < s.y_range.max {
                 self.marks.push(LineMark {
                     index: s.id,

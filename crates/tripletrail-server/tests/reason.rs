@@ -660,18 +660,18 @@ fn reason_entails_and_explains_on_a_workspace() {
 fn why_keeps_to_the_timeout() {
     let (base, _dir) = start(Vec::new());
     // A chain of owl:sameAs: its closure, and the search for a derivation, grow quadratically.
-    let mut data = String::from(
-        "@prefix ex: <http://example.com/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n",
-    );
-    for i in 0..150 {
-        data.push_str(&format!("ex:n{i} owl:sameAs ex:n{} .\n", i + 1));
-    }
-    data.push_str("ex:n0 ex:p ex:v .\n");
-    let id = workspace(&base, json!({ "data/d.ttl": data }));
-    let why = |timeout: Option<&str>| {
+    let why = |length: usize, timeout: Option<&str>| {
+        let mut data = String::from(
+            "@prefix ex: <http://example.com/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n",
+        );
+        for i in 0..length {
+            data.push_str(&format!("ex:n{i} owl:sameAs ex:n{} .\n", i + 1));
+        }
+        data.push_str("ex:n0 ex:p ex:v .\n");
+        let id = workspace(&base, json!({ "data/d.ttl": data }));
         let mut request = ureq::post(&format!("{base}/$/workspaces/{id}/reason/why"))
             .query("regime", "owl-rl")
-            .query("subject", "<http://example.com/n150>")
+            .query("subject", &format!("<http://example.com/n{length}>"))
             .query("predicate", "<http://example.com/p>")
             .query("object", "<http://example.com/v>");
         if let Some(t) = timeout {
@@ -685,11 +685,12 @@ fn why_keeps_to_the_timeout() {
         };
         (status, started.elapsed())
     };
-    let (status, _) = why(Some("0.000001"));
+    let (status, _) = why(150, Some("0.000001"));
     assert_eq!(status, 503);
-    // Without a timeout of its own, the search still comes back.
-    let (status, took) = why(None);
-    assert_eq!(status, 200);
+    // Without a timeout of its own, the search still comes back. It is given ten seconds, so the
+    // chain is short enough for a busy machine (#2452).
+    let (status, took) = why(40, None);
+    assert_eq!(status, 200, "after {took:?}");
     assert!(took < std::time::Duration::from_secs(30), "{took:?}");
 }
 

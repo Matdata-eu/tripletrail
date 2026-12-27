@@ -31,11 +31,13 @@
 //! graph is never written, a value that is only inferred can't be changed or removed (422, with
 //! the key it follows from), and sent back as it was read it is not asserted.
 //! The write is one transaction (on other stores than tripletrail, one SPARQL update), under
-//! the caller's write rights. REST writes to a dataset
+//! the caller's write rights. A dataset set to refuse the writes that break its shapes answers
+//! one that adds a violation with `422` ([`super::refused`]). REST writes to a dataset
 //! take turns, from reading the record to writing it; a SPARQL update at the same time is not
 //! held back.
 
 use super::kept::{carry, checks, record_sets};
+use super::refused::Refusal;
 use super::shown::{Reading, shows};
 use super::{ApiSet, Field, MAX_VALUES, find, records};
 use crate::View;
@@ -241,8 +243,9 @@ pub(crate) fn flagged_write(
     } = &plan;
     let (named, exists, violations) = (named.clone(), *exists, violations.clone());
     if dry {
-        drop(writing);
         may_write_plan(&plan, request.options)?;
+        let refusal = would_refuse(entry, &[(set, &plan)], timeout, view)?;
+        drop(writing);
         let mut answer = json!({
             "dry": true,
             "id": named.as_str(),
@@ -251,14 +254,17 @@ pub(crate) fn flagged_write(
         });
         if request.method == Method::Delete {
             answer["referencedBy"] = referenced_by(entry, &named, timeout, view)?.into();
-            if let Some(stays) = &plan.stays {
-                answer["stays"] = stays.clone();
-            }
         } else {
             let inferred = inferred_values(entry, set, &named, view)?;
             if !inferred.is_empty() {
                 answer["inferred"] = inferred.into();
             }
+        }
+        if let Some(refusal) = refusal {
+            super::refused::told(&mut answer, refusal.all());
+        }
+        if let Some(stays) = &plan.stays {
+            answer["stays"] = stays.clone();
         }
         return Ok(Reply::bytes(
             200,
@@ -267,7 +273,9 @@ pub(crate) fn flagged_write(
         ));
     }
     may_write_plan(&plan, request.options)?;
-    commit(entry, &[&plan], request.options, timeout)?;
+    if let Some(refusal) = commit(entry, &[(set, &plan)], request.options, timeout, view)? {
+        return Ok(refusal.reply());
+    }
     carry(state, entry, view, &sets, version, &[(set, &plan)]);
     drop(writing);
     if request.method == Method::Delete {
@@ -340,9 +348,10 @@ pub(crate) struct Plan {
     /// The triples it adds, to `target`.
     added: Vec<Triple>,
     target: GraphName,
-    /// The shape results of the record as it would be (none for a delete).
+    /// The shape results of the record as it would be (none for a delete): what is flagged.
     pub(crate) violations: Vec<Value>,
-    /// What a delete leaves of the record: the classes it stays in and its number of values.
+    /// What a delete leaves of the record: the classes it stays in and its number of values. Of any
+    /// write, the nested blank nodes that it unlinks from the record and that stay (`nested`).
     pub(crate) stays: Option<Value>,
 }
 
@@ -354,6 +363,56 @@ impl Plan {
     /// The triples it adds.
     pub(crate) fn added(&self) -> &[Triple] {
         &self.added
+    }
+
+    /// Whether `t` is the record itself.
+    pub(super) fn named_term(&self, t: &Term) -> bool {
+        matches!(t, Term::NamedNode(n) if *n == self.named)
+    }
+
+    /// Whether it adds or removes a triple of `t`.
+    pub(super) fn names(&self, t: &Term) -> bool {
+        self.removed
+            .iter()
+            .chain(&self.dropped)
+            .map(|(_, triple)| triple)
+            .chain(&self.added)
+            .any(|triple| triple.object == *t || Term::from(triple.subject.clone()) == *t)
+    }
+
+    /// Where `node` is in the record as it writes it: no prefix and `fields` for the record itself,
+    /// `address.` and the keys of the address for a blank node it embeds there.
+    pub(super) fn place_of<'f>(
+        &self,
+        node: &Term,
+        fields: &'f [Field],
+    ) -> Option<(String, &'f [Field])> {
+        self.place_within(node, fields, 0)
+    }
+
+    fn place_within<'f>(
+        &self,
+        node: &Term,
+        fields: &'f [Field],
+        depth: usize,
+    ) -> Option<(String, &'f [Field])> {
+        if self.named_term(node) {
+            return Some((String::new(), fields));
+        }
+        if !node.is_blank_node() || depth > 8 {
+            return None;
+        }
+        let link = self.added.iter().find(|t| t.object == *node)?;
+        let (prefix, fields) =
+            self.place_within(&link.subject.clone().into(), fields, depth + 1)?;
+        let link = (link.predicate.clone(), false);
+        let field = fields
+            .iter()
+            .find(|f| f.predicate.as_ref() == Some(&link))?;
+        Some((
+            format!("{prefix}{}.", field.key),
+            field.embed.as_deref()?.as_slice(),
+        ))
     }
 }
 
@@ -615,7 +674,8 @@ pub(crate) fn plan(
     // The triples the write takes away (by graph) and adds.
     let mut removed: Vec<(GraphName, Triple)> = Vec::new();
     let mut added: Vec<Triple> = Vec::new();
-    // The embedded blank nodes whose links the write takes away.
+    // The blank nodes whose links the write takes away, embedded or not (#2412): `goes` holds one
+    // that no read shows only for a DELETE, or a key set to null.
     let mut blanks: Vec<BlankNode> = Vec::new();
     let subject_term: Term = named.clone().into();
     let reading = Reading {
@@ -737,10 +797,7 @@ pub(crate) fn plan(
             if !goes.contains(&held_value(&q, *inverse)) {
                 continue;
             }
-            if let (Term::BlankNode(b), false) = (&q.object, inverse)
-                && (field.embed.is_some()
-                    || (op.method == Method::Delete && is_geometry(store, b.as_ref().into())?))
-            {
+            if let (Term::BlankNode(b), false) = (&q.object, inverse) {
                 blanks.push(b.clone());
             }
             removed.push((q.graph_name, Triple::new(q.subject, q.predicate, q.object)));
@@ -787,11 +844,11 @@ pub(crate) fn plan(
             &mut added,
         )?;
     }
-    // An embedded blank node goes with its link when nothing else links to it: its triples,
+    // A nested blank node goes with its link when nothing else links to it: its triples,
     // and those of the blank nodes below it that go too.
     let writable = |g: GraphNameRef<'_>| options.writable.as_ref().is_none_or(|w| w.contains(g));
-    let mut dropped = if blanks.is_empty() {
-        Vec::new()
+    let (mut dropped, nested) = if blanks.is_empty() {
+        (Vec::new(), 0)
     } else {
         orphans(store, &named, &removed, blanks, &|g| {
             readable(g) && writable(g)
@@ -816,6 +873,13 @@ pub(crate) fn plan(
         }
         _ if !exists => added.push(Triple::new(named.clone(), rdf::TYPE, set.class.clone())),
         _ => {}
+    }
+    if nested > 0 {
+        let stays = stays.get_or_insert_with(|| match op.method {
+            Method::Delete => json!({ "classes": [], "values": 0 }),
+            _ => json!({}),
+        });
+        stays["nested"] = nested.into();
     }
     // A record that breaks its shapes is written all the same, with the violations flagged
     // in the answer: the shapes describe the data, they do not stand guard over it.
@@ -926,7 +990,7 @@ fn is_geometry(
 }
 
 /// The quads of the geometry nodes with an IRI that only the links `removed` of the record lead
-/// to (#2212), when the caller `may` change all of them. A blank one goes as other embedded
+/// to (#2212), when the caller `may` change all of them. A blank one goes as other nested
 /// objects do ([`orphans`]).
 fn own_geometries(
     store: &tripletrail::store::Dataset,
@@ -1161,7 +1225,10 @@ pub(crate) fn may_write_plan(
         if !writable(g.as_ref()) {
             return Err(HttpError(
                 403,
-                format!("The write changes {g}, which you may not write"),
+                match g {
+                    GraphName::DefaultGraph => "You may not write to the default graph".to_owned(),
+                    g => format!("You may not write to the graph {g}"),
+                },
             ));
         }
     }
@@ -1185,47 +1252,68 @@ pub(crate) fn may_write_plan(
     Ok(())
 }
 
-/// Writes `plans` as one transaction: on the tripletrail store exactly their quads, on other
-/// stores one SPARQL update (which removes an embedded blank node's link only).
+/// Writes `writes` as one transaction: on the tripletrail store exactly their quads, on other
+/// stores one SPARQL update (which removes an embedded blank node's link only). Answers the
+/// refusal when the dataset refuses writes that break its shapes and this is one.
 pub(crate) fn commit(
     entry: &Entry,
-    plans: &[&Plan],
+    writes: &[(&ApiSet, &Plan)],
     options: &tripletrail::UpdateOptions,
     timeout: Option<Duration>,
-) -> Result<(), HttpError> {
-    if matches!(
-        entry.engine.store(),
-        tripletrail::store::Dataset::TripleTrail(_)
-    ) {
+    view: &View,
+) -> Result<Option<Refusal>, HttpError> {
+    let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
+    let done = if matches!(engine.store(), tripletrail::store::Dataset::TripleTrail(_)) {
         // A blank node can't be named in SPARQL.
-        let mut changes: Vec<(bool, Quad)> = Vec::new();
-        for plan in plans {
-            changes.extend(
-                plan.removed
-                    .iter()
-                    .chain(&plan.dropped)
-                    .map(|(g, t)| (false, t.clone().in_graph(g.clone()))),
-            );
-            changes.extend(
-                plan.added
-                    .iter()
-                    .map(|t| (true, t.clone().in_graph(plan.target.clone()))),
-            );
+        let changes = changes(writes);
+        if changes.is_empty() {
+            return Ok(None);
         }
-        if !changes.is_empty() {
-            entry.engine.change_quads(changes)?;
-        }
+        engine.change_quads(changes)
     } else {
-        let updates: Vec<String> = plans
+        let updates: Vec<String> = writes
             .iter()
-            .filter_map(|p| update_text(&p.removed, &p.added, &p.target))
+            .filter_map(|(_, p)| update_text(&p.removed, &p.added, &p.target))
             .collect();
-        if !updates.is_empty() {
-            let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
-            engine.update_with_options(&updates.join(" ;\n"), options)?;
+        if updates.is_empty() {
+            return Ok(None);
         }
+        engine.update_with_options(&updates.join(" ;\n"), options)
+    };
+    super::refused::outcome(done, writes, view)
+}
+
+/// The refusal that [`commit`] would answer, for a dry run.
+pub(crate) fn would_refuse(
+    entry: &Entry,
+    writes: &[(&ApiSet, &Plan)],
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Option<Refusal>, HttpError> {
+    if !entry.engine.checks_writes() {
+        return Ok(None);
     }
-    Ok(())
+    let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
+    super::refused::outcome(engine.check_changes(changes(writes)), writes, view)
+}
+
+/// The quads that `writes` remove (`false`) and add (`true`).
+fn changes(writes: &[(&ApiSet, &Plan)]) -> Vec<(bool, Quad)> {
+    let mut changes = Vec::new();
+    for (_, plan) in writes {
+        changes.extend(
+            plan.removed
+                .iter()
+                .chain(&plan.dropped)
+                .map(|(g, t)| (false, t.clone().in_graph(g.clone()))),
+        );
+        changes.extend(
+            plan.added
+                .iter()
+                .map(|t| (true, t.clone().in_graph(plan.target.clone()))),
+        );
+    }
+    changes
 }
 
 /// The links to `named` other than its type that a delete leaves behind.
@@ -1408,26 +1496,27 @@ pub(crate) fn writer(dataset: u64) -> Arc<Mutex<()>> {
     )
 }
 
-/// The most blank nodes one write looks at below the embedded blank nodes it unlinks.
+/// The most blank nodes one write looks at below the blank nodes it unlinks.
 const MAX_BELOW: usize = 100_000;
 
 /// The quads of the blank nodes that `links` (the record's triples the write removes) leave
 /// unlinked: of `blanks`, and of the blank nodes below them, those that nothing else links
 /// to, in any graph, once those links and the quads of the other unlinked blank nodes are
 /// gone (so a cycle among them goes too). A blank node with a quad in a graph where `may`
-/// says no stays, with the blank nodes it links to.
+/// says no stays, with the blank nodes it links to. Beside the quads, how many of `blanks` stay.
 fn orphans(
     store: &tripletrail::store::Dataset,
     record: &NamedNode,
     links: &[(GraphName, Triple)],
     blanks: Vec<BlankNode>,
     may: &dyn Fn(GraphNameRef<'_>) -> bool,
-) -> Result<Vec<(GraphName, Triple)>, HttpError> {
+) -> Result<(Vec<(GraphName, Triple)>, usize), HttpError> {
     let failed = |e| HttpError::from(tripletrail::Error::from(e));
     let links: HashSet<(&GraphName, &Triple)> = links.iter().map(|(g, t)| (g, t)).collect();
     // The blank nodes below, with their quads out and in.
     let mut out: HashMap<BlankNode, Vec<Quad>> = HashMap::new();
     let mut into: HashMap<BlankNode, Vec<Quad>> = HashMap::new();
+    let unlinked: HashSet<BlankNode> = blanks.iter().cloned().collect();
     let mut next = blanks;
     while let Some(b) = next.pop() {
         if out.contains_key(&b) {
@@ -1437,7 +1526,7 @@ fn orphans(
             return Err(HttpError(
                 413,
                 format!(
-                    "The embedded objects this write unlinks reach more than {MAX_BELOW} blank nodes: change them with SPARQL"
+                    "The nested objects this write unlinks reach more than {MAX_BELOW} blank nodes: change them with SPARQL"
                 ),
             ));
         }
@@ -1494,7 +1583,8 @@ fn orphans(
         })
         .collect();
     dropped.sort_by_cached_key(|(g, t)| (g.to_string(), t.to_string()));
-    Ok(dropped)
+    let stay = unlinked.iter().filter(|b| !going.contains(*b)).count();
+    Ok((dropped, stay))
 }
 
 /// An IRI or blank node as a subject.
@@ -1927,34 +2017,8 @@ fn explain(
         if *r.severity != violation {
             return;
         }
-        let field = r.result_path.as_deref().and_then(|p| {
-            let (predicate, inverse) = match p {
-                Path::Predicate(n) => (n, false),
-                Path::Inverse(inner) => match inner.as_ref() {
-                    Path::Predicate(n) => (n, true),
-                    _ => return None,
-                },
-                _ => return None,
-            };
-            fields
-                .iter()
-                .find(|f| f.predicate.as_ref() == Some(&(predicate.clone(), inverse)))
-        });
-        let component = r.source_constraint_component.to_string();
-        let constraint = component
-            .trim_matches(['<', '>'])
-            .strip_prefix(SH)
-            .and_then(|c| c.strip_suffix("ConstraintComponent"))
-            .map(|c| {
-                let mut chars = c.chars();
-                let first = chars.next().map(|f| f.to_ascii_lowercase());
-                format!(
-                    "sh:{}{}",
-                    first.into_iter().collect::<String>(),
-                    chars.as_str()
-                )
-            })
-            .unwrap_or(component);
+        let field = r.result_path.as_deref().and_then(|p| field_at(fields, p));
+        let constraint = constraint_name(&r.source_constraint_component);
         let mut e = Map::new();
         if let Some(field) = field {
             e.insert("key".into(), format!("{prefix}{}", field.key).into());
@@ -2027,7 +2091,41 @@ fn subject(t: &Term) -> Option<NamedOrBlankNodeRef<'_>> {
     }
 }
 
-fn default_message(e: &Map<String, Value>) -> String {
+/// The key that a result path of one predicate, or of its inverse, is of.
+pub(super) fn field_at<'f>(fields: &'f [Field], path: &Path) -> Option<&'f Field> {
+    let (predicate, inverse) = match path {
+        Path::Predicate(n) => (n, false),
+        Path::Inverse(inner) => match inner.as_ref() {
+            Path::Predicate(n) => (n, true),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    fields
+        .iter()
+        .find(|f| f.predicate.as_ref() == Some(&(predicate.clone(), inverse)))
+}
+
+/// A constraint component as the property it is of: `sh:minCount`.
+pub(super) fn constraint_name(component: &Term) -> String {
+    let component = component.to_string();
+    component
+        .trim_matches(['<', '>'])
+        .strip_prefix(SH)
+        .and_then(|c| c.strip_suffix("ConstraintComponent"))
+        .map(|c| {
+            let mut chars = c.chars();
+            let first = chars.next().map(|f| f.to_ascii_lowercase());
+            format!(
+                "sh:{}{}",
+                first.into_iter().collect::<String>(),
+                chars.as_str()
+            )
+        })
+        .unwrap_or(component)
+}
+
+pub(super) fn default_message(e: &Map<String, Value>) -> String {
     let constraint = e.get("constraint").and_then(Value::as_str).unwrap_or("");
     format!("Fails {constraint}")
 }

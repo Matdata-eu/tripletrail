@@ -116,11 +116,25 @@ pub enum PgrFunction {
     ShaclRules,
     /// `tt:compatibilityReport`: which edge fails which rule of the filter, and why (#952).
     CompatibilityReport,
+    /// [`ROUTE_BLOCKERS`]: the fewest left-out edges to allow for a route to exist (#945).
+    RouteBlockers,
+    /// [`ROUTE_STAGED`]: one route over several vehicles, with places to change (#947).
+    RouteStaged,
 }
 
 /// The local name of the function that finds alternative routes, in `tt:` only: TripleTrail's
 /// own names go there, not among pgRouting's (decision record 0021).
 const ALTERNATIVE_ROUTES: &str = "alternativeRoutes";
+/// The function that says which edges block a route, in `tt:` only too.
+const ROUTE_BLOCKERS: &str = "routeBlockers";
+/// The function that finds one route over several vehicles, in `tt:` only as well.
+pub(crate) const ROUTE_STAGED: &str = "routeStaged";
+/// The functions in `tt:` only.
+const TT_FUNCTIONS: [(&str, PgrFunction); 3] = [
+    (ALTERNATIVE_ROUTES, PgrFunction::AlternativeRoutes),
+    (ROUTE_BLOCKERS, PgrFunction::RouteBlockers),
+    (ROUTE_STAGED, PgrFunction::RouteStaged),
+];
 
 impl PgrFunction {
     /// Functions on edge geometries, which read the edge sub-select's rows as they are
@@ -229,7 +243,11 @@ impl PgrFunction {
     pub fn takes_penalties(self) -> bool {
         matches!(
             self,
-            Self::Dijkstra | Self::DijkstraVia | Self::Ksp | Self::AlternativeRoutes
+            Self::Dijkstra
+                | Self::DijkstraVia
+                | Self::Ksp
+                | Self::AlternativeRoutes
+                | Self::RouteStaged
         )
     }
 
@@ -322,10 +340,8 @@ impl PgrFunction {
     /// search on the network with the points of `points_sql` added).
     fn from_iri(iri: &str) -> Option<(Self, bool)> {
         let local = local_name(iri)?;
-        if local == ALTERNATIVE_ROUTES {
-            return iri
-                .starts_with(TT)
-                .then_some((Self::AlternativeRoutes, false));
+        if let Some((_, f)) = TT_FUNCTIONS.iter().find(|(name, _)| *name == local) {
+            return iri.starts_with(TT).then_some((*f, false));
         }
         let local = local.strip_prefix("pgr_").unwrap_or(local);
         let with_points = match local {
@@ -569,6 +585,11 @@ pub struct Request {
     pub rule_choice: Option<GraphPattern>,
     /// The rules read from it (see [`Request::choose`]), sorted; `None`: all of the graph.
     pub chosen: Option<Vec<ChosenRule>>,
+    /// The sub-select or `VALUES` block that gives the places to change vehicles (#947):
+    /// `?h_node ?h_cost`, and `?h_from ?h_to` where not every vehicle may.
+    pub handovers: Option<GraphPattern>,
+    /// `tt:max_handovers` of tt:routeStaged: how often a route may change.
+    pub max_handovers: u32,
     /// `tt:unknown`: whether an edge a rule cannot tell about (`compat:whenMissing
     /// compat:Unknown`) passes, as by default, or fails (#941).
     pub unknown: Unknown,
@@ -632,6 +653,7 @@ impl Request {
         let mut k = None;
         let mut max_shared = None;
         let mut max_stretch = None;
+        let mut max_handovers = None;
         let mut group_by = None;
         let mut heap_paths = false;
         let mut stop_on_first = true;
@@ -802,6 +824,10 @@ impl Request {
                         "K" | "k" => k = Some(whole()?),
                         "max_shared" => max_shared = Some(number()?),
                         "max_stretch" => max_stretch = Some(number()?),
+                        "max_handovers" => {
+                            not_negative()?;
+                            max_handovers = Some(whole()?);
+                        }
                         "group_by" => group_by = Some(value.trim_start_matches('?').to_owned()),
                         "heap_paths" => heap_paths = flag()?,
                         "stop_on_first" => stop_on_first = flag()?,
@@ -850,11 +876,19 @@ impl Request {
         let mut vehicles = None;
         let mut vehicle_values = None;
         let mut rule_choice = None;
+        let mut handovers = None;
         for sub in subselects {
             let vars = crate::bound::projected(&sub);
             let has = |name: &str| vars.iter().any(|v| v.as_str() == name);
             let slot = if crate::bound::is_vehicle_values(&sub) {
                 (&mut vehicle_values, "vehicle values")
+            } else if crate::bound::is_handovers(&sub) {
+                if !has("h_cost") {
+                    return Err(PgrError::Request(
+                        "a handovers sub-select projects ?h_node ?h_cost [?h_from ?h_to]".into(),
+                    ));
+                }
+                (&mut handovers, "handovers")
             } else if has("demand") || has("order_unit") {
                 (&mut orders, "orders")
             } else if has("fraction") {
@@ -895,7 +929,7 @@ impl Request {
                 (&mut rule_choice, "rules")
             } else {
                 return Err(PgrError::Request(
-                    "a sub-select must project ?source/?target (edges), ?pid ?edge ?fraction (points), ?path or ?edge (restrictions), ?start_vid ?end_vid ?agg_cost (a cost matrix), ?id ?x ?y (coordinates), ?demand or ?order_unit (orders), ?capacity (vehicles), ?v_property ?v_value (a vehicle's values), ?rule (the rules to check), ?edge ?t_from ?t_to (periods), ?coarse_edge ?fine_edge (a mapping), ?fine_id ?fine_source ?fine_target (fine edges) or ?id ?geom (edge geometries)"
+                    "a sub-select must project ?source/?target (edges), ?pid ?edge ?fraction (points), ?path or ?edge (restrictions), ?start_vid ?end_vid ?agg_cost (a cost matrix), ?id ?x ?y (coordinates), ?demand or ?order_unit (orders), ?capacity (vehicles), ?v_property ?v_value (a vehicle's values), ?rule (the rules to check), ?h_node ?h_cost (handovers), ?edge ?t_from ?t_to (periods), ?coarse_edge ?fine_edge (a mapping), ?fine_id ?fine_source ?fine_target (fine edges) or ?id ?geom (edge geometries)"
                         .into(),
                 ));
             };
@@ -1187,11 +1221,14 @@ impl Request {
             ));
         }
         if constraint.is_some()
-            && function != PgrFunction::CompatibilityReport
-            && (function.is_graph_analysis() || function.is_flow() || function.without_edges())
+            && (function.without_edges()
+                || function.is_topology()
+                || function == PgrFunction::NetworkInfo)
         {
             return Err(PgrError::Request(
-                "tt:constraint applies to the path and distance functions".into(),
+                "tt:constraint applies to the functions that run on a network of edges with \
+                 ?source and ?target"
+                    .into(),
             ));
         }
         if function == PgrFunction::ParetoRoutes {
@@ -1221,18 +1258,35 @@ impl Request {
                 "tt:criteria is only for tt:paretoRoutes".into(),
             ));
         }
-        if let Some(values) = &vehicle_values
+        let several = vehicle_values.as_ref().is_some_and(|values| {
+            let mut given = crate::bound::projected(values).iter();
+            given.any(|v| v.as_str() == "vehicle")
+        });
+        if function == PgrFunction::RouteStaged {
+            if !several || vehicle.is_some() || rules.is_none() || handovers.is_none() {
+                return Err(PgrError::Request(format!(
+                    "tt:{ROUTE_STAGED} takes tt:rules, the vehicles as a ?vehicle ?v_property \
+                     ?v_value sub-select (tt:vehicle is a result), and the places to change as a \
+                     ?h_node ?h_from ?h_to ?h_cost sub-select"
+                )));
+            }
+            if contracted {
+                return Err(PgrError::Request(format!(
+                    "tt:{ROUTE_STAGED} does not run on a contraction hierarchy"
+                )));
+            }
+        } else if handovers.is_some() || max_handovers.is_some() {
+            return Err(PgrError::Request(format!(
+                "tt:max_handovers and a handovers sub-select are only for tt:{ROUTE_STAGED}"
+            )));
+        } else if vehicle_values.is_some()
             && vehicle.is_none()
+            && (several || outputs.iter().any(|(name, _)| name == "vehicle"))
         {
-            let several = crate::bound::projected(values)
-                .iter()
-                .any(|v| v.as_str() == "vehicle");
-            if several || outputs.iter().any(|(name, _)| name == "vehicle") {
-                return Err(PgrError::Request(
+            return Err(PgrError::Request(
                     "tt:vehicle names one of the vehicles whose values the query gives, or is a variable for a run of each"
                         .into(),
                 ));
-            }
         }
         let has_vehicle = vehicle.is_some() || vehicle_values.is_some();
         if function == PgrFunction::AlternativeRoutes {
@@ -1327,6 +1381,40 @@ impl Request {
                 ));
             }
         }
+        // The parameters of one function that another would ignore, answering another question
+        // than the one asked (#2477).
+        for (name, taken, by) in [
+            ("departure", function == PgrFunction::RouteAt, "tt:routeAt"),
+            ("wait", function == PgrFunction::RouteAt, "tt:routeAt"),
+            (
+                "concavity",
+                function == PgrFunction::Isochrone,
+                "tt:isochrone",
+            ),
+            (
+                "max_paths",
+                function == PgrFunction::ParetoRoutes,
+                "tt:paretoRoutes",
+            ),
+        ] {
+            if single.contains_key(name) && !taken {
+                return Err(PgrError::Request(format!(
+                    "{} is only for {by}",
+                    written(name)
+                )));
+            }
+        }
+        for (name, vertices) in [
+            ("fine_start_vid", &fine_start_vids),
+            ("fine_end_vid", &fine_end_vids),
+        ] {
+            if !vertices.is_empty() && function != PgrFunction::RouteHierarchical {
+                return Err(PgrError::Request(format!(
+                    "{} is only for tt:routeHierarchical",
+                    written(name)
+                )));
+            }
+        }
         Ok(Self {
             limit: None,
             constraint,
@@ -1340,6 +1428,8 @@ impl Request {
             rules,
             rule_choice,
             chosen: None,
+            handovers,
+            max_handovers: max_handovers.unwrap_or(2.0) as u32,
             data_graph,
             departure,
             wait,
@@ -1454,9 +1544,16 @@ fn given_once(
     )))
 }
 
-/// The parameters that came after our own names moved to `tt:` (#1934), so that they have no
-/// older spelling: they are read in `tt:` only.
-const TT_PARAMETERS: [&str; 3] = ["group_by", "max_shared", "max_stretch"];
+/// The parameters and results that came after our own names moved to `tt:` (#1934): they have no
+/// older spelling and are read in `tt:` only.
+const TT_PARAMETERS: [&str; 6] = [
+    "group_by",
+    "leg",
+    "max_handovers",
+    "max_shared",
+    "max_stretch",
+    "reason",
+];
 
 /// The local name of the parameter or result `predicate`. One of [`TT_PARAMETERS`] is known in
 /// `tt:` only, any other in the three namespaces.
@@ -1498,7 +1595,7 @@ impl Request {
     pub(crate) fn give(
         &mut self,
         variables: &[Variable],
-        rows: Vec<Vec<Option<Term>>>,
+        rows: &[Vec<Option<Term>>],
     ) -> Result<(), PgrError> {
         let position = |name: &str| variables.iter().position(|v| v.as_str() == name);
         let (Some(property), Some(value)) = (position("v_property"), position("v_value")) else {
@@ -1601,13 +1698,13 @@ impl Request {
                     .into(),
             ));
         }
-        if self.function.takes_penalties() {
+        if self.function.takes_penalties() || self.function == PgrFunction::RouteBlockers {
             return Ok(());
         }
         Err(PgrError::Request(
             "?fail and ?unknown are penalties, for tt:route, pgr_dijkstra, pgr_dijkstraVia, \
-             pgr_KSP, tt:alternativeRoutes and tt:paretoRoutes; without them a rule leaves out \
-             the edges that fail"
+             pgr_KSP, tt:alternativeRoutes, tt:routeBlockers, tt:routeStaged and tt:paretoRoutes; \
+             without them a rule leaves out the edges that fail"
                 .into(),
         ))
     }
@@ -1666,7 +1763,8 @@ fn collect(
         }
         GraphPattern::Values { variables, .. }
             if crate::bound::is_vehicle_values(pattern)
-                || crate::bound::is_rule_choice(pattern) =>
+                || crate::bound::is_rule_choice(pattern)
+                || crate::bound::is_handovers(pattern) =>
         {
             subselects.push(GraphPattern::Project {
                 variables: variables.clone(),
@@ -1681,7 +1779,7 @@ fn collect(
 }
 
 /// The names of the parameters a routing call takes (`pgr:name value`, `tt:name value`), any function's.
-pub(crate) const PARAMETERS: [&str; 57] = [
+pub(crate) const PARAMETERS: [&str; 58] = [
     "K",
     "U_turn_on_edge",
     "cap",
@@ -1718,6 +1816,7 @@ pub(crate) const PARAMETERS: [&str; 57] = [
     "max_cost",
     "max_cycles",
     "max_depth",
+    "max_handovers",
     "max_paths",
     "max_shared",
     "max_stretch",
@@ -1986,9 +2085,12 @@ fn unknown_function(iri: &str) -> String {
         .iter()
         .chain(OWN_FUNCTIONS)
         .copied()
-        .chain([ALTERNATIVE_ROUTES]);
+        .chain(TT_FUNCTIONS.map(|(name, _)| name));
     match tripletrail_store::names::nearest(bare, names) {
-        Some(near) if near == ALTERNATIVE_ROUTES || OWN_FUNCTIONS.contains(&near) => {
+        Some(near)
+            if TT_FUNCTIONS.iter().any(|(name, _)| *name == near)
+                || OWN_FUNCTIONS.contains(&near) =>
+        {
             format!("unknown function {prefix}{local}; did you mean tt:{near}?")
         }
         Some(near) => {
@@ -2034,9 +2136,11 @@ mod function_names {
                 "{name}"
             );
         }
-        let alternatives = |ns: &str| PgrFunction::from_iri(&format!("{ns}{ALTERNATIVE_ROUTES}"));
-        assert!(alternatives(TT).is_some());
-        assert!(alternatives(PGR).or(alternatives(RAIL)).is_none());
+        for (name, _) in TT_FUNCTIONS {
+            let read = |ns: &str| PgrFunction::from_iri(&format!("{ns}{name}"));
+            assert!(read(TT).is_some());
+            assert!(read(PGR).or(read(RAIL)).is_none());
+        }
         for name in PGROUTING_MISSING {
             assert!(
                 PgrFunction::from_iri(&format!("{PGR}pgr_{name}")).is_none(),
@@ -2114,6 +2218,7 @@ mod function_names {
                 "focus",
                 "function",
                 "group_by",
+                "max_handovers",
                 "max_paths",
                 "max_shared",
                 "max_stretch",

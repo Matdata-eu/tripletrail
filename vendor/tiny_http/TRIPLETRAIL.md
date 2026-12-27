@@ -103,3 +103,8 @@ for no chunks:
 
 - `src/response.rs`: a client of HTTP/1.1 gets such a body in chunks, whatever its `TE` header says.
   For HTTP/1.0 the server gives the length itself (`with_length` in `tripletrail-server`).
+
+Issue ent#281:
+
+- `src/lib.rs`, `src/util/equal_reader.rs`, `src/util/chunked.rs`: `on_unread_body(f)` names a
+  function told when a thread starts and stops dropping the rest of an unread body.

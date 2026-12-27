@@ -119,6 +119,59 @@ fn geodesic_area_ignores_ring_direction() {
     assert!((v - ccw).abs() < 1.0, "{v} {ccw}");
 }
 
+/// The edges of a thin polygon bend by more than its width. The expected areas are
+/// GeographicLib's for the same rings.
+#[test]
+fn a_thin_polygon_has_a_small_area() {
+    let area = |wkt: &str| -> f64 {
+        let r = one(&format!(
+            r#"SELECT ?x {{ BIND(geof:metricArea("{wkt}"^^geo:wktLiteral) AS ?x) }}"#
+        ));
+        r.split('"').nth(1).unwrap().parse().unwrap()
+    };
+    let near = |wkt: &str, expected: f64| {
+        let found = area(wkt);
+        let off = (found - expected).abs();
+        assert!(
+            off < 0.01 + expected * 1e-9,
+            "{wkt}: {found}, not {expected}"
+        );
+    };
+    let thin = "(5.33 40.30,5.34 40.31,5.335 40.30500001,5.33 40.30)";
+    let back = "(5.33 40.30,5.335 40.30500001,5.34 40.31,5.33 40.30)";
+    near(&format!("POLYGON({thin})"), 22.13);
+    near(&format!("POLYGON({back})"), 22.13);
+    // Its vertices are on one line.
+    near(
+        "POLYGON((5.33 40.30,5.335 40.305,5.34 40.31,5.33 40.30))",
+        22.60,
+    );
+    // Over the 180 degree meridian.
+    let over = "(179.995 40.30,-179.995 40.31,180 40.30500001,179.995 40.30)";
+    near(&format!("POLYGON({over})"), 22.13);
+    near(&format!("MULTIPOLYGON(({thin}),({over}))"), 44.26);
+    near(
+        &format!("GEOMETRYCOLLECTION(POLYGON({thin}),POINT(1 1))"),
+        22.13,
+    );
+    // The long edge goes over the north of the Earth, past the third vertex.
+    near("POLYGON((0 50,170 50,85 60,0 50))", 13_536_621_064_338.97);
+    // A thin hole takes a little away.
+    let square = "(5 40,6 40,6 41,5 41,5 40)";
+    near(&format!("POLYGON({square})"), 9_412_788_745.69);
+    near(&format!("POLYGON({square},{thin})"), 9_412_788_723.56);
+    near(&format!("POLYGON({square},{back})"), 9_412_788_723.56);
+    // Most of the Earth stays most of the Earth, whichever way it is drawn.
+    let mut most = vec![
+        "-180 -80", "-90 -80", "0 -80", "90 -80", "180 -80", "180 80", "90 80", "0 80", "-90 80",
+        "-180 80", "-180 -80",
+    ];
+    let expected = 510_065_621_724_088.4 - 5_014_540_062_339.75;
+    near(&format!("POLYGON(({}))", most.join(",")), expected);
+    most.reverse();
+    near(&format!("POLYGON(({}))", most.join(",")), expected);
+}
+
 /// Two parcels: the length of the border they share, a common neighbour query (#2345).
 #[test]
 fn a_shared_border_has_a_length() {

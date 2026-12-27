@@ -37,6 +37,15 @@ impl Budget {
         })
     }
 
+    /// Whether `bytes` fit next to what is held; if not, it is over.
+    fn has_room(&self, bytes: usize) -> bool {
+        let fits = self.held.load(Ordering::Relaxed).saturating_add(bytes) <= self.limit;
+        if !fits {
+            self.over.store(true, Ordering::Relaxed);
+        }
+        fits
+    }
+
     /// Whether the results went past the limit, so that the work stopped.
     pub fn is_over(&self) -> bool {
         self.over.load(Ordering::Relaxed)
@@ -69,6 +78,11 @@ impl Control {
     /// Whether the work should stop: for work that takes the control itself to other threads.
     pub fn says_stop(&self) -> bool {
         (self.check)() || self.budget.as_ref().is_some_and(|b| b.is_over())
+    }
+
+    /// [`fits`] for such work: whether to go on, and hold `bytes` next to what is kept.
+    pub fn may_hold(&self, bytes: usize) -> bool {
+        self.budget.as_ref().is_none_or(|b| b.has_room(bytes)) && !self.says_stop()
     }
 }
 
@@ -148,6 +162,17 @@ pub fn hold(bytes: usize) -> bool {
 /// work stops. `false` once the work should stop.
 pub fn fits(bytes: usize) -> bool {
     count(bytes, false)
+}
+
+/// How many bytes fit in the budget next to what is kept, for a choice between two ways to work.
+pub fn room() -> usize {
+    CONTROL.with(|c| {
+        let control = c.borrow();
+        let budget = control.as_ref().and_then(|c| c.budget.as_ref());
+        budget.map_or(usize::MAX, |b| {
+            b.limit.saturating_sub(b.held.load(Ordering::Relaxed))
+        })
+    })
 }
 
 fn count(bytes: usize, keep: bool) -> bool {

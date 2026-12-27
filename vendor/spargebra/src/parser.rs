@@ -3,7 +3,7 @@
 // tripletrail: readable syntax errors (#465).
 use crate::algebra::*;
 use crate::explain::{Mistake, Unit, explain};
-use crate::limits::{MAX_CHAINED, MAX_NODES, check_nesting, check_query, check_update}; // tripletrail
+use crate::limits::{ADVICE, MAX_CHAINED, MAX_NODES, check_nesting, check_query, check_update}; // tripletrail
 use crate::query::*;
 use crate::term::*;
 use crate::update::*;
@@ -219,8 +219,7 @@ fn syntax_error(
     }
     if state.chained > MAX_CHAINED {
         return SparqlSyntaxErrorKind::TooLarge(format!(
-            "the query is too large: more than {MAX_CHAINED} patterns and expressions, at most \
-             {MAX_NODES} are allowed"
+            "the query is too large: more than {MAX_NODES} patterns and expressions. {ADVICE}"
         ))
         .into();
     }
@@ -1581,6 +1580,7 @@ parser! {
         rule Update_clear() = {
             state.used_bnodes.clear();
             state.currently_used_bnodes.clear();
+            state.chained = 0; // tripletrail: each operation is a tree of its own
         }
 
         rule Update1() -> Vec<GraphUpdateOperation> = Load() / Clear() / Drop() / Add() / Move() / Copy() / Create() / InsertData() / DeleteData() / DeleteWhere() / Modify()

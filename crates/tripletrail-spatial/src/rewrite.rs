@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tripletrail_geo::{
-    Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, ST, geom_predicate, is_supported_crs,
-    mixed_crs_notes, parse_wkt_literal, strict_crs,
+    Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, Limits, ST, cancel::Check, geom_predicate,
+    is_supported_crs, mixed_crs_notes, parse_wkt_literal, strict_crs,
 };
 use tripletrail_store::{IdRows, TermId};
 
@@ -255,6 +255,11 @@ pub trait SpatialContext: Sync {
     /// Checked between candidate tests, so it must be cheap.
     fn cancelled(&self) -> bool {
         false
+    }
+    /// [`SpatialContext::cancelled`] for the test of one pair of geometries, which can take
+    /// long when both are large. `None` (the default): such a test runs to its end.
+    fn cancel_check(&self) -> Option<Check> {
+        None
     }
     /// How many objects of `predicate` are not geometry literals, if known (cached by the
     /// store side; `None`, the default, if not). The nearest-neighbour path takes geometries
@@ -641,6 +646,11 @@ enum Shape {
 }
 
 impl Plan {
+    /// Keeps the test of a pair to the limits of its query.
+    fn keep_to(&mut self, limits: &Limits) {
+        self.pred = limits.on(Arc::clone(&self.pred));
+    }
+
     fn shape(&self) -> Option<Shape> {
         match (&self.args[0], &self.args[1]) {
             (Slot::Var(v), Slot::Const(c, _)) | (Slot::Const(c, _), Slot::Var(v)) => {
@@ -2243,6 +2253,38 @@ fn virtual_function(t: &TriplePattern) -> Option<(&'static str, &'static str)> {
     VIRTUAL.iter().copied().find(|(n, _)| *n == name)
 }
 
+/// The patterns beside a computed triple (`?f a ex:Class`): VALUES of the group and its other
+/// triples, with the variables they bind.
+struct Near {
+    seeds: Option<GraphPattern>,
+    patterns: Vec<TriplePattern>,
+    scope: HashSet<Variable>,
+}
+
+impl Near {
+    fn new(seeds: Option<GraphPattern>, patterns: Vec<TriplePattern>) -> Self {
+        let mut scope = in_scope(&bgp(patterns.clone()));
+        scope.extend(seeds.iter().flat_map(in_scope));
+        Self {
+            seeds,
+            patterns,
+            scope,
+        }
+    }
+}
+
+/// The triples `patterns`, joined to `near`.
+fn near_bgp(near: Option<&Near>, patterns: Vec<TriplePattern>) -> GraphPattern {
+    let Some(near) = near else {
+        return bgp(patterns);
+    };
+    let all = bgp(near.patterns.iter().cloned().chain(patterns).collect());
+    match &near.seeds {
+        Some(seeds) => join(seeds.clone(), all),
+        None => all,
+    }
+}
+
 fn triple(s: TermPattern, p: &str, o: TermPattern) -> TriplePattern {
     TriplePattern {
         subject: s,
@@ -3343,8 +3385,14 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
     Some(out)
 }
 
+/// What the tests of pairs made for the query of `ctx` keep to.
+fn limits_of(ctx: &dyn SpatialContext) -> Limits {
+    Limits::new(ctx.cancel_check(), ctx.query_memory())
+}
+
 struct Rewriter<'a> {
     ctx: &'a dyn SpatialContext,
+    limits: Limits,
     loaded: Option<Option<Arc<SpatialIndex>>>,
     stats: RewriteStats,
     /// Inside `GRAPH`, or the query has a dataset: side evaluation on the default graph would
@@ -3467,9 +3515,18 @@ const MAX_LOOKED_UP: f64 = 1_000_000.0;
 const LOOKED_UP_RATIO: f64 = 16.0;
 
 impl<'a> Rewriter<'a> {
+    /// What was done, once the whole query is rewritten.
+    fn finish(mut self) -> RewriteStats {
+        if self.limits.over_memory() {
+            self.stats.over_memory = self.stats.over_memory.or(self.ctx.query_memory());
+        }
+        self.stats
+    }
+
     fn new(ctx: &'a dyn SpatialContext) -> Self {
         Self {
             ctx,
+            limits: limits_of(ctx),
             loaded: None,
             stats: RewriteStats::default(),
             scoped: 0,
@@ -5127,6 +5184,9 @@ impl<'a> Rewriter<'a> {
         };
         let mut found = Vec::new();
         plans(&expr, &mut found);
+        for plan in &mut found {
+            plan.keep_to(&self.limits);
+        }
         // Constant tests first: they are cheaper, and their candidates narrow the joins.
         found.sort_by_key(|p| matches!(p.shape(), Some(Shape::Join { .. })));
         let mut known: HashMap<Variable, LiteralSet> = HashMap::new();
@@ -5359,7 +5419,17 @@ impl<'a> Rewriter<'a> {
     /// own, a feature's default geometry, or, for a feature without one, its geometries. With
     /// `one`, only the geometry [`Self::chosen`] picks of those (#526), so that a value
     /// computed from a feature's geometry (a virtual property) is one value, not one per CRS.
-    fn geometry_of(&mut self, node: &TermPattern, w: &Variable, one: bool) -> GraphPattern {
+    ///
+    /// With `near`, the patterns beside it are part of each lookup, so that it starts from the
+    /// nodes they leave rather than from every geometry (#2287).
+    fn geometry_of(
+        &mut self,
+        node: &TermPattern,
+        w: &Variable,
+        one: bool,
+        near: Option<&Near>,
+    ) -> GraphPattern {
+        let bgp = |patterns| near_bgp(near, patterns);
         let wv = TermPattern::Variable(w.clone());
         let gvar = self.fresh();
         if !one {
@@ -5503,9 +5573,36 @@ impl<'a> Rewriter<'a> {
             let virtuals = self.blank_nodes_named(virtuals, &mut blank);
             (virtuals, self.blank_nodes_named(patterns, &mut blank))
         };
-        let mut out = self.relation_bgp(patterns, seeds);
-        for t in virtuals {
-            out = join(out, self.virtual_property(&t));
+        // Without relation triples, the group is a set of rows: joined into the lookups of each
+        // computed triple, it gives the same rows as beside them. Inside EXISTS, the outer row
+        // binds the subject already.
+        let near = (self.exists == 0
+            && !virtuals.is_empty()
+            && (seeds.is_some() || !patterns.is_empty())
+            && !patterns
+                .iter()
+                .any(|t| is_relation(t) || has_triple_term(t)))
+        .then(|| Near::new(seeds.clone(), patterns.clone()));
+        let (near_ones, others): (Vec<_>, Vec<_>) = virtuals.into_iter().partition(|t| {
+            let has = |x: &TermPattern| {
+                matches!((&near, x), (Some(n), TermPattern::Variable(v)) if n.scope.contains(v))
+            };
+            has(&t.subject) && !has(&t.object)
+        });
+        let mut out = None;
+        for t in near_ones {
+            let p = self.virtual_property(&t, near.as_ref());
+            out = Some(match out {
+                None => p,
+                Some(o) => join(o, p),
+            });
+        }
+        let mut out = match out {
+            Some(p) => p,
+            None => self.relation_bgp(patterns, seeds),
+        };
+        for t in others {
+            out = join(out, self.virtual_property(&t, None));
         }
         out
     }
@@ -5538,8 +5635,10 @@ impl<'a> Rewriter<'a> {
 
     /// A virtual property triple (`?g geo:hasMetricLength ?l`): the value is computed from the
     /// subject's geometry (its default geometry, for a feature), unless the data asserts the
-    /// property for that subject, in which case the asserted value is used.
-    fn virtual_property(&mut self, t: &TriplePattern) -> GraphPattern {
+    /// property for that subject, in which case the asserted value is used. With `near`, joined
+    /// to those patterns.
+    fn virtual_property(&mut self, t: &TriplePattern, near: Option<&Near>) -> GraphPattern {
+        let bgp = |patterns| near_bgp(near, patterns);
         let Some((property, function)) = virtual_function(t) else {
             return bgp(vec![t.clone()]);
         };
@@ -5551,7 +5650,7 @@ impl<'a> Rewriter<'a> {
             ))),
             vec![Expression::Variable(w.clone())],
         );
-        let geometry = self.geometry_of(&t.subject, &w, true);
+        let geometry = self.geometry_of(&t.subject, &w, true, near);
         let computed = match &t.object {
             TermPattern::Variable(v) => GraphPattern::Extend {
                 inner: Box::new(geometry),
@@ -5577,7 +5676,9 @@ impl<'a> Rewriter<'a> {
                 TermPattern::Variable(v) => Some(v.clone()),
                 _ => None,
             })
+            .chain(near.into_iter().flat_map(|n| n.scope.iter().cloned()))
             .collect();
+        visible.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         visible.dedup();
         let computed = GraphPattern::Project {
             inner: Box::new(computed),
@@ -5653,8 +5754,8 @@ impl<'a> Rewriter<'a> {
             // the lookups below write them.
             self.mentions.insert(wa.as_str().to_owned(), 2);
             self.mentions.insert(wb.as_str().to_owned(), 2);
-            inner = join(inner, self.geometry_of(&t.subject, &wa, false));
-            inner = join(inner, self.geometry_of(&t.object, &wb, false));
+            inner = join(inner, self.geometry_of(&t.subject, &wa, false, None));
+            inner = join(inner, self.geometry_of(&t.object, &wb, false, None));
             let call = Self::relation_call(&name, &wa, &wb);
             test = Some(match test {
                 None => call,
@@ -5726,7 +5827,8 @@ impl<'a> Rewriter<'a> {
         for op in ops {
             match op {
                 GraphPattern::Bgp { patterns }
-                    if patterns.iter().any(is_relation) || !patterns.iter().any(has_blank_node) =>
+                    if patterns.iter().any(|t| is_relation(t) || is_virtual(t))
+                        || !patterns.iter().any(has_blank_node) =>
                 {
                     triples.extend(patterns);
                 }
@@ -6150,7 +6252,10 @@ impl<'a> Rewriter<'a> {
                     }
                 }
                 G::Join { left, right }
-                    if self.exists == 0 && (has_relation(&left) || has_relation(&right)) =>
+                    if self.exists == 0
+                        && [&left, &right]
+                            .iter()
+                            .any(|p| has_triple(p, |t| is_relation(t) || is_virtual(t))) =>
                 {
                     self.relation_group(G::Join { left, right })
                 }
@@ -6310,11 +6415,26 @@ fn distinct_bound_rows(rows: &[Vec<Option<GroundTerm>>]) -> bool {
 
 /// Whether `p`'s join operands hold a GeoSPARQL relation triple.
 fn has_relation(p: &GraphPattern) -> bool {
+    has_triple(p, is_relation)
+}
+
+/// Whether `p`'s join operands hold a triple that is `wanted`.
+fn has_triple(p: &GraphPattern, wanted: fn(&TriplePattern) -> bool) -> bool {
     match p {
-        GraphPattern::Join { left, right } => has_relation(left) || has_relation(right),
-        GraphPattern::Bgp { patterns } => patterns.iter().any(is_relation),
+        GraphPattern::Join { left, right } => has_triple(left, wanted) || has_triple(right, wanted),
+        GraphPattern::Bgp { patterns } => patterns.iter().any(wanted),
         _ => false,
     }
+}
+
+/// Whether the value of `t` is computed from a geometry when the data has none.
+fn is_virtual(t: &TriplePattern) -> bool {
+    virtual_function(t).is_some()
+}
+
+/// Whether `t` has a triple term, which may hold a blank node of its own.
+fn has_triple_term(t: &TriplePattern) -> bool {
+    matches!(t.subject, TermPattern::Triple(_)) || matches!(t.object, TermPattern::Triple(_))
 }
 
 /// Whether `t` is a GeoSPARQL relation triple.
@@ -6458,7 +6578,7 @@ pub fn rewrite_query(query: Query, ctx: &dyn SpatialContext) -> (Query, RewriteS
             base_iri,
         },
     };
-    (query, r.stats)
+    (query, r.finish())
 }
 
 /// [`rewrite_query`] for the `WHERE` of a SPARQL update's `DELETE`/`INSERT` operations.
@@ -6499,7 +6619,7 @@ pub fn rewrite_update(
             operations,
             base_iri: update.base_iri,
         },
-        r.stats,
+        r.finish(),
     )
 }
 
@@ -6611,7 +6731,9 @@ impl Knn {
             radius.to_string(),
             oxigraph::model::vocab::xsd::DOUBLE,
         ));
-        let plan = distance_plan(&self.distance, &bound, Cmp::LessOrEqual)?;
+        let mut plan = distance_plan(&self.distance, &bound, Cmp::LessOrEqual)?;
+        let limits = limits_of(ctx);
+        plan.keep_to(&limits);
         let geom = parse_wkt_literal(&self.constant)?;
         let index = ctx.index()?;
         // Every value of the variable must be in the index or have an error distance there.
@@ -6659,6 +6781,10 @@ impl Knn {
                 // errors would push the nearest geometries out of every answer (#520).
                 None => other_crs += n,
             }
+        }
+        // The evaluator says why.
+        if limits.over_memory() {
+            return None;
         }
         let stats = RewriteStats {
             filters: 1,

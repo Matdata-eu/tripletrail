@@ -81,6 +81,11 @@ where
 {
     fn drop(&mut self) {
         let mut remaining_to_read = self.size;
+        if remaining_to_read == 0 {
+            return;
+        }
+        // tripletrail (ent#281)
+        let _unread = crate::UnreadBody::start();
 
         // tripletrail (ent#280): through a buffer of a fixed size
         let mut buf = vec![0; remaining_to_read.min(DROPPED_AT_ONCE)];

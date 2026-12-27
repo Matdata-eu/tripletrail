@@ -619,6 +619,8 @@ fn paths() -> Vec<String> {
     );
     // The search builder (#142): classes, results and their SPARQL.
     paths.push("/ds/search/classes".to_owned());
+    paths.push("/ds/search/graphs?class=Feature".to_owned());
+    paths.push("/ds/search/graphs?class=Secret".to_owned());
     for m in [
         r#"{"class":"Feature","show":["kind","n","label","sfWithin","part"]}"#,
         r#"{"class":"Feature","where":[{"key":"kind","op":"is","value":"wip"}]}"#,

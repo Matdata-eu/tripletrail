@@ -110,7 +110,8 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   when the query is parsed (#1276), other branches kept beside it, so it is as fast. BSBM 1M:
   `filter-many-results` (`?s != ?o`) 26 → 5.5 ms, `filter-language-en` 7.8 → 2.0 ms. `GROUP BY` with counts is grouped on
   ids too and becomes a `VALUES` block of the keys and counts (at most 2^20 groups, IRI or
-  literal keys). `MIN`, `MAX` and `SAMPLE` of a variable are taken per group on ids too, also
+  literal keys). `MIN`, `MAX` and `SAMPLE` of a variable are taken per group on ids too (`MIN`, `MAX`
+  and `COUNT` also of an expression of numbers and dates, as if `BIND` gave it, #2300), also
   without `GROUP BY`: IRIs and simple strings compared by their dictionary keys, integers and
   booleans by value. Decimals, doubles and floats, also mixed with integers, are compared
   with the evaluator's own order (`spareval::cmp_values_as_jena`: by value, then as written,

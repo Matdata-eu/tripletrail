@@ -436,6 +436,33 @@ fn regime(params: &Params) -> Result<tripletrail::store::entail::Regime, HttpErr
     }
 }
 
+/// Why few triples can lead to very many.
+pub(crate) const LONG_CHAIN: &str = "A long chain of classes, or of a transitive property, gives \
+     a number of triples that grows with the square of its length";
+
+/// The most triples reasoning on request may give, however much memory a query may have, and
+/// `most` at any rate.
+pub(crate) fn most_entailed(most: usize) -> usize {
+    tripletrail::store::memory_limit()
+        .map_or(usize::MAX, tripletrail::store::entail::most_within)
+        .min(most)
+}
+
+/// The most triples, when `e` says that an entailment would give more.
+pub(crate) fn too_many_entailed(e: &tripletrail::Error) -> Option<usize> {
+    use tripletrail::store::{DatasetError, StoreError};
+    match e {
+        tripletrail::Error::Dataset(DatasetError::Store(StoreError::EntailmentTooLarge(most))) => {
+            Some(*most)
+        }
+        _ => None,
+    }
+}
+
+fn too_long() -> HttpError {
+    HttpError(503, "The reasoning took longer than the timeout".to_owned())
+}
+
 fn entailment(
     engine: &Engine,
     skip: &[&str],
@@ -443,7 +470,7 @@ fn entailment(
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Entailment, HttpError> {
     use tripletrail::store::Dataset;
-    use tripletrail::store::entail::Bounds;
+    use tripletrail::store::entail::{Bounds, most_inferred};
     let Dataset::TripleTrail(store) = engine.store() else {
         return Err(HttpError::bad_request(
             "Reasoning needs the tripletrail store",
@@ -457,20 +484,23 @@ fn entailment(
         .map_err(|e| HttpError::internal_error(e.to_string()))?;
     }
     let into = tripletrail::oxigraph::model::NamedNodeRef::new_unchecked(ENTAILED_GRAPH);
+    let bounds = Bounds::new(cancelled).at_most(most_entailed(most_inferred(store.len(), 0)));
     let done = fork
         .transaction(|t| {
-            Ok::<_, tripletrail::store::StoreError>(t.entail_until(
-                into,
-                regime,
-                &Bounds::new(cancelled),
-            ))
+            Ok::<_, tripletrail::store::StoreError>(t.entail_until(into, regime, &bounds))
         })
         .map_err(|e| HttpError::internal_error(e.to_string()))?;
-    if done.is_none() {
+    if let Some(most) = bounds.exceeded() {
         return Err(HttpError(
             503,
-            "The reasoning took longer than the timeout".to_owned(),
+            format!(
+                "The reasoning needs more memory than its limit: more than {most} triples \
+                 would be inferred. {LONG_CHAIN}"
+            ),
         ));
+    }
+    if done.is_none() || cancelled() {
+        return Err(too_long());
     }
     let snapshot = fork.snapshot();
     let graph = snapshot.term_id(into.into());
@@ -493,6 +523,32 @@ fn entailment(
     })
 }
 
+/// What one triple takes in a JSON answer while it is made, in bytes.
+const LISTED_TRIPLE: usize = 4_000;
+
+/// An answer of at most so many bytes.
+struct Bounded {
+    bytes: Vec<u8>,
+    most: usize,
+}
+
+impl std::io::Write for Bounded {
+    fn write(&mut self, more: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len() + more.len() > self.most {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::OutOfMemory,
+                "The entailed triples need more memory than its limit as one answer",
+            ));
+        }
+        self.bytes.extend_from_slice(more);
+        Ok(more.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// `…/reason` (#407): what the regime entails from a workspace's data (its shapes and rules
 /// left out): how many triples, by predicate and by class, the triples, and under OWL 2 RL
 /// what the data contradicts. RDF by `Accept`: the entailed triples.
@@ -506,14 +562,15 @@ pub(crate) fn reason(
     use tripletrail::store::entail::Regime;
     let started = Instant::now();
     let regime = regime(params)?;
+    // One deadline for the reasoning, the consistency checks and the answer.
+    let (limited, _deadline) = crate::with_deadline(engine, timeout);
+    let cancelled = || limited.is_cancelled();
     let Entailment {
         snapshot,
         graph,
         triples,
-    } = {
-        let (limited, _deadline) = crate::with_deadline(engine, timeout);
-        entailment(engine, skip, regime, &|| limited.is_cancelled())?
-    };
+    } = entailment(engine, skip, regime, &cancelled)?;
+    let memory = tripletrail::store::memory_limit().unwrap_or(usize::MAX);
     let decode = |id| {
         snapshot
             .term(id)
@@ -531,8 +588,27 @@ pub(crate) fn reason(
         Ok(Triple::new(s, p, decode(t[2])?))
     };
     if let Some(format) = rdf_wanted(request, params)? {
-        let all = triples.iter().map(triple).collect::<Result<Vec<_>, _>>()?;
-        return rdf_reply(format, &all);
+        let mut serializer = RdfSerializer::from_format(format)
+            .with_prefix("sh", SH)
+            .map_err(|e| HttpError(500, e.to_string()))?
+            .for_writer(Bounded {
+                bytes: Vec::new(),
+                most: memory,
+            });
+        for (i, t) in triples.iter().enumerate() {
+            if i % 1024 == 1023 && cancelled() {
+                return Err(too_long());
+            }
+            serializer.write_triple(&triple(t)?).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::OutOfMemory {
+                    HttpError(503, e.to_string())
+                } else {
+                    e.into()
+                }
+            })?;
+        }
+        let answer = serializer.finish()?;
+        return Ok(Reply::bytes(200, format.media_type(), answer.bytes));
     }
     let rdf_type = snapshot.term_id(tripletrail::oxigraph::model::vocab::rdf::TYPE.into());
     let mut predicates: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
@@ -552,31 +628,36 @@ pub(crate) fn reason(
             .collect::<Result<Vec<Value>, HttpError>>()
     };
     let limit = number(params, "limit", 10_000_000)?.unwrap_or(RESULTS);
-    let listed = triples
+    let mut listed = Vec::new();
+    for (i, t) in triples
         .iter()
-        .take(limit)
-        .map(|t| {
-            let t = triple(t)?;
-            Ok(json!({
-                "subject": term(&t.subject.into()),
-                "predicate": term(&t.predicate.into()),
-                "object": term(&t.object),
-            }))
-        })
-        .collect::<Result<Vec<Value>, HttpError>>()?;
+        .take(limit.min(memory / LISTED_TRIPLE))
+        .enumerate()
+    {
+        if i % 1024 == 1023 && cancelled() {
+            return Err(too_long());
+        }
+        let t = triple(t)?;
+        listed.push(json!({
+            "subject": term(&t.subject.into()),
+            "predicate": term(&t.predicate.into()),
+            "object": term(&t.object),
+        }));
+    }
     let mut answer = json!({
         "regime": tripletrail::regime_name(regime),
         "count": triples.len(),
         "predicates": counted(predicates, "predicate")?,
         "classes": counted(classes, "class")?,
+        "truncated": triples.len() > listed.len(),
         "triples": listed,
-        "truncated": triples.len() > limit,
     });
     if regime == Regime::OwlRl {
-        let (limited, _deadline) = crate::with_deadline(engine, timeout);
-        let found = tripletrail::store::entail::inconsistencies(&snapshot, graph, 1_000, &|| {
-            limited.is_cancelled()
-        });
+        let found =
+            tripletrail::store::entail::inconsistencies(&snapshot, graph, 1_000, &cancelled);
+        if cancelled() {
+            return Err(too_long());
+        }
         answer["inconsistencies"] = json!({
             "count": found.count,
             "atLeast": found.at_least,

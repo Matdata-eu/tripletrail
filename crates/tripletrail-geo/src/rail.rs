@@ -23,8 +23,8 @@ use crate::literal::{Crs, Geom, WKT_LITERAL, geom_literal, wkt_literal};
 use crate::postgis_processing::{lines_of, offset_curve, polygons};
 use geo::line_measures::{Distance, Euclidean, Geodesic, Length};
 use geo::{
-    BoundingRect, Coord, CoordsIter, Geometry, LineString, MapCoords, MultiLineString, MultiPoint,
-    Point, Polygon, TriangulateDelaunayUnconstrained,
+    BoundingRect, Coord, CoordsIter, Geometry, LineString, MapCoords, MultiLineString, Point,
+    Polygon,
 };
 use oxigraph::model::Term;
 use std::sync::Arc;
@@ -581,9 +581,7 @@ pub(crate) fn alpha_shape(g: &Geometry<f64>, alpha: f64) -> Option<Geometry<f64>
     pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     pts.dedup();
     (pts.len() >= 3).then_some(())?;
-    let tris = MultiPoint(pts.into_iter().map(Point).collect())
-        .unconstrained_triangulation()
-        .ok()?;
+    let tris = crate::triangles::delaunay(pts)?;
     let kept: Vec<Polygon<f64>> = tris
         .into_iter()
         .filter(|t| {
@@ -1095,6 +1093,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "what `geo` answers")]
     fn line_distances_are_those_of_geo() {
         use geo::HausdorffDistance;
         use geo::line_measures::FrechetDistance;

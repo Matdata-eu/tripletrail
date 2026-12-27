@@ -40,9 +40,9 @@ env:
   # Pinned, so a new Rust release (and its new lints) cannot turn main red on its own. Bump it
   # on purpose, in its own commit.
   RUST_TOOLCHAIN: "1.97.0"
-  # Full debug info in every test binary fills the runner's disk; line tables keep
-  # backtraces readable at a fraction of the size.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # Without debug info: it doubles the size of the some 300 test programs, which together then
+  # fill a hosted runner's disk. A panic still names its file and line.
+  CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
   # The w3c/rdf-tests commit the conformance step runs (docs/conformance.md). Bump it on
   # purpose, with the regenerated page and known failures.

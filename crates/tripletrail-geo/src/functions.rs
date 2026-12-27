@@ -1,16 +1,19 @@
 use crate::crs::is_measured_on_the_ground;
 use crate::geosparql11::literal_like;
 use crate::literal::{Crs, Geom, parse_wkt_literal, wkt_literal};
+use crate::simplify::Simplify;
+use crate::ticking::ticking;
 use crate::vertical::Part;
 use geo::algorithm::dimensions::Dimensions;
 use geo::line_measures::{Distance, Euclidean, Geodesic, InterpolateLine, Length};
 use geo::{
-    Area, BoundingRect, Buffer, Centroid, Closest, ClosestPoint, ConvexHull, Coord, GeodesicArea,
-    Geometry, HasDimensions, LineLocatePoint, LineString, MapCoords, Point, Simplify,
+    Area, BoundingRect, Centroid, Closest, ClosestPoint, ConvexHull, Coord, Geometry,
+    HasDimensions, LineLocatePoint, LineString, MapCoords, Point,
 };
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, NamedNode, Term};
 use oxigraph::sparql::SparqlEvaluator;
+use spareval::AggregateFunctionAccumulator;
 use std::sync::Arc;
 
 /// GeoSPARQL function namespace.
@@ -57,6 +60,42 @@ pub fn register_with_source(
     register_with(evaluator, source, None)
 }
 
+/// The value of a function's call that stops with its query, and holds no more than the query may.
+fn limited_call(check: &crate::cancel::Check, f: impl FnOnce() -> Option<Term>) -> Option<Term> {
+    use crate::cancel::{Budget, Control};
+    let budget = Budget::new(spareval::custom_function_call_memory().min(MOST_HELD));
+    let control = Control::new(Arc::clone(check)).with_budget(Arc::clone(&budget));
+    let value = crate::limited(control, f).flatten();
+    if budget.is_over() {
+        spareval::custom_function_call_holds_too_much(MOST_HELD);
+        return None;
+    }
+    value
+}
+
+/// An aggregate whose result is made by a [`limited_call`].
+struct StoppingAggregate {
+    accumulator: Box<dyn AggregateFunctionAccumulator + Send + Sync>,
+    check: crate::cancel::Check,
+}
+
+impl AggregateFunctionAccumulator for StoppingAggregate {
+    fn accumulate(&mut self, element: Term) {
+        self.accumulator.accumulate(element);
+    }
+
+    fn finish(&mut self) -> Option<Term> {
+        limited_call(&self.check, || self.accumulator.finish())
+    }
+
+    fn held_bytes(&self) -> usize {
+        self.accumulator.held_bytes()
+    }
+}
+
+/// The bytes one call may hold when its query has no lower limit.
+const MOST_HELD: usize = 1 << 30;
+
 /// [`register_with_source`], with the functions stopping once `cancel` says so: a call
 /// then has no value, and functions that loop for long (`ST_GeometricMedian`,
 /// `ST_GeneratePoints`, ...) end early. The evaluator, with the same token, then fails the
@@ -74,10 +113,7 @@ pub fn register_with(
                     if check() {
                         return None;
                     }
-                    crate::cancel::scope(
-                        Some(crate::cancel::Control::new(Arc::clone(&check))),
-                        || f(args),
-                    )
+                    limited_call(&check, || f(args))
                 })
             }
             None => f,
@@ -93,7 +129,14 @@ pub fn register_with(
         };
     }
     for (name, make) in crate::geosparql11::aggregate_functions() {
-        evaluator = evaluator.with_custom_aggregate_function(name, make);
+        let cancel = cancel.clone();
+        evaluator = evaluator.with_custom_aggregate_function(name, move || match &cancel {
+            Some(check) => Box::new(StoppingAggregate {
+                accumulator: make(),
+                check: Arc::clone(check),
+            }),
+            None => make(),
+        });
     }
     evaluator
 }
@@ -168,11 +211,93 @@ impl LocalMercator {
 /// The parts of a plane buffer. Each part of a widening one holds a circle of radius `r`:
 /// smaller ones are slivers that rounding leaves along nearly straight lines.
 fn buffer_parts(g: &Geometry<f64>, r: f64) -> geo::MultiPolygon<f64> {
-    let mut parts = g.buffer(r);
+    let mut parts = crate::overlay::buffer(g, r);
     if r > 0.0 {
         parts.0.retain(|p| p.unsigned_area() > r * r);
     }
     parts
+}
+
+/// Brings geometries to the plane of a [`LocalMercator`], their edges in pieces where they bend.
+struct Bent<'a> {
+    plane: &'a LocalMercator,
+    /// How far, in metres, a piece may be from where its edge lies.
+    bend: f64,
+    /// The length of the shortest piece, in degrees.
+    shortest: f64,
+    /// An edge shorter than this, in degrees, bends less than `bend`.
+    straight: f64,
+}
+
+impl Bent<'_> {
+    fn line(&self, l: &geo::LineString<f64>) -> Option<geo::LineString<f64>> {
+        let mut out = Vec::with_capacity(l.0.len());
+        let mut last = match l.0.first() {
+            Some(c) => self.plane.forward(*c)?,
+            None => return Some(geo::LineString(out)),
+        };
+        out.push(last);
+        for s in l.0.windows(2) {
+            crate::ticking::tick();
+            let (a, along) = (s[0], s[1] - s[0]);
+            let to = self.plane.forward(s[1])?;
+            // An arc is a quarter less far from its chord half way to an end. The quarters tell
+            // of a long edge that bends to one side and then to the other.
+            let mut far = 0_f64;
+            let quarters = [(0.5, 1.0), (0.25, 4.0 / 3.0), (0.75, 4.0 / 3.0)];
+            let length = along.x.hypot(along.y);
+            let some = match length {
+                l if l < self.straight => 0,
+                l if l < 0.1 => 1,
+                _ => 3,
+            };
+            for (t, more) in &quarters[..some] {
+                let off = self.plane.forward(a + along * *t)? - (last + (to - last) * *t);
+                far = far.max(off.x.hypot(off.y) * more);
+            }
+            // Pieces of an nth of the length are n² times less far.
+            let most = length / self.shortest;
+            let pieces = (far / self.bend).sqrt().min(most).ceil();
+            for i in 1..pieces as usize {
+                out.push(self.plane.forward(a + along * (i as f64 / pieces))?);
+            }
+            out.push(to);
+            last = to;
+        }
+        Some(geo::LineString(out))
+    }
+
+    fn polygon(&self, p: &geo::Polygon<f64>) -> Option<geo::Polygon<f64>> {
+        let holes = p.interiors().iter().map(|h| self.line(h));
+        Some(geo::Polygon::new(
+            self.line(p.exterior())?,
+            holes.collect::<Option<_>>()?,
+        ))
+    }
+
+    fn geometry(&self, g: &Geometry<f64>) -> Option<Geometry<f64>> {
+        Some(match g {
+            Geometry::LineString(l) => Geometry::LineString(self.line(l)?),
+            Geometry::MultiLineString(m) => {
+                let lines = m.0.iter().map(|l| self.line(l));
+                Geometry::MultiLineString(geo::MultiLineString(lines.collect::<Option<_>>()?))
+            }
+            Geometry::Polygon(p) => Geometry::Polygon(self.polygon(p)?),
+            Geometry::MultiPolygon(m) => {
+                let polygons = m.0.iter().map(|p| self.polygon(p));
+                Geometry::MultiPolygon(geo::MultiPolygon(polygons.collect::<Option<_>>()?))
+            }
+            Geometry::GeometryCollection(c) => {
+                let members = c.0.iter().map(|g| self.geometry(g));
+                Geometry::GeometryCollection(geo::GeometryCollection(
+                    members.collect::<Option<_>>()?,
+                ))
+            }
+            other => other
+                .try_map_coords(|c| self.plane.forward(c).ok_or(()))
+                .ok()?,
+        })
+    }
 }
 
 /// The buffer of `r` metres around a geometry on geographic coordinates (#1797).
@@ -183,16 +308,21 @@ fn metre_buffer(g: &Geometry<f64>, r: f64) -> Option<geo::MultiPolygon<f64>> {
         let plane = Tangent::at(bounds.center());
         return Some(buffer_parts(&plane.forward(g), r).map_coords(|c| plane.inverse(c)));
     };
-    // An edge that is straight in longitude and latitude bends in the projection, by its
-    // length squared over eight times the radius of the bend. Cut into pieces that bend less
-    // than 1/2000 of the buffer's width, or a millimetre.
-    let bend = bounds.min().y.abs().max(bounds.max().y.abs()).min(89.0);
-    let bend = bend.to_radians().tan() + (bounds.width() / 2.0).to_radians();
-    let piece = (8.0 * (r.abs() / 2000.0).max(1e-3) * EARTH_RADIUS / bend.max(1e-9)).sqrt();
-    let step = densify_step(g, (piece / EARTH_RADIUS).to_degrees())?;
-    let flat = crate::postgis::densify(g, step)
-        .try_map_coords(|c| plane.forward(c).ok_or(()))
-        .ok()?;
+    // An edge that is straight in longitude and latitude bends in the projection. Cut into pieces
+    // that bend less than 1/1500 of the buffer's width, or a millimetre.
+    let bend = (r.abs() / 1500.0).max(1e-3);
+    // An edge bends by its length squared over eight times the radius of the bend: at least this.
+    let latitude = bounds.min().y.abs().max(bounds.max().y.abs()).min(89.0);
+    let curve = latitude.to_radians().tan() + bounds.width().to_radians();
+    let flat = Bent {
+        plane: &plane,
+        bend,
+        shortest: densify_step(g, 0.0)?,
+        straight: (8.0 * bend / EARTH_RADIUS / curve.max(1e-9))
+            .sqrt()
+            .to_degrees(),
+    }
+    .geometry(g)?;
     buffer_parts(&flat, r)
         .try_map_coords(|c| plane.inverse(c).ok_or(()))
         .ok()
@@ -299,7 +429,11 @@ pub(crate) fn aligned<'b>(a: &Geom, b: &'b Geom) -> Option<Aligned<'b>> {
         // along it (#521). Densified first, to a hundredth of a degree (about a kilometre,
         // whose chord is within millimetres of the arc), and kept: `b` is most often a
         // query's constant, tested against every candidate.
-        return moved_densified(b, &a.crs).map(Aligned::Shared);
+        return moved(b, &a.crs, true).map(Aligned::Shared);
+    }
+    use geo::CoordsIter;
+    if b.geometry.coords_count() >= MOVED_WORTH && b.surface.is_none() {
+        return moved(b, &a.crs, false).map(Aligned::Shared);
     }
     // A few points are transformed faster than kept.
     if geo::CoordsIter::coords_count(&b.geometry) < KEPT_FROM {
@@ -392,35 +526,43 @@ fn shared_length(edges: &[geo::Line<f64>]) -> f64 {
     shared
 }
 
-/// The geographic geometries densified and transformed lately on this thread, by their CRS,
-/// geometry and target CRS ([`moved_densified`]).
+/// The geometries transformed lately on this thread, by their CRS, geometry and target CRS, and
+/// by whether points were added first ([`moved`]).
 struct Moved {
+    dense: bool,
     from: Crs,
     to: Crs,
     source: geo::Geometry<f64>,
     moved: Arc<Geom>,
 }
 
-/// How many [`Moved`] a thread keeps, and the largest source geometry (in coordinates) kept:
-/// comparing a candidate with them costs a look at each of their coordinates.
+/// How many [`Moved`] a thread keeps, and the largest source geometry (in coordinates) kept.
+/// Comparing a candidate with them costs a look at each of their coordinates, which is much less
+/// than to transform those (#2273).
 const MOVED_KEPT: usize = 4;
-const MOVED_LARGEST: usize = 1024;
+const MOVED_LARGEST: usize = 65_536;
+/// A geometry of fewer coordinates is transformed again rather than kept, when no points are
+/// added to it.
+const MOVED_WORTH: usize = 256;
 
 thread_local! {
     static MOVED: std::cell::RefCell<Vec<Moved>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The geographic `b` densified and transformed into `to`. A query's constant (the box of an
+/// `b` transformed into `to`; `dense` (for a geographic `b`), with points added to it first. A query's constant (the box of an
 /// OGC API `bbox`, of a tile) comes here once for each candidate: it is transformed once on
 /// each thread and kept, with its prepared form, for the next calls (#521).
-fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
+fn moved(b: &Geom, to: &Crs, dense: bool) -> Option<Arc<Geom>> {
     use geo::{BoundingRect, CoordsIter};
-    let small = b.geometry.coords_count() <= MOVED_LARGEST;
-    if small {
+    // With heights it is not kept: their transform is noted for each query.
+    let keep = b.zm.is_none() && b.geometry.coords_count() <= MOVED_LARGEST;
+    if keep {
         let hit = MOVED.with(|m| {
             m.borrow()
                 .iter()
-                .find(|m| m.from == b.crs && m.to == *to && m.source == b.geometry)
+                .find(|m| {
+                    m.dense == dense && m.from == b.crs && m.to == *to && m.source == b.geometry
+                })
                 .map(|m| Arc::clone(&m.moved))
         });
         if hit.is_some() {
@@ -432,8 +574,8 @@ fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
     let on_earth = b.geometry.bounding_rect().is_none_or(|r| {
         r.min().x >= -360.0 && r.max().x <= 360.0 && r.min().y >= -90.0 && r.max().y <= 90.0
     });
-    let dense = Geom {
-        geometry: if on_earth {
+    let ready = Geom {
+        geometry: if dense && on_earth {
             crate::postgis::densify(&b.geometry, densify_step(&b.geometry, DENSIFY_DEGREES)?)
         } else {
             b.geometry.clone()
@@ -443,14 +585,15 @@ fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
         surface: None,
         prepared: Default::default(),
     };
-    let moved = Arc::new(crate::crs::transform_geom(&dense, to)?);
-    if small {
+    let moved = Arc::new(crate::crs::transform_geom(&ready, to)?);
+    if keep {
         MOVED.with(|m| {
             let mut m = m.borrow_mut();
             if m.len() >= MOVED_KEPT {
                 m.remove(0);
             }
             m.push(Moved {
+                dense,
                 from: b.crs.clone(),
                 to: to.clone(),
                 source: b.geometry.clone(),
@@ -652,10 +795,22 @@ pub(crate) fn full(g: &Geom) -> Option<std::borrow::Cow<'_, Geom>> {
     }
 }
 
+/// Geometries with at least this many pairs of coordinates are measured by loops that stop.
+const MANY_PAIRS: usize = 1 << 24;
+
+/// `geo`'s distance between two geometries, which stops with the call it runs in.
+pub(crate) fn distance(a: &Geometry<f64>, b: &Geometry<f64>) -> f64 {
+    use geo::CoordsIter;
+    if a.coords_count().saturating_mul(b.coords_count()) < MANY_PAIRS {
+        return Euclidean.distance(a, b);
+    }
+    Euclidean.distance(&ticking(a), &ticking(b)).0
+}
+
 /// The distance in the plane of the coordinates, in their unit; `None`, no value, when either
 /// geometry is empty, as in PostGIS (#2276).
 pub(crate) fn plane_distance(a: &Geom, b: &Geom) -> Option<f64> {
-    Some(Euclidean.distance(&full(a)?.geometry, &full(b)?.geometry))
+    Some(distance(&full(a)?.geometry, &full(b)?.geometry))
 }
 
 /// Whether a distance test between `a` and `b` is false because one of them is empty: nothing
@@ -708,7 +863,7 @@ pub(crate) fn metric_distance(a: &Geom, b: &Geom) -> Option<f64> {
                 x: (ra.min().x.min(rb.min().x) + ra.max().x.max(rb.max().x)) / 2.0,
                 y: (lo + hi) / 2.0,
             });
-            let planar = Euclidean.distance(&plane.forward(a), &plane.forward(b));
+            let planar = distance(&plane.forward(a), &plane.forward(b));
             // The plane is an affine map: geometries that meet in it meet. In a small box it
             // is within a millimetre (`drift` is twice the scale change over the whole span,
             // a point is at most half the span from the middle: a quarter of it); otherwise,
@@ -1211,11 +1366,7 @@ pub fn function_table() -> FunctionTable {
             };
             let (a, b) = (geom(a)?, geom(b)?);
             let b = aligned(&a, &b)?;
-            boolean(
-                crate::fast::matrix_of(&a.geometry, &b.geometry)
-                    .matches(p.value())
-                    .ok()?,
-            )
+            boolean(crate::fast::matrix_of(&a, &b).matches(p.value()).ok()?)
         }),
     );
 
@@ -1524,11 +1675,14 @@ pub fn function_table() -> FunctionTable {
     let envelope: Func = func(|args| {
         let [a] = args else { return None };
         let g = geom(a)?;
-        Some(literal_like(
-            &Geometry::Polygon(g.geometry.bounding_rect()?.to_polygon()),
-            &g.crs,
-            a,
-        ))
+        let r = g.geometry.bounding_rect()?;
+        // A flat box is a line, and that of one place a point, as in PostGIS (#2392).
+        let shape = match (r.width() == 0.0, r.height() == 0.0) {
+            (true, true) => Geometry::Point(r.min().into()),
+            (false, false) => Geometry::Polygon(r.to_polygon()),
+            _ => Geometry::LineString(LineString(vec![r.min(), r.max()])),
+        };
+        Some(literal_like(&shape, &g.crs, a))
     });
     add(GEOF, "envelope", Arc::clone(&envelope));
     add(ST, "ST_Envelope", envelope);
@@ -1656,10 +1810,10 @@ pub fn function_table() -> FunctionTable {
                 return simplified;
             }
             let out = match &g.geometry {
-                Geometry::LineString(l) => Geometry::LineString(l.simplify(tol)),
-                Geometry::MultiLineString(l) => Geometry::MultiLineString(l.simplify(tol)),
-                Geometry::Polygon(p) => Geometry::Polygon(p.simplify(tol)),
-                Geometry::MultiPolygon(p) => Geometry::MultiPolygon(p.simplify(tol)),
+                Geometry::LineString(l) => Geometry::LineString(l.simplified(tol)),
+                Geometry::MultiLineString(l) => Geometry::MultiLineString(l.simplified(tol)),
+                Geometry::Polygon(p) => Geometry::Polygon(p.simplified(tol)),
+                Geometry::MultiPolygon(p) => Geometry::MultiPolygon(p.simplified(tol)),
                 other => other.clone(),
             };
             Some(wkt_literal(&out, &g.crs))
@@ -1852,15 +2006,9 @@ fn zm_aware(f: Func) -> Func {
 }
 
 /// The geodesic area of the polygons of `g`, in square metres, whichever way their rings
-/// wind. `geo`'s geodesic area takes a clockwise shell for the outside of the polygon (the
-/// Earth's surface minus it), so each polygon is oriented first: shell counter-clockwise,
-/// holes clockwise.
+/// wind.
 pub(crate) fn geodesic_area(g: &Geometry<f64>) -> f64 {
-    use geo::orient::{Direction, Orient};
-    let polygon = |p: &geo::Polygon<f64>| {
-        crate::date_line::area(p)
-            .unwrap_or_else(|| p.orient(Direction::Default).geodesic_area_unsigned())
-    };
+    use crate::date_line::area as polygon;
     match g {
         Geometry::Polygon(p) => polygon(p),
         Geometry::MultiPolygon(m) => m.0.iter().map(polygon).sum(),
@@ -1946,7 +2094,7 @@ mod tests {
         .clone();
         let points = |text: &str| {
             let g = geom(&wkt(text)).unwrap();
-            moved_densified(&g, &zone).map(|g| g.geometry.coords_count())
+            moved(&g, &zone, true).map(|g| g.geometry.coords_count())
         };
         // The input the fuzzer found: past the poles nothing is added (#1966).
         let found = "LINESTRING(0 -31, 6.2e-227 3.8e-227, 3.8e-227 3.8e-227, \

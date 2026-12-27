@@ -7,6 +7,8 @@ use crate::index::{Pattern, QuadIndex};
 use crate::segment::Key;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
+use std::sync::{Mutex, PoisonError};
+use tripletrail_geo::sync::LockUnpoisoned;
 
 /// The map goes into the list once it holds this many changes, or an eighth of the list's if
 /// that is more: each time costs a pass over the list.
@@ -14,6 +16,11 @@ const MAP_MAX: usize = 1 << 20;
 
 /// From this many quads on, an operation on whole graphs writes to the list directly.
 const BULK_FROM: usize = 1 << 16;
+
+/// The index of the last view is kept for the next one up to this many changes in all, as it
+/// takes memory for each, and up to [`UNSEEN_MAX`] changes since.
+const SEEN_MAX: usize = 1 << 18;
+const UNSEEN_MAX: usize = 1 << 16;
 
 #[cfg(test)]
 thread_local! {
@@ -43,9 +50,72 @@ pub(crate) struct Pending {
     /// Changes in SPOG order, each quad once: `1` added, `-1` removed. Empty for nearly every
     /// transaction.
     list: Vec<(Key, i64)>,
+    /// The quads as the last view had them (#2441).
+    seen: Mutex<Option<Seen>>,
+}
+
+/// The quads of a view of the transaction, and those that changed since, quad by quad.
+struct Seen {
+    index: QuadIndex,
+    unseen: Vec<Key>,
 }
 
 impl Pending {
+    /// `base` with the changes. An update of thousands of small operations asks for this once
+    /// or twice for each, so the last one is kept and only what changed since is applied to
+    /// it: applying every change each time took quadratic time (#2441).
+    pub(crate) fn applied(&self, base: &QuadIndex) -> QuadIndex {
+        let mut seen = self.seen.lock_unpoisoned();
+        let index = match seen.take() {
+            Some(Seen { mut index, unseen }) => {
+                for q in unseen {
+                    if self.get(&q).unwrap_or_else(|| base.contains(&q)) {
+                        index.insert(q);
+                    } else {
+                        index.remove(q);
+                    }
+                }
+                index
+            }
+            None => {
+                let mut index = base.clone();
+                for (q, present) in self.iter() {
+                    if present {
+                        index.insert(q);
+                    } else {
+                        index.remove(q);
+                    }
+                }
+                index
+            }
+        };
+        if self.len() <= SEEN_MAX {
+            *seen = Some(Seen {
+                index: index.clone(),
+                unseen: Vec::new(),
+            });
+        }
+        index
+    }
+
+    /// Notes for the next [`Self::applied`] that `q` changes.
+    #[inline]
+    fn unseen(&mut self, q: Key) {
+        let slot = self.seen.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if let Some(seen) = slot {
+            if seen.unseen.len() < UNSEEN_MAX {
+                seen.unseen.push(q);
+            } else {
+                *slot = None;
+            }
+        }
+    }
+
+    /// The list is about to change: the next [`Self::applied`] starts from `base`.
+    fn forget_seen(&mut self) {
+        *self.seen.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.list.len() + self.map.len() - 2 * self.undone
     }
@@ -88,6 +158,7 @@ impl Pending {
     /// sees it, is added or removed.
     #[inline]
     pub(crate) fn change(&mut self, q: Key, added: bool) {
+        self.unseen(q);
         match self.map.get(&q) {
             Some(Some(before)) => {
                 debug_assert_ne!(*before, added);
@@ -156,6 +227,7 @@ impl Pending {
 
     /// The changes as one list.
     pub(crate) fn finish(mut self) -> NetChanges {
+        self.forget_seen();
         if self.list.is_empty() {
             return self.iter().collect();
         }
@@ -193,6 +265,7 @@ impl Pending {
     /// selects as the transaction sees them, and returns where they start. The list is only
     /// whole again after [`Self::settle`].
     pub(crate) fn append_graphs(&mut self, base: &QuadIndex, pattern: Pattern) -> usize {
+        self.forget_seen();
         self.merge_map();
         let head = self.list.len();
         // Room for a `MOVE`, which removes these quads next, so that the list does not move
@@ -239,6 +312,7 @@ impl Pending {
 
     /// Adds `changes` (each the opposite of what the transaction sees) to the list.
     pub(crate) fn extend(&mut self, changes: Vec<(Key, i64)>) {
+        self.forget_seen();
         self.merge_map();
         if self.list.is_empty() {
             self.list = changes;
@@ -251,6 +325,7 @@ impl Pending {
     /// Removes the quads of the graphs that `pattern` selects, as the transaction sees them,
     /// and returns how many those are.
     pub(crate) fn clear_graphs(&mut self, base: &QuadIndex, pattern: Pattern) -> usize {
+        self.forget_seen();
         self.merge_map();
         let (mut added, mut gone) = (0, false);
         self.list.retain(|(q, sign)| {
@@ -493,6 +568,14 @@ mod tests {
                 for q in before.iter().chain(&now) {
                     let want = (before.contains(q) != now.contains(q)).then(|| now.contains(q));
                     assert_eq!(pending.get(q), want, "round {round} step {step}");
+                }
+                // A view, taken now and then: the next one starts from it.
+                if next(3) == 0 {
+                    let view = pending.applied(&base);
+                    let mut seen: Vec<Key> = view.scan(graphs(None, true)).collect();
+                    seen.sort_unstable();
+                    assert!(seen.iter().eq(&now), "round {round} step {step}");
+                    assert_eq!(view.len(), now.len(), "round {round} step {step}");
                 }
                 assert!(pending.list.is_sorted_by(|a, b| a.0 < b.0));
                 listed += usize::from(!pending.list.is_empty() && !pending.map.is_empty());

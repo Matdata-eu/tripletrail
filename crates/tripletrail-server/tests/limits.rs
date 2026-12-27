@@ -1229,3 +1229,43 @@ fn a_tile_build_past_its_budget_is_refused() {
     assert_eq!(tile("free", 10, 523, 347).0, 200);
     assert_eq!(tile("free", 9, 261, 173), (200, free));
 }
+
+/// `/{ds}/why-empty` says that its time ran out as the query itself does (#2451).
+#[test]
+fn why_empty_past_its_timeout_answers_as_the_query_does() {
+    let engine = Engine::new_tripletrail();
+    let data: String = (0..3000)
+        .map(|i| format!("<http://example.com/s{i}> <http://example.com/p> {i} .\n"))
+        .collect();
+    engine
+        .load(
+            tripletrail::oxigraph::io::RdfFormat::Turtle,
+            data.as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("ds".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let ask = |service: &str, query: &str| {
+        let r = ureq::get(&format!("{base}/ds/{service}"))
+            .query("query", query)
+            .query("timeout", "0.5")
+            .call();
+        match r {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => (r.status(), r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let long = "SELECT * { ?a <http://example.com/p> ?x . ?b <http://example.com/p> ?y . \
+                ?c <http://example.com/p> ?z FILTER(?x + ?y + ?z < 0) }";
+    let query = ask("query", long);
+    assert_eq!(query.0, 503, "{}", query.1);
+    assert_eq!(ask("why-empty", long), query);
+    // What is wrong with the query is still its fault.
+    assert_eq!(ask("why-empty", "SELECT * {").0, 400);
+}

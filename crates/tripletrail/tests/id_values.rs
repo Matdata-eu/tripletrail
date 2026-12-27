@@ -310,3 +310,54 @@ fn top_rows_of_numbers_and_dates_match_the_evaluator() {
         .unwrap();
     assert!(plan.contains("urn:tripletrail:table:"), "{plan}");
 }
+
+/// `MAX` and `MIN` of an expression over a join on a computed key run on ids, as after a `BIND`
+/// (#2300): in the evaluator this join reads all rows again for each row.
+#[test]
+fn extremes_of_an_expression_match_a_bind() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.org/> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n",
+    );
+    for i in 0..6000_i64 {
+        let (sensor, hour) = (i % 10, i / 10);
+        let (day, value) = (1 + hour / 24, (i * i * 37) % 1009);
+        ttl.push_str(&format!(
+            "ex:o{i} ex:sensor ex:s{sensor} ; ex:value {}.{:02} ; \
+             ex:time \"2026-{:02}-{:02}T{:02}:00:00Z\"^^xsd:dateTime .\n",
+            value / 100,
+            value % 100,
+            1 + day / 28,
+            1 + day % 28,
+            hour % 24,
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let joined = "?o ex:sensor ?s ; ex:time ?t ; ex:value ?v . \
+        BIND(?t - \"PT1H\"^^xsd:dayTimeDuration AS ?t0) \
+        ?p ex:sensor ?s ; ex:time ?t0 ; ex:value ?w .";
+    let started = std::time::Instant::now();
+    for (select, group) in [("", ""), ("?s", "GROUP BY ?s")] {
+        for e in ["?v - ?w", "?w * 2", "ABS(?v - ?w)", "?v / (?w + 1)"] {
+            let query = |bind: &str, e: &str| {
+                format!(
+                    "PREFIX ex: <http://example.org/> \
+                     PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> \
+                     SELECT {select} (MAX({e}) AS ?hi) (MIN({e}) AS ?lo) (COUNT({e}) AS ?n) \
+                     WHERE {{ {joined} {bind} }} {group}"
+                )
+            };
+            let direct = rows(&engine, &query("", e));
+            assert_eq!(
+                direct,
+                rows(&engine, &query(&format!("BIND({e} AS ?d)"), "?d")),
+                "{e}"
+            );
+            assert!(
+                !direct.is_empty() && direct[0].contains("hi="),
+                "{direct:?}"
+            );
+        }
+    }
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}

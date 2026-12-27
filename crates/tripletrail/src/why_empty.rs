@@ -7,7 +7,9 @@
 //! true.
 //!
 //! Two groups that each match but not together across a join (a group and a `GRAPH { … }`
-//! block, or a sub-select) get no hint yet; paths, `VALUES` and `SERVICE` are left alone.
+//! block, or a sub-select) get no hint yet; paths and `VALUES` are left alone, and so is a
+//! `SERVICE` but for the routing one: that says itself why it had no rows (its edges, or a
+//! start or an end that is not in the network), and its edges query is then tried like the rest.
 //!
 //! A probe that only adds detail (the nearest predicate, a literal of another type, examples)
 //! and fails or runs out of time leaves that detail out; the finding stays.
@@ -20,13 +22,16 @@ use oxigraph::model::{Literal, Term};
 use spargebra::algebra::{Expression, GraphPattern};
 use spargebra::term::{NamedNodePattern, TermPattern, TriplePattern, Variable};
 use spargebra::{Query, SparqlParser};
+use std::sync::Arc;
+use tripletrail_geo::{EmptyCall, MixedCrs, noting_mixed_crs};
 
 /// One finding about why the query has no results.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hint {
     /// What was found: `predicate-unknown`, `predicate-other-graph`, `literal-type`,
     /// `literal-language`, `object-not-found`, `swapped`, `join-empty` or
-    /// `filter-never-true`.
+    /// `filter-never-true`; of a routing call `edges-empty`, `start-not-in-network`,
+    /// `end-not-in-network`, `via-not-in-network` or `no-way-between`.
     pub kind: &'static str,
     /// The part of the query it is about: a triple pattern, the patterns of a join, or a
     /// filter condition, in SPARQL.
@@ -90,13 +95,16 @@ pub fn explain(query: &str, base: Option<&str>, run: &mut Run<'_>) -> Result<Exp
         dataset,
         base_iri: base_iri.map(|i| i.into_inner()),
         run,
+        empty_calls: Vec::new(),
     };
-    if probes.any(&pattern)? {
+    let notes = Arc::new(MixedCrs::asking_why_empty());
+    if noting_mixed_crs(Some(Arc::clone(&notes)), || probes.any(&pattern))? {
         return Ok(Explanation {
             has_results: true,
             hints: Vec::new(),
         });
     }
+    probes.empty_calls = notes.empty_calls();
     let mut hints = Vec::new();
     probes.walk(&pattern, None, &mut hints)?;
     Ok(Explanation {
@@ -109,6 +117,8 @@ struct Probes<'a, 'b> {
     dataset: Option<spargebra::algebra::QueryDataset>,
     base_iri: Option<String>,
     run: &'a mut Run<'b>,
+    /// Why routing calls of the query had no rows, until a hint tells it.
+    empty_calls: Vec<EmptyCall>,
 }
 
 impl Probes<'_, '_> {
@@ -180,8 +190,37 @@ impl Probes<'_, '_> {
             | P::Reduced { inner }
             | P::Slice { inner, .. }
             | P::Group { inner, .. } => self.walk(inner, graph, hints),
-            P::Path { .. } | P::Values { .. } | P::Service { .. } => Ok(()),
+            P::Service { name, inner, .. } => {
+                if matches!(name, NamedNodePattern::NamedNode(n) if n.as_str() == crate::PGR_SERVICE)
+                {
+                    self.routing(inner, hints)?;
+                }
+                Ok(())
+            }
+            P::Path { .. } | P::Values { .. } => Ok(()),
         }
+    }
+
+    /// What the query's routing calls said of having no rows, once for all of them, and what
+    /// empties the edges query of `call`.
+    fn routing(&mut self, call: &GraphPattern, hints: &mut Vec<Hint>) -> Result<(), String> {
+        for reason in std::mem::take(&mut self.empty_calls) {
+            hints.push(Hint {
+                kind: reason.kind,
+                pattern: reason.about,
+                message: reason.message,
+                suggestion: None,
+                examples: reason.examples,
+            });
+        }
+        let mut edges = Vec::new();
+        edge_queries(call, &mut edges);
+        for query in edges {
+            if !self.any(query)? {
+                self.walk(query, None, hints)?;
+            }
+        }
+        Ok(())
     }
 
     /// `patterns` in `graph`, as a pattern of its own.
@@ -555,6 +594,24 @@ fn aggregates_of(pattern: &GraphPattern, out: &mut Vec<(String, String)>) {
         | P::Graph { inner, .. }
         | P::Project { inner, .. }
         | P::Distinct { inner } => aggregates_of(inner, out),
+        _ => {}
+    }
+}
+
+/// The sub-selects of a routing call that give edges.
+fn edge_queries<'a>(call: &'a GraphPattern, out: &mut Vec<&'a GraphPattern>) {
+    match call {
+        GraphPattern::Join { left, right } => {
+            edge_queries(left, out);
+            edge_queries(right, out);
+        }
+        GraphPattern::Project { variables, .. }
+            if ["source", "target"]
+                .iter()
+                .all(|n| variables.iter().any(|v| v.as_str() == *n)) =>
+        {
+            out.push(call);
+        }
         _ => {}
     }
 }
