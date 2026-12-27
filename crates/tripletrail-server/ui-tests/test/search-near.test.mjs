@@ -244,3 +244,29 @@ test("Near: on a phone it opens under Filters", async (t) => {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scroll");
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true });
 });
+
+test("on a phone the cells of a row are equally high, so its line runs across the table (#2494)", async (t) => {
+  const page = await open(t);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(link({ class: "Station" }));
+  await found(page, "10 of 10 Station");
+  await page.locator("#sb-filters-btn").click();
+  await where(page);
+  await other(page).selectOption({ label: "Another Station" });
+  await away(page).fill("3000");
+  await away(page).press("Enter");
+  await found(page, /^[1-9] of 10 Station/);
+  await page.locator("#sb-filters-btn").click();
+  await page.getByLabel("Sort", { exact: true }).selectOption({ label: "Nearest first" });
+  await page.locator("#sb-results thead", { hasText: "Distance" }).waitFor();
+  const rows = await page.locator("#sb-results tbody tr").evaluateAll((all) => all.map((tr) => ({
+    row: tr.getBoundingClientRect().height,
+    cells: [...tr.children].map((c) => c.getBoundingClientRect().height),
+    lines: [...tr.children].map((c) => getComputedStyle(c).borderBottomWidth),
+  })));
+  assert.ok(rows.some((r) => r.row > 45), "a cell wraps: " + JSON.stringify(rows));
+  for (const r of rows) {
+    assert.ok(r.cells.every((h) => Math.abs(h - r.row) <= 1), JSON.stringify(r));
+    assert.equal(new Set(r.lines).size, 1, JSON.stringify(r));
+  }
+});

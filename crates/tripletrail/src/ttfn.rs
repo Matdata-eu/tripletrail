@@ -302,6 +302,32 @@ impl Parts {
                 + 1,
         )
     }
+
+    /// The year and the number of the ISO 8601 week: weeks start on Monday, and week 1 holds
+    /// 4 January, so the first days of January can be in a week of the year before, and the
+    /// last ones of December in week 1 of the next.
+    fn iso_week(&self) -> Option<(i64, i64)> {
+        let year = self.year?;
+        // The number of the week, were it always in the date's own year.
+        let week = (self.day_of_year()? - self.weekday()? as i64 + 9) / 7;
+        Some(if week < 1 {
+            (year - 1, iso_weeks(year - 1))
+        } else if week > iso_weeks(year) {
+            (year + 1, 1)
+        } else {
+            (year, week)
+        })
+    }
+}
+
+/// How many ISO weeks a year has: 53 when it starts or ends on a Thursday, else 52.
+fn iso_weeks(year: i64) -> i64 {
+    let thursday = |m, d| days_from_civil(year, m, d).rem_euclid(7) == 0;
+    if thursday(1, 1) || thursday(12, 31) {
+        53
+    } else {
+        52
+    }
 }
 
 fn tz_minutes(tz: Option<oxsdatatypes::TimezoneOffset>) -> Option<i64> {
@@ -415,7 +441,15 @@ enum Token {
     Text(String),
 }
 
-fn java_tokens(pattern: &str) -> Option<Vec<Token>> {
+/// The pattern letters that `tt:formatDate` writes.
+const FORMAT_LETTERS: &str = "yuYQMLwdDeEaHhkKmsSXxZzV";
+
+/// The pattern letters that `tt:parseDate` reads.
+const PARSE_LETTERS: &str = "yuMLdEaHhkKmsSnXxZzV";
+
+/// The parts of a pattern for `function`. `None` when it has a letter that is not one of
+/// `letters`, which the query's user is told, or a quote that is not closed.
+fn java_tokens(pattern: &str, function: &str, letters: &str) -> Option<Vec<Token>> {
     let mut out = Vec::new();
     let chars: Vec<char> = pattern.chars().collect();
     let mut i = 0;
@@ -452,7 +486,8 @@ fn java_tokens(pattern: &str) -> Option<Vec<Token>> {
             while chars.get(i + n) == Some(&c) {
                 n += 1;
             }
-            if !"yuMLdHhkKmsSaEXxZzVn".contains(c) {
+            if !letters.contains(c) {
+                tripletrail_geo::unknown_pattern_letter(function, c, letters);
                 return None;
             }
             out.push(Token::Field(c, n));
@@ -472,7 +507,7 @@ fn is_numeric_field(t: Option<&Token>) -> bool {
 /// Parses `text` with a Java date pattern (`dd.MM.yyyy`, `yyyy-MM-dd HH:mm:ss`, `d MMM
 /// yyyy`, `yyyyMMdd'T'HHmmssX`, ...).
 fn parse_java(text: &str, pattern: &str) -> Option<Parts> {
-    let tokens = java_tokens(pattern)?;
+    let tokens = java_tokens(pattern, "tt:parseDate", PARSE_LETTERS)?;
     let mut p = Parts::default();
     let mut pm: Option<bool> = None;
     let mut hour12: Option<i64> = None;
@@ -676,22 +711,38 @@ fn pad(v: i64, width: usize) -> String {
 /// The most digits of one number in a formatted date.
 const MAX_DIGITS: usize = 1 << 10;
 
-/// Formats date parts with a Java pattern.
+/// Formats date parts with a Java pattern. The weeks and their days are those of ISO 8601,
+/// whatever the locale.
 fn format_java(p: &Parts, pattern: &str) -> Option<String> {
     let mut out = String::new();
-    for t in java_tokens(pattern)? {
+    for t in java_tokens(pattern, "tt:formatDate", FORMAT_LETTERS)? {
         match t {
             Token::Text(s) => out.push_str(&s),
             Token::Field(c, n) => out.push_str(&match c {
                 'y' | 'u' if n == 2 => pad(p.year?.rem_euclid(100), 2),
                 'y' | 'u' => pad(p.year?, n),
+                'Y' if n == 2 => pad(p.iso_week()?.0.rem_euclid(100), 2),
+                'Y' => pad(p.iso_week()?.0, n),
+                'w' => pad(p.iso_week()?.1, n),
+                'Q' => {
+                    let quarter = (p.month? + 2) / 3;
+                    match n {
+                        1 | 2 => pad(quarter, n),
+                        3 => format!("Q{quarter}"),
+                        _ => format!(
+                            "{} quarter",
+                            ["1st", "2nd", "3rd", "4th"].get(usize::try_from(quarter - 1).ok()?)?
+                        ),
+                    }
+                }
                 'M' | 'L' if n == 3 => MONTHS[usize::try_from(p.month? - 1).ok()?][..3].to_owned(),
                 'M' | 'L' if n >= 4 => MONTHS[usize::try_from(p.month? - 1).ok()?].to_owned(),
                 'M' | 'L' => pad(p.month?, n),
                 'd' => pad(p.day?, n),
                 'D' => pad(p.day_of_year()?, n),
-                'E' if n >= 4 => DAYS[p.weekday()?].to_owned(),
-                'E' => DAYS[p.weekday()?][..3].to_owned(),
+                'e' if n <= 2 => pad(p.weekday()? as i64 + 1, n),
+                'E' | 'e' if n >= 4 => DAYS[p.weekday()?].to_owned(),
+                'E' | 'e' => DAYS[p.weekday()?][..3].to_owned(),
                 'H' => pad(p.hour?, n),
                 'k' => pad(if p.hour? == 0 { 24 } else { p.hour? }, n),
                 'h' => pad(if p.hour? % 12 == 0 { 12 } else { p.hour? % 12 }, n),
@@ -1471,6 +1522,91 @@ mod tests {
         assert!(p("31.13.2026", "dd.MM.yyyy").is_none());
         assert!(p("31.10.2026x", "dd.MM.yyyy").is_none());
         assert!(p("31-10-2026", "dd.MM.yyyy").is_none());
+    }
+
+    #[test]
+    fn formats_iso_weeks_and_quarters() {
+        let date = |days: i64| {
+            let epoch = Date::from_str("1970-01-01").unwrap();
+            let days = oxsdatatypes::DayTimeDuration::new(days * 86_400);
+            epoch.checked_add_day_time_duration(days).unwrap()
+        };
+        let format = |d: &str, pattern| {
+            let p = parts(&Literal::new_typed_literal(d, xsd::DATE).into()).unwrap();
+            format_java(&p, pattern)
+        };
+        // Seven days from 29 December, as Python's date.isocalendar() has them.
+        for (from, weeks) in [
+            (
+                "2019-12-29",
+                "2019-W52-7 2020-W01-1 2020-W01-2 2020-W01-3 2020-W01-4 2020-W01-5 2020-W01-6",
+            ),
+            (
+                "2020-12-29",
+                "2020-W53-2 2020-W53-3 2020-W53-4 2020-W53-5 2020-W53-6 2020-W53-7 2021-W01-1",
+            ),
+            (
+                "2021-12-29",
+                "2021-W52-3 2021-W52-4 2021-W52-5 2021-W52-6 2021-W52-7 2022-W01-1 2022-W01-2",
+            ),
+            (
+                "2022-12-29",
+                "2022-W52-4 2022-W52-5 2022-W52-6 2022-W52-7 2023-W01-1 2023-W01-2 2023-W01-3",
+            ),
+            (
+                "2023-12-29",
+                "2023-W52-5 2023-W52-6 2023-W52-7 2024-W01-1 2024-W01-2 2024-W01-3 2024-W01-4",
+            ),
+            (
+                "2024-12-29",
+                "2024-W52-7 2025-W01-1 2025-W01-2 2025-W01-3 2025-W01-4 2025-W01-5 2025-W01-6",
+            ),
+            (
+                "2025-12-29",
+                "2026-W01-1 2026-W01-2 2026-W01-3 2026-W01-4 2026-W01-5 2026-W01-6 2026-W01-7",
+            ),
+            (
+                "2026-12-29",
+                "2026-W53-2 2026-W53-3 2026-W53-4 2026-W53-5 2026-W53-6 2026-W53-7 2027-W01-1",
+            ),
+        ] {
+            let p = parts(&Literal::new_typed_literal(from, xsd::DATE).into()).unwrap();
+            let first = days_from_civil(p.year.unwrap(), p.month.unwrap(), p.day.unwrap());
+            for (i, week) in (0..7).zip(weeks.split(' ')) {
+                let d = date(first + i).to_string();
+                assert_eq!(format(&d, "YYYY-'W'ww-e").unwrap(), week, "{d}");
+            }
+        }
+        assert_eq!(
+            format("2026-02-03", "w YY D DDD e ee").unwrap(),
+            "6 26 34 034 2 02"
+        );
+        assert_eq!(format("2026-02-03", "eee, eeee").unwrap(), "Tue, Tuesday");
+        for (month, quarters) in [
+            ("01", "1 01 Q1 1st quarter"),
+            ("03", "1 01 Q1 1st quarter"),
+            ("04", "2 02 Q2 2nd quarter"),
+            ("09", "3 03 Q3 3rd quarter"),
+            ("12", "4 04 Q4 4th quarter"),
+        ] {
+            let d = format!("2026-{month}-15");
+            assert_eq!(format(&d, "Q QQ QQQ QQQQ").unwrap(), quarters);
+        }
+        assert_eq!(format("2026-02-03", "yyyy 'G'").unwrap(), "2026 G");
+        assert_eq!(format("2026-02-03", "yyyy G"), None);
+        let time = parts(&Literal::new_typed_literal("10:00:00", xsd::TIME).into()).unwrap();
+        for letter in ["w", "Y", "e", "D", "Q"] {
+            assert_eq!(format_java(&time, letter), None);
+        }
+        // Every letter that is documented gives a value.
+        let p = parts(&Term::from(Literal::new_typed_literal(
+            "2026-11-09T14:05:07.5+01:00",
+            xsd::DATE_TIME,
+        )))
+        .unwrap();
+        for letter in FORMAT_LETTERS.chars() {
+            assert!(format_java(&p, &letter.to_string()).is_some(), "{letter}");
+        }
     }
 
     #[test]

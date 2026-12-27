@@ -11,9 +11,12 @@ in bounds:
 1. **Objects and arrays nest at most 128 levels deep** (`MAX_NESTING`, `parse_event` in
    `src/to_rdf.rs`), as in TriX and RDF/JSON. A deeper document is a syntax error.
 
-2. **Buffers give their memory back while they are read** (`Replay` in `src/buffer.rs`): the
-   parser keeps the events of an object until it has seen all of its keys, for each object in an
-   object again. The buffers of all levels now hold each event once together, not once per level.
+2. **Objects in an object are not buffered again** (`Buffered` in `src/buffer.rs`,
+   `convert_object` and `convert_value` in `src/expansion.rs`, `replay` in `src/to_rdf.rs`): the
+   parser keeps the events of an object until it has seen all of its keys, and did so for each
+   object in it once more, so an event was copied once per level. Now the outermost object keeps
+   them, and the objects in it are read from there, in time that follows the size of the
+   document. Other buffers give their memory back while they are read (`Replay`).
 
 3. **A parse can be stopped** (`set_stop_check` in `src/buffer.rs`): the object at the root is
    converted in one step, once it is read, so the reader of the quads could not stop it. It asks
@@ -27,4 +30,5 @@ in bounds:
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxjsonld: copy it over `src/`, apply the `tripletrail:` changes again, and run
-`cargo test --manifest-path vendor/oxjsonld/Cargo.toml --lib` and the server's `nested_input` test.
+`cargo test --manifest-path vendor/oxjsonld/Cargo.toml --lib`, `tripletrail`'s `json_ld_nested` test
+and the server's `nested_input` test.

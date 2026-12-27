@@ -581,15 +581,17 @@ fn large_joins_are_swept_and_match_the_nested_loop() {
         assert_eq!(n, 2500);
         assert!(swept(&decisions), "{decisions:?}");
 
-        // Sides joined by `ex:in`: every indexed geometry against every other, swept; and
-        // the same rows as without the cost model.
+        // Sides joined by `ex:in`: their 2500 rows are tested, not every indexed geometry
+        // against every other (#2439); the same rows as without the cost model.
         let linked = "SELECT ?p ?z WHERE { ?p ex:in ?z ; geo:hasGeometry/geo:asWKT ?pw . \
                       ?z geo:hasGeometry/geo:asWKT ?zw FILTER(geof:sfIntersects(?pw, ?zw)) }";
-        let (n, decisions) = check_sweep(&e, linked);
+        let (n, _) = check(&e, linked);
+        assert_eq!(
+            (e.last_spatial_stats().joins, e.last_spatial_stats().sweeps),
+            (0, 0)
+        );
         assert_eq!(check_fixed(&e, linked).0, n);
         assert_eq!(n, 50);
-        assert!(swept(&decisions), "{decisions:?}");
-        assert_eq!(e.last_spatial_stats().sides_evaluated, 0);
 
         // A relation triple (Query Rewrite Extension) goes through the same join.
         let relation = "SELECT ?p ?z WHERE { ?p a ex:Spot . ?z a ex:Zone . ?p geo:sfWithin ?z }";
@@ -1047,13 +1049,13 @@ fn a_join_with_a_sub_select_stays_within_the_query_memory() {
     // Twice each: a sub-select's duplicates count.
     let twice = "{ SELECT ?q { ?q a ex:Spot VALUES ?i { 1 2 } } }";
     let few = "{ SELECT ?q { ?q a ex:Spot } ORDER BY ?q LIMIT 10 }";
-    // Not joined on ids: a union is no sub-select.
+    // Each branch of a union is read as rows of its own (#2439).
     let union = "{ ?q a ex:Spot } UNION { ?q a ex:None }";
     for (side, rows, ids) in [
         (all, 625, true),
         (twice, 625, true),
         (few, 10, false),
-        (union, 625, false),
+        (union, 625, true),
     ] {
         let q = grouped(side);
         let (n, decisions) = check(&e, &q);

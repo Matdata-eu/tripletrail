@@ -288,12 +288,41 @@ need rows: use the property function `apf:strSplit` (D.3).
 | `tt:encodeForIri(s)` | ✅ | R2RML's IRI-safe form of a value: every character but the `iunreserved` ones (ASCII letters, digits, `-._~` and letters outside ASCII) percent-encoded; `ENCODE_FOR_URI` encodes letters outside ASCII too. Used by `tripletrail lift --as-sparql`. |
 | `tt:format(template, args...)`, `spif:buildString`, `spif:buildURI` | ✅ | The same templates, not encoded; SPIF's `{?1}` placeholders work too. `afn:sprintf` is in D.1. |
 | `tt:parseDate(text, pattern [, timezone])`, `spif:parseDate` | ✅ | Java patterns (`dd.MM.yyyy`, `yyyy-MM-dd HH:mm`, `d MMM yyyy h:mm a`, `yyyyMMdd'T'HHmmssX`). `xsd:date` without time fields, `xsd:dateTime` with them. English month and day names; the timezone is an offset (`+01:00`, `Z`, `UTC`). |
-| `tt:formatDate(value, pattern)`, `spif:dateFormat` | ✅ | Java patterns on `xsd:date`, `xsd:dateTime` and `xsd:time`. |
+| `tt:formatDate(value, pattern)`, `spif:dateFormat` | ✅ | Java patterns on `xsd:date`, `xsd:dateTime` and `xsd:time`, with the letters below. |
 | `tt:daysBetween`, `monthsBetween`, `yearsBetween`, `ofn:monthsBetween`, `ofn:yearsBetween` | ✅ | Whole days, months, years from the first date to the second (negative when earlier). `ofn:daysBetween` is in D.2a. |
 | `tt:levenshtein`, `jaroWinkler`, `ngramSimilarity(a, b [, n])` | ✅ | Code points; n-gram similarity is the Jaccard index of the n-gram sets (n = 2 by default). |
 | `tt:colognePhonetic` | ✅ | Kölner Phonetik, as Apache Commons Codec. |
 | `tt:doubleMetaphone` | ⬜ | Not yet. |
 | `tt:leftPad`, `rightPad`, `titleCase` (and `spif:`), `camelCase`, `snakeCase`, `trim`, `normalizeWhitespace` | ✅ | |
+
+The pattern letters of `tt:formatDate` and `tt:parseDate`, with 1 January 2027, 14:05:07.5 at
+`+01:00`, as the example. A letter that is repeated gives at least that many digits, unless the
+table says otherwise. Text between single quotes is written as it is, and `''` is a quote.
+
+| Letter | Meaning | `tt:formatDate` | `tt:parseDate` |
+|---|---|---|---|
+| `y`, `u` | Year | `yyyy` 2027, `yy` 27 | ✅ |
+| `Y` | Year of the ISO week | `YYYY` 2026, `YY` 26 | |
+| `Q` | Quarter | `Q` 1, `QQQ` Q1, `QQQQ` 1st quarter | |
+| `M`, `L` | Month | `MM` 01, `MMM` Jan, `MMMM` January | ✅ |
+| `w` | ISO week | `ww` 53 | |
+| `d` | Day of the month | `dd` 01 | ✅ |
+| `D` | Day of the year | `DDD` 001 | |
+| `e` | Day of the ISO week, Monday is 1 | `e` 5, `eee` Fri, `eeee` Friday | |
+| `E` | Name of the day | `EEE` Fri, `EEEE` Friday | ✅ read, not checked |
+| `a` | Half of the day | `a` PM | ✅ |
+| `H`, `k` | Hour, 0 to 23 and 1 to 24 | `HH` 14 | ✅ |
+| `h`, `K` | Hour, 1 to 12 and 0 to 11 | `h` 2 | ✅ |
+| `m`, `s` | Minute, second | `mm:ss` 05:07 | ✅ |
+| `S` | Digits of the fraction of a second | `SSS` 500 | ✅ |
+| `n` | Digits of the fraction, as many as there are | | ✅ |
+| `X`, `x`, `Z` | Timezone as an offset | `XXX` +01:00, `X` +01, `Z` +0100 | ✅ |
+| `z`, `V` | Timezone with a name | `z` UTC+01:00 | ✅ |
+
+Weeks are those of ISO 8601, whatever the locale: they start on Monday, and week 1 holds 4 January.
+A week that spans New Year belongs to one year, so write `ww` with `YYYY`, not with `yyyy`. A
+pattern with another letter gives no value, and a warning in the answer (the
+`TripleTrail-Warning` header) and in the log names the letter.
 
 ### D.2a GraphDB's functions (#2293)
 
@@ -475,6 +504,7 @@ so its arguments can come from earlier patterns and `BIND`s.
 | `?x apf:concat (args...)`, `?x apf:assign ?y` | ✅ | |
 | `tt:hasPeriod` (`?x tt:hasPeriod ?p`) | ✅ (#301) | The period of an OWL-Time instant or interval, a DCAT period of time or a schema.org event, however it is written, as a `tt:period`: see [the temporal functions (D.4)](#d4-temporal-300). It may end a path (`?x ex:validity/tt:hasPeriod ?p`). |
 | `tt:validity`, `tt:validAt`, `tt:validDuring` | ✅ (#302) | An entity's validity where the dataset's shapes declare it (`tts:validity`, or the map's `tts:time` marks), else its `time:hasTime`, DCAT or schema.org dates: `?x tt:validAt "2026-11-26"^^xsd:date` keeps what is valid on that day, `?x tt:validDuring "2026-01-01/.."^^tt:period` what is valid at some time in the period, `?x tt:validity ?p` gives the periods (several when it has several validities). See [validity](server.md#validity). |
+| `sesame:directType`, `sesame:directSubClassOf`, `sesame:directSubPropertyOf` (RDF4J, GraphDB) | ✅ (#2292) | The nearest classes of a resource, parents of a class and parents of a property, with or without a kept entailment: see the [RDF4J REST API](server.md#rdf4j-rest-api). Not inside a repeated path (`sesame:directSubClassOf+`). |
 | `UNNEST(expr) AS ?x` (Stardog) | ⬜ | Needs parser support. |
 | `?s tt:search ("query" ?score ?literal limit)` | ✅ (#188) | Full-text search, ranked with BM25, over the literals of `rdfs:label`, `rdfs:comment`, `skos:prefLabel`, `skos:altLabel`, `dct:title`, `dct:description` and `dc:title` in every graph. `?s tt:search "query"` alone gives the matching resources. Everything after the query is optional: the score (`xsd:double`), the literal matched, and the number of best matches kept. Words are runs of letters and digits, compared without case and accents ([what is folded](full-text-search.md#what-is-indexed)); `word*` matches every word it starts; a literal matches if it has any word of the query, and more and rarer words score higher. One row per (resource, literal). Unlike the functions above, it is answered from an index before the query runs. The query string must be written in the query; a variable for it, or a variable given twice, is an error. The search covers every graph, also in a query on the default graph (the protocol's dataset narrows it to its graphs); a caller limited to some graphs or rows searches only what it can read, ranked as a store of only that data would (#203). It is refused inside `GRAPH`, `SERVICE` and `FILTER (NOT) EXISTS`. With a constant subject, the limit counts that subject's matches. Only on the TripleTrail store. The index is built on the first search (0.8 s for the 560,000 labels of the rail KG), and the first search after a write patches in the labels added and removed (about 40 ms on the rail KG); a search then takes milliseconds. |
 | `(?s ?score ?literal) text:query (property "query" limit)` | ✅ (#188) | Jena's full-text property function, answered from the `tt:search` index. The property and the limit are optional, and the subject may be `?s` alone. A property must be one of the indexed ones: only its literals match, and the limit counts those. A limit of -1 is no limit. The query string is read as Lucene's (#830): words are OR'ed, `OR` and `||` say so, `+word`, `AND` and `&&` make words required, `-word`, `!word` and `NOT` exclude them, `"a phrase"` matches the words in order, and a trailing `*` matches the words a word starts. The `lang:` option keeps one language (and its subtags), and in a language with a Snowball stemmer (18 of them, Norwegian, Dutch, English, French and German among them) matches the other forms of its words, as Jena's multilingual index does and `highlight:` marks the matches in `?literal` with Jena's markers and fragments (`s:`, `e:`, `z:`, `f:`). Other Lucene syntax is refused with an error rather than read differently: `field:value`, `?`, `~`, `^`, groups, ranges, escapes, a `*` not at the end or in a phrase, and the `?graph` and `?prop` subject items. Intended deviations from Jena: without a property, every indexed property is searched, not only the default field of the Jena index (usually `rdfs:label`), so write `rdfs:label` for Jena's usual answer; scores are TripleTrail's BM25 and differ from Lucene's. |
