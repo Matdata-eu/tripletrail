@@ -26,11 +26,12 @@ use crate::access_review;
 use crate::admin::Registry;
 use crate::auth::Caller;
 use crate::policy_edit::{self, PolicySpec};
-use crate::{HttpError, Params, Reply, State, json_reply};
+use crate::{HttpError, Params, Reply, State, json_reply, shape_copies};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tiny_http::{Method, Request};
 use tripletrail::geo::sync::RwLockUnpoisoned;
+use tripletrail::oxigraph::model::{Graph, NamedNode, Triple};
 use tripletrail::oxigraph::sparql::QueryResults;
 
 pub(crate) fn route(
@@ -786,11 +787,134 @@ fn classes(
         .collect())
 }
 
+/// The dataset's own shapes for the page to offer (enterprise#330): each with its name, its
+/// classes and why a rule cannot have it, by the kind of rule.
+fn offered_shapes(graph: &Graph, named: &[NamedNode]) -> Value {
+    let id = NamedNode::new_unchecked("urn:tripletrail:copy");
+    named
+        .iter()
+        .map(|source| {
+            let (classes, refused) = match shape_copies::copy(graph, source, &id) {
+                Ok(copy) => (
+                    shape_copies::classes(&id, &copy),
+                    // The reasons name the shape: its own name says more than the copy's.
+                    shape_copies::refused(&id, &copy)
+                        .into_iter()
+                        .map(|(rule, why)| {
+                            let why = why.as_str().unwrap_or_default();
+                            (rule, why.replace(id.as_str(), source.as_str()).into())
+                        })
+                        .collect(),
+                ),
+                Err(why) => (
+                    shape_copies::targets(graph, source),
+                    policy_edit::ROW_KINDS
+                        .iter()
+                        .map(|rule| ((*rule).to_owned(), Value::from(why.as_str())))
+                        .collect::<serde_json::Map<_, _>>(),
+                ),
+            };
+            json!({
+                "shape": source.as_str(),
+                "label": shape_copies::label(graph, source),
+                "classes": classes,
+                "refused": refused,
+            })
+        })
+        .collect()
+}
+
+/// What became of the source of a copy (enterprise#330): `state` is `same`, `changed` (with
+/// both versions as Turtle, `was` and `turtle`, and `refused` when the new one cannot be a
+/// rule's shape), `gone`, or `unknown` when the dataset's shapes cannot be read.
+fn copy_of(
+    id: &NamedNode,
+    triples: &[Triple],
+    source: &NamedNode,
+    written: Result<&(Graph, Vec<NamedNode>), &HttpError>,
+) -> Value {
+    let mut out = json!({ "shape": source.as_str(), "state": "unknown" });
+    let (graph, named) = match written {
+        Ok(written) => written,
+        Err(e) => {
+            out["error"] = json!(e.1);
+            return out;
+        }
+    };
+    if !named.contains(source) {
+        out["state"] = json!("gone");
+        return out;
+    }
+    let now = shape_copies::copy(graph, source, id)
+        .and_then(|copy| Ok((shape_copies::turtle(id, &copy)?, copy)));
+    match (shape_copies::turtle(id, triples), now) {
+        (Ok(was), Ok((turtle, _))) if was == turtle => out["state"] = json!("same"),
+        (was, now) => {
+            out["state"] = json!("changed");
+            out["was"] = json!(was.ok());
+            match now {
+                Ok((turtle, copy)) => {
+                    out["turtle"] = json!(turtle);
+                    out["withoutValue"] = json!(shape_copies::passes_without(id, &copy));
+                    out["refused"] = shape_copies::refused(id, &copy).into();
+                }
+                Err(why) => {
+                    out["refused"] = policy_edit::ROW_KINDS
+                        .iter()
+                        .map(|rule| ((*rule).to_owned(), Value::from(why.as_str())))
+                        .collect::<serde_json::Map<_, _>>()
+                        .into();
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `…/shapes?copy=IRI&id=IRI` (enterprise#330): the dataset's shape `copy` as the policy shape
+/// `id`, to preview and save as any other.
+fn copied_shape(
+    state: &State,
+    entry: &crate::admin::Entry,
+    source: &str,
+    id: Option<&str>,
+) -> Result<Reply, HttpError> {
+    let iri = |name: &str, value: &str| {
+        NamedNode::new(value)
+            .map_err(|e| HttpError::bad_request(format!("{name} is not an IRI: {e}")))
+    };
+    let id = iri(
+        "id",
+        id.ok_or_else(|| HttpError::bad_request("id (the new shape's IRI) is missing"))?,
+    )?;
+    let source = iri("copy", source)?;
+    let (graph, named) = crate::shapes::written(state, entry)?.unwrap_or_default();
+    if !named.contains(&source) {
+        return Err(HttpError(
+            404,
+            format!("No shape {source} in the dataset's own shapes"),
+        ));
+    }
+    let refused = |e: String| HttpError(422, format!("{source}: {e}"));
+    let copy = shape_copies::copy(&graph, &source, &id).map_err(refused)?;
+    Ok(json_reply(
+        200,
+        &json!({
+            "id": id.as_str(),
+            "copyOf": source.as_str(),
+            "turtle": shape_copies::turtle(&id, &copy).map_err(refused)?,
+            "withoutValue": shape_copies::passes_without(&id, &copy),
+        }),
+    ))
+}
+
 /// `GET /$/access/datasets/{ds}/shapes[?class=[&property=]]` (enterprise#8): the node shapes of the
 /// dataset's policy files, each as Turtle with the policies whose row rules use it, and the
 /// classes of the data with their instances, for the row rule builder. With `class`, also
 /// the properties of that class's instances, most used first, and with `property` that
-/// property's values on them (enterprise#329).
+/// property's values on them (enterprise#329). Without `class`, also the dataset's own shapes and
+/// what became of the sources of those copied before; with `copy`, such a copy alone
+/// (enterprise#330).
 fn shapes(
     state: &Arc<State>,
     auth: &crate::auth::Auth,
@@ -802,19 +926,33 @@ fn shapes(
         .read_unpoisoned()
         .resolve(name)
         .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?;
+    if let Some(source) = params.get("copy") {
+        return copied_shape(state, &entry, source, params.get("id"));
+    }
     // Under the dataset's query timeout, as every query is: the class counts and examples
     // scan the data.
     let timeout = crate::limits::Limits::of(state, &entry.name).timeout(None);
     let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
     let (texts, _) = auth.policy_texts(name, "").map_err(|e| HttpError(409, e))?;
     let policies = crate::policy::read_texts(&texts).map_err(|e| HttpError(422, e))?;
+    // The dataset's own shapes, for the list and the copies: not for the answers about a class.
+    let listed = params.get("class").is_none();
+    let written = match listed {
+        true => crate::shapes::written(state, &entry).map(|w| w.unwrap_or_default()),
+        false => Ok(Default::default()),
+    };
     let mut shapes = Vec::new();
     for (format, text) in &texts {
         if *format != tripletrail::oxigraph::io::RdfFormat::Turtle {
             continue;
         }
         for shape in policy_edit::shapes(text).map_err(|e| HttpError(422, e))? {
-            let policy_edit::Shape { id, turtle, form } = shape;
+            let policy_edit::Shape {
+                id,
+                turtle,
+                form,
+                triples,
+            } = shape;
             let used: Vec<Value> = policies
                 .iter()
                 .filter_map(|p| p.spec())
@@ -829,7 +967,15 @@ fn shapes(
                 .collect();
             // `form`: the builder's fields for it (enterprise#119), or null when the
             // builder could not write it back as it is.
-            shapes.push(json!({ "id": id, "turtle": turtle, "form": form, "usedBy": used }));
+            let mut shape = json!({ "id": id, "turtle": turtle, "form": form, "usedBy": used });
+            if let (true, Ok(iri)) = (listed, NamedNode::new(&id)) {
+                shape["label"] = json!(shape_copies::label(&triples.iter().collect(), &iri));
+                shape["classes"] = json!(shape_copies::classes(&iri, &triples));
+                if let Some(source) = shape_copies::source(&iri, &triples) {
+                    shape["copyOf"] = copy_of(&iri, &triples, &source, written.as_ref());
+                }
+            }
+            shapes.push(shape);
         }
     }
     let mut out = json!({
@@ -842,6 +988,13 @@ fn shapes(
             .map(|(c, n)| json!({ "class": c, "instances": n }))
             .collect::<Vec<_>>(),
     });
+    if listed {
+        match &written {
+            Ok((graph, named)) => out["datasetShapes"] = offered_shapes(graph, named),
+            // A set that cannot be read must not close this page.
+            Err(e) => out["datasetShapesError"] = json!(e.1),
+        }
+    }
     if let Some(class) = params.get("class") {
         let class = tripletrail::oxigraph::model::NamedNode::new(class)
             .map_err(|e| HttpError::bad_request(format!("class is not an IRI: {e}")))?;

@@ -118,6 +118,7 @@ mod row_policies;
 pub mod schema_lift;
 pub mod schema_tools;
 mod service_description;
+mod shape_copies;
 mod shapes;
 #[cfg(feature = "git")]
 mod shapes_git;
