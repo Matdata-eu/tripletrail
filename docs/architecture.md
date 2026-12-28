@@ -94,8 +94,11 @@ flowchart TB
 | `tripletrail-routing` | Model-agnostic algorithms on CSR graphs: shortest paths, CH/CCH, KSP, TRSP, flows, MST, orderings, TSP, VRP, time-dependent, Pareto. | Cached component labels, parallel and bucket many-to-many (✅ #72). |
 | `tripletrail-pgr` | The `pgr` SERVICE: requests, edge sets from sub-selects or named networks, constraints, SHACL shapes, result tables. | Aggregated components output (✅ #72); networks reloaded at open (✅ #69). |
 | `tripletrail-shacl` | SHACL Core and SPARQL validator, SHACL-AF rules (`Inference`), `compat:` rules compiled to shapes. | Report writer with severities (✅ #59); skip-unsupported option (✅ #58); per-focus rule evaluation (✅ #61). |
+| `tripletrail-fx` | Facade-X: reads CSV, JSON, XML, HTML, YAML, spreadsheets, shapefiles and other files as triples, for `SERVICE <x-sparql-anything:…>`, lifts and the Import page. | See [facade-x.md](facade-x.md). |
+| `tripletrail-rml` | RML and R2RML mappings, run on the same readers. | See [rml.md](rml.md). |
 | `tripletrail` | `Engine`: a store with everything registered; `plan.rs` (correlated sub-patterns); `st_service.rs`. | Lateral service lookups and cancellable planning (✅ #75); more correlated shapes (✅ #57); `validate`/`infer` entry points (✅ #59, #61). |
 | `tripletrail-server` | `tripletrail serve` and `tripletrail load`. | 503 at the deadline during planning (✅ #75); index predicate options (✅ #74); ready state on `/status`, background index build (✅ #69); `validate` and `infer` commands (✅ #59, #61). |
+| `vendor/` | Oxigraph's crates, `tiny_http`, `i_overlay` and the overlay part of `geo`, each an upstream release with our changes marked `tripletrail:` and listed in its `TRIPLETRAIL.md`. All but `tiny_http` are packages of their own name (`tripletrail-…`, #1879), so a dependency on `tripletrail` needs no patches. | See CONTRIBUTING.md, "Vendored crates". |
 | `python/` (tripletrail) | PyO3 binding of `Engine`, with pyoxigraph's classes vendored. | pyoxigraph-compatible API (✅ #55), native term classes (✅ #54, #108), `validate`/`infer` (✅ #59, #61). |
 | [tripletrail-bench](https://github.com/Matdata-eu/tripletrail-bench) | Synthetic and RINF benchmarks; the harness runs against PostGIS, GraphDB, Jena, QLever. | Re-run after each step of #62. |
 
@@ -277,6 +280,32 @@ plan's property-function sugar (`(?seq ?edge) pgr:pgr_dijkstra (…)`) was not b
 ### 5.5 Batch precomputation ⬜
 `tt:materializeRelations` (write `geo:sf*` triples for a whole graph) was not built and has no
 issue; an `INSERT … WHERE { … FILTER(geof:sfX(…)) }` goes through the same sweep join.
+
+### 5.6 The limits of a request
+`--query-memory`, `--timeout` and the wish to stop when the client leaves are for all the work of a
+request, not only the evaluation of its query. A `CancellationToken` carries them:
+
+- **In the evaluator**, every operator that holds rows counts them with a `Meter` against one total
+  per query (#189, #874), and looks at the token as it goes.
+- **Outside it**, work runs in `held::within_limits` (`tripletrail-pgr`): the built-in services, the
+  parsing of shapes, and whatever else an engine is asked to do. It gives the thread a
+  `cancel::Control` (`tripletrail-routing/src/cancel.rs`), a check and a budget. Loops ask
+  `stopped`, and what is kept is counted with `hold`. Work handed to another thread takes the
+  control along (`current`, then `scope`). Rows that a service reads from its sub-selects are
+  counted by `HeldRows`.
+- **A geometry function** has a budget of what its query has left. The long loops of
+  `tripletrail-geo` call `tick`, which unwinds out of the call (`ticking.rs`), and the vendored
+  `i_overlay` asks the same through its `watch`.
+- **A write** stops with its request while its entailment is made (`entail::stop_writes_with`) and
+  while it is checked against the shapes (`write_check.rs`), and is then refused as a whole.
+- **Patterns** of `REGEX`, `REPLACE`, `sh:pattern` and the Search filters are compiled in one place,
+  `vendor/spareval/src/pattern.rs`, with a bound on their size.
+- **In the server**, `stop.rs` ends a request whose client left, and `crew.rs` starts a stand-in for a
+  worker that mostly waits for its client, so slow clients don't hold the workers.
+
+Work for all requests, such as warm-ups and index builds, has limits of its own and never runs on
+those of a request. `crates/tripletrail-server/tests/heavy_inputs.rs` asks every registered function,
+service, route and format something heavy; a new one needs an input there (see CONTRIBUTING.md).
 
 ---
 
