@@ -1116,6 +1116,22 @@ pub(crate) fn check_not_rocksdb(dir: &Path) -> Result<(), StoreError> {
     }
 }
 
+/// [`check_not_rocksdb`] for a directory of datasets (#2607), unless there is one in it already.
+pub(crate) fn check_datasets_not_in_rocksdb(dir: &Path) -> Result<(), StoreError> {
+    let refused = check_not_rocksdb(dir);
+    let dataset = |e: io::Result<fs::DirEntry>| {
+        e.is_ok_and(|e| {
+            ["FORMAT", "CURRENT"]
+                .iter()
+                .any(|f| e.path().join(f).is_file())
+        })
+    };
+    if refused.is_err() && fs::read_dir(dir)?.any(dataset) {
+        return Ok(());
+    }
+    refused
+}
+
 /// The format of the store directory `dir`: its `FORMAT` file, 1 when it has none (a store
 /// written before the file existed, or none yet). A checkpoint that `store upgrade` wrote in a
 /// higher format holds that format in a `FORMAT` file of its own (#516): the store is of that
