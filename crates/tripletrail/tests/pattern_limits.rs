@@ -94,6 +94,71 @@ fn a_kept_pattern_counts_against_the_memory() {
     assert_eq!(error_or_count(&engine, &query), Ok(60));
 }
 
+/// A pattern past a limit is an error with the pattern in it, not an empty answer (#2608).
+#[test]
+fn a_large_pattern_is_answered_or_refused() {
+    for engine in [Engine::new_tripletrail(), Engine::new_oxigraph().unwrap()] {
+        let data = "<urn:a> <urn:l> \"abc\" . <urn:b> <urn:l> \"a c\" .";
+        engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+        let count = |tests: &str| {
+            let query = format!("SELECT ?s {{ ?s <urn:l> ?l {tests} }}");
+            error_or_count(&engine, &query)
+        };
+        // One for the query, one for each row, and one that the evaluator computes itself.
+        let kinds = |pattern: &str| {
+            [
+                format!("\"{pattern}\""),
+                format!("CONCAT(\"{pattern}\", SUBSTR(STR(?s), 1, 0))"),
+                format!("CONCAT(\"{pattern}\", SUBSTR(STR(RAND()), 1, 0))"),
+            ]
+        };
+        for pattern in [r"^\\w{1,20}$", r"^\\w{1,100}$"] {
+            for p in kinds(pattern) {
+                for tests in [
+                    format!("FILTER(REGEX(?l, {p}))"),
+                    format!("FILTER(!REGEX(?l, {p}))"),
+                    format!("FILTER(REPLACE(?l, {p}, \"x\") = \"x\")"),
+                    format!("BIND(REPLACE(?l, {p}, \"x\") AS ?r) FILTER(?r = \"x\")"),
+                ] {
+                    assert_eq!(count(&tests), Ok(1), "{tests}");
+                }
+            }
+        }
+        let long = "a".repeat(300_000);
+        for pattern in [r"^\\w{1,900}$", &long] {
+            for p in kinds(pattern) {
+                for tests in [
+                    format!("FILTER(REGEX(?l, {p}))"),
+                    format!("FILTER(!REGEX(?l, {p}))"),
+                    format!("FILTER(COALESCE(REGEX(?l, {p}), true))"),
+                    format!("BIND(REPLACE(?l, {p}, \"x\") AS ?r)"),
+                    format!("OPTIONAL {{ ?s <urn:l> ?m FILTER(REGEX(?m, {p})) }}"),
+                ] {
+                    let start: String = tests.chars().take(80).collect();
+                    let error = count(&tests).expect_err(&start);
+                    assert!(error.contains("too large"), "{start}: {error}");
+                    assert!(error.len() < 400, "{start}: {}", error.len());
+                }
+            }
+        }
+        // A large one is for short texts: matching doesn't stop with the query.
+        let doubled: String = (1..14)
+            .map(|i| format!("BIND(CONCAT(?t{0}, ?t{0}) AS ?t{i}) ", i - 1))
+            .collect();
+        let long = format!("BIND(CONCAT(?l, \"d\") AS ?t0) {doubled}");
+        for (pattern, answer) in [(r"^\\w{1,100}$", None), (r"^\\w{1,10}$", Some(0))] {
+            let found = count(&format!("{long} FILTER(REGEX(?t13, \"{pattern}\"))"));
+            match answer {
+                Some(n) => assert_eq!(found, Ok(n)),
+                None => assert!(found.unwrap_err().contains("a text may have")),
+            }
+        }
+        // One with a fault has no value, as before.
+        assert_eq!(count("FILTER(REGEX(?l, \"(\"))"), Ok(0));
+        assert_eq!(count("FILTER(COALESCE(REGEX(?l, \"(\"), true))"), Ok(2));
+    }
+}
+
 #[test]
 fn the_patterns_of_shapes_have_a_limit() {
     let shapes = |n: usize, pattern: &str, flags: &str| {

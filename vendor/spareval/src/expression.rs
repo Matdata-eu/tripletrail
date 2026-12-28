@@ -12,7 +12,7 @@ use oxrdf::{BlankNode, Literal, NamedNode, NamedNodeRef, Term, Variable};
 use oxsdatatypes::{Date, DayTimeDuration, Duration, Time, TimezoneOffset, YearMonthDuration};
 use oxsdatatypes::{DateTime, Decimal, Double, Float, Integer};
 use rand::random;
-use crate::pattern::{compile_pattern, compile_query_pattern};
+use crate::pattern::{QueryPattern, compile_pattern};
 use regex::Regex;
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
@@ -883,7 +883,12 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                             return None;
                         };
                         Some(build_plain_literal(
-                            match replace(token.as_ref(), &regex, &text, &replacement)? {
+                            match replace(
+                                token.as_ref(),
+                                matching(&regex, &text, token.as_ref())?,
+                                &text,
+                                &replacement,
+                            )? {
                                 Cow::Owned(replaced) => replaced,
                                 Cow::Borrowed(_) => text,
                             },
@@ -915,7 +920,12 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                             return None;
                         };
                         Some(build_plain_literal(
-                            match replace(token.as_ref(), &regex, &text, &replacement)? {
+                            match replace(
+                                token.as_ref(),
+                                matching(&regex, &text, token.as_ref())?,
+                                &text,
+                                &replacement,
+                            )? {
                                 Cow::Owned(replaced) => replaced,
                                 Cow::Borrowed(_) => text,
                             },
@@ -1388,7 +1398,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                 {
                     Rc::new(move |tuple| {
                         let (text, _) = to_string_and_language(text(tuple)?)?;
-                        Some(regex.is_match(&text).into())
+                        Some(matching(&regex, &text, token.as_ref())?.is_match(&text).into())
                     })
                 } else {
                     let pattern = build_value_evaluator(&parameters[1], context)?;
@@ -1411,7 +1421,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         };
                         let regex = patterns.get(&pattern, options.as_deref(), token.as_ref())?;
                         let (text, _) = to_string_and_language(text(tuple)?)?;
-                        Some(regex.is_match(&text).into())
+                        Some(matching(&regex, &text, token.as_ref())?.is_match(&text).into())
                     })
                 }
             }
@@ -2046,12 +2056,14 @@ fn parse_replacement(regex: &Regex, replacement: &str) -> Option<Vec<Replacement
 #[derive(Default)]
 struct RowPatterns {
     last: std::cell::RefCell<Option<LastPattern>>,
+    /// The bytes of the largest so far, which are counted against the query's memory.
+    counted: std::cell::Cell<usize>,
 }
 
 struct LastPattern {
     pattern: String,
     flags: Option<String>,
-    regex: Option<Regex>,
+    regex: Option<QueryPattern>,
 }
 
 impl RowPatterns {
@@ -2062,7 +2074,7 @@ impl RowPatterns {
         pattern: &str,
         flags: Option<&str>,
         token: Option<&crate::CancellationToken>,
-    ) -> Option<Regex> {
+    ) -> Option<QueryPattern> {
         let mut last = self.last.borrow_mut();
         if let Some(l) = &*last
             && l.pattern == pattern
@@ -2070,10 +2082,21 @@ impl RowPatterns {
         {
             return l.regex.clone();
         }
-        if token.is_some_and(crate::CancellationToken::is_cancelled) {
-            return None;
-        }
-        let regex = compile_pattern(pattern, flags).ok();
+        let regex = if let Some(token) = token {
+            if token.is_cancelled() {
+                return None;
+            }
+            token.pattern(pattern, flags).map(|(regex, bytes)| {
+                let counted = self.counted.get();
+                if bytes > counted {
+                    token.keep_bytes(bytes - counted);
+                    self.counted.set(bytes);
+                }
+                regex
+            })
+        } else {
+            compile_pattern(pattern, flags).ok().map(Into::into)
+        };
         *last = Some(LastPattern {
             pattern: pattern.to_owned(),
             flags: flags.map(ToOwned::to_owned),
@@ -2083,11 +2106,24 @@ impl RowPatterns {
     }
 }
 
+/// tripletrail (#2608): the regular expression to match `text`; `None` when that may take too long,
+/// which ends the query.
+fn matching<'a>(
+    pattern: &'a QueryPattern,
+    text: &str,
+    token: Option<&crate::CancellationToken>,
+) -> Option<&'a Regex> {
+    pattern
+        .matching(text)
+        .map_err(|why| token.map(|t| t.pattern_too_large(why)))
+        .ok()
+}
+
 fn compile_static_pattern_if_exists(
     pattern: &Expression,
     options: Option<&Expression>,
     token: Option<&crate::CancellationToken>,
-) -> Option<Regex> {
+) -> Option<QueryPattern> {
     let static_pattern = if let Expression::Literal(pattern) = pattern {
         (pattern.datatype() == xsd::STRING).then(|| pattern.value())
     } else {
@@ -2103,15 +2139,14 @@ fn compile_static_pattern_if_exists(
         Some(None)
     };
     if let (Some(static_pattern), Some(static_options)) = (static_pattern, static_options) {
-        // tripletrail: a query may have thousands of them, and stops before the next.
-        if token.is_some_and(crate::CancellationToken::is_cancelled) {
-            return None;
-        }
-        // It is kept until the query ends, and counts against its memory.
-        let (regex, bytes) = compile_query_pattern(static_pattern, static_options).ok()?;
-        if let Some(token) = token {
-            token.keep_bytes(bytes);
-        }
+        // tripletrail: it is kept until the query ends, and counts against its memory.
+        let Some(token) = token else {
+            return compile_pattern(static_pattern, static_options)
+                .ok()
+                .map(Into::into);
+        };
+        let (regex, bytes) = token.pattern(static_pattern, static_options)?;
+        token.keep_bytes(bytes);
         Some(regex)
     } else {
         None

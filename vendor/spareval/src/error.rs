@@ -55,6 +55,9 @@ pub enum QueryEvaluationError {
     /// (a text that `CONCAT` or a padding function lets grow).
     #[error("The SPARQL query computes a value longer than the limit of {0} bytes for one value")]
     ValueTooLong(usize),
+    /// tripletrail (#2608): a `REGEX` or `REPLACE` has a pattern past a limit: which, and why.
+    #[error("The SPARQL query has a regular expression that is too large: {0}")]
+    PatternTooLarge(String),
     #[doc(hidden)]
     #[error(transparent)]
     Unexpected(Box<dyn Error + Send + Sync>),

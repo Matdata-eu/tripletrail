@@ -9,6 +9,9 @@ use crate::expression::{
     build_expression_evaluator, integer_operation, order_cmp_literals, try_build_internal_expression_evaluator,
 };
 use crate::model::{QuerySolutionIter, QueryTripleIter};
+use crate::pattern::{
+    Fault, QUERY_SIZE_LIMIT, QueryPattern, REGEX_SIZE_LIMIT, compile_query_pattern,
+};
 use crate::service::ServiceHandlerRegistry;
 use crate::{
     AggregateFunctionAccumulator, CustomAggregateFunctionRegistry, QueryDatasetSpecification,
@@ -5510,7 +5513,8 @@ fn transitive_closure<
                     error
                     @ (QueryEvaluationError::Cancelled
                     | QueryEvaluationError::MemoryLimit(_)
-                    | QueryEvaluationError::ValueTooLong(_)),
+                    | QueryEvaluationError::ValueTooLong(_)
+                    | QueryEvaluationError::PatternTooLarge(_)),
                 ) => {
                     stop = Some(error);
                     break 'walk;
@@ -5670,7 +5674,8 @@ fn top_k<T>(
             Err(
                 error @ (QueryEvaluationError::Cancelled
                     | QueryEvaluationError::MemoryLimit(_)
-                    | QueryEvaluationError::ValueTooLong(_)),
+                    | QueryEvaluationError::ValueTooLong(_)
+                    | QueryEvaluationError::PatternTooLarge(_)),
             ) => {
                 return vec![Err(error)];
             }
@@ -6338,7 +6343,8 @@ impl<I: Iterator<Item = Result<InternalTuple<T>, QueryEvaluationError>>, T> Iter
                     error
                     @ (QueryEvaluationError::Cancelled
                     | QueryEvaluationError::MemoryLimit(_)
-                    | QueryEvaluationError::ValueTooLong(_)),
+                    | QueryEvaluationError::ValueTooLong(_)
+                    | QueryEvaluationError::PatternTooLarge(_)),
                 ) => {
                     self.stop = Some(error);
                     return None;
@@ -6875,6 +6881,36 @@ impl CancellationToken {
     pub(crate) fn refused_a_value(&self) -> bool {
         self.query.too_long.load(atomic::Ordering::Relaxed) != 0
             || self.query.failed.load(atomic::Ordering::Acquire)
+    }
+
+    /// tripletrail (#2608): the compiled `REGEX` or `REPLACE` pattern and its bytes. One past a
+    /// limit ends the query, and one with a fault gives no value, as SPARQL has it. A kernel, which
+    /// may be made many times in a query, leaves a large one to the evaluator.
+    pub(crate) fn pattern(&self, pattern: &str, flags: Option<&str>) -> Option<(QueryPattern, usize)> {
+        // Reading and compiling one may take as long as many rows.
+        if self.is_cancelled() {
+            return None;
+        }
+        let limit = if self.longest == 0 {
+            QUERY_SIZE_LIMIT
+        } else {
+            REGEX_SIZE_LIMIT
+        };
+        match compile_query_pattern(pattern, flags, limit) {
+            Ok(compiled) => Some(compiled),
+            Err(Fault::Wrong(_)) => None,
+            Err(Fault::TooLarge(why)) => {
+                let start: String = pattern.chars().take(100).collect();
+                let more = if start.len() < pattern.len() { "…" } else { "" };
+                self.pattern_too_large(format!("{why} ({start}{more})"));
+                None
+            }
+        }
+    }
+
+    /// tripletrail (#2608): ends the query for a pattern past a limit.
+    pub(crate) fn pattern_too_large(&self, why: String) {
+        self.fail(QueryEvaluationError::PatternTooLarge(why));
     }
 
     /// tripletrail: a token whose values have at most `longest` bytes, for an evaluation that
