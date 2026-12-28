@@ -4763,6 +4763,7 @@ dependencies = [
  "oxiri",
  "rayon",
  "rstar 0.14.0",
+ "spareval",
  "spargebra",
  "thiserror 2.0.21",
  "tripletrail-geo",

@@ -20,19 +20,35 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 /// Whether the work should stop. Must be cheap and safe to call from any thread.
 pub type Check = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// The bytes that the results made in a [`scope`] may take.
+/// The bytes that the results made in a [`scope`] may take. They are counted until the budget is
+/// dropped.
 #[derive(Debug)]
 pub struct Budget {
     limit: usize,
-    held: AtomicUsize,
+    /// All that is held against the limit, here and elsewhere.
+    held: Arc<AtomicUsize>,
+    /// The part of it that is held here.
+    own: AtomicUsize,
     over: AtomicBool,
+}
+
+impl Drop for Budget {
+    fn drop(&mut self) {
+        self.held.fetch_sub(*self.own.get_mut(), Ordering::Relaxed);
+    }
 }
 
 impl Budget {
     pub fn new(limit: usize) -> Arc<Self> {
+        Self::on(Arc::default(), limit)
+    }
+
+    /// A budget of what `held` leaves of `limit`: what is held here is added to it.
+    pub fn on(held: Arc<AtomicUsize>, limit: usize) -> Arc<Self> {
         Arc::new(Self {
             limit,
-            held: AtomicUsize::new(0),
+            held,
+            own: AtomicUsize::new(0),
             over: AtomicBool::new(false),
         })
     }
@@ -185,6 +201,7 @@ fn count(bytes: usize, keep: bool) -> bool {
             return false;
         };
         let held = if keep {
+            budget.own.fetch_add(bytes, Ordering::Relaxed);
             budget.held.fetch_add(bytes, Ordering::Relaxed)
         } else {
             budget.held.load(Ordering::Relaxed)
@@ -241,6 +258,23 @@ mod tests {
         });
         assert!(!stopped_now());
         assert!(!stopped());
+    }
+
+    #[test]
+    fn budgets_on_one_total_share_the_limit() {
+        let total = Arc::new(AtomicUsize::new(30));
+        let first = Budget::on(Arc::clone(&total), 100);
+        let control = |b: &Arc<Budget>| Control::new(Arc::new(|| false)).with_budget(Arc::clone(b));
+        scope(Some(control(&first)), || {
+            assert_eq!(room(), 70);
+            assert!(hold(50));
+        });
+        let second = Budget::on(Arc::clone(&total), 100);
+        scope(Some(control(&second)), || assert!(!hold(21)));
+        assert!(second.is_over() && !first.is_over());
+        drop(second);
+        drop(first);
+        assert_eq!(total.load(Ordering::Relaxed), 30);
     }
 
     #[test]

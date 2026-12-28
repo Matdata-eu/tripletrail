@@ -1,8 +1,10 @@
-//! The memory of the rows that a built-in service collects from its sub-selects, counted
-//! against the query's limit (enterprise #279).
+//! The memory of what a built-in service holds: the rows it collects from its sub-selects, what
+//! it makes of them, and its answer until the query has read it. All of it counts on the one total
+//! of the query that calls it ([`CallingQuery`]), next to what the query's operators hold.
 
-use oxigraph::model::{NamedOrBlankNode, Term, Triple};
-use oxigraph::sparql::CancellationToken;
+use oxigraph::model::{NamedOrBlankNode, Term, Triple, Variable};
+use oxigraph::sparql::{CancellationToken, QueryEvaluationError, QuerySolution, QuerySolutionIter};
+use spareval::CallingQuery;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tripletrail_routing::cancel;
@@ -51,7 +53,7 @@ pub fn within_limits<T>(
         return Err(Ended::Cancelled);
     }
     let limit = memory_limit(token);
-    let budget = cancel::Budget::new(limit);
+    let budget = cancel::Budget::on(CallingQuery::of_thread().held_bytes(), limit);
     let control =
         cancel::Control::new(Arc::new(cancelled.clone())).with_budget(Arc::clone(&budget));
     // The geometry functions leave their loops at once when they stop.
@@ -65,11 +67,67 @@ pub fn within_limits<T>(
     ran.ok_or(Ended::Cancelled)
 }
 
-/// Counts the rows that one call of a service collects, also from several threads.
+/// A service's answer: its variables and rows.
+pub type Answer = (Arc<[Variable]>, Vec<QuerySolution>);
+
+/// [`within_limits`] for the answer of a service, which stays counted: each row until the query
+/// takes it, and the rest until the query drops it.
+pub fn answer_within_limits<E>(
+    token: Option<&CancellationToken>,
+    f: impl FnOnce() -> Result<Answer, E>,
+) -> Result<Result<QuerySolutionIter<'static>, E>, Ended> {
+    let (variables, rows) = match within_limits(token, f)? {
+        Ok(answer) => answer,
+        Err(e) => return Ok(Err(e)),
+    };
+    let held = HeldRows::with_limit(memory_limit(token));
+    held.hand_over(variables, rows)
+        .map(Ok)
+        .map_err(|TooManyRows(limit)| Ended::Memory(limit))
+}
+
+/// The rows of an answer, counted while they are here.
+struct Handed {
+    rows: std::vec::IntoIter<QuerySolution>,
+    held: HeldRows,
+}
+
+impl Iterator for Handed {
+    type Item = Result<QuerySolution, QueryEvaluationError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let row = self.rows.next()?;
+        if self.held.limit > 0 {
+            self.held.release(solution_bytes(&row));
+        }
+        Some(Ok(row))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.rows.size_hint()
+    }
+}
+
+fn solution_bytes(row: &QuerySolution) -> usize {
+    size_of::<QuerySolution>() + row_bytes(row.values().iter().map(Option::as_ref))
+}
+
+/// Counts the rows that one call of a service holds, also from several threads, until it is
+/// dropped.
 pub struct HeldRows {
     /// 0 for none.
     limit: usize,
+    /// What is counted here.
     bytes: AtomicUsize,
+    /// What the query holds in all.
+    total: Arc<AtomicUsize>,
+}
+
+impl Drop for HeldRows {
+    fn drop(&mut self) {
+        self.total
+            .fetch_sub(*self.bytes.get_mut(), Ordering::Relaxed);
+    }
 }
 
 impl HeldRows {
@@ -80,10 +138,33 @@ impl HeldRows {
             .map(CancellationToken::memory_limit)
             .filter(|&bytes| bytes > 0);
         let limit = query.into_iter().chain(tripletrail_store::memory_limit());
+        Self::with_limit(limit.min().unwrap_or(0))
+    }
+
+    fn with_limit(limit: usize) -> Self {
         Self {
-            limit: limit.min().unwrap_or(0),
+            limit,
             bytes: AtomicUsize::new(0),
+            total: CallingQuery::of_thread().held_bytes(),
         }
+    }
+
+    /// The answer of a service with these rows, which are counted here, in the place of what was,
+    /// until the query has taken them.
+    pub fn hand_over(
+        self,
+        variables: Arc<[Variable]>,
+        rows: Vec<QuerySolution>,
+    ) -> Result<QuerySolutionIter<'static>, TooManyRows> {
+        if self.limit > 0 {
+            self.release(self.bytes());
+            self.add_bytes(rows.iter().map(solution_bytes).sum())?;
+        }
+        let rows = rows.into_iter();
+        Ok(QuerySolutionIter::new(
+            variables,
+            Handed { rows, held: self },
+        ))
     }
 
     /// The bytes counted so far; 0 without a limit.
@@ -105,7 +186,12 @@ impl HeldRows {
 
     /// Counts `bytes` more.
     pub fn add_bytes(&self, bytes: usize) -> Result<(), TooManyRows> {
-        if self.limit > 0 && self.bytes.fetch_add(bytes, Ordering::Relaxed) + bytes > self.limit {
+        if self.limit == 0 {
+            return Ok(());
+        }
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+        let total = self.total.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        if total > self.limit {
             return Err(TooManyRows(self.limit));
         }
         Ok(())
@@ -120,6 +206,7 @@ impl HeldRows {
     pub fn release(&self, bytes: usize) {
         if self.limit > 0 {
             self.bytes.fetch_sub(bytes, Ordering::Relaxed);
+            self.total.fetch_sub(bytes, Ordering::Relaxed);
         }
     }
 

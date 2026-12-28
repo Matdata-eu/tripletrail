@@ -206,6 +206,9 @@ version the rest of the workspace uses).
    counted from the pattern as `regex-syntax`, the library's own parser, reads it, and what classes
    such as `\w` take is estimated before it does. All patterns of requests, shapes and options go
    through this file.
+36. **What a service holds counts on its query's total** (`src/eval.rs`): `CallingQuery` gives the
+   total of the query that calls a service or a function on this thread, and a query that these
+   make counts on it too.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`
