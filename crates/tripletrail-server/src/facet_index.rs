@@ -2369,13 +2369,17 @@ pub(crate) fn of(
 }
 
 /// The index of `collection` for the newest data version before `now` with the same shapes,
-/// kept until the warm-up after a write makes the new one (#501).
+/// kept until the warm-up after a write makes the new one (#501). None for a view that
+/// [may not lag](View::may_lag) a write.
 pub(crate) fn before(
     entry: &Entry,
     view: &View,
     now: DataVersion,
     collection: &str,
 ) -> Option<(DataVersion, Arc<Index>)> {
+    if !view.may_lag() {
+        return None;
+    }
     entry
         .map
         .facets

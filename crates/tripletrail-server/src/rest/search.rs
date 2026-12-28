@@ -202,7 +202,7 @@ pub(crate) fn classes(
         HashMap::new()
     } else {
         let timeout = crate::limits::Limits::of(state, &entry.name).timeout(None);
-        let version = crate::ogc::data_version(state, entry);
+        let version = crate::ogc::data_version_for(state, entry, view);
         // Without them the list has the ends of the IRIs.
         crate::tiles::labels_of(entry, listed, lang, None, timeout, view, version)
             .unwrap_or_default()
@@ -520,7 +520,7 @@ fn counts(
     reader: Reader,
     wait: Duration,
 ) -> Vec<Option<Members>> {
-    let Some(version) = crate::ogc::data_version(state, entry) else {
+    let Some(version) = crate::ogc::data_version_for(state, entry, view) else {
         return sets
             .iter()
             .map(|s| s.instances.map(Members::counted))
@@ -544,7 +544,9 @@ fn counts(
             old => {
                 let previous = old.and_then(|(_, old, previous)| {
                     old.stale.store(true, Ordering::Release);
-                    if old.done.load(Ordering::Acquire) {
+                    if !view.may_lag() {
+                        None
+                    } else if old.done.load(Ordering::Acquire) {
                         Some(Arc::clone(old))
                     } else {
                         previous.clone()
