@@ -11,7 +11,7 @@
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tripletrail::Replace;
 use tripletrail::oxigraph::io::RdfParser;
 use tripletrail::oxigraph::model as rdf;
@@ -759,11 +759,12 @@ fn same(got: &Answer, expected: &Answer) -> bool {
 /// What `answer` says that neither `old` nor `new` does, nor `seen`: a value of its JSON, or a
 /// line, or a text in a tile. An answer from just after a write may mix what the caller saw before it with what
 /// it sees now, such as the places of the features before it and their names now, and count
-/// over the two: the counts and places are left out, and only have to be right a moment
-/// later. `seen` has the resources and literals the caller could read before or can now.
+/// over the two: the counts and boxes are left out, and only have to be right a moment
+/// later. `seen` has the resources, literals and positions the caller could read before or can
+/// now, and there is no `old` for a caller who gets nothing from before the write.
 fn says_more(
     answer: &Answer,
-    old: &Answer,
+    old: Option<&Answer>,
     new: &Answer,
     seen: &BTreeSet<String>,
 ) -> Option<String> {
@@ -794,7 +795,14 @@ fn says_more(
                     leaves(v, k, out);
                 }
             }
+            // A position is one value: a number of it alone may be in many others.
+            Value::Array(a) if key == "coordinates" && a.iter().all(Value::is_number) => {
+                let numbers: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+                out.insert(format!("{key}: {v}"), position(&numbers));
+            }
             Value::Array(a) => a.iter().for_each(|v| leaves(v, key, out)),
+            // Says that there is no value.
+            Value::Null => {}
             v => {
                 let text = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
                 out.insert(format!("{key}: {v}"), value(&text));
@@ -847,7 +855,7 @@ fn says_more(
             }
         }
     };
-    let (old, new) = (said(old), said(new));
+    let (old, new) = (old.map(said).unwrap_or_default(), said(new));
     said(answer)
         .into_iter()
         .find(|(s, v)| !old.contains_key(s) && !new.contains_key(s) && !seen.contains(v))
@@ -862,17 +870,31 @@ fn value(text: &str) -> String {
     }
 }
 
-/// The resources and literals in `views`, as [`value`] writes them.
+/// A position on the map, as [`values`] has those of the geometries.
+fn position(numbers: &[f64]) -> String {
+    format!("position {numbers:?}")
+}
+
+/// The resources and literals in `views`, as [`value`] writes them, and the positions in the
+/// geometries among them.
 fn values(views: [&[Quad]; 2]) -> BTreeSet<String> {
     let text = |t: &String| match t.strip_prefix('"') {
         Some(rest) => value(rest.split('"').next().unwrap_or_default()),
         None => value(&t.trim_matches(['<', '>']).replace("ex:", "urn:x:")),
     };
     let quads = views.concat();
-    quads
+    let positions = quads
         .iter()
-        .flat_map(|q| [text(&q.s), text(&q.o)])
-        .collect()
+        .filter(|q| q.o.ends_with("wktLiteral"))
+        .flat_map(|q| {
+            let points = q.o.split(['(', ')', ',']);
+            points.filter_map(|p| {
+                let numbers: Result<Vec<f64>, _> = p.split_whitespace().map(str::parse).collect();
+                numbers.ok().filter(|n| n.len() > 1).map(|n| position(&n))
+            })
+        });
+    let texts = quads.iter().flat_map(|q| [text(&q.s), text(&q.o)]);
+    texts.chain(positions).collect()
 }
 
 /// The names of the properties that resources of each class have in `views`, by class, as
@@ -893,18 +915,37 @@ fn properties(views: [&[Quad]; 2]) -> BTreeMap<String, BTreeSet<String>> {
 /// What each caller got, by the request's place in the list.
 type Answers = BTreeMap<(usize, usize), Answer>;
 
+/// What a caller may be told: the resources, literals and positions it can read, and the names of
+/// the properties of each class: a request refused before the write, for a class that was not
+/// there, has no earlier answer to name them.
+struct Readable {
+    seen: BTreeSet<String>,
+    properties: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Readable {
+    fn of(views: [&[Quad]; 2]) -> Self {
+        Self {
+            seen: values(views),
+            properties: properties(views),
+        }
+    }
+}
+
 /// Before a write: what the callers got, and what each could read before it or can now.
 struct Before {
     answers: Answers,
-    seen: [BTreeSet<String>; 2],
-    /// The properties of each class that each caller could read or can now: a request refused
-    /// before the write, for a class that was not there, has no earlier answer to name them.
-    properties: [BTreeMap<String, BTreeSet<String>>; 2],
+    either: [Readable; 2],
+    /// What each can read now. That alone counts for a caller with row rules once its queries
+    /// see the write (`sees`): it gets nothing that is kept from before.
+    now: [Readable; 2],
+    sees: [AtomicBool; 2],
 }
 
 /// The differences between the server with everything and those with each caller's view, and
 /// what the callers got. After a write, with what they got `before` it, an answer may for a
-/// moment still be from before (the map's counts are), and say nothing that is in neither.
+/// moment still be from before (the map's counts are, without row rules), and say nothing that is
+/// in neither.
 fn differences(
     all: &Running,
     views: &[Running],
@@ -931,15 +972,18 @@ fn differences(
                     for i in [0, 1, 0] {
                         let old = before.and_then(|b| {
                             let answer = b.answers.get(&(i, place))?;
-                            let mut seen = b.seen[i].clone();
+                            // Read before the request is sent.
+                            let sees = b.sees[i].load(Ordering::SeqCst);
+                            let told = if sees { &b.now[i] } else { &b.either[i] };
+                            let mut seen = told.seen.clone();
                             if answer.0 != 200 {
                                 let path = decoded(&requests[place].1);
                                 let path = path.replace(['/', '='], " ") + " ";
                                 let asked = |class: &str| path.contains(&format!(" {class} "));
-                                let its = b.properties[i].iter().filter(|(c, _)| asked(c));
+                                let its = told.properties.iter().filter(|(c, _)| asked(c));
                                 seen.extend(its.flat_map(|(_, names)| names.clone()));
                             }
-                            Some((answer, seen))
+                            Some(((!sees).then_some(answer), seen))
                         });
                         let old = old.as_ref().map(|(a, seen)| (*a, seen));
                         match agreed(all, views, &requests[place], i, old) {
@@ -966,7 +1010,7 @@ fn agreed(
     views: &[Running],
     request: &Request,
     caller: usize,
-    old: Option<(&Answer, &BTreeSet<String>)>,
+    old: Option<(Option<&Answer>, &BTreeSet<String>)>,
 ) -> Result<Answer, String> {
     let what = if old.is_some() {
         "after a write"
@@ -1177,11 +1221,41 @@ fn run(seed: u64, part: usize) -> Vec<String> {
     let after = [0, 1].map(|i| policies[i].view(&now, CALLERS[i].2));
     let before = Before {
         answers,
-        seen: [0, 1].map(|i| values([&views[i], &after[i]])),
-        properties: [0, 1].map(|i| properties([&views[i], &after[i]])),
+        either: [0, 1].map(|i| Readable::of([&views[i], &after[i]])),
+        now: [0, 1].map(|i| Readable::of([&after[i], &after[i]])),
+        sees: Default::default(),
     };
+    let query = "SELECT * { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } \
+                 FILTER(!isBlank(?s) && !isBlank(?o)) }";
+    let query: Request = (
+        "POST",
+        "/ds/query".to_owned(),
+        Some(("application/sparql-query", query.to_owned())),
+    );
     update(&all, &new, &gone);
-    out.extend(differences(&all, &servers, &some, Some(&before)).0);
+    // The requests are asked at once. Meanwhile, until what the rules hide is worked out for the
+    // new data, the queries of a caller with rules read the data before it.
+    let found = std::thread::scope(|scope| {
+        for i in [0, 1]
+            .into_iter()
+            .filter(|i| !policies[*i].rules.is_empty())
+        {
+            let (all, server, query, sees) = (&all, &servers[i], &query, &before.sees[i]);
+            scope.spawn(move || {
+                let ask = |base: &str| answer(base, CALLERS[i].0, query);
+                let until = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < until {
+                    if same(&ask(&all.base), &ask(&server.base)) {
+                        sees.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+        }
+        differences(&all, &servers, &some, Some(&before)).0
+    });
+    out.extend(found);
     if !out.is_empty() {
         let about = format!("seed {seed}, union default graph: {union}\n{text}");
         out.insert(0, about);
