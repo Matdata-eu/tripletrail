@@ -67,7 +67,7 @@ pub(super) fn record_sets(
     entry: &Entry,
     view: &View,
 ) -> Result<(Sets, Option<DataVersion>), HttpError> {
-    let version = crate::ogc::data_version(state, entry);
+    let version = crate::ogc::data_version_for(state, entry, view);
     if let Some(version) = version
         && super::PREVIEW.with(|p| p.borrow().is_none())
         && let Some((of, sets)) = lock(&entry.readers.carried).get(&key(view))
@@ -85,7 +85,7 @@ pub(super) fn checks(
     view: &View,
     make: impl FnOnce() -> Result<Graph, HttpError>,
 ) -> Result<Arc<Checks>, HttpError> {
-    let version = crate::ogc::data_version(state, entry);
+    let version = crate::ogc::data_version_for(state, entry, view);
     let key = key(view);
     if let Some(version) = version
         && let Some((of, checks)) = lock(&entry.readers.checks).get(&key)

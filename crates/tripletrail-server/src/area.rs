@@ -392,10 +392,7 @@ impl Join {
         timeout: Option<Duration>,
     ) -> Result<Option<std::sync::Arc<String>>, HttpError> {
         use std::hash::{Hash, Hasher};
-        let generation = match entry.engine.store() {
-            tripletrail::store::Dataset::TripleTrail(store) => Some(store.generation()),
-            _ => None,
-        };
+        let generation = view.generation(entry);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (
             entry.id,

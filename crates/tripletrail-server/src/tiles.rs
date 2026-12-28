@@ -7,7 +7,7 @@
 use crate::View;
 use crate::admin::Entry;
 use crate::geometry_ways::Rank;
-use crate::ogc::{Collection, Facet, collections_for, data_version, run, visible};
+use crate::ogc::{Collection, Facet, collections_for, data_version, data_version_for, run};
 use crate::{HttpError, Params, Reply, State};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -1205,11 +1205,7 @@ pub(crate) fn route(
         match (&previewed, &shared) {
             (Some(c), _) => Ok((Arc::clone(c), None)),
             (None, Some((c, made_for))) => Ok((Arc::clone(c), *made_for)),
-            (None, None) => {
-                let (collections, made_for) = collections_for(state, entry, Reader::Map)?;
-                let collections = visible(state, entry, Reader::Map, &collections, made_for, view)?;
-                Ok((collections, made_for))
-            }
+            (None, None) => crate::ogc::seen_by(state, entry, Reader::Map, view),
         }
     };
     if rest == ["style.json"] {
@@ -1288,7 +1284,7 @@ pub(crate) fn route(
         // Several collections in one request (#92): each one's counts, and the facets they
         // share summed over them.
         let (collections, made_for) = shown()?;
-        let now = data_version(state, entry);
+        let now = data_version_for(state, entry, view);
         let version = made_for.filter(|v| Some(*v) == now);
         // A preview's counts are never kept, so never stale either.
         let stale_for = now.filter(|_| previewed.is_none());
@@ -1405,7 +1401,7 @@ pub(crate) fn route(
         // and looking every value's label up again took 0.55 s on RINF. A fresh one, which
         // the facet index brought up to date may give before that (#508), takes those of the
         // data as it is: a write can change a value's label.
-        let now = data_version(state, entry);
+        let now = data_version_for(state, entry, view);
         let (stale_ones, fresh_ones): (Vec<_>, Vec<_>) = each
             .into_iter()
             .enumerate()
@@ -1443,7 +1439,7 @@ pub(crate) fn route(
     }
     if rest == ["features"] {
         let (collections, made_for) = shown()?;
-        let now = data_version(state, entry);
+        let now = data_version_for(state, entry, view);
         let version = made_for.filter(|v| Some(*v) == now);
         // As for the facets: a preview's list is never stale.
         let now = now.filter(|_| previewed.is_none());
@@ -1484,7 +1480,7 @@ pub(crate) fn route(
             .find(|c| c.id == *id)
             .ok_or_else(|| HttpError(404, format!("No collection {id}")))?;
         let (_, made_for) = shown()?;
-        let now = data_version(state, entry);
+        let now = data_version_for(state, entry, view);
         let version = made_for.filter(|v| Some(*v) == now);
         let mut counts = facet_counts(
             entry,
@@ -1537,7 +1533,7 @@ pub(crate) fn route(
     // A caller who may read only some graphs (#203) sees the collections with features in
     // them, and tiles of those graphs, kept apart from other callers' tiles.
     let (collections, made_for) = shown()?;
-    let version = made_for.filter(|v| Some(*v) == data_version(state, entry));
+    let version = made_for.filter(|v| Some(*v) == data_version_for(state, entry, view));
     let grants = view.fingerprint();
     let (chosen, every_zoom) = if *layer == "all" {
         all_selection(&collections, params)?
@@ -1691,7 +1687,9 @@ pub(crate) fn route(
     // While the collections are made again after a write that kept the shapes, the data
     // version as it is.
     let rewarming = match (version, made_for) {
-        (None, Some(made_for)) => data_version(state, entry).filter(|now| now.1 == made_for.1),
+        (None, Some(made_for)) => {
+            data_version_for(state, entry, view).filter(|now| now.1 == made_for.1)
+        }
         _ => None,
     };
     // The facet index each collection's tile is drawn from (#870), and the data version its
@@ -4189,6 +4187,7 @@ fn counted_facets(
     // before, marked stale, instead of counting every facet of every collection again while
     // the visitor waits (30 s for RINF's 31 collections). Only with the same shapes.
     if plain
+        && view.may_lag()
         && let Some(now) = stale_for
         && let Some((counted_on, counts)) = entry
             .map

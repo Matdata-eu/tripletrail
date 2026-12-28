@@ -957,7 +957,7 @@ fn answer(
             allowed.extend(layer_keys.iter().map(String::as_str));
             only_params(&allowed)?;
             json_only(&["json", "geojson", "jsonfg"])?;
-            let version = data_version(state, entry);
+            let version = data_version_for(state, entry, view);
             let mut reply = items(
                 entry,
                 &collection,
@@ -990,7 +990,7 @@ fn answer(
             let iri = percent_decode(&fid)
                 .and_then(|s| collection.feature_iri(&s))
                 .ok_or_else(|| HttpError(404, format!("No feature {fid}")))?;
-            let version = data_version(state, entry);
+            let version = data_version_for(state, entry, view);
             feature(
                 entry,
                 &collection,
@@ -1393,7 +1393,9 @@ fn extents(
                 let extents = Arc::new(Extents::default());
                 if let Some((_, old)) = cache.insert(key, (version, Arc::clone(&extents))) {
                     old.stale.store(true, Ordering::Release);
-                    let previous = if old.done.load(Ordering::Acquire) {
+                    let previous = if !view.may_lag() {
+                        None
+                    } else if old.done.load(Ordering::Acquire) {
                         Some(old)
                     } else {
                         old.previous
@@ -1609,15 +1611,25 @@ fn versioned(
     entry: &Entry,
     view: &View,
 ) -> Result<(Collections, Option<DataVersion>), HttpError> {
-    let (collections, version) = collections_for(state, entry, Reader::OgcFeatures)?;
-    let seen = visible(
-        state,
-        entry,
-        Reader::OgcFeatures,
-        &collections,
-        version,
-        view,
-    )?;
+    seen_by(state, entry, Reader::OgcFeatures, view)
+}
+
+/// The collections of `reader` that `view` sees, with the data version they were made for: after
+/// a write the ones before it for a while ([`collections_for`]), but for a caller who
+/// [may not lag](View::may_lag) it, made for the data as that caller sees it now.
+pub(crate) fn seen_by(
+    state: &State,
+    entry: &Entry,
+    reader: Reader,
+    view: &View,
+) -> Result<(Collections, Option<DataVersion>), HttpError> {
+    if !view.may_lag() {
+        let version = data_version_for(state, entry, view);
+        let seen = visible(state, entry, reader, &Arc::default(), version, view)?;
+        return Ok((seen, version));
+    }
+    let (collections, version) = collections_for(state, entry, reader)?;
+    let seen = visible(state, entry, reader, &collections, version, view)?;
     Ok((seen, version))
 }
 
@@ -1696,10 +1708,13 @@ fn readable(entry: &Entry, view: &View, collections: Vec<Collection>) -> Vec<Col
 /// What the collections of a dataset depend on: its store generation and a stamp of its own
 /// shapes' version and installed pack ([`crate::shapes::shapes_stamp`]). `None` when the store has no generation (then nothing is cached).
 pub(crate) fn data_version(state: &State, entry: &Entry) -> Option<DataVersion> {
-    let generation = match entry.engine.store() {
-        tripletrail::store::Dataset::TripleTrail(store) => store.generation(),
-        _ => return None,
-    };
+    data_version_for(state, entry, &View::default())
+}
+
+/// As [`data_version`], of the data that reads under `view` see ([`View::generation`]): what is
+/// made for a caller is kept for this one.
+pub(crate) fn data_version_for(state: &State, entry: &Entry, view: &View) -> Option<DataVersion> {
+    let generation = view.generation(entry)?;
     let shapes = crate::shapes::folder_of(state, entry)
         .and_then(|folder| crate::shapes::shapes_stamp(&folder));
     Some((generation, shapes))
@@ -2006,7 +2021,7 @@ pub(crate) fn profile_collections(
             .collect::<Vec<_>>(),
         view.fingerprint(),
     );
-    let version = data_version(state, entry);
+    let version = data_version_for(state, entry, view);
     if let Some(version) = version
         && let Some((made_for, kept)) = lock(&entry.map.ogc.profiled).get(&key)
         && *made_for == version
@@ -2040,7 +2055,7 @@ pub(crate) fn shared_profile(
     profiles: &[NamedNode],
     view: &View,
 ) -> Result<Option<(Collections, Option<DataVersion>)>, HttpError> {
-    let (own, made_for) = collections_for(state, entry, Reader::Map)?;
+    let (seen, made_for) = seen_by(state, entry, Reader::Map, view)?;
     let key = (
         profiles
             .iter()
@@ -2056,7 +2071,6 @@ pub(crate) fn shared_profile(
     }
     let narrowed = match shared_profile_ids(state, entry, profiles)? {
         Some(ids) => {
-            let seen = visible(state, entry, Reader::Map, &own, made_for, view)?;
             let narrowed: Collections = Arc::new(
                 seen.iter()
                     .filter(|c| ids.contains(&c.id))
