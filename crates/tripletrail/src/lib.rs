@@ -3584,6 +3584,7 @@ impl Engine {
         // tables of ids read through the view, when they cover it (#889).
         if executor_ids() && !Hints::current().id_rewrites_off {
             let tabled = view.clone().with_pending_tables();
+            let tabled = tabled.with_stop(self.cancellation.clone());
             let eval = idtree::Eval {
                 snapshot: &tabled,
                 cancelled: &cancelled,
@@ -3783,7 +3784,9 @@ impl Engine {
         // The view the query is evaluated on, taken before the rewrites that read what is
         // derived from it: the range columns must not be newer than it (#328).
         let at = match &self.store {
-            Dataset::TripleTrail(store) => Some(query_snapshot(store)),
+            Dataset::TripleTrail(store) => {
+                Some(query_snapshot(store).with_stop(self.cancellation.clone()))
+            }
             Dataset::Oxigraph(_) => None,
         };
         if rewrite && self.spatial_rewrite_on() {
@@ -4028,7 +4031,9 @@ impl Engine {
         let reads_union = self.reads_named_graphs_as_default();
         // As run_query_scoped: the view taken before the rewrites (#328).
         let at = match &self.store {
-            Dataset::TripleTrail(store) => Some(query_snapshot(store)),
+            Dataset::TripleTrail(store) => {
+                Some(query_snapshot(store).with_stop(self.cancellation.clone()))
+            }
             Dataset::Oxigraph(_) => None,
         };
         let narrowed = match readable {
@@ -6292,6 +6297,7 @@ impl Engine {
                     ones: rows.len(),
                     ids: rows.ids.clone(),
                 };
+                let snapshot = &snapshot.clone().with_stop(self.cancellation.clone());
                 let eval = idtree::Eval {
                     snapshot,
                     cancelled: &cancelled,

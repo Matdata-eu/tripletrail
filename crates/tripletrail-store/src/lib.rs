@@ -134,7 +134,7 @@ use pending::Pending;
 use rayon::iter::Either;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
-use spareval::{ExpressionTerm, InternalQuad, QueryableDataset};
+use spareval::{CancellationToken, ExpressionTerm, InternalQuad, QueryableDataset};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
@@ -1485,6 +1485,7 @@ impl Store {
                 inner: Arc::clone(&self.inner),
                 generation: Some(generation),
                 stored: Some(stored),
+                stop: None,
                 quads: quads_now,
                 data,
                 ephemeral: Arc::default(),
@@ -4339,6 +4340,7 @@ impl<'a> Transaction<'a> {
             rows: None,
             generation: None,
             stored: None,
+            stop: None,
         }
     }
 
@@ -4356,6 +4358,7 @@ impl<'a> Transaction<'a> {
             rows: None,
             generation: None,
             stored: None,
+            stop: None,
         }
     }
 }
@@ -4655,6 +4658,8 @@ pub struct Snapshot {
     /// term a later writer adds is not stored for this view, whose quads don't hold it, so
     /// the terms made up for its queries get one id each however the writes interleave.
     stored: Option<usize>,
+    /// Cancels the query that reads this view ([`Snapshot::with_stop`]).
+    stop: Option<CancellationToken>,
 }
 
 /// Up to how many graphs a merged default graph is read graph by graph (see [`GraphMerge`]);
@@ -5361,6 +5366,7 @@ impl Snapshot {
             rows: None,
             generation: self.generation,
             stored: self.stored,
+            stop: None,
             stored_default: Arc::default(),
         }
     }
@@ -6296,6 +6302,17 @@ impl Snapshot {
                 }
             })
             .collect()
+    }
+
+    /// This view for a query that `stop` cancels, for the parts of it that only have the view.
+    pub fn with_stop(mut self, stop: Option<CancellationToken>) -> Self {
+        self.stop = stop;
+        self
+    }
+
+    /// See [`Snapshot::with_stop`].
+    pub fn stop(&self) -> Option<&CancellationToken> {
+        self.stop.as_ref()
     }
 
     /// The bytes of the long texts (from [`LONG_KEY`]) this view holds that no triple has: what

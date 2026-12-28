@@ -9,9 +9,8 @@ use crate::expression::{
     build_expression_evaluator, integer_operation, order_cmp_literals, try_build_internal_expression_evaluator,
 };
 use crate::model::{QuerySolutionIter, QueryTripleIter};
-use crate::pattern::{
-    Fault, QUERY_SIZE_LIMIT, QueryPattern, REGEX_SIZE_LIMIT, compile_query_pattern,
-};
+use crate::matching::Pattern;
+use crate::pattern::{Fault, QUERY_SIZE_LIMIT, REGEX_SIZE_LIMIT, compile_query_pattern};
 use crate::service::ServiceHandlerRegistry;
 use crate::{
     AggregateFunctionAccumulator, CustomAggregateFunctionRegistry, QueryDatasetSpecification,
@@ -6948,7 +6947,7 @@ impl CancellationToken {
     /// tripletrail (#2608): the compiled `REGEX` or `REPLACE` pattern and its bytes. One past a
     /// limit ends the query, and one with a fault gives no value, as SPARQL has it. A kernel, which
     /// may be made many times in a query, leaves a large one to the evaluator.
-    pub(crate) fn pattern(&self, pattern: &str, flags: Option<&str>) -> Option<(QueryPattern, usize)> {
+    pub(crate) fn pattern(&self, pattern: &str, flags: Option<&str>) -> Option<(Pattern, usize)> {
         // Reading and compiling one may take as long as many rows.
         if self.is_cancelled() {
             return None;
@@ -6977,10 +6976,12 @@ impl CancellationToken {
 
     /// tripletrail: a token whose values have at most `longest` bytes, for an evaluation that
     /// is given up on for a longer one.
-    pub(crate) fn with_longest_value(longest: usize) -> Self {
+    /// It is cancelled with `query`.
+    pub(crate) fn with_longest_value(longest: usize, query: Option<&Self>) -> Self {
         Self {
             longest,
-            ..Self::new()
+            memory: 0,
+            ..query.map_or_else(Self::new, Self::child)
         }
     }
 

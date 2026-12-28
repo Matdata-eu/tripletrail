@@ -1,0 +1,1 @@
+- `REGEX`, `REPLACE` and `sh:pattern` stop at the timeout within one match of a long text too.

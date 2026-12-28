@@ -383,6 +383,7 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
                 },
             );
             let regex = spareval::compile_quick_pattern(&pattern, flags.as_deref()).ok()?;
+            let stop = snapshot.stop();
             let a = compile(&args[0], t, snapshot)?;
             let replacement = compile(&args[2], t, snapshot)?;
             Box::new(move |row| {
@@ -409,11 +410,10 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
                     long.set(bytes > LONGEST_TEXT);
                     !long.get()
                 };
-                let text = match spareval::regex_replace_within(&regex, &text, &replacement, &fits)
-                {
+                let text = match regex.replace(&text, &replacement, &fits, spareval::watch(stop)) {
                     Some(std::borrow::Cow::Owned(replaced)) => replaced,
                     Some(std::borrow::Cow::Borrowed(_)) => text,
-                    None if long.get() => return None,
+                    None if long.get() || stop.is_some_and(|s| s.is_cancelled()) => return None,
                     None => return Some(Err(())),
                 };
                 Some(Ok(match tag {
@@ -682,13 +682,14 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
         // A test of a string: `true` or `false`; an error for a term that is no string.
         Expression::FunctionCall(F::StrStarts | F::StrEnds | F::Contains | F::Regex, _) => {
             let (a, test) = crate::idtree::text_test_on(e)?;
+            let stop = snapshot.stop();
             let a = compile(a, t, snapshot)?;
             Box::new(move |row| {
                 Some(match a(row)? {
                     Ok(Term::Literal(l))
                         if l.datatype() == xsd::STRING || l.language().is_some() =>
                     {
-                        Ok(Literal::from(test.matches(l.value())).into())
+                        Ok(Literal::from(test.matches(l.value(), stop)?).into())
                     }
                     _ => Err(()),
                 })
@@ -728,7 +729,7 @@ pub(crate) fn evaluator_kernel<'k>(
     snapshot: &'k Snapshot,
 ) -> Option<TermKernel<'k>> {
     let (variables, tuple) = evaluated_inputs(e, t)?;
-    let kernel = spareval::expression_kernel(snapshot, e, &variables)?;
+    let kernel = spareval::expression_kernel(snapshot, e, &variables, snapshot.stop())?;
     Some(Box::new(move |row| {
         kernel(&tuple(row)?).map(|t| t.ok_or(()))
     }))
@@ -789,14 +790,14 @@ pub(crate) fn id_kernel<'k>(
         return None;
     }
     let (variables, tuple) = evaluated_inputs(e, t)?;
-    if let Some(kernel) = spareval::internal_kernel(snapshot, e, &variables) {
+    if let Some(kernel) = spareval::internal_kernel(snapshot, e, &variables, snapshot.stop()) {
         return Some(Box::new(move |row| kernel(&tuple(row)?)));
     }
     // A branch computed: the branch picked, a variable as written (#11), when `written`.
     if !written {
         return None;
     }
-    let kernel = spareval::bound_kernel(snapshot, e, &variables)?;
+    let kernel = spareval::bound_kernel(snapshot, e, &variables, snapshot.stop())?;
     Some(Box::new(move |row| kernel(&tuple(row)?)))
 }
 
@@ -808,7 +809,7 @@ pub(crate) fn evaluator_condition<'k>(
     snapshot: &'k Snapshot,
 ) -> Option<crate::idtree::Kernel<'k>> {
     let (variables, tuple) = evaluated_inputs(e, t)?;
-    let kernel = spareval::condition_kernel(snapshot, e, &variables)?;
+    let kernel = spareval::condition_kernel(snapshot, e, &variables, snapshot.stop())?;
     Some(Box::new(move |row| kernel(&tuple(row)?)))
 }
 

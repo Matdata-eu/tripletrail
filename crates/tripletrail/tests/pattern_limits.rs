@@ -34,11 +34,24 @@ fn patterns_that_take_long_stop_with_the_query() {
     let fixed: Vec<String> = (0..29)
         .map(|i| format!("REGEX(?l, \"{wide}{i}\", \"i\")"))
         .collect();
+    let one = "([a-m]?[a-z]?){3000}[0-9A-Z]";
+    let doubled: String = (1..13)
+        .map(|i| format!("BIND(CONCAT(?t{0}, ?t{0}) AS ?t{i}) ", i - 1))
+        .collect();
+    let text = format!(
+        "BIND(CONCAT(\"{}\", STR(?v)) AS ?t0) {doubled}",
+        "a".repeat(200)
+    );
     for expression in [
         format!("FILTER(REGEX(?l, {pattern}, \"i\"))"),
         format!("BIND(REPLACE(?l, {pattern}, \"x\", \"i\") AS ?r)"),
         format!("BIND(IF(REGEX(?l, {pattern}, \"i\"), 1, 2) AS ?r)"),
         format!("FILTER({})", fixed.join(" || ")),
+        // One match that would take minutes.
+        format!("{text} FILTER(REGEX(?t12, \"{one}\"))"),
+        format!("{text} BIND(REPLACE(?t12, \"{one}\", \"x\") AS ?r)"),
+        // One that is short, for each of many matches of a text.
+        format!("{text} BIND(REPLACE(?t12, \"a.*z|a\", \"\") AS ?r)"),
     ] {
         let token = CancellationToken::new();
         let limited = engine.with_cancellation_token(token.clone());
@@ -141,18 +154,26 @@ fn a_large_pattern_is_answered_or_refused() {
                 }
             }
         }
-        // A large one is for short texts: matching doesn't stop with the query.
+        // On a long text too, which is read in steps.
         let doubled: String = (1..14)
             .map(|i| format!("BIND(CONCAT(?t{0}, ?t{0}) AS ?t{i}) ", i - 1))
             .collect();
-        let long = format!("BIND(CONCAT(?l, \"d\") AS ?t0) {doubled}");
-        for (pattern, answer) in [(r"^\\w{1,100}$", None), (r"^\\w{1,10}$", Some(0))] {
-            let found = count(&format!("{long} FILTER(REGEX(?t13, \"{pattern}\"))"));
-            match answer {
-                Some(n) => assert_eq!(found, Ok(n)),
-                None => assert!(found.unwrap_err().contains("a text may have")),
-            }
+        for (test, answer) in [
+            (r#"REGEX(?t13, "^\\w{1,100}$")"#, 0),
+            (r#"REGEX(?t13, "\\w \\w{1,100}$")"#, 1),
+            (r#"STRLEN(REPLACE(?t13, "\\w+", "")) = 8192"#, 1),
+            (r#"STRLEN(REPLACE(?t13, "(\\w)(\\w*)", "$1")) = 16385"#, 1),
+        ] {
+            let long = format!("BIND(CONCAT(?l, \"d\") AS ?t0) {doubled} FILTER({test})");
+            assert_eq!(count(&long), Ok(answer), "{test}");
         }
+        // Groups are read near each match, so that a plain pattern is not refused.
+        let longer = r#"BIND(CONCAT("ab cde", ?l) AS ?t0)"#;
+        let longer = (1..18).fold(longer.to_owned(), |all, i| {
+            format!("{all} BIND(CONCAT(?t{0}, ?t{0}) AS ?t{i})", i - 1)
+        });
+        let test = r#"STRLEN(REPLACE(?t17, "(\\w)\\w*", "$1$1")) > 100000"#;
+        assert_eq!(count(&format!("{longer} FILTER({test})")), Ok(2));
         // One with a fault has no value, as before.
         assert_eq!(count("FILTER(REGEX(?l, \"(\"))"), Ok(0));
         assert_eq!(count("FILTER(COALESCE(REGEX(?l, \"(\"), true))"), Ok(2));
