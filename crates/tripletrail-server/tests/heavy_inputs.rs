@@ -1700,6 +1700,57 @@ params.to_owned(),
     probes
 }
 
+/// Several calls in one query, all open at once: each row of one opens the next. Together they
+/// may take no more than one call.
+fn calls_together() -> Vec<Probe> {
+    // Each with a variable of the answer, `#` for the number of the call.
+    let calls = [
+        (
+            "st",
+            "?g#",
+            r#"[] st:function st:ST_SquareGrid ; st:size 1.0 ; st:geom ?g# ; st:bounds "<http://www.opengis.net/def/crs/EPSG/0/3857> POLYGON((0 0,400 0,400 400,0 400,0 0))"^^geo:wktLiteral"#,
+        ),
+        (
+            "pgr",
+            "?v#",
+            "[] pgr:function pgr:pgr_dijkstraCostMatrix ; pgr:directed false ; pgr:start_vid ?s ; pgr:end_vid ?v# ; pgr:agg_cost ?c# .
+             { SELECT ?s { { SELECT DISTINCT ?s { ?q <urn:from> ?s } } } LIMIT 400 }
+             { SELECT ?id ?source ?target ?cost { ?id <urn:from> ?source ; <urn:to> ?target ; <urn:len> ?cost } }",
+        ),
+        (
+            "path",
+            "?l#",
+            "[] path:source <urn:b1> ; path:predicate <urn:next> ; path:step ?l# ; path:from ?f# ; path:to ?t#",
+        ),
+        (
+            "window",
+            "?r#",
+            "{ SELECT ?a# ?x# { ?a# <urn:val> ?x# . ?b# <urn:grp> <urn:g1> } LIMIT 100000 } [] win:orderBy ?x# ; win:rowNumber ?r#",
+        ),
+    ];
+    let mut probes = Vec::new();
+    for (service, variable, call) in calls {
+        for n in [1, 20, 60] {
+            let all: Vec<String> = (0..n)
+                .map(|i| {
+                    let one = format!("{{ SELECT {variable} {{ SERVICE <http://w3id.org/tripletrail/{service}> {{ {call} }} }} }}");
+                    one.replace('#', &i.to_string())
+                })
+                .collect();
+            // The names of the services have no `#`; those of the vocabularies are prefixes.
+            probes.push(Probe::query(
+                format!("together {service}"),
+                format!("{n} calls"),
+                &format!(
+                    "SELECT (COUNT(*) AS ?n) {{ SELECT * {{ {} }} LIMIT 1 }}",
+                    all.join(" LATERAL ")
+                ),
+            ));
+        }
+    }
+    probes
+}
+
 // ---- The routes and the formats.
 
 const JSON: &str = "application/json";
@@ -2174,6 +2225,7 @@ fn all_probes() -> Vec<Probe> {
     all.extend(routing());
     all.extend(geometry_services());
     all.extend(windows_and_paths());
+    all.extend(calls_together());
     all.extend(routes());
     all
 }

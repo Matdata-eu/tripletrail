@@ -25,7 +25,7 @@ pub use crate::dataset::{decimal_divide, decimal_lexical, decimal_literal, decim
 pub use crate::dataset::in_derived_integer_range;
 pub use crate::error::QueryEvaluationError;
 pub use crate::eval::{
-    CancellationToken, cmp_terms, cmp_values_as_jena, custom_function_call_cancelled,
+    CallingQuery, CancellationToken, cmp_terms, cmp_values_as_jena, custom_function_call_cancelled,
     custom_function_call_holds_too_much, custom_function_call_memory, custom_function_value_fits,
     set_build_memory, set_lookup_joins, set_undecided_times_handler, set_unknown_function_handler, UnknownFunctionHandler,
 };
