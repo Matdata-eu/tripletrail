@@ -207,6 +207,7 @@ version the rest of the workspace uses).
    such as `\w` take is estimated before it does. All patterns of requests, shapes and options go
    through this file. A match that may take long (`src/matching.rs`) is read with the lazy automaton
    of `regex-automata`, the library within `regex`, in steps that look at the query's token.
+   What that automaton can't read goes through the states of the same library's NFA here.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

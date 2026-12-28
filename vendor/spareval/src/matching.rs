@@ -2,13 +2,15 @@
 //!
 //! `regex` goes through a text in one call, and at each character may go through all of the
 //! pattern. Where that may take long, the text is read here, with the same library's lazy
-//! automaton, which looks at the query's token every so many characters.
+//! automaton, which looks at the query's token every so many characters. What that automaton can't
+//! read (`\b` next to a character that is not ASCII) and long groups go through [`Threads`].
 
 use crate::CancellationToken;
 use crate::expression::{ReplacementPiece, parse_replacement};
 use regex::{Captures, Regex};
 use regex_automata::hybrid::dfa::{Cache, DFA};
-use regex_automata::nfa::thompson::{self, WhichCaptures};
+use regex_automata::nfa::thompson::{self, NFA, State, WhichCaptures};
+use regex_automata::util::primitives::StateID;
 use regex_automata::util::syntax;
 use regex_automata::{Anchored, Input, MatchKind};
 use std::borrow::Cow;
@@ -22,6 +24,10 @@ const IN_STEPS: usize = 1 << 28;
 const LOOK_EVERY: usize = 1 << 27;
 /// The most of it for a match that can't be read in steps: a few seconds.
 const MOST_AT_ONCE: usize = 32 << 30;
+/// The states that [`Threads`] goes through between two looks at the token: some milliseconds.
+const STATES_EVERY: usize = 1 << 18;
+/// The most places that [`Threads`] keeps, for the groups of all states.
+const MOST_PLACES: usize = 8 << 20;
 
 /// What a match does for its query or validation.
 pub trait Watch {
@@ -73,12 +79,225 @@ struct Steps {
     forward: Automaton,
     /// Finds where a match starts, from its end.
     reverse: OnceLock<Option<Automaton>>,
+    /// For what the automatons can't read, and the groups of long matches.
+    states: OnceLock<Option<States>>,
 }
 
 struct Automaton {
     dfa: DFA,
     /// Those not in use: a thread takes one for a match.
     caches: Mutex<Vec<Cache>>,
+}
+
+struct States {
+    nfa: NFA,
+    /// Those not in use: a thread takes one for a match.
+    threads: Mutex<Vec<Threads>>,
+}
+
+/// The states of a pattern that a text is in at one character, those that come first in the
+/// pattern first, each with the places where its groups start and end.
+#[derive(Default)]
+struct Threads {
+    now: Set,
+    next: Set,
+    stack: Vec<Visit>,
+    /// The places of the state that is followed.
+    places: Vec<usize>,
+}
+
+#[derive(Default)]
+struct Set {
+    states: Vec<StateID>,
+    /// Where each state is in `states`, if it is there.
+    index: Vec<usize>,
+    /// Those of all `states`, one after the other.
+    places: Vec<usize>,
+}
+
+enum Visit {
+    State(StateID),
+    /// Put the place back that a group had before.
+    Place(usize, usize),
+}
+
+/// No place: the group is not in the match.
+const NOWHERE: usize = usize::MAX;
+
+/// The groups of a match.
+enum Groups<'t> {
+    Found(Captures<'t>),
+    Places(Vec<usize>),
+}
+
+impl Groups<'_> {
+    fn get<'t>(&self, text: &'t str, group: usize) -> &'t str {
+        let range = match self {
+            Self::Found(captures) => captures.get(group).map(|m| m.range()),
+            Self::Places(places) => match (places.get(2 * group), places.get(2 * group + 1)) {
+                (Some(&start), Some(&end)) if end != NOWHERE => Some(start..end),
+                _ => None,
+            },
+        };
+        range.and_then(|r| text.get(r)).unwrap_or("")
+    }
+}
+
+impl Set {
+    fn insert(&mut self, state: StateID) -> bool {
+        let at = self.index[state.as_usize()];
+        if self.states.get(at) == Some(&state) {
+            return false;
+        }
+        self.index[state.as_usize()] = self.states.len();
+        self.states.push(state);
+        true
+    }
+
+    fn clear(&mut self) {
+        self.states.clear();
+        self.places.clear();
+    }
+}
+
+impl Threads {
+    /// Adds `state` and all that follows from it at `at` without a character, to `next`.
+    fn follow(&mut self, nfa: &NFA, text: &str, at: usize, state: StateID) {
+        let count = self.places.len();
+        self.stack.push(Visit::State(state));
+        while let Some(visit) = self.stack.pop() {
+            let mut state = match visit {
+                Visit::State(state) => state,
+                Visit::Place(slot, place) => {
+                    self.places[slot] = place;
+                    continue;
+                }
+            };
+            while self.next.insert(state) {
+                // Every state has places, for its index: only some are read.
+                self.next.places.extend_from_slice(&self.places);
+                match nfa.state(state) {
+                    State::Look { look, next } => {
+                        if !nfa.look_matcher().matches(*look, text.as_bytes(), at) {
+                            break;
+                        }
+                        state = *next;
+                    }
+                    State::Union { alternates } => {
+                        let Some((first, others)) = alternates.split_first() else {
+                            break;
+                        };
+                        let others = others.iter().rev();
+                        self.stack.extend(others.map(|s| Visit::State(*s)));
+                        state = *first;
+                    }
+                    State::BinaryUnion { alt1, alt2 } => {
+                        self.stack.push(Visit::State(*alt2));
+                        state = *alt1;
+                    }
+                    State::Capture { next, slot, .. } => {
+                        let slot = slot.as_usize();
+                        if slot < count {
+                            self.stack.push(Visit::Place(slot, self.places[slot]));
+                            self.places[slot] = at;
+                        }
+                        state = *next;
+                    }
+                    State::ByteRange { .. }
+                    | State::Sparse(_)
+                    | State::Dense(_)
+                    | State::Fail
+                    | State::Match { .. } => break,
+                }
+            }
+        }
+    }
+
+    /// The first `count` places (two for each group, of which the first is the whole match) of
+    /// the first match in `text` from `at`, or, with `anchored`, of the match there. With `any`,
+    /// of any match. `None` within when there is none.
+    fn find(
+        &mut self,
+        nfa: &NFA,
+        text: &str,
+        at: usize,
+        (anchored, any): (bool, bool),
+        count: usize,
+        token: &dyn Watch,
+    ) -> Result<Option<Vec<usize>>, Stop> {
+        self.now.index.resize(nfa.states().len(), 0);
+        self.next.index.resize(nfa.states().len(), 0);
+        self.now.clear();
+        self.next.clear();
+        self.stack.clear();
+        let bytes = text.as_bytes();
+        let mut found = None;
+        let mut left = 0;
+        for i in at..=bytes.len() {
+            // `next` has what the characters before `i` led to. A match may start here, after
+            // those that started before; never within a character.
+            if found.is_none() && (i == at || !anchored) && text.is_char_boundary(i) {
+                self.places.clear();
+                self.places.resize(count, NOWHERE);
+                self.follow(nfa, text, i, nfa.start_anchored());
+            }
+            std::mem::swap(&mut self.now, &mut self.next);
+            self.next.clear();
+            if self.now.states.is_empty() && (found.is_some() || anchored) {
+                break;
+            }
+            let work = 1 + self.now.states.len() * (1 + count / 8);
+            if left < work {
+                if token.stops() {
+                    return Err(Stop);
+                }
+                left = STATES_EVERY.max(work);
+            }
+            left -= work;
+            for n in 0..self.now.states.len() {
+                let to = match nfa.state(self.now.states[n]) {
+                    State::ByteRange { trans } => trans.matches(bytes, i).then_some(trans.next),
+                    State::Sparse(all) => all.matches(bytes, i),
+                    State::Dense(all) => all.matches(bytes, i),
+                    State::Match { .. } => {
+                        found = Some(self.now.places[n * count..][..count].to_vec());
+                        if any {
+                            return Ok(found);
+                        }
+                        // The states after this one come later in the pattern.
+                        break;
+                    }
+                    _ => None,
+                };
+                if let Some(to) = to {
+                    self.places.clear();
+                    let places = &self.now.places[n * count..][..count];
+                    self.places.extend_from_slice(places);
+                    self.follow(nfa, text, i + 1, to);
+                }
+            }
+        }
+        Ok(found)
+    }
+}
+
+impl States {
+    /// As [`Threads::find`].
+    fn find(
+        &self,
+        text: &str,
+        at: usize,
+        how: (bool, bool),
+        count: usize,
+        token: &dyn Watch,
+    ) -> Result<Option<Vec<usize>>, Stop> {
+        let threads = || self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = threads().pop();
+        let mut taken = kept.unwrap_or_default();
+        let found = taken.find(&self.nfa, text, at, how, count, token);
+        threads().push(taken);
+        found
+    }
 }
 
 impl std::fmt::Debug for Pattern {
@@ -141,7 +360,13 @@ impl Pattern {
                 Ok(end) => return Some(end.is_some()),
                 Err(None) => return None,
                 // The text has what the automaton can't read.
-                Err(Some(CannotRead)) => self.at_once(text, token)?,
+                Err(Some(CannotRead)) => match self.states(steps, 0, token) {
+                    Some(states) => {
+                        let found = states.find(text, 0, (false, true), 0, token);
+                        return found.ok().map(|found| found.is_some());
+                    }
+                    None => self.at_once(text, token)?,
+                },
             },
             None => {}
         }
@@ -173,9 +398,13 @@ impl Pattern {
                     Ok(found) => found,
                     Err(None) => return None,
                     Err(Some(CannotRead)) => {
-                        self.at_once(text, token)?;
-                        steps = None;
-                        continue;
+                        let Some(states) = self.states(s, 2, token) else {
+                            self.at_once(text, token)?;
+                            steps = None;
+                            continue;
+                        };
+                        let found = states.find(text, at, (false, false), 2, token).ok()?;
+                        found.map(|places| (places[0], places[1]))
                     }
                 },
                 _ => {
@@ -200,8 +429,8 @@ impl Pattern {
             let grouped = pieces
                 .iter()
                 .any(|p| matches!(p, ReplacementPiece::Group(g) if *g > 0));
-            let captures = if grouped {
-                Some(self.captures(text, start, end, token.filter(|_| steps.is_some()))?)
+            let groups = if grouped {
+                Some(self.groups(text, start, end, steps.zip(token))?)
             } else {
                 None
             };
@@ -209,10 +438,9 @@ impl Pattern {
                 let piece = match piece {
                     ReplacementPiece::Text(t) => t.as_str(),
                     ReplacementPiece::Group(0) => &text[start..end],
-                    ReplacementPiece::Group(g) => captures
-                        .as_ref()
-                        .and_then(|c| c.get(*g))
-                        .map_or("", |m| m.as_str()),
+                    ReplacementPiece::Group(g) => {
+                        groups.as_ref().map_or("", |groups| groups.get(text, *g))
+                    }
                 };
                 fits(out.len() + piece.len()).then_some(())?;
                 out.push_str(piece);
@@ -226,30 +454,54 @@ impl Pattern {
         Some(Cow::Owned(out))
     }
 
-    /// The groups of the match of `text` from `start` to `end`, which `regex` finds again.
-    fn captures<'t>(
+    /// The groups of the match of `text` from `start` to `end`, which is found again.
+    fn groups<'t>(
         &self,
         text: &'t str,
         start: usize,
         end: usize,
-        token: Option<&dyn Watch>,
-    ) -> Option<Captures<'t>> {
-        let Some(token) = token else {
-            return self.regex.captures_at(text, start);
+        steps: Option<(&Steps, &dyn Watch)>,
+    ) -> Option<Groups<'t>> {
+        let Some((steps, token)) = steps else {
+            return self.regex.captures_at(text, start).map(Groups::Found);
         };
-        if self.size.saturating_mul(text.len() - start) <= MOST_AT_ONCE {
-            return self.regex.captures_at(text, start);
-        }
-        // It may look far past the end: here it has the match and the character after it.
+        // `regex` may look far past the end: here it has the match and the character after it.
         let near = &text[..next_character(text, end).min(text.len())];
-        self.at_once(&near[start..], token)?;
-        let captures = self.regex.captures_at(near, start)?;
-        let whole = captures.get(0)?;
-        if (whole.start(), whole.end()) == (start, end) {
-            return Some(captures);
+        if self.size.saturating_mul(near.len() - start) <= IN_STEPS {
+            let captures = self.regex.captures_at(near, start)?;
+            let whole = captures.get(0)?;
+            if (whole.start(), whole.end()) == (start, end) {
+                return Some(Groups::Found(captures));
+            }
+        }
+        let count = 2 * self.regex.captures_len();
+        if let Some(states) = self.states(steps, count, token) {
+            let found = states.find(text, start, (true, false), count, token);
+            return found.ok()?.map(Groups::Places);
         }
         self.at_once(&text[start..], token)?;
-        self.regex.captures_at(text, start)
+        self.regex.captures_at(text, start).map(Groups::Found)
+    }
+
+    /// What reads any text in steps, with `count` places for each state; `None` when that takes
+    /// too much memory.
+    fn states<'s>(
+        &self,
+        steps: &'s Steps,
+        count: usize,
+        token: &dyn Watch,
+    ) -> Option<&'s States> {
+        let states = steps.states.get_or_init(|| {
+            let nfa = self.nfa(false, WhichCaptures::All)?;
+            let bytes = nfa.memory_usage() + nfa.states().len() * 2 * size_of::<[usize; 4]>();
+            self.count(self.counted.load(Ordering::Relaxed) + bytes, token);
+            Some(States {
+                nfa,
+                threads: Mutex::default(),
+            })
+        });
+        let states = states.as_ref()?;
+        (states.nfa.states().len().saturating_mul(count) <= MOST_PLACES).then_some(states)
     }
 
     /// What reads `text` in steps, when a match may take long.
@@ -266,6 +518,7 @@ impl Pattern {
             Some(Box::new(Steps {
                 forward,
                 reverse: OnceLock::new(),
+                states: OnceLock::new(),
             }))
         });
         if steps.is_none() {
@@ -283,8 +536,8 @@ impl Pattern {
             return Some(());
         }
         token.refuse(format!(
-            "one of {} bytes when compiled, with `\\b` or long groups, is for texts of up \
-             to {} bytes, not {}",
+            "one of {} bytes when compiled, with so many groups, is for texts of up to {} \
+             bytes, not {}",
             self.size,
             MOST_AT_ONCE / self.size,
             text.len()
@@ -292,9 +545,9 @@ impl Pattern {
         None
     }
 
-    fn automaton(&self, reverse: bool) -> Option<Automaton> {
+    fn nfa(&self, reverse: bool, captures: WhichCaptures) -> Option<NFA> {
         let [dot_new_line, multi_line, ignores_case] = self.flags;
-        let nfa = thompson::Compiler::new()
+        thompson::Compiler::new()
             .syntax(
                 syntax::Config::new()
                     .ignore_whitespace(self.spaced)
@@ -304,13 +557,17 @@ impl Pattern {
             )
             .configure(
                 thompson::Config::new()
-                    .which_captures(WhichCaptures::None)
+                    .which_captures(captures)
                     .reverse(reverse)
                     // Written backwards a class of many characters takes more.
                     .nfa_size_limit(Some(self.size.saturating_mul(8).max(1 << 20))),
             )
             .build(self.regex.as_str())
-            .ok()?;
+            .ok()
+    }
+
+    fn automaton(&self, reverse: bool) -> Option<Automaton> {
+        let nfa = self.nfa(reverse, WhichCaptures::None)?;
         let kind = if reverse {
             MatchKind::All
         } else {
@@ -405,9 +662,18 @@ impl Pattern {
         any: bool,
         token: &dyn Watch,
     ) -> Result<Option<usize>, Option<CannotRead>> {
-        steps
-            .forward
-            .with_cache(|dfa, cache| self.end_with(dfa, cache, text, at, any, token))
+        let mut at = at;
+        loop {
+            let end = steps
+                .forward
+                .with_cache(|dfa, cache| self.end_with(dfa, cache, text, at, any, token))?;
+            match end {
+                // An empty match within a character is none, as for `regex`. No match starts
+                // before it.
+                Some(end) if !text.is_char_boundary(end) => at = text.ceil_char_boundary(end),
+                end => return Ok(end),
+            }
+        }
     }
 
     fn end_with(
@@ -433,7 +699,7 @@ impl Pattern {
             if state.is_tagged() {
                 if state.is_match() {
                     end = Some(i);
-                    if any {
+                    if any && text.is_char_boundary(i) {
                         return Ok(end);
                     }
                 } else if state.is_dead() {
@@ -495,6 +761,8 @@ mod tests {
             "x1 yy22\nabc\n",
             "\u{1F600}a\u{1F600}",
             "one two  three",
+            "a\u{e9} b\u{1F600}c\u{e9}\na\u{e9} b\u{1F600}c\u{e9}\n",
+            "\u{e9}\u{e8} \u{1F600}",
         ];
         for (pattern, flags) in [
             ("a", ""),
@@ -516,6 +784,15 @@ mod tests {
             (r"\bt", ""),
             (r"\b\w", ""),
             (r"\Ba", ""),
+            (r"(?-u:\B)", ""),
+            (r"(?-u:\B)|\x{e9} b", ""),
+            (r"\x{e9} b|(?-u:\B)", ""),
+            (r"(?-u:\b)", ""),
+            (r"\B", ""),
+            (r"\b", ""),
+            (r"(\b\w+)\W+(\w)?", ""),
+            (r"(\w+)\b|(.)", ""),
+            (r"((a|\x{e9})*?)(\b|$)", ""),
             ("a b", "x"),
             ("a.z", "q"),
         ] {
@@ -530,6 +807,22 @@ mod tests {
                 .unwrap();
             let token = CancellationToken::new();
             for text in texts {
+                let steps = Pattern::new(regex.clone(), IN_STEPS, flags);
+                let steps_for = steps.steps_for("a", &token).ok().unwrap().unwrap();
+                let count = 2 * regex.captures_len();
+                let states = steps.states(steps_for, count, &token).unwrap();
+                for at in (0..=text.len()).filter(|at| text.is_char_boundary(*at)) {
+                    let groups = regex.captures_at(text, at).map(|c| {
+                        let ends = |m: Option<regex::Match<'_>>| {
+                            m.map_or([NOWHERE; 2], |m| [m.start(), m.end()])
+                        };
+                        c.iter().flat_map(ends).collect::<Vec<_>>()
+                    });
+                    let found = states.find(text, at, (false, false), count, &token);
+                    assert_eq!(found.ok().unwrap(), groups, "{pattern} {text} {at}");
+                    let any = states.find(text, at, (false, true), 0, &token);
+                    assert_eq!(any.ok().unwrap().is_some(), groups.is_some());
+                }
                 for replacement in ["<$0>", "", "[$1]", "-"] {
                     // A size that has every text read in steps.
                     let steps = Pattern::new(regex.clone(), IN_STEPS, flags);
@@ -544,6 +837,21 @@ mod tests {
                 }
             }
             assert!(!token.is_cancelled());
+        }
+    }
+
+    /// Small patterns are answered on long texts whose characters are not all ASCII.
+    #[test]
+    fn long_texts_with_other_characters_are_answered() {
+        let text = "aaab b\u{e9}t\u{e9} a.z \u{1F600}zz\n".repeat(20_000);
+        for pattern in [r"\b\w", r"(?-u:\B)", r"(\b\w+) (\w)", r"(?s)(\b.*)", r"^zz\b"] {
+            let regex = Regex::new(pattern).unwrap();
+            let token = CancellationToken::new();
+            let steps = Pattern::new(regex.clone(), 140_000, "");
+            assert_eq!(steps.is_match(&text, Some(&token)), Some(regex.is_match(&text)));
+            let expected = crate::regex_replace(&regex, &text, "<$1>");
+            let found = steps.replace(&text, "<$1>", &|_| true, Some(&token));
+            assert!(found == expected && !token.is_cancelled(), "{pattern}");
         }
     }
 }
