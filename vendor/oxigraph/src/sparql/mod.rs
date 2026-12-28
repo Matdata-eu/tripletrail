@@ -22,7 +22,7 @@ use crate::store::{Store, Transaction};
 use oxrdf::IriParseError;
 pub use oxrdf::{Variable, VariableNameParseError};
 pub use spareval::{
-    AggregateFunctionAccumulator, CancellationToken, DefaultServiceHandler,
+    AggregateFunctionAccumulator, CallingQuery, CancellationToken, DefaultServiceHandler,
     QueryDatasetSpecification, QueryEvaluationError, QueryExplanation, QueryResults, QuerySolution,
     QuerySolutionIter, QueryTripleIter, ServiceHandler,
 };

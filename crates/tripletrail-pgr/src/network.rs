@@ -3,7 +3,7 @@ use crate::constraint::Constraint;
 use crate::held::HeldRows;
 use crate::service::PgrError;
 use oxigraph::model::{Term, Variable};
-use oxigraph::sparql::{QueryDataset, QueryResults, SparqlEvaluator};
+use oxigraph::sparql::{CallingQuery, QueryDataset, QueryResults, SparqlEvaluator};
 use spargebra::algebra::{
     AggregateExpression, Expression, GraphPattern, OrderExpression, PropertyPathExpression,
 };
@@ -419,11 +419,14 @@ impl Network {
         } else {
             // The calling query's tables, which the spatial rewrite puts in a branch.
             let tables = &HeldTables::of_thread();
+            let query = &CallingQuery::of_thread();
             std::thread::scope(|scope| {
                 let workers: Vec<_> = parts
                     .iter()
                     .map(|part| {
-                        scope.spawn(move || tables.scope(|| edge_rows(read, evaluator(), part)))
+                        scope.spawn(move || {
+                            query.scope(|| tables.scope(|| edge_rows(read, evaluator(), part)))
+                        })
                     })
                     .collect();
                 workers

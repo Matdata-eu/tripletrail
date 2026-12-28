@@ -10,8 +10,8 @@ use crate::{PGR, PGR_SERVICE, RAIL, TT, bound, geometry, local_name, shapes, tim
 use geo::Coord;
 use oxigraph::model::{GraphName, Literal, NamedNode, Term};
 use oxigraph::sparql::{
-    CancellationToken, QueryDataset, QueryEvaluationError, QueryResults, QuerySolution,
-    QuerySolutionIter, ServiceHandler, SparqlEvaluator, Variable,
+    CancellationToken, QueryDataset, QueryResults, QuerySolution, QuerySolutionIter,
+    ServiceHandler, SparqlEvaluator, Variable,
 };
 use oxiri::Iri;
 use spargebra::algebra::GraphPattern;
@@ -2709,14 +2709,15 @@ impl ServiceHandler for PgrService {
                 }),
             _ => None,
         };
-        let (variables, solutions) = self.within_limits(|| match limited {
+        // The algorithms stop once the query is cancelled or holds more than its memory limit.
+        match held::answer_within_limits(self.cancellation.as_ref(), || match limited {
             Some(request) => self.answer_request(&self.on_data_graph(request)?),
             None => self.answer_bound(pattern),
-        })?;
-        Ok(QuerySolutionIter::new(
-            variables,
-            solutions.into_iter().map(Ok::<_, QueryEvaluationError>),
-        ))
+        }) {
+            Ok(answer) => answer,
+            Err(Ended::Cancelled) => Err(PgrError::Cancelled),
+            Err(Ended::Memory(limit)) => Err(PgrError::Memory(limit)),
+        }
     }
 }
 
@@ -3096,16 +3097,6 @@ impl PgrService {
             message,
             examples: Vec::new(),
         }))
-    }
-
-    /// Runs `f`, whose algorithms stop once the query is cancelled or what they found takes
-    /// more than the query's memory limit, and says which it was.
-    fn within_limits<T>(&self, f: impl FnOnce() -> Result<T, PgrError>) -> Result<T, PgrError> {
-        match held::within_limits(self.cancellation.as_ref(), f) {
-            Ok(ran) => ran,
-            Err(Ended::Cancelled) => Err(PgrError::Cancelled),
-            Err(Ended::Memory(limit)) => Err(PgrError::Memory(limit)),
-        }
     }
 }
 

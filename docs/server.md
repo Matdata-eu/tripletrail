@@ -3901,10 +3901,11 @@ version.
   holds only about twice the rows the `LIMIT` and `OFFSET` read (#874). These parts of the
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
-  once it is done with them. A join on ids has the limit to itself, and so has a function of
-  the `pgr` service, whose paths and rows count (without the option up to 1 GB). The rows that
-  a built-in service (`pgr`, `path`, `window`, `st`) collects from a sub-select, such as the
-  edges of a network, count on their own, only when a limit is set. Texts of 1 KiB or more that a query computes in a `BIND` or
+  once it is done with them. What a built-in service (`pgr`, `path`, `window`, `st`) holds
+  counts in the same total: the rows it collects from its sub-selects, what its function works
+  with, and the rows of its answer until the query has read them. The calls of one query share
+  the limit that way (without the option, the functions of `pgr` stop at 1 GB). A join on ids
+  has the limit to itself. Texts of 1 KiB or more that a query computes in a `BIND` or
   `SELECT` expression count in the query's total,
   each different text once, until the query ends. One value (a string, an IRI or a geometry's
   text) may take a quarter of the limit, at least 16 MiB and at most 256 MiB, and 256 MiB
