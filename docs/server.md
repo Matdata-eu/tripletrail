@@ -265,7 +265,8 @@ with `--mcp` an [MCP endpoint](#mcp) for AI agents (`/{ds}/mcp`).
 
 A command that fails prints one line, `Error: ` and what failed, to standard error and exits with
 status 1. The line names the file or address: `Error: missing.ttl does not exist`,
-`Error: cannot listen on 127.0.0.1:7878: address already in use`.
+`Error: cannot listen on 127.0.0.1:7878: address already in use`. A `--location` that is itself a
+store of Oxigraph or pyoxigraph is refused, and left as it is.
 
 ```sh
 tripletrail serve --dataset kg --timeout 600                                  # in memory

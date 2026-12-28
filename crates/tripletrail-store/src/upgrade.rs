@@ -381,6 +381,12 @@ pub fn bytes_text(n: u64) -> String {
 }
 
 impl Store {
+    /// Refuses `dir` as a directory of datasets when it is itself a store of Oxigraph, and holds
+    /// no dataset yet (#2607). It reads the directory, and changes nothing.
+    pub fn check_location(dir: impl AsRef<Path>) -> Result<(), StoreError> {
+        persist::check_datasets_not_in_rocksdb(dir.as_ref())
+    }
+
     /// What versions the files of the store in `dir` are in, against those this build writes,
     /// and the steps [`Store::upgrade`] would run (#516). Reads only the start of each file
     /// and changes nothing; a store a newer TripleTrail wrote is an error.
