@@ -327,7 +327,7 @@ pub(crate) fn compile<'k>(
             let [a] = args.as_slice() else { return None };
             let (v, test) = crate::idtree::text_test(a)?;
             let c = t.col(v);
-            let known = read_ahead(snapshot, t, c, ahead, |s| test.matches(s));
+            let known = read_ahead(snapshot, t, c, ahead, |s| test.matches(s, snapshot.stop()));
             Box::new(move |row| {
                 let id = row[c?];
                 if id == TermId(0) {
@@ -335,9 +335,9 @@ pub(crate) fn compile<'k>(
                 }
                 let is = match known.get(&crate::idtree::mix(id)) {
                     Some(&is) => is,
-                    None => string_of(snapshot, id, |s| test.matches(s))?,
+                    None => string_of(snapshot, id, |s| test.matches(s, snapshot.stop()))?,
                 };
-                Some(Ok(Value::Integer(i64::from(is))))
+                Some(Ok(Value::Integer(i64::from(is?))))
             })
         }
         // The dimension, length or area of a geometry (#1692), from the store's parsed one.

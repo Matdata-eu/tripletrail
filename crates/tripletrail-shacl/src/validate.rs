@@ -134,6 +134,22 @@ pub struct Validator<'a> {
     names_shapes: OnceCell<bool>,
 }
 
+/// What a match of `sh:pattern` asks the run.
+struct PatternWatch<'a> {
+    stops: &'a dyn Fn() -> bool,
+    refused: RefCell<Option<String>>,
+}
+
+impl spareval::Watch for PatternWatch<'_> {
+    fn stops(&self) -> bool {
+        (self.stops)()
+    }
+
+    fn refuse(&self, why: String) {
+        self.refused.replace(Some(why));
+    }
+}
+
 impl<'a> Validator<'a> {
     pub fn new(shapes: &'a Shapes, data: &'a dyn DataGraph) -> Self {
         static PLAIN: fn() -> oxigraph::sparql::SparqlEvaluator = plain_evaluator;
@@ -265,6 +281,22 @@ impl<'a> Validator<'a> {
 
     pub(crate) fn release_result(&self, result: &ValidationResult<'_>) {
         self.evaluator.release_result(result);
+    }
+
+    /// Whether `pattern` matches `text`; a long match stops with the run.
+    fn matches(&self, pattern: &spareval::Pattern, text: &str) -> bool {
+        let watch = PatternWatch {
+            stops: &|| self.evaluator.is_cancelled(),
+            refused: RefCell::default(),
+        };
+        let matches = pattern.is_match(text, Some(&watch));
+        if matches.is_none() {
+            self.halted.set(true);
+            self.fail(watch.refused.take().map_or(ShaclError::Cancelled, |why| {
+                ShaclError::Query(format!("sh:pattern is too large: {why}"))
+            }));
+        }
+        matches.unwrap_or(false)
     }
 
     /// Whether the run is cancelled: asks the evaluator every so many calls, so that it can
@@ -1807,7 +1839,7 @@ impl<'a> Validator<'a> {
                 .all(|v| string_of(v).is_some_and(|s| s.chars().count() <= *n)),
             Component::Pattern(re) => values
                 .iter()
-                .all(|v| string_of(v).is_some_and(|s| re.is_match(s))),
+                .all(|v| string_of(v).is_some_and(|s| self.matches(re, s))),
             Component::LanguageIn(ranges) => values.iter().all(|v| match v {
                 Term::Literal(l) => l
                     .language()

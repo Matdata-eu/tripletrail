@@ -151,7 +151,7 @@ pub(crate) enum Component {
     MaxInclusive(Term),
     MinLength(usize),
     MaxLength(usize),
-    Pattern(Regex),
+    Pattern(spareval::Pattern),
     LanguageIn(Vec<String>),
     UniqueLang,
     /// The classes of which each value is an instance: one, or any of a SHACL 1.2 list.

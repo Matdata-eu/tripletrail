@@ -209,7 +209,8 @@ version the rest of the workspace uses).
    memory, and those that take long stop with the query. What ignoring case goes through is
    counted from the pattern as `regex-syntax`, the library's own parser, reads it, and what classes
    such as `\w` take is estimated before it does. All patterns of requests, shapes and options go
-   through this file.
+   through this file. A match that may take long (`src/matching.rs`) is read with the lazy automaton
+   of `regex-automata`, the library within `regex`, in steps that look at the query's token.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

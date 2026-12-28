@@ -12,7 +12,8 @@ use oxrdf::{BlankNode, Literal, NamedNode, NamedNodeRef, Term, Variable};
 use oxsdatatypes::{Date, DayTimeDuration, Duration, Time, TimezoneOffset, YearMonthDuration};
 use oxsdatatypes::{DateTime, Decimal, Double, Float, Integer};
 use rand::random;
-use crate::pattern::{QueryPattern, compile_pattern};
+use crate::matching::{Pattern, watch};
+use crate::pattern::{REGEX_SIZE_LIMIT, compile_query_pattern};
 use regex::Regex;
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
@@ -895,12 +896,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                             return None;
                         };
                         Some(build_plain_literal(
-                            match replace(
-                                token.as_ref(),
-                                matching(&regex, &text, token.as_ref())?,
-                                &text,
-                                &replacement,
-                            )? {
+                            match replace(token.as_ref(), &regex, &text, &replacement)? {
                                 Cow::Owned(replaced) => replaced,
                                 Cow::Borrowed(_) => text,
                             },
@@ -932,12 +928,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                             return None;
                         };
                         Some(build_plain_literal(
-                            match replace(
-                                token.as_ref(),
-                                matching(&regex, &text, token.as_ref())?,
-                                &text,
-                                &replacement,
-                            )? {
+                            match replace(token.as_ref(), &regex, &text, &replacement)? {
                                 Cow::Owned(replaced) => replaced,
                                 Cow::Borrowed(_) => text,
                             },
@@ -1410,7 +1401,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                 {
                     Rc::new(move |tuple| {
                         let (text, _) = to_string_and_language(text(tuple)?)?;
-                        Some(matching(&regex, &text, token.as_ref())?.is_match(&text).into())
+                        Some(regex.is_match(&text, watch(token.as_ref()))?.into())
                     })
                 } else {
                     let pattern = build_value_evaluator(&parameters[1], context)?;
@@ -1433,7 +1424,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         };
                         let regex = patterns.get(&pattern, options.as_deref(), token.as_ref())?;
                         let (text, _) = to_string_and_language(text(tuple)?)?;
-                        Some(matching(&regex, &text, token.as_ref())?.is_match(&text).into())
+                        Some(regex.is_match(&text, watch(token.as_ref()))?.into())
                     })
                 }
             }
@@ -1946,7 +1937,7 @@ fn to_argument_compatible_strings(
 /// group number or name, a group the pattern does not have, or a `\` at the end is an error
 /// (`None`), but only when the pattern matches, as in Jena.
 pub fn regex_replace<'t>(regex: &Regex, text: &'t str, replacement: &str) -> Option<Cow<'t, str>> {
-    regex_replace_within(regex, text, replacement, &|_| true)
+    Pattern::new(regex.clone(), 0, "").replace(text, replacement, &|_| true, None)
 }
 
 /// tripletrail: whether a query may have a value of `bytes` ([`crate::CancellationToken`]).
@@ -1956,11 +1947,11 @@ fn fits(token: Option<&crate::CancellationToken>, bytes: usize) -> bool {
 
 fn replace<'t>(
     token: Option<&crate::CancellationToken>,
-    regex: &Regex,
+    pattern: &Pattern,
     text: &'t str,
     replacement: &str,
 ) -> Option<Cow<'t, str>> {
-    regex_replace_within(regex, text, replacement, &|bytes| fits(token, bytes))
+    pattern.replace(text, replacement, &|bytes| fits(token, bytes), watch(token))
 }
 
 /// tripletrail: the bytes of `text` percent-encoded by `ENCODE_FOR_URI`.
@@ -1973,45 +1964,14 @@ fn encoded_len(text: &str) -> usize {
         .sum()
 }
 
-/// [`regex_replace`], which stops with `None` once `fits` says that a result of so many bytes
-/// is too long: every match may put the whole text, or a long replacement, in the result.
-pub fn regex_replace_within<'t>(
-    regex: &Regex,
-    text: &'t str,
-    replacement: &str,
-    fits: &dyn Fn(usize) -> bool,
-) -> Option<Cow<'t, str>> {
-    let mut matches = regex.captures_iter(text).peekable();
-    if matches.peek().is_none() {
-        return Some(Cow::Borrowed(text));
-    }
-    let pieces = parse_replacement(regex, replacement)?;
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for captures in matches {
-        let whole = captures.get(0)?;
-        out.push_str(&text[last..whole.start()]);
-        for piece in &pieces {
-            let piece = match piece {
-                ReplacementPiece::Text(t) => t.as_str(),
-                ReplacementPiece::Group(g) => captures.get(*g).map_or("", |m| m.as_str()),
-            };
-            fits(out.len() + piece.len()).then_some(())?;
-            out.push_str(piece);
-        }
-        last = whole.end();
-    }
-    out.push_str(&text[last..]);
-    Some(Cow::Owned(out))
-}
-
-enum ReplacementPiece {
+/// A piece of the replacement of `REPLACE`.
+pub(crate) enum ReplacementPiece {
     Text(String),
     Group(usize),
 }
 
 /// The pieces of a replacement string, read as Java's `Matcher.appendReplacement` reads it.
-fn parse_replacement(regex: &Regex, replacement: &str) -> Option<Vec<ReplacementPiece>> {
+pub(crate) fn parse_replacement(regex: &Regex, replacement: &str) -> Option<Vec<ReplacementPiece>> {
     let groups = regex.captures_len() - 1;
     let mut pieces = Vec::new();
     let mut text = String::new();
@@ -2068,14 +2028,14 @@ fn parse_replacement(regex: &Regex, replacement: &str) -> Option<Vec<Replacement
 #[derive(Default)]
 struct RowPatterns {
     last: std::cell::RefCell<Option<LastPattern>>,
-    /// The bytes of the largest so far, which are counted against the query's memory.
-    counted: std::cell::Cell<usize>,
+    /// The most bytes of one so far, which are counted against the query's memory.
+    counted: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 struct LastPattern {
     pattern: String,
     flags: Option<String>,
-    regex: Option<QueryPattern>,
+    regex: Option<Rc<Pattern>>,
 }
 
 impl RowPatterns {
@@ -2086,7 +2046,7 @@ impl RowPatterns {
         pattern: &str,
         flags: Option<&str>,
         token: Option<&crate::CancellationToken>,
-    ) -> Option<QueryPattern> {
+    ) -> Option<Rc<Pattern>> {
         let mut last = self.last.borrow_mut();
         if let Some(l) = &*last
             && l.pattern == pattern
@@ -2099,15 +2059,14 @@ impl RowPatterns {
                 return None;
             }
             token.pattern(pattern, flags).map(|(regex, bytes)| {
-                let counted = self.counted.get();
-                if bytes > counted {
-                    token.keep_bytes(bytes - counted);
-                    self.counted.set(bytes);
-                }
-                regex
+                let regex = regex.counting(Arc::clone(&self.counted));
+                regex.count(bytes, token);
+                Rc::new(regex)
             })
         } else {
-            compile_pattern(pattern, flags).ok().map(Into::into)
+            compile_query_pattern(pattern, flags, REGEX_SIZE_LIMIT)
+                .ok()
+                .map(|(regex, _)| Rc::new(regex))
         };
         *last = Some(LastPattern {
             pattern: pattern.to_owned(),
@@ -2118,24 +2077,11 @@ impl RowPatterns {
     }
 }
 
-/// tripletrail (#2608): the regular expression to match `text`; `None` when that may take too long,
-/// which ends the query.
-fn matching<'a>(
-    pattern: &'a QueryPattern,
-    text: &str,
-    token: Option<&crate::CancellationToken>,
-) -> Option<&'a Regex> {
-    pattern
-        .matching(text)
-        .map_err(|why| token.map(|t| t.pattern_too_large(why)))
-        .ok()
-}
-
 fn compile_static_pattern_if_exists(
     pattern: &Expression,
     options: Option<&Expression>,
     token: Option<&crate::CancellationToken>,
-) -> Option<QueryPattern> {
+) -> Option<Pattern> {
     let static_pattern = if let Expression::Literal(pattern) = pattern {
         (pattern.datatype() == xsd::STRING).then(|| pattern.value())
     } else {
@@ -2153,12 +2099,12 @@ fn compile_static_pattern_if_exists(
     if let (Some(static_pattern), Some(static_options)) = (static_pattern, static_options) {
         // tripletrail: it is kept until the query ends, and counts against its memory.
         let Some(token) = token else {
-            return compile_pattern(static_pattern, static_options)
+            return compile_query_pattern(static_pattern, static_options, REGEX_SIZE_LIMIT)
                 .ok()
-                .map(Into::into);
+                .map(|(regex, _)| regex);
         };
         let (regex, bytes) = token.pattern(static_pattern, static_options)?;
-        token.keep_bytes(bytes);
+        regex.count(bytes, token);
         Some(regex)
     } else {
         None

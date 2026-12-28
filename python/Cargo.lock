@@ -2919,6 +2919,7 @@ dependencies = [
  "oxsdatatypes",
  "rand",
  "regex",
+ "regex-automata",
  "regex-syntax",
  "rustc-hash",
  "sha1",
