@@ -11,7 +11,7 @@
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tripletrail::Replace;
 use tripletrail::oxigraph::io::RdfParser;
 use tripletrail::oxigraph::model as rdf;
@@ -915,15 +915,31 @@ fn properties(views: [&[Quad]; 2]) -> BTreeMap<String, BTreeSet<String>> {
 /// What each caller got, by the request's place in the list.
 type Answers = BTreeMap<(usize, usize), Answer>;
 
-/// Before a write: what the callers got, and what each could read before it or can now. For a
-/// caller with row rules what it can read now alone: it gets nothing that is kept from before.
+/// What a caller may be told: the resources, literals and positions it can read, and the names of
+/// the properties of each class: a request refused before the write, for a class that was not
+/// there, has no earlier answer to name them.
+struct Readable {
+    seen: BTreeSet<String>,
+    properties: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Readable {
+    fn of(views: [&[Quad]; 2]) -> Self {
+        Self {
+            seen: values(views),
+            properties: properties(views),
+        }
+    }
+}
+
+/// Before a write: what the callers got, and what each could read before it or can now.
 struct Before {
     answers: Answers,
-    rows: [bool; 2],
-    seen: [BTreeSet<String>; 2],
-    /// The properties of each class that each caller could read or can now: a request refused
-    /// before the write, for a class that was not there, has no earlier answer to name them.
-    properties: [BTreeMap<String, BTreeSet<String>>; 2],
+    either: [Readable; 2],
+    /// What each can read now. That alone counts for a caller with row rules once its queries
+    /// see the write (`sees`): it gets nothing that is kept from before.
+    now: [Readable; 2],
+    sees: [AtomicBool; 2],
 }
 
 /// The differences between the server with everything and those with each caller's view, and
@@ -956,15 +972,18 @@ fn differences(
                     for i in [0, 1, 0] {
                         let old = before.and_then(|b| {
                             let answer = b.answers.get(&(i, place))?;
-                            let mut seen = b.seen[i].clone();
+                            // Read before the request is sent.
+                            let sees = b.sees[i].load(Ordering::SeqCst);
+                            let told = if sees { &b.now[i] } else { &b.either[i] };
+                            let mut seen = told.seen.clone();
                             if answer.0 != 200 {
                                 let path = decoded(&requests[place].1);
                                 let path = path.replace(['/', '='], " ") + " ";
                                 let asked = |class: &str| path.contains(&format!(" {class} "));
-                                let its = b.properties[i].iter().filter(|(c, _)| asked(c));
+                                let its = told.properties.iter().filter(|(c, _)| asked(c));
                                 seen.extend(its.flat_map(|(_, names)| names.clone()));
                             }
-                            Some(((!b.rows[i]).then_some(answer), seen))
+                            Some(((!sees).then_some(answer), seen))
                         });
                         let old = old.as_ref().map(|(a, seen)| (*a, seen));
                         match agreed(all, views, &requests[place], i, old) {
@@ -1200,16 +1219,12 @@ fn run(seed: u64, part: usize) -> Vec<String> {
         write(server, &without(&view, &had), &without(&had, &view));
     }
     let after = [0, 1].map(|i| policies[i].view(&now, CALLERS[i].2));
-    let rows = [0, 1].map(|i| !policies[i].rules.is_empty());
-    let first = [0, 1].map(|i| if rows[i] { &after[i] } else { &views[i] });
     let before = Before {
         answers,
-        rows,
-        seen: [0, 1].map(|i| values([first[i], &after[i]])),
-        properties: [0, 1].map(|i| properties([first[i], &after[i]])),
+        either: [0, 1].map(|i| Readable::of([&views[i], &after[i]])),
+        now: [0, 1].map(|i| Readable::of([&after[i], &after[i]])),
+        sees: Default::default(),
     };
-    update(&all, &new, &gone);
-    // Until what the rules hide is worked out for the new data, queries read the data before it.
     let query = "SELECT * { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } \
                  FILTER(!isBlank(?s) && !isBlank(?o)) }";
     let query: Request = (
@@ -1217,14 +1232,30 @@ fn run(seed: u64, part: usize) -> Vec<String> {
         "/ds/query".to_owned(),
         Some(("application/sparql-query", query.to_owned())),
     );
-    let until = Instant::now() + Duration::from_secs(5);
-    for i in [0, 1].into_iter().filter(|i| rows[*i]) {
-        let ask = |base: &str| answer(base, CALLERS[i].0, &query);
-        while !same(&ask(&all.base), &ask(&servers[i].base)) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(5));
+    update(&all, &new, &gone);
+    // The requests are asked at once. Meanwhile, until what the rules hide is worked out for the
+    // new data, the queries of a caller with rules read the data before it.
+    let found = std::thread::scope(|scope| {
+        for i in [0, 1]
+            .into_iter()
+            .filter(|i| !policies[*i].rules.is_empty())
+        {
+            let (all, server, query, sees) = (&all, &servers[i], &query, &before.sees[i]);
+            scope.spawn(move || {
+                let ask = |base: &str| answer(base, CALLERS[i].0, query);
+                let until = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < until {
+                    if same(&ask(&all.base), &ask(&server.base)) {
+                        sees.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
         }
-    }
-    out.extend(differences(&all, &servers, &some, Some(&before)).0);
+        differences(&all, &servers, &some, Some(&before)).0
+    });
+    out.extend(found);
     if !out.is_empty() {
         let about = format!("seed {seed}, union default graph: {union}\n{text}");
         out.insert(0, about);
