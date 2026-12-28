@@ -5532,6 +5532,32 @@ impl View {
         self.graphs.is_some() || self.rows.is_some()
     }
 
+    /// Whether what was made from the data before a write may answer this caller after it, until
+    /// it is made again: not under row rules or hidden properties, which are judged on the data as
+    /// it is.
+    pub(crate) fn may_lag(&self) -> bool {
+        self.rows.is_none()
+    }
+
+    /// The generation of the store that reads under this view see, for keeping what is made from
+    /// them. Under row rules it may be the one before, while what they hide is worked out after a
+    /// write ([`tripletrail::Engine::row_read`]): what was read then is right for that one only.
+    /// `None` when the store has none, or when that failed.
+    pub(crate) fn generation(&self, entry: &admin::Entry) -> Option<u64> {
+        let tripletrail::store::Dataset::TripleTrail(store) = entry.engine.store() else {
+            return None;
+        };
+        match &self.rows {
+            None => Some(store.generation()),
+            Some(rules) => self
+                .engine(&entry.engine)
+                .row_read(rules)
+                .ok()?
+                .0
+                .generation(),
+        }
+    }
+
     /// A key for what this view shows, for anything cached from a read under it; `None`
     /// when nothing is hidden.
     pub(crate) fn fingerprint(&self) -> Option<u64> {

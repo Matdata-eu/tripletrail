@@ -1213,3 +1213,165 @@ fn random_policies_hide_the_same_from_every_reader() {
         "seeds with answers that differ, and how many: {failed:?}"
     );
 }
+
+/// Writes that make a rule hide more: from the first query that sees one, no answer has what is
+/// hidden now, however it was asked before and during the write.
+#[cfg(feature = "enterprise")]
+#[test]
+fn what_a_write_hides_is_in_no_answer_after_it() {
+    let q = |s: &str, p: &'static str, o: &str| Quad {
+        s: s.to_owned(),
+        p,
+        o: o.to_owned(),
+        g: "",
+    };
+    let mut quads = data(&mut Random::new(5));
+    // In a chain that the rule follows from each, both ways: what it hides takes a moment to work out when
+    // all of them change.
+    let bulk: Vec<String> = (0..400).map(|i| format!("ex:bulk{i}")).collect();
+    for (i, s) in bulk.iter().enumerate() {
+        let at = format!("\"POINT({} 1)\"^^geo:wktLiteral", i as f64 / 1000.0);
+        quads.extend([
+            q(s, "a", "ex:Feature"),
+            q(s, "ex:kind", &format!("\"k{}\"", i % 7)),
+            q(s, "geo:hasGeometry", &format!("{s}g")),
+            q(&format!("{s}g"), "geo:asWKT", &at),
+            q(s, "ex:next", &format!("ex:bulk{}", i + 1)),
+        ]);
+    }
+    // What the two writes hide: a resource each, with values of its own, and a property and a
+    // class that nothing else has.
+    let hidden = [
+        ("zzfirst", "ex:zzfirstprop", "ex:Zzfirstclass"),
+        ("zzsecond", "ex:zzsecondprop", "ex:Zzsecondclass"),
+    ];
+    for (name, own, class) in hidden {
+        let (s, other) = (format!("ex:{name}"), format!("ex:{name}other"));
+        let text = |what: &str| format!("\"{name} {what}\"");
+        quads.extend([
+            q(&s, "a", "ex:Feature"),
+            q(&s, "rdfs:label", &text("label")),
+            q(&s, "ex:label", &format!("{}@en", text("name"))),
+            q(&s, "ex:kind", &text("kind")),
+            q(&s, "ex:status", &text("status")),
+            q(&s, own, &text("value")),
+            q(&s, "geo:hasGeometry", &format!("{s}g")),
+            q(
+                &format!("{s}g"),
+                "geo:asWKT",
+                "\"POINT(5.5 5.5)\"^^geo:wktLiteral",
+            ),
+            q(&other, "a", class),
+            q(&other, "ex:kind", &text("other kind")),
+            q(&other, "geo:hasGeometry", &format!("{other}g")),
+            q(
+                &format!("{other}g"),
+                "geo:asWKT",
+                "\"POINT(5.6 5.6)\"^^geo:wktLiteral",
+            ),
+        ]);
+    }
+    let policies = "pol:contractor a sg:Policy ; sg:group \"contractor\" ; sg:readAllGraphs true ;
+          sg:visibleIf pol:shown .
+        pol:shown a sh:NodeShape ; sh:targetSubjectsOf ex:kind ;
+          sh:property [ sh:path ex:hide ; sh:maxCount 0 ] ,
+            [ sh:path [ sh:oneOrMorePath ex:next ] ; sh:maxCount 1000 ] ,
+            [ sh:path [ sh:zeroOrMorePath ex:next ] ; sh:maxCount 1000 ] ,
+            [ sh:path [ sh:oneOrMorePath [ sh:inversePath ex:next ] ] ; sh:maxCount 1000 ] ,
+            [ sh:path [ sh:zeroOrMorePath [ sh:inversePath ex:next ] ] ; sh:maxCount 1000 ] .
+        pol:second a sg:Policy ; sg:group \"second\" ; sg:readAllGraphs true .";
+    let server = serve("written", &quads, policies, false, false);
+    // Whether the answer has the name, also in the bytes of a tile.
+    let shows = |r: &Request, name: &str| {
+        let (code, _, text) = answer(&server.base, "c", r);
+        let text = match text.strip_prefix("bytes:") {
+            Some(hex) => {
+                let byte = |i: usize| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
+                let bytes: Vec<u8> = (0..hex.len() / 2).map(byte).collect();
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            None => text,
+        };
+        code == 200 && text.to_lowercase().contains(name)
+    };
+    let showing = |some: &[Request], name: &str| -> Vec<Request> {
+        let next = AtomicUsize::new(0);
+        let found = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while let Some(r) = some.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if shows(r, name) {
+                            found.lock().unwrap().push(r.clone());
+                        }
+                    }
+                });
+            }
+        });
+        found.into_inner().unwrap()
+    };
+    // The services that keep what they make; of the searches, whose answers are not kept and slow
+    // with this many, those near a place. The map's first: what it keeps is made again soonest.
+    let kept = |r: &Request| {
+        let path = decoded(&r.1);
+        let map = ["/ds/tiles", "/ds/ogc", "/ds/rest", "/ds/search/classes"];
+        map.iter().any(|m| path.starts_with(m))
+            || path.starts_with("/ds/search")
+                && path.contains("\"near\"")
+                && !path.contains("key=@")
+    };
+    let mut asked = requests();
+    asked.retain(|r| kept(r) && !any_of_many(r));
+    asked.sort_by_key(|r| !r.1.starts_with("/ds/tiles"));
+    let query: Request = (
+        "GET",
+        "/ds/sparql?query=SELECT%20*%20%7B%3Fs%20%3Curn:x:kind%3E%20%3Fo%7D".to_owned(),
+        None,
+    );
+    for (name, ..) in hidden {
+        let had = showing(&asked, name);
+        for part in ["/tiles/facets", "/tiles/features", "/ogc/", "/search/"] {
+            assert!(had.iter().any(|r| r.1.contains(part)), "{name}: {part}");
+        }
+        let mut new = vec![
+            q(&format!("ex:{name}"), "ex:hide", "true"),
+            q(&format!("ex:{name}other"), "ex:hide", "true"),
+        ];
+        let many = name == "zzsecond";
+        if many {
+            new.extend(bulk.iter().map(|s| q(s, "ex:n", "7")));
+        }
+        assert!(shows(&query, name));
+        update(&server, &new, &[]);
+        // While what is hidden is worked out, reads are of the data before the write, and must
+        // not be kept for the data after it.
+        let until = Instant::now() + Duration::from_secs(60);
+        // Lists and counts that are kept per version of the data.
+        let quick: Vec<Request> = had
+            .iter()
+            .filter(|r| {
+                ["/facets/Feature", "/classes", "/collections"]
+                    .iter()
+                    .any(|e| r.1.ends_with(e))
+            })
+            .cloned()
+            .collect();
+        while shows(&query, name) {
+            assert!(Instant::now() < until, "queries never see the write");
+            if many {
+                showing(&quick, name);
+            }
+        }
+        let after: Vec<String> = showing(&had, name)
+            .iter()
+            .map(|r| format!("{} {}", r.0, decoded(&r.1)))
+            .collect();
+        assert!(
+            after.is_empty(),
+            "{name}: {} answers of {} still have it:\n{}",
+            after.len(),
+            had.len(),
+            after.join("\n")
+        );
+    }
+}

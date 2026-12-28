@@ -99,10 +99,7 @@ impl Near<'_> {
             at: timeout.map(|t| Instant::now() + t),
             view,
         };
-        let generation = || match entry.engine.store() {
-            tripletrail::store::Dataset::TripleTrail(store) => Some(store.generation()),
-            _ => None,
-        };
+        let generation = || view.generation(entry);
         let Some(before) = generation() else {
             return self.find(entry, view, &end).map(Arc::new);
         };

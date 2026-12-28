@@ -420,7 +420,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   predicate, a subquery or `SERVICE`. An index is made whole instead after a bulk load, a
   commit of more quads, a write of a blank node or of `rdfs:subClassOf` and the like, or when
   half of the features changed. Other filtered counts are always counted on the data
-  as it is.
+  as it is. All this is for callers without row rules or hidden properties. For those who have
+  them, counts, features, collections, queryables and styles are made for the data after the
+  write, as their rules apply to it, while they wait: they never get `"stale": true`.
   `--no-warm-up`
   (`TRIPLETRAIL_NO_WARM_UP`) leaves all of them to the first query or map request that needs them. A dataset that is not on
   TripleTrail's store keeps no such caches and is skipped.
@@ -3385,7 +3387,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   write after about one compute of its own rules, however many other rule sets are computed
   after the same write, and after about two while writes keep coming (one such compute per
   rule set runs at a time, and one more follows when the data moved on meanwhile). Such a read does not see the write yet, and never sees what its rules
-  hide.
+  hide. What the server keeps for such callers (the map's counts, collections, class lists) is
+  kept for the version it was read from, and used for that version alone.
   A caller writing under row rules reads its own write: its hidden set is ready when the write
   returns. When the server attaches a dataset or reads its access configuration again, it
   starts computing the hidden sets of the anonymous caller and of each group of a policy with
@@ -5456,7 +5459,7 @@ reader's shapes, and a limited caller sees only what it can read.
   large one, which a dataset written to every few minutes would otherwise make the first
   visitor after each write wait for. On a small dataset they are made within that second; on
   a large one a class a write adds shows on a request after that. A change of the shapes shows
-  at once.
+  at once. A caller with row rules or hidden properties waits for the new ones each time.
   SHACL's own classes (`sh:NodeShape` and the like) and those of saved queries are left out, and the Records page opens
   on the first class with records.
 - `GET /{ds}/search/results?m=…` runs a search, given as JSON:
@@ -6369,7 +6372,8 @@ answers the same error at once. Other failures (a memory limit) are tried again 
   the map is warmed again for it, unfiltered counts, and those of a `bbox` alone (#501), are
   those of the data before the write, with `"stale": true` (on the answer, and on each
   collection's), as the warm-up above says; under other filters, the facets they do not
-  narrow are counted in the facet index of the data before it, marked the same way (#559). Filters work as on one collection: a
+  narrow are counted in the facet index of the data before it, marked the same way (#559); not
+  for a caller with row rules or hidden properties, who waits for the new counts. Filters work as on one collection: a
   bare `{key}=value` on each collection that has the facet, `{collection}.{key}=value` on that
   one only. A feature of two of the classes is counted in each.
 - Three filters apply to every collection, on the facets and on the tiles alike (#92), with
