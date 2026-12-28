@@ -82,6 +82,11 @@ version = "=0.2.5"
 [dependencies.rand]
 version = ">=0.8,<0.11"
 
+[dependencies.regex-automata]
+version = "0.4"
+default-features = false
+features = ["std", "syntax", "unicode", "hybrid", "perf-literal"]
+
 [dependencies.regex-syntax]
 version = "0.8"
 
