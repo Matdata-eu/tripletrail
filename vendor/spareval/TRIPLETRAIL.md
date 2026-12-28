@@ -207,6 +207,7 @@ version the rest of the workspace uses).
    such as `\w` take is estimated before it does. All patterns of requests, shapes and options go
    through this file. A match that may take long (`src/matching.rs`) is read with the lazy automaton
    of `regex-automata`, the library within `regex`, in steps that look at the query's token.
+   What that automaton can't read goes through the states of the same library's NFA here.
 36. **What a service holds counts on its query's total** (`src/eval.rs`): `CallingQuery` gives the
    total of the query that calls a service or a function on this thread, and a query that these
    make counts on it too.
