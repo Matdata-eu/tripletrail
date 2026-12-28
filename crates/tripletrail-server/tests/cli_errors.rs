@@ -529,4 +529,29 @@ fn a_store_of_oxigraph_is_told_apart_and_left_alone() {
         assert_eq!(std::fs::read_dir(&store).unwrap().count(), 4, "{args:?}");
         assert!(!dir.join("db").join("kg.networks").exists(), "{args:?}");
     }
+    // The directory of the datasets may be the store itself (#2607).
+    for args in [
+        &["serve", "--bind", "127.0.0.1:0", "--location", "db/kg"][..],
+        &["load", "--location", "db/kg", "a.nt"],
+        &["query", "--location", "db/kg", "--query", "ASK {}"],
+        &["store", "info", "--location", "db/kg"],
+    ] {
+        let stderr = tripletrail(&dir, args);
+        assert!(
+            stderr.contains("kg is a store of Oxigraph or pyoxigraph"),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(std::fs::read_dir(&store).unwrap().count(), 4, "{args:?}");
+    }
+    // Unless datasets were made in it before.
+    let load = |location: &str| {
+        let status = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .current_dir(&*dir)
+            .args(["load", "--location", location, "a.nt"])
+            .status();
+        assert!(status.unwrap().success(), "{location}");
+    };
+    load("new");
+    std::fs::rename(dir.join("new").join("ds"), store.join("ds")).unwrap();
+    load("db/kg");
 }
