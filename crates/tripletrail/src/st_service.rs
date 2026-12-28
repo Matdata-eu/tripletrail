@@ -23,8 +23,7 @@
 
 use oxigraph::model::{Literal, Term};
 use oxigraph::sparql::{
-    QueryEvaluationError, QueryResults, QuerySolution, QuerySolutionIter, ServiceHandler,
-    SparqlEvaluator, Variable,
+    QueryResults, QuerySolution, QuerySolutionIter, ServiceHandler, SparqlEvaluator, Variable,
 };
 use oxiri::Iri;
 use spargebra::algebra::GraphPattern;
@@ -337,7 +336,7 @@ impl ServiceHandler for StService {
     ) -> Result<QuerySolutionIter<'static>, StError> {
         // Everything the call does, so that no function can be left out: it stops with the
         // query, and what it makes counts against the query memory.
-        match held::within_limits(self.cancellation.as_ref(), || self.answer(pattern)) {
+        match held::answer_within_limits(self.cancellation.as_ref(), || self.answer(pattern)) {
             Ok(answer) => answer,
             Err(Ended::Cancelled) => Err(StError::Cancelled),
             Err(Ended::Memory(limit)) => Err(StError::Memory(limit)),
@@ -347,7 +346,7 @@ impl ServiceHandler for StService {
 
 impl StService {
     /// The rows of a call.
-    fn answer(&self, pattern: &GraphPattern) -> Result<QuerySolutionIter<'static>, StError> {
+    fn answer(&self, pattern: &GraphPattern) -> Result<held::Answer, StError> {
         let mut triples = Vec::new();
         let mut subselects = Vec::new();
         collect(pattern, &mut triples, &mut subselects)?;
@@ -401,8 +400,6 @@ impl StService {
             None => (Vec::new(), Vec::new()),
         };
         let second = subselects.get(1).map(|p| self.rows(p, &held)).transpose()?;
-        // What the function makes counts next to the rows it was given.
-        cancel::hold(held.bytes());
         let early_text = |name: &str| -> Result<Option<String>, StError> {
             match params.get(name) {
                 None => Ok(None),
@@ -919,9 +916,6 @@ impl StService {
             .into_iter()
             .map(|r| QuerySolution::from((Arc::clone(&variables), r)))
             .collect();
-        Ok(QuerySolutionIter::new(
-            variables,
-            rows.into_iter().map(Ok::<_, QueryEvaluationError>),
-        ))
+        Ok((variables, rows))
     }
 }

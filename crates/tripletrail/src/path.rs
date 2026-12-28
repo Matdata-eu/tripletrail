@@ -41,8 +41,8 @@ use crate::window::{Value, collect, parameters, projected};
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{GraphName, GraphNameRef, Literal, NamedNode, NamedOrBlankNodeRef, Term};
 use oxigraph::sparql::{
-    CancellationToken, QueryEvaluationError, QueryResults, QuerySolution, QuerySolutionIter,
-    ServiceHandler, SparqlEvaluator, Variable,
+    CancellationToken, QueryResults, QuerySolution, QuerySolutionIter, ServiceHandler,
+    SparqlEvaluator, Variable,
 };
 use oxiri::Iri;
 use spargebra::algebra::GraphPattern;
@@ -409,7 +409,8 @@ impl ServiceHandler for PathService {
         pattern: &GraphPattern,
         _base_iri: Option<&Iri<String>>,
     ) -> Result<QuerySolutionIter<'static>, PathError> {
-        match held::within_limits(self.cancellation.as_ref(), || self.answer_bound(pattern)) {
+        match held::answer_within_limits(self.cancellation.as_ref(), || self.answer_bound(pattern))
+        {
             Ok(answer) => answer,
             Err(Ended::Cancelled) => Err(PathError::Cancelled),
             Err(Ended::Memory(limit)) => Err(PathError::Memory(limit)),
@@ -419,10 +420,7 @@ impl ServiceHandler for PathService {
 
 impl PathService {
     /// The answers of the call in `pattern`, with the values of its variables.
-    fn answer_bound(
-        &self,
-        pattern: &GraphPattern,
-    ) -> Result<QuerySolutionIter<'static>, PathError> {
+    fn answer_bound(&self, pattern: &GraphPattern) -> Result<held::Answer, PathError> {
         // `path:source ?s` and `path:target ?t` with `?s`, `?t` bound by a `VALUES` block or a
         // sub-select in the pattern (the engine's bind join puts the values of the pattern
         // before the SERVICE there): one search from all of them, joined with their rows
@@ -444,24 +442,16 @@ impl PathService {
         let tables = Tables::new(tables);
         if tables.is_empty() {
             // No values: no paths, and no search.
-            return Ok(QuerySolutionIter::new(
-                tables.variables().into(),
-                std::iter::empty::<Result<QuerySolution, QueryEvaluationError>>(),
-            ));
+            return Ok((tables.variables().into(), Vec::new()));
         }
         let triples = bound::parameter_triples(&rest, &iris);
         let run = |constants: Vec<spargebra::term::TriplePattern>| {
-            let answers = self.answer(&GraphPattern::Join {
+            self.answer(&GraphPattern::Join {
                 left: Box::new(rest.clone()),
                 right: Box::new(GraphPattern::Bgp {
                     patterns: constants,
                 }),
-            })?;
-            let variables: Arc<[Variable]> = answers.variables().into();
-            let rows = answers
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| PathError::Input(Box::new(e)))?;
-            Ok::<_, PathError>((variables, rows))
+            })
         };
         let bound_one = |name: &str| {
             triples
@@ -500,10 +490,7 @@ impl PathService {
                 tables.join(&vars, rows)
             }
         };
-        Ok(QuerySolutionIter::new(
-            variables,
-            rows.into_iter().map(Ok::<_, QueryEvaluationError>),
-        ))
+        Ok((variables, rows))
     }
 }
 
@@ -533,7 +520,7 @@ impl PathService {
         Ok(Table { variables, rows })
     }
 
-    fn answer(&self, pattern: &GraphPattern) -> Result<QuerySolutionIter<'static>, PathError> {
+    fn answer(&self, pattern: &GraphPattern) -> Result<held::Answer, PathError> {
         let mut triples = Vec::new();
         let mut subselects = Vec::new();
         collect(pattern, &mut triples, &mut subselects, "path").map_err(PathError::Request)?;
@@ -1154,7 +1141,7 @@ fn reversed(next: &HashMap<Term, Next>, direction: Direction) -> HashMap<Term, N
 }
 
 /// The result rows: per edge when an output is per edge, else per path.
-fn rows(found: Found, outputs: &[(Output, Variable)]) -> QuerySolutionIter<'static> {
+fn rows(found: Found, outputs: &[(Output, Variable)]) -> held::Answer {
     let per_edge = outputs
         .iter()
         .any(|(o, _)| matches!(o, Output::Step | Output::From | Output::Edge | Output::To));
@@ -1196,8 +1183,5 @@ fn rows(found: Found, outputs: &[(Output, Variable)]) -> QuerySolutionIter<'stat
             row(id, start, end, p.len(), None);
         }
     }
-    QuerySolutionIter::new(
-        variables,
-        solutions.into_iter().map(Ok::<_, QueryEvaluationError>),
-    )
+    (variables, solutions)
 }

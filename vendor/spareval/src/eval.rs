@@ -2340,9 +2340,11 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
             Term::NamedNode(service_name) => service_name,
             term => return Err(QueryEvaluationError::InvalidServiceName(term)),
         };
-        let iter =
+        // tripletrail: what the service holds counts on this query's total.
+        let iter = with_custom_function_call(Some(&self.dataset.cancellation_token), || {
             self.service_handler
-                .handle(&service_name, graph_pattern, self.base_iri.as_deref())?;
+                .handle(&service_name, graph_pattern, self.base_iri.as_deref())
+        })?;
         Ok(encode_bindings(self.dataset.clone(), variables, iter))
     }
 
@@ -6769,8 +6771,11 @@ struct Flag {
 #[derive(Default)]
 struct QueryState {
     /// The bytes the operators of the query hold together, counted against the limit as one
-    /// total (#874).
-    held: atomic::AtomicUsize,
+    /// total (#874). A query that a service or a function of another one makes counts on the
+    /// total of that one.
+    held: Arc<atomic::AtomicUsize>,
+    /// The part of `held` that is kept until this query ends.
+    kept: atomic::AtomicUsize,
     /// The limit that a value of this query was past ([`CancellationToken::fits`]), 0 while
     /// there was none.
     too_long: atomic::AtomicUsize,
@@ -6781,6 +6786,26 @@ struct QueryState {
     error: Mutex<Option<QueryEvaluationError>>,
     /// The hashes of the long texts counted in `held`.
     texts: Mutex<FxHashSet<u64>>,
+}
+
+impl QueryState {
+    fn with_total(held: Arc<atomic::AtomicUsize>) -> Self {
+        let mut state = Self::default();
+        state.held = held;
+        state
+    }
+
+    /// Counts `bytes` until the query ends; the total.
+    fn keep(&self, bytes: usize) -> usize {
+        self.kept.fetch_add(bytes, atomic::Ordering::Relaxed);
+        self.held.fetch_add(bytes, atomic::Ordering::Relaxed) + bytes
+    }
+}
+
+impl Drop for QueryState {
+    fn drop(&mut self) {
+        self.held.fetch_sub(*self.kept.get_mut(), atomic::Ordering::Relaxed);
+    }
 }
 
 impl CancellationToken {
@@ -6817,11 +6842,14 @@ impl CancellationToken {
     }
 
     /// tripletrail (#874): this token with a total of held bytes of its own, for one query: an
-    /// engine's token may be shared by queries that run at the same time.
+    /// engine's token may be shared by queries that run at the same time. One made by a service
+    /// or a function counts on the total of the query that calls it.
     #[must_use]
     fn for_query(&self) -> Self {
         Self {
-            query: Arc::default(),
+            query: Arc::new(QueryState::with_total(
+                CallingQuery::of_thread().held_bytes(),
+            )),
             ..self.clone()
         }
     }
@@ -6924,7 +6952,7 @@ impl CancellationToken {
     /// which ends it.
     pub(crate) fn keep_bytes(&self, bytes: usize) {
         let limit = memory_limit(self);
-        if limit != 0 && self.query.held.fetch_add(bytes, atomic::Ordering::Relaxed) + bytes > limit {
+        if limit != 0 && self.query.keep(bytes) > limit {
             self.fail(QueryEvaluationError::MemoryLimit(limit));
         }
     }
@@ -6957,7 +6985,7 @@ impl CancellationToken {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(hash);
-        if new && self.query.held.fetch_add(text.len(), atomic::Ordering::Relaxed) + text.len() > limit {
+        if new && self.query.keep(text.len()) > limit {
             return Err(QueryEvaluationError::MemoryLimit(limit));
         }
         Ok(())
@@ -7022,6 +7050,34 @@ thread_local! {
     /// tripletrail (#186): the cancellation token of the query whose custom function runs on
     /// this thread, set by [`with_custom_function_call`].
     static CALL_TOKEN: Cell<Option<CancellationToken>> = const { Cell::new(None) };
+}
+
+/// tripletrail: the query that is calling a custom function or a service on this thread, if
+/// any: to count what the call holds on the query's total, and to take along to other threads.
+#[derive(Clone)]
+pub struct CallingQuery(Option<CancellationToken>);
+
+impl CallingQuery {
+    pub fn of_thread() -> Self {
+        Self(CALL_TOKEN.with(|t| {
+            let token = t.take();
+            t.set(token.clone());
+            token
+        }))
+    }
+
+    /// Runs `f` as part of the call.
+    pub fn scope<R>(&self, f: impl FnOnce() -> R) -> R {
+        with_custom_function_call(self.0.as_ref(), f)
+    }
+
+    /// The bytes that the query holds, as one total: who adds to it takes the same off again.
+    /// Outside a call, a new total.
+    pub fn held_bytes(&self) -> Arc<atomic::AtomicUsize> {
+        self.0
+            .as_ref()
+            .map_or_else(Arc::default, |token| Arc::clone(&token.query.held))
+    }
 }
 
 /// tripletrail (#186): whether the query that is calling a custom function on this thread has

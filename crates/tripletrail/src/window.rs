@@ -39,8 +39,7 @@ use crate::statagg::{self, Number};
 use oxigraph::model::vocab::xsd;
 use oxigraph::model::{Literal, Term};
 use oxigraph::sparql::{
-    QueryEvaluationError, QueryResults, QuerySolution, QuerySolutionIter, ServiceHandler,
-    SparqlEvaluator, Variable,
+    QueryResults, QuerySolution, QuerySolutionIter, ServiceHandler, SparqlEvaluator, Variable,
 };
 use oxiri::Iri;
 use oxsdatatypes::Decimal;
@@ -487,10 +486,8 @@ impl ServiceHandler for WindowService {
                 QuerySolution::from((Arc::clone(&variables), row))
             })
             .collect();
-        Ok(QuerySolutionIter::new(
-            variables,
-            solutions.into_iter().map(Ok::<_, QueryEvaluationError>),
-        ))
+        held.hand_over(variables, solutions)
+            .map_err(|e| WindowError::Input(Box::new(e)))
     }
 }
 
