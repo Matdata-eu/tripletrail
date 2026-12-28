@@ -5,8 +5,67 @@ use regex::{Regex, RegexBuilder};
 use regex_syntax::ast::{self, Ast, parse::ParserBuilder};
 use std::borrow::Cow;
 
-/// The most memory that a compiled pattern of a query may take, in bytes.
-const REGEX_SIZE_LIMIT: usize = 1_000_000;
+/// The most memory that a compiled pattern may take, in bytes, where it is not counted or is
+/// compiled more than once in a query.
+pub(crate) const REGEX_SIZE_LIMIT: usize = 1_000_000;
+/// The most that one of a query may take in the evaluator, which counts it (#2608): the
+/// same as for `sh:pattern`.
+pub(crate) const QUERY_SIZE_LIMIT: usize = 10 << 20;
+
+/// The most that the bytes of a pattern past [`REGEX_SIZE_LIMIT`] and those of a text may be
+/// multiplied: matching may go through all of the pattern at each character, and doesn't stop
+/// with the query.
+const MOST_MATCHING: usize = 32 << 30;
+
+/// A compiled pattern of a query.
+#[derive(Clone)]
+pub(crate) struct QueryPattern {
+    regex: Regex,
+    /// Its size, for one past [`REGEX_SIZE_LIMIT`].
+    large: Option<usize>,
+}
+
+impl QueryPattern {
+    /// The regular expression, to match `text`; an error when that may take too long.
+    pub(crate) fn matching(&self, text: &str) -> Result<&Regex, String> {
+        match self.large {
+            Some(size) if size.saturating_mul(text.len()) > MOST_MATCHING => Err(format!(
+                "with one of {size} bytes when compiled, a text may have {} bytes, not {}",
+                MOST_MATCHING / size,
+                text.len()
+            )),
+            _ => Ok(&self.regex),
+        }
+    }
+}
+
+impl From<Regex> for QueryPattern {
+    fn from(regex: Regex) -> Self {
+        Self { regex, large: None }
+    }
+}
+
+/// Why a pattern isn't compiled.
+pub(crate) enum Fault {
+    /// It is no regular expression of XPath, or one that Rust's library doesn't know.
+    Wrong(String),
+    /// It is past a limit.
+    TooLarge(String),
+}
+
+impl From<String> for Fault {
+    fn from(error: String) -> Self {
+        Self::Wrong(error)
+    }
+}
+
+impl From<Fault> for String {
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::Wrong(error) | Fault::TooLarge(error) => error,
+        }
+    }
+}
 
 /// The longest pattern, in bytes, as written and as written out for Rust: the library's own limit
 /// only counts what it is compiled to, and reading a pattern takes hundreds of times its length.
@@ -62,17 +121,17 @@ fn class_bytes(name: Option<char>, within: bool) -> usize {
     }
 }
 
-fn too_long() -> String {
-    format!(
+fn too_long() -> Fault {
+    Fault::TooLarge(format!(
         "the pattern is too long: it may have {LONGEST_PATTERN} bytes, with \\i and \\c written out"
-    )
+    ))
 }
 
 /// `pattern` with what XPath writes otherwise than Rust: `\i` and `\c`, the characters of XML
 /// names; `[a-z-[aeiou]]`, which leaves out; `&&` and `~~`, which are no operators; and with the
 /// flag `x` (`spaced`), `#`, which starts no comment, and spaces in brackets, which count. Not
 /// one that is too long. Also what its classes take ([`MOST_CLASSES`]).
-fn rust_pattern(pattern: &str, spaced: bool) -> Result<(Cow<'_, str>, usize), String> {
+fn rust_pattern(pattern: &str, spaced: bool) -> Result<(Cow<'_, str>, usize), Fault> {
     if pattern.len() > LONGEST_PATTERN {
         return Err(too_long());
     }
@@ -105,7 +164,9 @@ fn rust_pattern(pattern: &str, spaced: bool) -> Result<(Cow<'_, str>, usize), St
                     out.extend(next);
                     classes += class_bytes(next, brackets > 0);
                     if classes > MOST_CLASSES {
-                        return Err("the pattern has too many large classes".to_owned());
+                        return Err(Fault::TooLarge(
+                            "the pattern has too many large classes".to_owned(),
+                        ));
                     }
                 }
             },
@@ -136,7 +197,7 @@ fn rust_pattern(pattern: &str, spaced: bool) -> Result<(Cow<'_, str>, usize), St
 /// The characters that the library goes through to ignore the case of `pattern`, a Rust one, with
 /// the flags `i` (`ignores`) and `x` (`spaced`), or with one of its own such as `(?i)`; 0 when it
 /// does not ignore case. An error when they are too many.
-fn folded(pattern: &str, ignores: bool, spaced: bool) -> Result<usize, String> {
+fn folded(pattern: &str, ignores: bool, spaced: bool) -> Result<usize, Fault> {
     if !(ignores || pattern.contains('(') && pattern.contains('?'))
         || !(pattern.contains('[') || pattern.contains(r"\p") || pattern.contains(r"\P"))
     {
@@ -163,7 +224,9 @@ fn folded(pattern: &str, ignores: bool, spaced: bool) -> Result<usize, String> {
         return Ok(0);
     }
     if total > MOST_FOLDED {
-        return Err("the pattern has too many large classes to ignore the case of".to_owned());
+        return Err(Fault::TooLarge(
+            "the pattern has too many large classes to ignore the case of".to_owned(),
+        ));
     }
     Ok(total)
 }
@@ -332,29 +395,50 @@ pub fn compile_kept_pattern(
     flags: Option<&str>,
     limit: usize,
 ) -> Result<(Regex, usize), String> {
+    let (regex, size, read) = compile_counted(pattern, flags, limit, limit / 256)?;
+    Ok((regex, size.max(read)))
+}
+
+/// [`compile_kept_pattern`] for a pattern of a query. A small one counts for what it takes
+/// whatever the limit is, as a query may have thousands.
+pub(crate) fn compile_query_pattern(
+    pattern: &str,
+    flags: Option<&str>,
+    limit: usize,
+) -> Result<(QueryPattern, usize), Fault> {
+    let (regex, size, read) = compile_counted(pattern, flags, limit, REGEX_SIZE_LIMIT / 256)?;
+    let large = (size > REGEX_SIZE_LIMIT).then_some(size);
+    Ok((QueryPattern { regex, large }, size.max(read)))
+}
+
+/// The pattern, the most bytes that it takes compiled, to a factor of four, and those that reading
+/// it takes.
+fn compile_counted(
+    pattern: &str,
+    flags: Option<&str>,
+    limit: usize,
+    first: usize,
+) -> Result<(Regex, usize, usize), Fault> {
     let (mut builder, read) = builder(pattern, flags)?;
     // Each try reads the pattern again.
-    let mut bytes = (limit / 256).max(read).max(1);
+    let mut bytes = first.max(read).max(1);
     loop {
         bytes = bytes.min(limit);
         match builder.size_limit(bytes).build() {
-            Ok(regex) => return Ok((regex, bytes.max(read))),
+            Ok(regex) => return Ok((regex, bytes, read)),
             Err(regex::Error::CompiledTooBig(_)) if bytes < limit => bytes *= 4,
-            Err(e) => return Err(e.to_string()),
+            Err(regex::Error::CompiledTooBig(_)) => {
+                return Err(Fault::TooLarge(format!(
+                    "the pattern takes more than {limit} bytes when compiled"
+                )));
+            }
+            Err(e) => return Err(e.to_string().into()),
         }
     }
 }
 
-/// [`compile_kept_pattern`] for a pattern of a query.
-pub(crate) fn compile_query_pattern(
-    pattern: &str,
-    flags: Option<&str>,
-) -> Result<(Regex, usize), String> {
-    compile_kept_pattern(pattern, flags, REGEX_SIZE_LIMIT)
-}
-
 /// The builder of `pattern`, and what reading it takes, in bytes.
-fn builder(pattern: &str, flags: Option<&str>) -> Result<(RegexBuilder, usize), String> {
+fn builder(pattern: &str, flags: Option<&str>) -> Result<(RegexBuilder, usize), Fault> {
     let flags = flags.unwrap_or_default();
     // With `q` the pattern is a text, and `x` has no effect.
     let quoted = flags.contains('q');
@@ -380,7 +464,7 @@ fn builder(pattern: &str, flags: Option<&str>) -> Result<(RegexBuilder, usize), 
             'm' => builder.multi_line(true),
             'i' => builder.case_insensitive(true),
             'x' | 'q' => &mut builder,
-            _ => return Err(format!("unsupported flags {flags:?}")),
+            _ => return Err(format!("unsupported flags {flags:?}").into()),
         };
     }
     Ok((builder, read))

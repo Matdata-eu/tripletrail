@@ -42,7 +42,10 @@ the pattern in the message.
 A pattern may have 250,000 bytes, with `\i` and `\c` written out as the ranges they stand for, and
 about 3,000 classes such as `\W` or `\p{L}`. The patterns of one shapes graph take 200 MB at most
 when compiled.
-SPARQL's `REGEX` and `REPLACE` read their patterns the same way, up to 1 MB when compiled.
+SPARQL's `REGEX` and `REPLACE` read their patterns the same way, up to 10 MB when compiled:
+`^\w{1,100}$` takes about 5 MB. A pattern past one of these limits is an error (`400`) that says
+which, and one past 1 MB only takes short texts, of a few thousand characters at least. A pattern
+with a fault gives no value, as SPARQL has it.
 
 A `LIMIT` or `OFFSET` in the SPARQL of a shape counts the rows of one focus node (#1860), in a
 SPARQL-based constraint, a SPARQL validator and a rule: `ORDER BY ?value LIMIT 1` reports the
