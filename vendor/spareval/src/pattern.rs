@@ -1,6 +1,7 @@
 //! tripletrail: XPath's regular expressions (`REGEX`, `REPLACE`, `sh:pattern`) with Rust's `regex`
 //! (#2562, #2567).
 
+use crate::matching::Pattern;
 use regex::{Regex, RegexBuilder};
 use regex_syntax::ast::{self, Ast, parse::ParserBuilder};
 use std::borrow::Cow;
@@ -11,39 +12,6 @@ pub(crate) const REGEX_SIZE_LIMIT: usize = 1_000_000;
 /// The most that one of a query may take in the evaluator, which counts it (#2608): the
 /// same as for `sh:pattern`.
 pub(crate) const QUERY_SIZE_LIMIT: usize = 10 << 20;
-
-/// The most that the bytes of a pattern past [`REGEX_SIZE_LIMIT`] and those of a text may be
-/// multiplied: matching may go through all of the pattern at each character, and doesn't stop
-/// with the query.
-const MOST_MATCHING: usize = 32 << 30;
-
-/// A compiled pattern of a query.
-#[derive(Clone)]
-pub(crate) struct QueryPattern {
-    regex: Regex,
-    /// Its size, for one past [`REGEX_SIZE_LIMIT`].
-    large: Option<usize>,
-}
-
-impl QueryPattern {
-    /// The regular expression, to match `text`; an error when that may take too long.
-    pub(crate) fn matching(&self, text: &str) -> Result<&Regex, String> {
-        match self.large {
-            Some(size) if size.saturating_mul(text.len()) > MOST_MATCHING => Err(format!(
-                "with one of {size} bytes when compiled, a text may have {} bytes, not {}",
-                MOST_MATCHING / size,
-                text.len()
-            )),
-            _ => Ok(&self.regex),
-        }
-    }
-}
-
-impl From<Regex> for QueryPattern {
-    fn from(regex: Regex) -> Self {
-        Self { regex, large: None }
-    }
-}
 
 /// Why a pattern isn't compiled.
 pub(crate) enum Fault {
@@ -360,10 +328,10 @@ pub fn is_quick_pattern(pattern: &str, flags: Option<&str>) -> bool {
 
 const QUICK_TO_READ: usize = 1 << 20;
 
-/// [`compile_pattern`] of a pattern that [`is_quick_pattern`].
-pub fn compile_quick_pattern(pattern: &str, flags: Option<&str>) -> Result<Regex, String> {
+/// A pattern that [`is_quick_pattern`], of at most [`REGEX_SIZE_LIMIT`].
+pub fn compile_quick_pattern(pattern: &str, flags: Option<&str>) -> Result<Pattern, String> {
     if is_quick_pattern(pattern, flags) {
-        compile_pattern(pattern, flags)
+        Ok(compile_query_pattern(pattern, flags, REGEX_SIZE_LIMIT)?.0)
     } else {
         Err("the pattern takes too long to read".to_owned())
     }
@@ -394,9 +362,10 @@ pub fn compile_kept_pattern(
     pattern: &str,
     flags: Option<&str>,
     limit: usize,
-) -> Result<(Regex, usize), String> {
+) -> Result<(Pattern, usize), String> {
     let (regex, size, read) = compile_counted(pattern, flags, limit, limit / 256)?;
-    Ok((regex, size.max(read)))
+    let pattern = Pattern::new(regex, size, flags.unwrap_or_default());
+    Ok((pattern, size.max(read)))
 }
 
 /// [`compile_kept_pattern`] for a pattern of a query. A small one counts for what it takes
@@ -405,10 +374,10 @@ pub(crate) fn compile_query_pattern(
     pattern: &str,
     flags: Option<&str>,
     limit: usize,
-) -> Result<(QueryPattern, usize), Fault> {
+) -> Result<(Pattern, usize), Fault> {
     let (regex, size, read) = compile_counted(pattern, flags, limit, REGEX_SIZE_LIMIT / 256)?;
-    let large = (size > REGEX_SIZE_LIMIT).then_some(size);
-    Ok((QueryPattern { regex, large }, size.max(read)))
+    let pattern = Pattern::new(regex, size, flags.unwrap_or_default());
+    Ok((pattern, size.max(read)))
 }
 
 /// The pattern, the most bytes that it takes compiled, to a factor of four, and those that reading
