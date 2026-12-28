@@ -442,7 +442,8 @@ of each feature up to date for the features the write could have changed only, s
 small write to one graph a new box is counted on the new data within seconds. Once that
 warm-up is over, the counts from before the write are answered no more, even for a
 collection it ran out of time for: those are counted on the new data while the visitor
-waits. `--no-warm-up` leaves it all to the first visitor:
+waits. A caller with [row rules or hidden properties](12-access-control.md) always waits for
+the new data: that caller gets nothing kept from before a write. `--no-warm-up` leaves it all to the first visitor:
 
 <!-- test: run -->
 ```sh
