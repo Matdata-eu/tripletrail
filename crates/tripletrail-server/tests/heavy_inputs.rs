@@ -824,17 +824,26 @@ fn arguments(geometry: bool, n: usize) -> Vec<Vec<String>> {
 const OWN_INPUTS: &[(&str, &[&str])] = &[
     (
         "tan sqrt sin log log10 exp exp10 cos atan asin acos abs ceiling floor round round-half-to-even \
-      numeric-unary-minus numeric-unary-plus codepoints-to-string",
+      numeric-unary-minus numeric-unary-plus codepoints-to-string cbrt cosh expm1 getExponent log1p \
+      nextDown nextUp rint signum sinh tanh toDegrees toRadians ulp",
         &["0.5", "65"],
     ),
     (
         "pow atan2 numeric-add numeric-subtract numeric-multiply numeric-divide numeric-mod \
-      numeric-integer-divide numeric-equal numeric-less-than numeric-greater-than",
+      numeric-integer-divide numeric-equal numeric-less-than numeric-greater-than copySign floorDiv \
+      floorMod hypot IEEEremainder max min mod nextAfter scalb",
         &["2.5 , 100000"],
+    ),
+    (
+        "IEEEremainder scalb",
+        &["1e-300 , 2000000000", "1e300 , -2000000000"],
     ),
     ("round-half-to-even", &["2.5 , 1000000"]),
     ("round", &["2.5 , 1000000"]),
-    ("format-number", &["1e300 , '#,##0.00'", "1 , ⟦words⟧"]),
+    (
+        "format-number decimalFormat",
+        &["1e300 , '#,##0.00'", "1 , ⟦words⟧"],
+    ),
     ("format-integer", &["1000000 , 'w'", "1 , ⟦words⟧"]),
     ("matches", &["words , '(a|b|ab)*c'", "words , words2"]),
     (
@@ -861,8 +870,21 @@ const OWN_INPUTS: &[(&str, &[&str])] = &[
     ),
     (
         "years-from-duration months-from-duration days-from-duration hours-from-duration \
-      minutes-from-duration seconds-from-duration",
+      minutes-from-duration seconds-from-duration millis-from-duration",
         &["'P1Y2M3DT4H5M6S'^^xsd:duration"],
+    ),
+    (
+        "asWeeks asDays asHours asMinutes asSeconds asMillis",
+        &["'P30DT4H5M6S'^^xsd:duration"],
+    ),
+    ("timeMillis", &["NOW()"]),
+    (
+        "cast",
+        &[
+            "words , xsd:string",
+            "digits , xsd:integer",
+            "words , <urn:t>",
+        ],
     ),
     (
         "dateTime",
@@ -891,7 +913,8 @@ const OWN_INPUTS: &[(&str, &[&str])] = &[
         &["'2020-02-03T00:00:00Z'^^xsd:dateTime , NOW()"],
     ),
     (
-        "yearsBetween monthsBetween daysBetween",
+        "yearsBetween monthsBetween daysBetween weeksBetween hoursBetween minutesBetween \
+      secondsBetween millisBetween",
         &["'2020-02-03T00:00:00Z'^^xsd:dateTime , NOW()"],
     ),
     ("tt:periodStart tt:periodEnd tt:periodDuration", &["PERIOD"]),
@@ -1067,7 +1090,7 @@ const LAST_INPUTS: &[(&str, &[&str])] = &[
     ),
 ];
 /// Takes no argument, or only ends the query.
-const NO_ARGUMENTS: [&str; 7] = [
+const NO_ARGUMENTS: [&str; 10] = [
     "now",
     "ns/bnode",
     "pi",
@@ -1075,6 +1098,9 @@ const NO_ARGUMENTS: [&str; 7] = [
     "implicit-timezone",
     "error",
     "e",
+    "currentTimeMillis",
+    "generateUUID",
+    "random",
 ];
 const PERIOD: &str = "tt:period('2020-02-03T00:00:00Z'^^xsd:dateTime, NOW())";
 
