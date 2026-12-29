@@ -736,7 +736,8 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .access-group legend { font-weight: 600; font-size: 13px; }
 .access-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
 .access-num { text-align: right; font-variant-numeric: tabular-nums; }
-#page-access table.grid { margin: 16px 0; }
+#page-access table.grid, #page-access .table-wrap { margin: 16px 0; }
+#page-access .table-wrap table.grid { margin: 0; }
 #page-access caption { text-align: left; font-weight: 600; padding: 4px 0; }
 #page-access .grid tbody th { text-transform: none; letter-spacing: 0; font-size: 13px; font-weight: 500; color: var(--text); white-space: normal; border-bottom: 1px solid var(--border); }
 #page-access .grid tbody th .muted { font-family: var(--mono); font-weight: 400; }
@@ -913,6 +914,14 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-tabs.sb-off, .sb-facets.sb-off > :not(.sb-facets-note) { opacity: .5; }
 .sb-facets-note { margin: 0 0 8px; }
 @media (max-width: 600px) { .sb-value { width: 100%; } .sb-word { min-width: 0; } }
+/* On a phone the search text has the first line, and Words · Meaning and its settings the second,
+   at its end: the settings open to the left (#2620). */
+@media (max-width: 479px) {
+  .sb-searchbox { flex-wrap: wrap; }
+  .sb-searchbox:has(> .sb-mode:not([hidden])) > .sb-q { flex-basis: 100%; }
+  .sb-mode { margin: 2px 0 4px auto; }
+  .sb-meaning-body { width: min(340px, calc(100vw - 48px)); }
+}
 
 /* Explore (#226): the graph beside a side panel. */
 .page-explore { display: flex; flex-direction: column; gap: 8px; }

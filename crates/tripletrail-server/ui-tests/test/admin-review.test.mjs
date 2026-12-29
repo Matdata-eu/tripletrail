@@ -146,3 +146,26 @@ test("on a dataset closed to anonymous callers the Search page is answered in fu
   await page.waitForFunction(() => /maxSpeed/.test(document.querySelector("#sb-map-page").getAttribute("href")));
   assert.deepEqual(refused, []);
 });
+
+test("on a phone, the Access page's tables scroll by themselves, by touch and by keyboard (#2621)", async (t) => {
+  const { page } = await open(t, "admin-secret");
+  const wider = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  for (const width of [360, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(base + "/$/ui/access");
+    await table(page, "Groups").waitFor();
+    assert.equal(await wider(), 0, `at ${width} px`);
+    for (const [name, role, button] of [["API keys", "button", /^Revoke/], ["Datasets", "link", "Edit access"]]) {
+      const frame = page.getByRole("region", { name, exact: true });
+      const last = frame.getByRole(role, { name: button }).last();
+      const inside = () => last.evaluate((b) => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; });
+      assert.equal(await inside(), false, `${name} fits ${width} px: this test needs a wider table`);
+      await frame.focus();
+      await page.keyboard.press("ArrowRight");
+      await page.waitForFunction((n) => document.querySelector(`#page-access [aria-label="${n}"]`).scrollLeft > 0, name);
+      await frame.evaluate((f) => { f.scrollLeft = f.scrollWidth; });
+      assert.equal(await inside(), true, `${name}: the row's button at ${width} px`);
+      assert.equal(await wider(), 0, `at ${width} px`);
+    }
+  }
+});
