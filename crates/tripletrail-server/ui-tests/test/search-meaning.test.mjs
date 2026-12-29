@@ -195,3 +195,23 @@ test("Meaning stays hidden in the tools app for a dataset without vectors (#1354
   await count(page).filter({ hasText: "of 12 Section" }).waitFor();
   assert.equal(await page.getByRole("radiogroup", { name: "Search by" }).isVisible(), false);
 });
+
+test("on a phone, Words, Meaning and the settings are inside the window (#2620)", async (t) => {
+  const page = await open(t);
+  /** How far the page is wider than the window, and whether each of `of` is inside it. */
+  const fits = (...of) => page.evaluate((of) => [document.documentElement.scrollWidth - innerWidth, ...of.map((s) => {
+    const r = document.querySelector(s).getBoundingClientRect();
+    return r.width > 0 && r.left >= 0 && r.right <= innerWidth;
+  })], of);
+  for (const width of [360, 390]) for (const path of ["/$/ui/search/ds", "/~/ds/search"]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(base + path);
+    await page.getByRole("radiogroup", { name: "Search by" }).waitFor();
+    await count(page).filter({ hasText: "of 12 Section" }).waitFor();
+    const where = `${path} at ${width} px`;
+    const box = ["#sb-q", "#sb-mode [data-mode=words]", "#sb-mode [data-mode=meaning]", "#sb-meaning-set summary"];
+    assert.deepEqual(await fits(...box), [0, true, true, true, true], where);
+    await page.locator("#sb-meaning-set summary").click();
+    assert.deepEqual(await fits(".sb-meaning-body"), [0, true], "the settings, " + where);
+  }
+});

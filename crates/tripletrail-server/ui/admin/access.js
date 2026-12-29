@@ -48,10 +48,13 @@ window.TripleTrailAccess = (function () {
   /** Whether an answer is a proposal (auth.review, #207): the change waits for another admin. */
   const proposed = (r) => r && typeof r === "object" && r.status === "pending" && r.proposal != null;
   const PROPOSED = "Proposed: another admin approves it under Proposals on the Access page.";
+  // In a frame that scrolls sideways by itself, also with the arrow keys, where the window is
+  // narrower than the table (#2621).
   const table = (caption, head, rows) =>
-    el("table", { class: "grid" }, el("caption", {}, caption),
-      el("thead", {}, el("tr", {}, head.map((h) => el("th", { scope: "col" }, h)))),
-      el("tbody", {}, rows));
+    el("div", { class: "table-wrap", tabindex: "0", role: "region", "aria-label": caption },
+      el("table", { class: "grid" }, el("caption", {}, caption),
+        el("thead", {}, el("tr", {}, head.map((h) => el("th", { scope: "col" }, h)))),
+        el("tbody", {}, rows)));
 
   // ---------- overview ----------
   async function overview() {
