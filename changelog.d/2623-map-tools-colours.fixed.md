@@ -1,0 +1,1 @@
+- Map tools (#2623): in the dark theme, the ruler button can be seen while its panel is open.
