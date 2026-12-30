@@ -615,7 +615,20 @@ const CALLERS: [(&str, &str, &str); 2] = [
 struct Running {
     base: String,
     engine: Engine,
+    handle: Handle,
+    serving: Option<std::thread::JoinHandle<()>>,
     _dir: tripletrail_testdir::TestDir,
+}
+
+/// Each seed starts four servers. One that is not stopped keeps its data, its indexes and its
+/// threads until the process ends, and a night asks hundreds of seeds.
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.handle.stop();
+        if let Some(serving) = self.serving.take() {
+            let _ = serving.join();
+        }
+    }
 }
 
 /// A server with `quads` (loaded in their order) and `policies`; key `w` may write everything.
@@ -670,10 +683,13 @@ fn serve(name: &str, quads: &[Quad], policies: &str, union: bool, together: bool
     let server = Server::bind("127.0.0.1:0", [("ds".to_owned(), engine)], options)
         .unwrap_or_else(|e| panic!("{e}\n{policies}"));
     let base = format!("http://{}", server.address());
-    server.spawn();
+    let handle = server.handle();
+    let serving = std::thread::spawn(move || server.run_until_stopped());
     Running {
         base,
         engine: kept,
+        handle,
+        serving: Some(serving),
         _dir: dir,
     }
 }
