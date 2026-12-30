@@ -615,7 +615,20 @@ const CALLERS: [(&str, &str, &str); 2] = [
 struct Running {
     base: String,
     engine: Engine,
+    handle: Handle,
+    serving: Option<std::thread::JoinHandle<()>>,
     _dir: tripletrail_testdir::TestDir,
+}
+
+/// Each seed starts four servers. One that is not stopped keeps its data, its indexes and its
+/// threads until the process ends, and a night asks hundreds of seeds.
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.handle.stop();
+        if let Some(serving) = self.serving.take() {
+            let _ = serving.join();
+        }
+    }
 }
 
 /// A server with `quads` (loaded in their order) and `policies`; key `w` may write everything.
@@ -670,10 +683,13 @@ fn serve(name: &str, quads: &[Quad], policies: &str, union: bool, together: bool
     let server = Server::bind("127.0.0.1:0", [("ds".to_owned(), engine)], options)
         .unwrap_or_else(|e| panic!("{e}\n{policies}"));
     let base = format!("http://{}", server.address());
-    server.spawn();
+    let handle = server.handle();
+    let serving = std::thread::spawn(move || server.run_until_stopped());
     Running {
         base,
         engine: kept,
+        handle,
+        serving: Some(serving),
         _dir: dir,
     }
 }
@@ -805,6 +821,10 @@ fn says_more(
             Value::Null => {}
             v => {
                 let text = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+                let text = match key {
+                    "href" => goes_to(&text),
+                    _ => text,
+                };
                 out.insert(format!("{key}: {v}"), value(&text));
             }
         }
@@ -833,10 +853,11 @@ fn says_more(
                 let (tag, shown) = piece.split_once('>').unwrap_or(("", piece));
                 let link = tag.strip_prefix("a href=\"");
                 let link = link.map(|l| l.split('"').next().unwrap_or_default());
-                if let Some(link) = link {
-                    out.insert(link.to_owned(), value(link));
+                let to = link.map(goes_to);
+                if let (Some(link), Some(to)) = (link, &to) {
+                    out.insert(link.to_owned(), value(to));
                 }
-                let end = link.and_then(|l| l.rsplit(['/', '#', ':']).next());
+                let end = to.as_ref().and_then(|l| l.rsplit(['/', '#', ':']).next());
                 if !shown.trim().is_empty() && end != Some(shown) {
                     out.insert(shown.to_owned(), value(shown));
                 }
@@ -868,6 +889,13 @@ fn value(text: &str) -> String {
         Ok(n) => format!("value {n}"),
         Err(_) => format!("value {text}"),
     }
+}
+
+/// Where a link goes: one to a feature says the feature's IRI and no more.
+fn goes_to(link: &str) -> String {
+    let iri = link.split_once("/items/").map(|(_, iri)| iri);
+    let iri = iri.and_then(|iri| form_urlencoded::parse(iri.as_bytes()).next());
+    iri.map_or_else(|| link.to_owned(), |(iri, _)| iri.into_owned())
 }
 
 /// A position on the map, as [`values`] has those of the geometries.
@@ -1261,6 +1289,21 @@ fn run(seed: u64, part: usize) -> Vec<String> {
         out.insert(0, about);
     }
     out
+}
+
+/// What the check for an answer from just after a write takes for known, and what not.
+#[test]
+fn a_link_to_a_feature_says_its_iri() {
+    let answer = |text: &str| -> Answer { (200, String::new(), text.to_owned()) };
+    let href = "http://127.0.0.1:PORT/ds/ogc/collections/Feature/items/urn%3Ax%3Arel8";
+    let json = format!(r#"{{"links": [{{"href": "{href}"}}]}}"#);
+    let page = format!(r#"<!doctype html><a href="{href}">rel8</a>"#);
+    let new = answer("");
+    for text in [json, page] {
+        let more = |seen: &str| says_more(&answer(&text), None, &new, &[value(seen)].into());
+        assert_eq!(more("urn:x:rel8"), None, "{text}");
+        assert!(more("urn:x:rel9").is_some(), "{text}");
+    }
 }
 
 #[test]

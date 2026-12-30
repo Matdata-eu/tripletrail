@@ -31,7 +31,7 @@ use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
 use tripletrail_server::auth::{sha256, to_hex};
 use tripletrail_server::routes::{route_of, routes};
-use tripletrail_server::{Options, Server};
+use tripletrail_server::{Handle, Options, Server};
 
 #[path = "leaks/random.rs"]
 mod random;
