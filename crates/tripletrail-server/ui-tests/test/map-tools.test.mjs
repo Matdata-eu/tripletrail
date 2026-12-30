@@ -200,3 +200,45 @@ test("Map Tools on a wide screen: the panel stays whole while a tool is on", asy
   assert.equal(await panel.evaluate((p) => p.classList.contains("folded")), false);
   await page.keyboard.press("Escape");
 });
+
+for (const theme of ["light", "dark"]) {
+  test(`Map Tools in the ${theme} theme: the open ruler, and the chosen tool under the pointer, can be read (#2623)`, async (t) => {
+    const page = await open(t);
+    await page.addInitScript((theme) => localStorage.setItem("tripletrail-theme", theme), theme);
+    await page.goto(base + "/$/ui/map/ds");
+    await page.locator("#map-layers").getByText("Station").first().waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+    /** The element's colour, what is behind it, and the contrast of the two. */
+    const seen = (of) => of.evaluate((e) => {
+      // Any colour, as the browser paints it.
+      const canvas = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d");
+      const painted = (...colours) => {
+        canvas.clearRect(0, 0, 1, 1);
+        for (const c of colours) { canvas.fillStyle = c; canvas.fillRect(0, 0, 1, 1); }
+        return [...canvas.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+      };
+      const behind = [];
+      for (let n = e; n; n = n.parentElement) behind.unshift(getComputedStyle(n).backgroundColor);
+      const light = (rgb) => rgb.map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const back = painted("#fff", ...behind);
+      const [a, b] = [painted("#fff", ...behind, getComputedStyle(e).color), back].map(light).sort((x, y) => y - x);
+      return { back: back.join(), contrast: (a + 0.05) / (b + 0.05) };
+    });
+    const ruler = tools(page);
+    const closed = await seen(ruler);
+    await ruler.click();
+    const panel = page.locator("#map-tools");
+    const tool = panel.getByRole("button", { name: "Polygon" });
+    await tool.click();
+    await page.waitForFunction(() => document.querySelector("#map-tools .btn.primary:hover"));
+    // A colour that fades in has its last value.
+    const settled = () => page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null))));
+    await settled();
+    const chosen = await seen(tool);
+    assert.ok(chosen.contrast >= 4.5, `the chosen tool under the pointer: ${chosen.contrast.toFixed(1)}:1`);
+    const opened = await seen(ruler);
+    assert.ok(opened.contrast >= 3, `the ruler with its panel open: ${opened.contrast.toFixed(1)}:1`);
+    assert.notEqual(opened.back, closed.back, "the open ruler looks like the closed one");
+  });
+}

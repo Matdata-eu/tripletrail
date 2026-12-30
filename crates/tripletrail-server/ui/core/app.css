@@ -1398,7 +1398,7 @@ html.dark-mode .page-api .swagger-ui .info a, html.dark-mode .page-api .swagger-
 #imp-ai-log { margin-top: 8px; white-space: pre-wrap; }
 /* The map's tools (#33): an area to filter by, measuring, coordinates. */
 .map-tools-wrap { position: relative; }
-.map-ctrl-btn.on { background: var(--brand-soft) !important; }
+.map-ctrl-btn.on { background: var(--brand-soft) !important; color: var(--brand); }
 .map-tools { position: absolute; top: 0; right: calc(100% + 6px); z-index: 5; width: 290px; max-height: 70vh; overflow: auto; padding: 8px 12px 10px; color: var(--text); box-shadow: var(--shadow); font: 13px var(--font); text-align: left; }
 .map-tools-head { display: flex; align-items: center; justify-content: space-between; }
 .map-tools-head .icon-btn { border: 0; background: none; cursor: pointer; color: var(--muted); }
