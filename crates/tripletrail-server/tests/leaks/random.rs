@@ -821,6 +821,10 @@ fn says_more(
             Value::Null => {}
             v => {
                 let text = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+                let text = match key {
+                    "href" => goes_to(&text),
+                    _ => text,
+                };
                 out.insert(format!("{key}: {v}"), value(&text));
             }
         }
@@ -849,10 +853,11 @@ fn says_more(
                 let (tag, shown) = piece.split_once('>').unwrap_or(("", piece));
                 let link = tag.strip_prefix("a href=\"");
                 let link = link.map(|l| l.split('"').next().unwrap_or_default());
-                if let Some(link) = link {
-                    out.insert(link.to_owned(), value(link));
+                let to = link.map(goes_to);
+                if let (Some(link), Some(to)) = (link, &to) {
+                    out.insert(link.to_owned(), value(to));
                 }
-                let end = link.and_then(|l| l.rsplit(['/', '#', ':']).next());
+                let end = to.as_ref().and_then(|l| l.rsplit(['/', '#', ':']).next());
                 if !shown.trim().is_empty() && end != Some(shown) {
                     out.insert(shown.to_owned(), value(shown));
                 }
@@ -884,6 +889,13 @@ fn value(text: &str) -> String {
         Ok(n) => format!("value {n}"),
         Err(_) => format!("value {text}"),
     }
+}
+
+/// Where a link goes: one to a feature says the feature's IRI and no more.
+fn goes_to(link: &str) -> String {
+    let iri = link.split_once("/items/").map(|(_, iri)| iri);
+    let iri = iri.and_then(|iri| form_urlencoded::parse(iri.as_bytes()).next());
+    iri.map_or_else(|| link.to_owned(), |(iri, _)| iri.into_owned())
 }
 
 /// A position on the map, as [`values`] has those of the geometries.
@@ -1277,6 +1289,21 @@ fn run(seed: u64, part: usize) -> Vec<String> {
         out.insert(0, about);
     }
     out
+}
+
+/// What the check for an answer from just after a write takes for known, and what not.
+#[test]
+fn a_link_to_a_feature_says_its_iri() {
+    let answer = |text: &str| -> Answer { (200, String::new(), text.to_owned()) };
+    let href = "http://127.0.0.1:PORT/ds/ogc/collections/Feature/items/urn%3Ax%3Arel8";
+    let json = format!(r#"{{"links": [{{"href": "{href}"}}]}}"#);
+    let page = format!(r#"<!doctype html><a href="{href}">rel8</a>"#);
+    let new = answer("");
+    for text in [json, page] {
+        let more = |seen: &str| says_more(&answer(&text), None, &new, &[value(seen)].into());
+        assert_eq!(more("urn:x:rel8"), None, "{text}");
+        assert!(more("urn:x:rel9").is_some(), "{text}");
+    }
 }
 
 #[test]
