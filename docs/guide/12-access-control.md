@@ -693,9 +693,14 @@ The files are reloaded when they change, without a restart. The **Access** page 
 (`/$/ui/access`) edits the same files: a matrix of graphs and groups, API keys created and
 revoked, the users who sign in with a password and the admins of each dataset (both changed in
 the configuration file), **View as** someone else to check what they see, and a history of every change that
-can be restored. While you view as someone, the query page, the map, the graph explorer and the
-search box show their view, under a banner that names them; describe pages still show yours. On a
-server started without `--auth-config`, the page says that access control is off and links to
+can be restored.
+
+While you view as someone, the query page, the map, the graph explorer, **Records**, **Search** and
+the search box show their view, under a banner that names them. Records and Search then offer no
+editing, adding or importing, also where that person may change the data. Describe pages still show
+your own view.
+
+On a server started without `--auth-config`, the page says that access control is off and links to
 this chapter.
 
 ### A part for everyone, all of it for your staff

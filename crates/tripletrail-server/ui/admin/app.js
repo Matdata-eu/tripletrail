@@ -15,11 +15,13 @@
   const TOKEN_KEY = "tripletrail-admin-token";
   // "View as" (#205): an admin runs the query page as another caller, for this tab only.
   const VIEW_AS_KEY = "tripletrail-view-as";
+  let viewed = null; // see asViewed
   const viewAs = {
     get() { try { return JSON.parse(sessionStorage.getItem(VIEW_AS_KEY)); } catch (e) { return null; } },
     set(v) {
       try { v ? sessionStorage.setItem(VIEW_AS_KEY, JSON.stringify(v)) : sessionStorage.removeItem(VIEW_AS_KEY); } catch (e) { /* ignore */ }
       viewAsBanner();
+      viewed = null;
     },
     /** The request headers of the view: the admin's token plus whom to run as. */
     headers() {
@@ -42,7 +44,7 @@
     const who = v.agent ? v.agent + (v.groups && v.groups.length ? " (groups " + v.groups.join(", ") + ")" : " (no groups)") : "an anonymous caller";
     banner.replaceChildren(
       document.createTextNode("Queries on this page run as " + who + ": you see what they see. "),
-      Object.assign(document.createElement("button"), { type: "button", className: "btn small", textContent: "Stop viewing as", onclick: () => viewAs.set(null) }));
+      Object.assign(document.createElement("button"), { type: "button", className: "btn small", textContent: "Stop viewing as", onclick: () => { viewAs.set(null); if (page === "records" || page === "search") route(); } }));
   }
   const THEME_KEY = "tripletrail-theme";
 
@@ -1089,7 +1091,7 @@
       else $("#page-map").replaceChildren(el("p", { class: "error loading" }, "The map could not be loaded."));
     }
     else if (page === "search") {
-      if (window.TripleTrailSearch) window.TripleTrailSearch.render(shared, name ? [encodeURIComponent(name)] : []);
+      if (window.TripleTrailSearch) window.TripleTrailSearch.render(asViewed(), name ? [encodeURIComponent(name)] : []);
       else $("#page-search").replaceChildren(el("p", { class: "error loading" }, "The search page could not be loaded."));
     }
     else if (page === "explore") {
@@ -1105,7 +1107,7 @@
       else $("#page-graphql").replaceChildren(el("p", { class: "error loading" }, "The GraphQL page could not be loaded."));
     }
     else if (page === "records") {
-      if (window.TripleTrailRecords) window.TripleTrailRecords.render(shared, name ? [encodeURIComponent(name)] : []);
+      if (window.TripleTrailRecords) window.TripleTrailRecords.render(asViewed(), name ? [encodeURIComponent(name)] : []);
       else $("#page-records").replaceChildren(el("p", { class: "error loading" }, "The Records page could not be loaded."));
     }
     else if (page === "import") {
@@ -1197,6 +1199,16 @@
     try { return new URL(String(url), location.href).origin === location.origin; } catch (e) { return false; }
   }
   const shared = { ctx, listDatasets, fetch: (url, opts) => fetch(url, opts), profiled: (url) => url, requestHeaders: (url) => (ownAddress(url) ? viewAs.headers() : {}), applyTheme, preferred, unknownDataset, docs, credential, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
+  /** What Records and Search use of this page. While the admin views as someone (#2629) they read
+   *  as that caller, and are `readOnly`: a change made there would be made in the other's name.
+   *  The list of datasets stays the admin's, as on the map and Explore. Each caller viewed gets an
+   *  object of their own, by which a page knows that what it keeps is not theirs. */
+  function asViewed() {
+    if (!viewAs.get()) return shared;
+    const look = Kit.client({ headers: viewAs.headers });
+    viewed ||= { ...shared, readOnly: true, api: (method, path, options) => (path === ctx.datasets ? api : look)(method, path, options) };
+    return viewed;
+  }
   window.addEventListener("popstate", route);
   // Tabs that do not fit the top bar go into a More menu at the end of the row (#549), last tab
   // first, so none runs under the search box. On narrow screens (the CSS puts the tabs on a row of
