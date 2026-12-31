@@ -141,6 +141,61 @@ pub(crate) fn split_suffix(iri: &str) -> Option<(&str, Doc)> {
         .map(|(_, d)| (stem, *d))
 }
 
+/// `iri` with its percent-encoded letters outside ASCII as they are (RFC 3987, section 3.2), or
+/// `None` when it has none. What is encoded within ASCII (`%20`, `%2F`) stays, as do bytes that
+/// are no UTF-8.
+pub(crate) fn letters_decoded(iri: &str) -> Option<String> {
+    let byte = |at: usize| -> Option<u8> {
+        let digits = iri.get(at..at + 3)?.strip_prefix('%')?;
+        // `from_str_radix` takes a sign too.
+        let hex = digits.bytes().all(|b| b.is_ascii_hexdigit());
+        let byte = hex.then(|| u8::from_str_radix(digits, 16).ok())??;
+        (byte >= 0x80).then_some(byte)
+    };
+    let mut out = String::with_capacity(iri.len());
+    let (mut at, mut found) = (0, false);
+    while let Some(c) = iri[at..].chars().next() {
+        let bytes: Vec<u8> = (0..4).map_while(|i| byte(at + 3 * i)).collect();
+        let letter =
+            (2..=bytes.len()).find_map(|n| Some((n, std::str::from_utf8(&bytes[..n]).ok()?)));
+        match letter {
+            Some((n, letter)) => {
+                out.push_str(letter);
+                at += 3 * n;
+                found = true;
+            }
+            None => {
+                out.push(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    found.then_some(out)
+}
+
+/// Whether anything is known about `iri` for a caller who reads the `readable` graphs of
+/// `rows`, as [`describe`] has them: a description, or a triple that points to it.
+pub(crate) fn known(
+    engine: &Engine,
+    iri: &NamedNode,
+    readable: Option<&ReadableGraphs>,
+    rows: Option<&tripletrail::store::Snapshot>,
+) -> Result<bool, HttpError> {
+    let reads = |q: &Quad| readable.is_none_or(|r| r.contains(q.graph_name.as_ref()));
+    let object = Some(iri.as_ref().into());
+    let named = match rows {
+        Some(view) => view
+            .quads_for_pattern(None, None, object, None)
+            .any(|q| reads(&q)),
+        None => engine
+            .store()
+            .quads_for_pattern(None, None, object, None)
+            .filter_map(Result::ok)
+            .any(|q| reads(&q)),
+    };
+    Ok(named || !describe(engine, iri, readable, rows)?.0.is_empty())
+}
+
 /// The concise bounded description of `iri` over all graphs (the `readable` ones only, when
 /// given: #203), with the resources `iri#...` when `iri` has no fragment. The flag says
 /// whether it was cut at [`MAX_TRIPLES`].
@@ -564,6 +619,22 @@ pub(crate) fn see_other(iri: &str, doc: Doc) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letters_outside_ascii_are_decoded_and_nothing_else() {
+        let decoded = |iri| letters_decoded(iri);
+        assert_eq!(decoded("http://e/a%20b%25%2F"), None);
+        assert_eq!(
+            decoded("http://e/Li%C3%A8ge%20%e6%97%a5.ttl").unwrap(),
+            "http://e/Liège%20日.ttl"
+        );
+        assert_eq!(decoded("http://e/%F0%9F%9A%86").unwrap(), "http://e/🚆");
+        // Bytes that are no UTF-8, a cut one, and one that is there as it is.
+        assert_eq!(decoded("http://e/%E8%A8"), None);
+        assert_eq!(decoded("http://e/%C3"), None);
+        assert_eq!(decoded("http://e/è%C"), None);
+        assert_eq!(decoded("http://e/%E8%C3%A8").unwrap(), "http://e/%E8è");
+    }
 
     #[test]
     fn suffixes() {

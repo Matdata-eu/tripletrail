@@ -4794,6 +4794,12 @@ curl -H 'Accept: text/turtle' https://data.example.org/op/BE123
   to its document (`/op/BE123` → `/op/BE123.ttl`), as recipe 5 of the W3C "Best Practice
   Recipes for Publishing RDF Vocabularies" does. Most publishers answer 200 directly, so it is
   off by default.
+- **Letters outside ASCII.** Clients send them percent-encoded: `/id/Li%C3%A8ge` answers the
+  description of `<…/id/Liège>` when nothing is known about the IRI as it was sent (#2626). What
+  is encoded within ASCII, such as `%20`, is never decoded: `/id/b%20c` is the IRI `<…/id/b%20c>`.
+- **An IRI with a query** (`<…/id/q?k=1>`) has no description at its own address, as the
+  parameters there are the server's own (`format`). Use `/{ds}/describe?iri=`, with the IRI
+  percent-encoded.
 - **Any IRI.** `/{ds}/describe?iri=<iri>` describes any resource, also outside the base
   IRIs, with the same formats. With `preview=<id>`, a preview's shapes (`POST
   /{ds}/tiles/preview`) lay out the page in place of the dataset's own, and its links to other

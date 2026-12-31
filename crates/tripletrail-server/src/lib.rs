@@ -4911,6 +4911,24 @@ fn dereference(
     let view = View::of(context);
     // Under row rules (#202), one view without what they hide, for every lookup below.
     let rows = row_view(&engine, context)?;
+    // Clients send a letter outside ASCII percent-encoded: `/id/Li%C3%A8ge` is the resource
+    // `/id/Liège`, unless something is known about the IRI as it was sent (#2626).
+    let sent = url;
+    let known = |url: &str| -> Result<bool, HttpError> {
+        let stem = linked_data::split_suffix(url).map(|(stem, _)| stem);
+        for iri in [Some(url), stem].into_iter().flatten() {
+            if let Ok(iri) = NamedNode::new(iri)
+                && linked_data::known(&engine, &iri, readable.as_ref(), rows.as_ref())?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let url = match linked_data::letters_decoded(&sent) {
+        Some(decoded) if !known(&sent)? && known(&decoded)? => decoded,
+        _ => sent.clone(),
+    };
     // `/op/BE1.ttl` is the Turtle document of `/op/BE1`, unless `/op/BE1.ttl` is itself a
     // resource (has triples) and `/op/BE1` is not.
     let (iri, suffix) = match linked_data::split_suffix(&url) {
@@ -4948,8 +4966,13 @@ fn dereference(
         Some(doc) => doc,
         None => linked_data::negotiate(request, params)?,
     };
+    // Where the resource's documents are: headers have the address as it was sent, in ASCII.
+    let address = match (suffix, linked_data::split_suffix(&sent)) {
+        (Some(_), Some((stem, _))) => stem.to_owned(),
+        _ => sent.clone(),
+    };
     if state.options.see_other && suffix.is_none() && params.0.is_empty() {
-        return Ok(linked_data::see_other(&iri, doc));
+        return Ok(linked_data::see_other(&address, doc));
     }
     let node = NamedNode::new(iri.as_str())
         .map_err(|e| HttpError::bad_request(format!("Invalid IRI {iri}: {e}")))?;
@@ -4986,7 +5009,7 @@ fn dereference(
             engine: &engine,
             iri: node,
             doc,
-            links: linked_data::Links::Suffix(iri.clone()),
+            links: linked_data::Links::Suffix(address),
             attached: entry.attached,
             href: &href,
             readable: readable.as_ref(),
