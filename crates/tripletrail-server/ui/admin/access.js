@@ -490,6 +490,8 @@ window.TripleTrailAccess = (function () {
     return rowRules(name, d, policies, licence, stored);
   }
   const RULES = () => window.TripleTrailRowRules;
+  // The height of a line in the Turtle view, as `.access-editor` has it.
+  const LINE = 18;
   const short = (iri) => { const n = String(iri || "").replace(/^<|>$/g, "").replace(/^.*[/#:]/, ""); try { return decodeURIComponent(n) || iri; } catch (e) { return n || iri; } };
   const ruleLabel = (rule) => (RULES().KINDS.find((k) => "sg:" + k.kind === rule) || { label: rule }).label;
   /** The mark of a term only TripleTrail enforces (enterprise#120): a short label, and the
@@ -531,12 +533,14 @@ window.TripleTrailAccess = (function () {
             el("td", {}, ruleLabel(r.rule), nativeMarks([RULES().nativeRule(r.rule.replace(/^sg:/, ""), offered.nativeTerms)].filter(Boolean))),
             el("td", {}, shape ? el("details", {}, el("summary", { title: r.shape }, short(r.shape)), el("pre", { class: "access-turtle" }, shape.turtle)) : el("span", { title: r.shape }, short(r.shape)),
               shape && shape.copyOf ? copyNote(shape, r.rule.replace(/^sg:/, ""), p.id) : null),
-            el("td", {}, editable && shape && shape.form ? el("button", { type: "button", class: "btn small", title: "Open this rule's shape in the builder",
-              onclick: () => openInBuilder(shape, r.rule.replace(/^sg:/, ""), p.id) }, "Edit") : null,
+            el("td", {}, editable && shape ? el("button", { type: "button", class: "btn small", title: shape.form ? "Open this rule's shape in the builder" : "Open this rule's shape as Turtle: the builder has no form for all of it",
+              onclick: () => (shape.form ? openInBuilder : openAsTurtle)(shape, r.rule.replace(/^sg:/, ""), p.id) }, "Edit") : null,
             editable ? el("button", { type: "button", class: "btn small", onclick: async () => {
               try {
                 if (!(await saveRules(p, RULES().withoutRule(p.rowRules, r)))) return;
-                const used = policies.some((x) => (x.rowRules || []).some((y) => y.shape === r.shape));
+                // By another rule, or by a shape that asks to meet it too.
+                const used = policies.some((x) => (x.rowRules || []).some((y) => y.shape === r.shape))
+                  || offered.shapes.some((x) => x.id !== r.shape && x.turtle.includes(`<${r.shape}>`));
                 if (!used && shape) await ui.api("DELETE", `/$/access/datasets/${ds}/shapes`, { params: { id: r.shape } });
                 ui.toast("Rule removed.", "good");
                 offered = await ui.api("GET", `/$/access/datasets/${ds}/shapes`);
@@ -567,7 +571,7 @@ window.TripleTrailAccess = (function () {
     };
     /** Opens the builder with the dataset's version of a copy, to preview and save. */
     const takeOver = (shape, kind, policy) => {
-      Object.assign(state, { kind, policy, from: null, existing: "", id: shape.id, editing: shape.id, edited: false, open: true, picking: false, template: "", filled: "",
+      Object.assign(state, { kind, policy, from: null, existing: "", id: shape.id, editing: shape.id, edited: false, textOnly: false, open: true, picking: false, template: "", filled: "",
         turtle: shape.copyOf.turtle, error: "", copy: { shape: shape.copyOf.shape, withoutValue: shape.copyOf.withoutValue || [] } });
       callerFromPolicy();
       draw();
@@ -586,7 +590,7 @@ window.TripleTrailAccess = (function () {
     };
     /** The builder with another shape: an existing one, a copy, or with nothing given a new one. */
     const pick = (chosen) => {
-      Object.assign(state, { existing: "", id: "", editing: "", from: null, edited: false, copy: null, picking: false, error: "" }, chosen);
+      Object.assign(state, { existing: "", id: "", editing: "", from: null, edited: false, textOnly: false, copy: null, picking: false, error: "" }, chosen);
       drawBuilder();
       const at = builder.querySelector(".access-pick summary");
       if (at) at.focus();
@@ -633,9 +637,10 @@ window.TripleTrailAccess = (function () {
     // ---- the builder ----
     // `anyOf`: the "any of" groups (sh:or, enterprise#119). `editing`: the IRI of the saved
     // shape opened in the builder, which saving rewrites; "" for a new shape.
-    const state = { policy: (policies.find((p) => p.id) || {}).id || "", kind: "visibleIf", target: "", conditions: [], anyOf: [], properties: [], existing: "", editing: "", turtle: "", edited: false, open: false, template: "", filled: "", copy: null, picking: false, sought: "" };
+    const state = { policy: (policies.find((p) => p.id) || {}).id || "", kind: "visibleIf", target: "", targetNodes: [], conditions: [], anyOf: [], noneOf: [], nodes: [], properties: [], existing: "", editing: "", turtle: "", edited: false, textOnly: false, open: false, template: "", filled: "", copy: null, picking: false, sought: "" };
     let props = [];
-    const kindOf = (path) => RULES().valueKind(props.find((p) => p.path === path[path.length - 1]));
+    // What a step backwards reaches is a resource.
+    const kindOf = (path) => String(path[path.length - 1]).startsWith("^") ? "iri" : RULES().valueKind(props.find((p) => p.path === path[path.length - 1]));
     const loadProps = async () => {
       props = [];
       if (!state.target) return;
@@ -666,11 +671,21 @@ window.TripleTrailAccess = (function () {
         kind = used || (state.kind === "hideProperties" ? "visibleIf" : state.kind);
       }
       Object.assign(state, { kind, target: f.target, conditions: f.conditions.map(copy), anyOf: f.anyOf.map((g) => g.map(copy)), properties: [...f.properties],
-        existing: "", id: shape.id, editing: shape.id, edited: false, open: true, template: "", filled: "", copy: null });
+        targetNodes: [...(f.targetNodes || [])], noneOf: (f.noneOf || []).map(copy), nodes: [...(f.nodes || [])], byNodes: !!f.targetNodes,
+        existing: "", id: shape.id, editing: shape.id, edited: false, textOnly: false, open: true, template: "", filled: "", copy: null });
       if (policy) { state.policy = policy; callerFromPolicy(); }
       await loadProps();
       draw();
       builder.scrollIntoView({ block: "nearest" });
+    };
+    /** Opens a saved shape that the builder has no form for, as Turtle: it is saved as typed. */
+    const openAsTurtle = (shape, kind, policy) => {
+      Object.assign(state, { kind, policy, from: { policy, rule: "sg:" + kind, shape: shape.id }, existing: "", id: shape.id, editing: shape.id,
+        turtle: shape.turtle, edited: true, textOnly: true, error: "", open: true, template: "", filled: "", copy: null });
+      callerFromPolicy();
+      draw();
+      builder.scrollIntoView({ block: "nearest" });
+      refocus("The shape's Turtle");
     };
     const builder = el("div", { class: "access-builder" });
     const result = el("div", { class: "access-preview", "aria-live": "polite" });
@@ -723,7 +738,7 @@ window.TripleTrailAccess = (function () {
         }
         if (await saveRules(p, c.policy.rowRules)) ui.toast("Row rule saved.", "good");
         offered = await ui.api("GET", `/$/access/datasets/${ds}/shapes`);
-        Object.assign(state, { conditions: [], anyOf: [], properties: [], existing: "", id: "", editing: "", from: null, edited: false, filled: "", copy: null });
+        Object.assign(state, { targetNodes: [], byNodes: false, conditions: [], anyOf: [], noneOf: [], nodes: [], properties: [], existing: "", id: "", editing: "", from: null, edited: false, textOnly: false, filled: "", copy: null });
         draw();
       } catch (e) { ui.fail(e); }
     };
@@ -746,7 +761,7 @@ window.TripleTrailAccess = (function () {
     let given = {};
     const startTemplate = (id) => {
       given = { path: "", chosen: new Set(), other: "", date: new Date().toISOString().slice(0, 10) };
-      Object.assign(state, { template: id, filled: "", existing: "", id: "", editing: "", from: null, edited: false, copy: null });
+      Object.assign(state, { targetNodes: [], byNodes: false, noneOf: [], nodes: [], template: id, filled: "", existing: "", id: "", editing: "", from: null, edited: false, textOnly: false, copy: null });
       offerFor(id);
     };
     /** Fills in what the data suggests for template `id`: its likely property. */
@@ -824,6 +839,60 @@ window.TripleTrailAccess = (function () {
       if (state.target && !classes.some(([c]) => c === state.target)) classes.push([state.target, short(state.target)]);
       return classes;
     };
+    // The choice of the resources by name, in place of a class.
+    const NODES = "urn:tripletrail:access:nodes";
+    /**
+     * The shape's Turtle to edit, and what saving it would refuse (enterprise#332): each on
+     * its line, in words after the line's end, and in the list below for a screen reader and
+     * for lines out of view. The server checks it a moment after the last key; only the marks
+     * are drawn again, so that typing in a long shape stays smooth.
+     */
+    const turtleView = () => {
+      const marks = el("div", { class: "access-marks", "aria-hidden": "true" });
+      const said = el("div", { id: "access-turtle-problems", class: "access-problems", role: "status" });
+      const area = el("textarea", { class: "access-turtle", rows: Math.min(24, Math.max(8, state.turtle.split("\n").length + 1)), wrap: "off", spellcheck: "false", "aria-label": "The shape's Turtle", "aria-describedby": "access-turtle-problems" }, state.turtle);
+      const follow = () => { marks.style.transform = `translate(${-area.scrollLeft}px, ${-area.scrollTop}px)`; };
+      // The columns a line takes, a tab going on to the next multiple of 4.
+      const columns = (line) => [...line].reduce((n, ch) => (ch === "\t" ? n + 4 - (n % 4) : n + 1), 0);
+      const go = (n) => {
+        const before = area.value.split("\n").slice(0, n - 1).join("\n").length + (n > 1 ? 1 : 0);
+        area.focus();
+        area.setSelectionRange(before, before + (area.value.split("\n")[n - 1] || "").length);
+        area.scrollTop = Math.max(0, (n - 4) * LINE);
+      };
+      const tell = (problems) => {
+        const text = area.value.split("\n");
+        const each = new Map();
+        for (const p of problems.filter((p) => p.line)) each.set(p.line, [...(each.get(p.line) || []), p.message]);
+        fill(marks, [...each].map(([n, messages]) => el("div", { class: "access-mark", style: `top:${(n - 1) * LINE}px` },
+          el("span", { style: `margin-left:${columns(text[n - 1] || "") + 2}ch` }, "\u26a0 " + messages.join("; ")))));
+        area.setAttribute("aria-invalid", String(problems.length > 0));
+        fill(said, problems.length ? [el("p", { class: "error small" }, problems.length === 1 ? "The shape cannot be saved:" : `The shape cannot be saved, for ${problems.length} reasons:`),
+          el("ul", {}, problems.map((p) => el("li", {}, p.line ? el("button", { type: "button", class: "btn small", onclick: () => go(p.line) }, "Line " + p.line) : null, " " + p.message)))] : []);
+        follow();
+      };
+      let waiting = 0, asked = 0;
+      const check = async () => {
+        const mine = ++asked;
+        if (!state.id || !state.turtle.trim()) { tell([]); return; }
+        try {
+          const r = await ui.api("POST", `/$/access/datasets/${ds}/check`, { body: JSON.stringify({ id: state.id, turtle: state.turtle, kind: state.kind, policy: state.policy }), type: "application/json" });
+          if (mine === asked) tell(r.problems);
+        } catch (e) { if (mine === asked) { tell([]); fill(said, el("p", { class: "muted small" }, "The shape cannot be checked now: " + e.message)); } }
+      };
+      area.addEventListener("scroll", follow);
+      area.addEventListener("input", () => {
+        state.turtle = area.value;
+        state.edited = true;
+        // What was said of the text before this key may no longer hold where it stands.
+        asked++;
+        fill(marks);
+        clearTimeout(waiting);
+        waiting = setTimeout(check, 300);
+      });
+      if (state.edited) check();
+      return el("div", {}, el("div", { class: "access-editor" }, area, marks), said);
+    };
     /** Draws the builder, or the questions of a template; `focus`: the control to go to. */
     const drawBuilder = (focus) => {
       if (state.template) { drawTemplate(focus); return; }
@@ -832,13 +901,17 @@ window.TripleTrailAccess = (function () {
       const kind = RULES().KINDS.find((k) => k.kind === state.kind);
       // A condition of `list` (the "all of" conditions or an "any of" group), named `name`.
       // Changing a property or a value lets the data say again how to write the value.
+      const setValue = (c) => (v) => { c.value = v; delete c.valueKind; drawBuilder(); };
+      const valueField = (c, label) => {
+        if (c.op === "in") return el("textarea", { rows: 2, placeholder: "values, one a line", "aria-label": label + "s", onchange: (e) => setValue(c)(e.target.value) }, c.value || "");
+        if (c.op === "node") return select(label, c.value || "", shapeOptions(c.value), setValue(c));
+        return el("input", { type: "text", value: c.value || "", placeholder: c.op === "pattern" ? "a regular expression, such as ^BE" : "value (an IRI or text)", "aria-label": label, onchange: (e) => setValue(c)(e.target.value) });
+      };
       const conditionRow = (list, name) => (c, i) => el("div", { class: "access-row" },
-        el("input", { type: "text", list: "access-row-props", value: c.path.join(" / "), placeholder: "property IRI (a / b, with spaces, for a path)", "aria-label": `${name}condition ${i + 1}: property`,
+        el("input", { type: "text", list: "access-row-props", value: c.path.join(" / "), placeholder: "property IRI (a / b, with spaces, for a path; ^a for a backwards)", "aria-label": `${name}condition ${i + 1}: property`,
           onchange: (e) => { c.path = e.target.value.split(/\s+/).filter((x) => x && x !== "/"); delete c.valueKind; drawBuilder(); } }),
         select(`${name}condition ${i + 1}: test`, c.op, RULES().OPS.map((o) => [o.op, o.label]), (v) => { c.op = v; drawBuilder(); }),
-        RULES().OPS.find((o) => o.op === c.op).value ? (c.op === "in"
-          ? el("textarea", { rows: 2, placeholder: "values, one a line", "aria-label": `${name}condition ${i + 1}: values`, onchange: (e) => { c.value = e.target.value; delete c.valueKind; drawBuilder(); } }, c.value || "")
-          : el("input", { type: "text", value: c.value || "", placeholder: "value (an IRI or text)", "aria-label": `${name}condition ${i + 1}: value`, onchange: (e) => { c.value = e.target.value; delete c.valueKind; drawBuilder(); } })) : null,
+        RULES().OPS.find((o) => o.op === c.op).value ? valueField(c, `${name}condition ${i + 1}: value`) : null,
         el("button", { type: "button", class: "btn small", "aria-label": `Remove ${name}condition ${i + 1}`, onclick: () => { list.splice(i, 1); drawBuilder(); } }, "Remove"));
       const fresh = () => ({ path: [], op: "agent", value: "" });
       const conditions = () => [
@@ -850,13 +923,33 @@ window.TripleTrailAccess = (function () {
           el("div", { class: "access-row" },
             el("button", { type: "button", class: "btn small", onclick: () => { group.push(fresh()); drawBuilder(); } }, "Add condition to this group"),
             el("button", { type: "button", class: "btn small", onclick: () => { state.anyOf.splice(g, 1); drawBuilder(); } }, "Remove group")))),
-        el("button", { type: "button", class: "btn small", onclick: () => { state.anyOf.push([fresh()]); drawBuilder(); } }, 'Add an "any of" group'),
+        state.noneOf.length ? el("fieldset", { class: "access-group" }, el("legend", {}, "None of these"),
+          state.noneOf.map(conditionRow(state.noneOf, "none of ")),
+          el("button", { type: "button", class: "btn small", onclick: () => { state.noneOf.push(fresh()); drawBuilder(); } }, "Add condition that must not hold")) : null,
+        state.nodes.length ? el("fieldset", { class: "access-group" }, el("legend", {}, "Also meets these shapes"),
+          state.nodes.map((n, i) => el("div", { class: "access-row" },
+            select(`shape ${i + 1}`, n, shapeOptions(n), (v) => { state.nodes[i] = v; drawBuilder(); }),
+            el("button", { type: "button", class: "btn small", "aria-label": `Remove shape ${i + 1}`, onclick: () => { state.nodes.splice(i, 1); drawBuilder(); } }, "Remove")))) : null,
+        el("div", { class: "access-row" },
+          el("button", { type: "button", class: "btn small", onclick: () => { state.anyOf.push([fresh()]); drawBuilder(); } }, 'Add an "any of" group'),
+          state.noneOf.length ? null : el("button", { type: "button", class: "btn small", onclick: () => { state.noneOf.push(fresh()); drawBuilder(); } }, 'Add a "none of" group'),
+          offered.shapes.some((s) => s.id !== state.id) ? el("button", { type: "button", class: "btn small", onclick: () => { state.nodes.push(""); drawBuilder(); } }, "Add another shape to meet") : null),
       ];
+      // The policy file's other shapes, for "meets the shape"; `now` may be one it lost.
+      const shapeOptions = (now) => {
+        const others = offered.shapes.filter((s) => s.id !== state.id).map((s) => [s.id, s.label || short(s.id)]);
+        if (now && !others.some(([id]) => id === now)) others.push([now, short(now)]);
+        return [["", "choose a shape"], ...others];
+      };
       const p = policyOf();
       const readsNothing = p && !p.readAllGraphs && !p.writeAllGraphs && !p.readGraphs.length && !p.writeGraphs.length;
       const looseNote = () => {
         const c = RULES().passesWithoutValue(state);
-        return c ? el("p", { class: "access-about small", role: "note" }, `A resource with no ${short(c.path[c.path.length - 1])} at all also meets "${RULES().OPS.find((o) => o.op === c.op).label}". To leave those out, add the condition "has a value" under "All of these".`) : null;
+        const n = RULES().failsWithoutValue(state);
+        const words = (x) => [short(x.path[x.path.length - 1]), RULES().OPS.find((o) => o.op === x.op).label];
+        return [
+          c ? el("p", { class: "access-about small", role: "note" }, `A resource with no ${words(c)[0]} at all also meets "${words(c)[1]}". To leave those out, add the condition "has a value" under "All of these".`) : null,
+          n ? el("p", { class: "access-about small", role: "note" }, `"${words(n)[1]}" also holds for a resource with no ${words(n)[0]} at all, so "None of these" leaves those out too.`) : null];
       };
       fill(builder,
         starts(),
@@ -871,25 +964,26 @@ window.TripleTrailAccess = (function () {
             : state.copy ? `a copy of ${nameOf(state.copy.shape)}` : state.editing ? `${short(state.editing)}, changed here` : "a new shape, built here")),
           state.existing && (shapeOf(state.existing) || {}).form && editable ? el("button", { type: "button", class: "btn small", onclick: () => openInBuilder(shapeOf(state.existing), state.kind) }, "Open in the builder") : null,
           state.existing || state.copy ? el("button", { type: "button", class: "btn small", onclick: () => pick({}) }, "Build a new shape instead")
-            : state.editing ? el("button", { type: "button", class: "btn small", onclick: () => { Object.assign(state, { id: "", editing: "", from: null }); drawBuilder(); } }, "Save as a new shape instead") : null),
+            : state.editing && !state.edited ? el("button", { type: "button", class: "btn small", onclick: () => { Object.assign(state, { id: "", editing: "", from: null }); drawBuilder(); } }, "Save as a new shape instead") : null),
         picker(),
         state.editing && !state.existing ? el("p", { class: "muted small", role: "note" },
           `Saving rewrites the shape ${short(state.editing)} for every rule that uses it (${((shapeOf(state.editing) || {}).usedBy || []).length}).`) : null,
         state.existing ? el("pre", { class: "access-turtle" }, (shapeOf(state.existing) || {}).turtle || "") : state.copy ? copyView() : [
-          el("div", { class: "access-row" }, el("label", {}, state.kind === "hideProperties" ? "On resources of " : "Resources of ",
-            select("Class", state.target, [["", state.kind === "hideProperties" ? "every class" : "choose a class"], ...classOptions()],
-              async (v) => { state.target = v; if (!state.editing) state.id = ""; await loadProps(); drawBuilder(); }))),
-          state.kind === "hideProperties"
+          state.textOnly ? el("p", { class: "access-about", role: "note" }, "The builder has no form for all of this shape, so it opens as Turtle and is saved as you leave it.") : el("div", { class: "access-row" }, el("label", {}, state.kind === "hideProperties" ? "On resources of " : "Resources of ",
+            select("Class", state.byNodes ? NODES : state.target, [["", state.kind === "hideProperties" ? "every class" : "choose a class"], ...classOptions(), [NODES, "only the resources I name"]],
+              async (v) => { state.byNodes = v === NODES; state.target = state.byNodes ? "" : v; if (!state.byNodes) state.targetNodes = []; if (!state.editing) state.id = ""; await loadProps(); drawBuilder("Class"); }))),
+          state.byNodes && !state.textOnly ? el("div", {}, el("p", { class: "muted small" }, "The resources the rule is about, one IRI a line. All others are not touched by it:"),
+            el("textarea", { rows: 3, "aria-label": "Resources the rule is about", placeholder: "http://example.org/id/1", onchange: (e) => { state.targetNodes = lines(e.target.value); drawBuilder(); } }, state.targetNodes.join("\n"))) : null,
+          state.textOnly ? null : state.kind === "hideProperties"
             ? el("div", {}, el("p", { class: "muted small" }, "Properties to hide, one a line:"),
               el("textarea", { rows: 3, "aria-label": "Properties to hide", placeholder: props.slice(0, 3).map((p) => p.path).join("\n") || "http://example.org/phone",
                 onchange: (e) => { state.properties = e.target.value.split("\n").map((x) => x.trim()).filter(Boolean); drawBuilder(); } }, state.properties.join("\n")))
-            : el("div", {}, el("p", { class: "muted small" }, `${state.kind === "visibleIf" ? "Shown" : "Editable"} when all of the first conditions hold and, in each "any of" group, one of its conditions or more:`),
-              conditions(), looseNote()),
+            : el("div", {}, el("p", { class: "muted small" }, `${state.kind === "visibleIf" ? "Shown" : "Editable"} when all of the first conditions hold and, in each "any of" group, one of its conditions or more${state.noneOf.length ? ', and none of those under "None of these"' : ""}:`),
+              conditions(), ...looseNote()),
           el("details", { open: state.edited }, el("summary", {}, "Turtle"),
-            el("p", { class: "muted small" }, "The shape as it will be saved. Editing it here stops the builder from writing it."),
-            el("textarea", { class: "access-turtle", rows: 8, spellcheck: "false", "aria-label": "The shape's Turtle",
-              oninput: (e) => { state.turtle = e.target.value; state.edited = true; } }, state.turtle),
-            state.edited ? el("button", { type: "button", class: "btn small", onclick: () => { state.edited = false; drawBuilder(); } }, "Go back to the builder") : null),
+            state.textOnly ? null : el("p", { class: "muted small" }, "The shape as it will be saved. Editing it here stops the builder from writing it."),
+            turtleView(),
+            state.edited && !state.textOnly ? el("button", { type: "button", class: "btn small", onclick: () => { state.edited = false; drawBuilder(); } }, "Go back to the builder") : null),
           state.error ? el("p", { class: "muted small", role: "status" }, state.error) : null,
         ],
         el("div", { class: "access-row" }, el("span", {}, "Preview as "), agentInput, groupsInput,

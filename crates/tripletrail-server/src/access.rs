@@ -56,7 +56,9 @@ pub(crate) fn route(
         ));
     }
     let method = request.method().clone();
-    let changes = matches!(method, Method::Put | Method::Post | Method::Delete);
+    // Checking a shape while it is typed changes nothing.
+    let changes = matches!(method, Method::Put | Method::Post | Method::Delete)
+        && !matches!(rest, ["datasets", _, "check"]);
     // Viewing as someone else is for looking (#207): a change made, proposed or decided
     // under another agent's name would forge who made it, and let one admin approve alone.
     if changes && viewing_as {
@@ -371,6 +373,10 @@ fn route_one(
                 .to_owned(),
             turtle: None,
         },
+        ["datasets", name, "check"] if method == Method::Post => {
+            let body = body_json(request, 1 << 20)?;
+            return checked_shape(auth, name, &body);
+        }
         ["datasets", name, "preview"] if method == Method::Post => {
             let body = body_json(request, 1 << 20)?;
             return preview(state, auth, name, &body);
@@ -1046,6 +1052,29 @@ fn shapes(
         }
     }
     Ok(json_reply(200, &out))
+}
+
+/// `POST /$/access/datasets/{ds}/check` (enterprise#332): what saving a row rule's shape would
+/// refuse, with the lines it is on, while it is typed. The body has the shape's `id`, its
+/// `turtle` and the `kind` of the rule ("visibleIf", "editableIf" or "hideProperties"), and may
+/// have the `policy` the rule is of, whose file the shape goes into. Nothing is written.
+fn checked_shape(auth: &crate::auth::Auth, name: &str, body: &Value) -> Result<Reply, HttpError> {
+    let text = |key: &str| {
+        body[key]
+            .as_str()
+            .ok_or_else(|| HttpError::bad_request(format!("{key} is missing")))
+    };
+    let policy = body["policy"].as_str().unwrap_or_default();
+    let (texts, chosen) = auth
+        .policy_texts(name, policy)
+        .map_err(|e| HttpError(409, e))?;
+    let answer = crate::shape_check::check(
+        &texts[chosen].1,
+        text("id")?,
+        text("turtle")?,
+        text("kind")?,
+    );
+    Ok(json_reply(200, &answer.map_err(HttpError::bad_request)?))
 }
 
 /// `POST /$/access/datasets/{ds}/preview` (enterprise#8): what a policy change would hide

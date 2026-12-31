@@ -646,18 +646,35 @@ one:
 
 1. Choose the policy and the kind of rule: *Show only when* (`sg:visibleIf`), *Edit only
    when* (`sg:editableIf`) or *Hide these properties* (`sg:hideProperties`).
-2. Choose the class from the data, then add conditions on its properties: *is the requesting
-   user*, *is*, *is one of*, *is at most, or on or before*, *has a value* or *has no value*. A path of several properties is
-   written with ` / ` between them. The conditions under **All of these** must all hold;
-   **Add an "any of" group** adds a group of which one condition or more must hold, as the
-   `sh:or` above. A group with no condition cannot be saved. In SHACL a resource with no value
-   at all also passes *is one of* and *is at most*: the page says so, and *has a value* beside
-   them leaves those resources out. And both ask it of every value: a resource with two lines
-   passes *is one of* only when both are in the list, while *is* needs one value to match.
-3. Check the shape's Turtle, which you may also edit. Or choose a shape that is already there,
+2. Choose the class from the data, or **only the resources I name** and their IRIs. Then add
+   conditions on its properties, as the table below has them. A path of several properties is
+   written with ` / ` between them, and `^` before a property follows it backwards:
+   `^http://example.org/manages` goes from a depot to who manages it. The conditions under **All of
+   these** must all hold; **Add an "any of" group** adds a group of which one condition or more
+   must hold, as the `sh:or` above, and **Add a "none of" group** one of which none may hold.
+   **Add another shape to meet** asks that a resource also meets another shape of the policy file.
+   A group with no condition cannot be saved.
+3. Check the shape's Turtle, which you may also edit: see
+   [below](#write-the-turtle-yourself). Or choose a shape that is already there,
    under **Use an existing shape** (see [below](#use-a-shape-of-the-dataset)).
 4. **Preview** for a caller, then **Save rule**: the shape and the rule go into the policy
    file, as `PUT /$/access/datasets/{ds}/shapes` and `…/policies` write them.
+
+| Condition | In SHACL |
+| --- | --- |
+| *is the requesting user*, *is* | `sh:hasValue` |
+| *is one of* | `sh:in` |
+| *is at least*, *is at most* | `sh:minInclusive`, `sh:maxInclusive` |
+| *is more than*, *is less than* | `sh:minExclusive`, `sh:maxExclusive` |
+| *matches the pattern* (a regular expression that is found in the value; `^BE` for "starts with BE") | `sh:pattern` |
+| *meets the shape* | `sh:node` |
+| *has a value*, *has no value* | `sh:minCount 1`, `sh:maxCount 0` |
+
+*Is* and *is the requesting user* need one value to match. All others of the first six rows ask it of
+every value: a resource with two lines passes *is one of* only when both are in the list. In SHACL a
+resource with no value at all passes them too: the page says so, and *has a value* beside them leaves
+those resources out. A day compared with dates and times counts from its first moment for *is at
+least* and *is less than*, and to its last for *is at most* and *is more than*, in UTC.
 
 For a common rule, choose a template under **Start from** instead, or beside **Add column** when
 you add a policy. It says what it hides, asks only for what it needs, with suggestions from the
@@ -682,8 +699,18 @@ matches it. The guide's `ex:Line25` and `ex:Lines25And36` open in the builder to
 The builder writes only the SHACL that row rules accept, so a saved rule always loads. To
 change a rule, **Edit** beside it in the list (or **Open in the builder** after choosing its
 shape) fills the builder with the shape's class, conditions and groups; saving rewrites that
-shape, for every rule that uses it. A shape written by hand with more than the builder knows,
-such as a label or `sh:minCount 2`, is shown as Turtle only.
+shape, for every rule that uses it.
+
+### Write the Turtle yourself
+
+Under **Turtle** you can edit the shape as text. The page checks it while you type and marks each line
+that cannot be saved, with the reason that saving would give: a mistake in the Turtle, or a term that
+row rules do not support, such as `sh:closed`. The list below the text says the same, and **Line 4**
+there goes to that line. Once you edit the text, the builder no longer writes it, until you choose
+**Go back to the builder**, which leaves your edits out.
+
+A shape with more than the builder knows, such as a label or `sh:minCount 2`, opens with **Edit** as
+Turtle. The builder's fields are not there then, so nothing but your own edits changes it.
 
 ### Use a shape of the dataset
 

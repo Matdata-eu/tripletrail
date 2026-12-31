@@ -543,6 +543,11 @@ fn directives(text: &str) -> String {
         .collect()
 }
 
+/// The prefixes and base that a policy file declares, each on lines of its own.
+pub(crate) fn file_directives(text: &str) -> String {
+    directives(text)
+}
+
 /// Turtle for a predicate: `a` for `rdf:type`.
 fn predicate(p: &str, prefixes: &[(String, String)]) -> String {
     if p == format!("{RDF}type") {
@@ -811,6 +816,18 @@ pub fn remove_shape(text: &str, id: &str) -> Result<String, String> {
             "Shape {id} is used by the rule sg:{} of policy {}: remove the rule first",
             t.predicate.as_str().strip_prefix(SG).unwrap_or_default(),
             t.subject
+        ));
+    }
+    // Another shape that a resource must also meet with it (`sh:node`, or in a list): without
+    // this one, that would ask less.
+    if all.iter().any(|t| {
+        matches!(&t.object, Term::NamedNode(n) if n.as_str() == id)
+            && !matches!(&t.subject, NamedOrBlankNode::NamedNode(n) if n.as_str() == id)
+            && (t.predicate.as_str().starts_with(SHACL)
+                || t.predicate.as_str() == format!("{RDF}first"))
+    }) {
+        return Err(format!(
+            "Shape {id} is used by another shape of the file: change that one first"
         ));
     }
     let spans = spans_about(text, id)?;
