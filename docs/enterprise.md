@@ -216,6 +216,29 @@ feature, `row-policies` in a licence (#818).
   [chapter 12](guide/12-access-control.md#try-a-rule-before-you-save-it)). The preview works
   without a licence; saving needs one, as above.
 
+### Row rules and entailment
+
+What a [kept entailment](validation-and-reasoning.md#rdfs-entailment) (`--rdfs`, `--owl-rl`, or
+`entailment=` in the admin API) infers follows from every row of the dataset, and an inferred
+triple does not say from which. So callers under rules that hide rows or properties
+(`sg:visibleIf`, `sg:hideProperties`) do not read the graph the entailment is kept in, also with
+`sg:readAllGraphs`: every way of reading answers from the data as it is written. The rules are
+judged on the data and the inferred triples, so a rule for a class also hides what is only
+inferred to be of that class. Callers whose rules are `sg:editableIf` only read the inferred
+triples as before.
+
+- **Keep the entailment in the usual graph**, `urn:tripletrail:inferred`. It is left out on every
+  server, also on a replica and where the entailment is no longer kept. A graph with a name of
+  its own (`--rdfs kg=GRAPH`, `entailmentGraph=`) is left out only by the server that keeps the
+  entailment there. The start log and the admin API's answer (`warning`) say so when a dataset
+  with row rules uses one.
+- **Other graphs made from the whole dataset are data**: what a [pipeline](server.md#pipelines) or
+  `tripletrail infer` writes to a graph (other than the usual one) is read by whoever may read
+  that graph. Do not grant such a graph to callers under row rules: give them `sg:readGraph` for
+  the graphs they need instead of `sg:readAllGraphs`.
+
+### How they are applied
+
 In the code, the open engine keeps what a query needs to apply row rules (the rules, the row
 filter the store scans with, the cache of compiled filters) and a `RowCompiler` hook;
 compiling and judging the rules is `tripletrail_enterprise::rows`, which the enterprise server
