@@ -2547,6 +2547,78 @@ fn ogc_api_and_tiles_keep_to_row_rules() {
     assert!(matches!(post, Err(ureq::Error::Status(405 | 403, _))));
 }
 
+/// What Records and Search ask for an admin who views as someone with a row rule (#2629): the
+/// records that Explore's queries give them, in the count of the class and in the results.
+#[cfg(feature = "enterprise")]
+#[test]
+fn records_and_search_viewed_as_someone_keep_to_row_rules() {
+    let dir = tripletrail_testdir::tempdir("auth-view-as-rows");
+    std::fs::write(
+        dir.join("kg.ttl"),
+        format!(
+            "{SG}@prefix sh: <http://www.w3.org/ns/shacl#> .
+             ex:Contractors a sg:Policy ; sg:group \"contractor\" ; sg:readAllGraphs true ;
+               sg:visibleIf ex:OwnArea .
+             ex:OwnArea a sh:NodeShape ; sh:targetClass ex:Station ;
+               sh:property [ sh:path ex:area ; sh:hasValue sg:requestingAgent ] ."
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{{"sha256": "{}", "agent": "http://example.org/ops",
+                "groups": ["tripletrail:admin"]}}]}}, "datasets": {{"kg": {{"policies": ["kg.ttl"]}}}}}}"#,
+            hash("ops")
+        ),
+    )
+    .unwrap();
+    let mut ttl = "@prefix ex: <http://example.org/> .\n".to_owned();
+    for i in 0..12 {
+        let area = if i < 3 { "north" } else { "south" };
+        ttl.push_str(&format!("ex:s{i} a ex:Station ; ex:area ex:{area} .\n"));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            auth_config: Some(dir.join("guard.json")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let get = |path: &str, params: &[(&str, &str)], viewed: bool| -> serde_json::Value {
+        let mut request = ureq::get(&format!("{base}/kg/{path}"))
+            .set("X-API-Key", "ops")
+            .set("Accept", "application/json");
+        for (k, v) in params {
+            request = request.query(k, v);
+        }
+        if viewed {
+            request = request
+                .set("X-TripleTrail-View-As", "http://example.org/north")
+                .set("X-TripleTrail-View-As-Groups", "contractor");
+        }
+        let body = request.call().unwrap().into_string().unwrap();
+        serde_json::from_str(&body).unwrap()
+    };
+    for (viewed, n) in [(true, 3), (false, 12)] {
+        let classes = get("search/classes", &[], viewed);
+        assert_eq!(classes["classes"][0]["count"], n, "{classes}");
+        let results = get("search/results", &[("m", r#"{"class":"Station"}"#)], viewed);
+        assert_eq!(results["rows"].as_array().unwrap().len(), n, "{results}");
+        let query = "SELECT (COUNT(?s) AS ?n) { ?s a <http://example.org/Station> }";
+        let explore = get("sparql", &[("query", query)], viewed);
+        let count = &explore["results"]["bindings"][0]["n"]["value"];
+        assert_eq!(count, &n.to_string(), "{explore}");
+    }
+}
+
 /// The describe page, its view model and explain under row rules (#202): the same answers as
 /// from a server holding only the rows the caller may see.
 // Row-level policies are an enterprise feature (#818).
