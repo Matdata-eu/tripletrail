@@ -127,3 +127,61 @@ impl Databases for Shared {
         )
     }
 }
+
+/// The databases of the lifts that a server runs for its callers: the administrator's
+/// connections, and the one of `TRIPLETRAIL_DATABASE` for what names none (R2RML). Whatever
+/// else a mapping gives as its database is refused before anything is looked up or opened.
+#[derive(Debug)]
+pub(crate) struct ForLifts {
+    connections: Option<Arc<dyn Databases>>,
+    unnamed: Option<tripletrail_rml::DatabaseLoader<()>>,
+    /// Whether the caller may use them.
+    allowed: bool,
+}
+
+impl ForLifts {
+    pub(crate) fn new(connections: Option<Arc<dyn Databases>>, allowed: bool) -> Self {
+        let unnamed = std::env::var("TRIPLETRAIL_DATABASE")
+            .ok()
+            .filter(|url| !url.is_empty());
+        Self {
+            connections,
+            unnamed: unnamed.map(|url| tripletrail_rml::DatabaseLoader::new((), Some(url))),
+            allowed,
+        }
+    }
+}
+
+impl Databases for ForLifts {
+    fn rows(
+        &self,
+        name: Option<&str>,
+        query: &DatabaseQuery,
+        select: &Select<'_>,
+        max_rows: usize,
+    ) -> Result<Rows, FxError> {
+        let denied = |m: &str| Err(FxError::Denied(m.to_owned()));
+        if !self.allowed {
+            return denied(
+                "the server's database connections are for callers who may query a dataset \
+                 without limits",
+            );
+        }
+        match (name, &self.connections, &self.unnamed) {
+            (None, _, Some(loader)) => loader.rows(None, query, select, max_rows),
+            (None, _, None) => denied("name one of the server's database connections"),
+            (Some(name), Some(connections), _) => connections
+                .rows(Some(name), query, select, max_rows)
+                // Without the name, which may be an address with a password.
+                .or_else(|e| match e {
+                    FxError::Denied(_) => denied(NOT_NAMED),
+                    e => Err(e),
+                }),
+            (Some(_), None, _) => denied(NOT_NAMED),
+        }
+    }
+}
+
+const NOT_NAMED: &str = "on a server a mapping or query gives the name of one of its database \
+                         connections (serve --fx-connection NAME=URL), not an address, and this \
+                         is not one of them";

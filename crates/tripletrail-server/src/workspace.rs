@@ -319,6 +319,7 @@ impl Workspace {
         timeout: Option<Duration>,
         room: &'a dyn Fn() -> u64,
         start: Option<Engine>,
+        databases: crate::lift::LiftDatabases,
     ) -> Result<crate::workspace_pipeline::Limits<'a>, HttpError> {
         let base = {
             let inner = self.inner.lock_unpoisoned();
@@ -338,6 +339,7 @@ impl Workspace {
             max_snapshot,
             room,
             start,
+            databases,
         })
     }
 
@@ -1258,7 +1260,8 @@ fn serve(
                 .or(Some(Duration::from_secs(300)));
             let options = &workspaces.options;
             let room = || options.max_bytes.saturating_sub(ws.bytes(""));
-            let limits = ws.pipeline_limits(options, timeout, &room, start)?;
+            let databases = crate::lift_databases(state, caller);
+            let limits = ws.pipeline_limits(options, timeout, &room, start, databases)?;
             let result = run.run(
                 &root,
                 step("from").as_deref(),
@@ -1342,7 +1345,8 @@ fn serve(
                 .or(Some(Duration::from_secs(300)));
             let options = &workspaces.options;
             let room = || 0;
-            let limits = ws.pipeline_limits(options, timeout, &room, None)?;
+            let databases = crate::lift_databases(state, caller);
+            let limits = ws.pipeline_limits(options, timeout, &room, None, databases)?;
             let run = running(&ws)?;
             let blame = run
                 .blame(&root, &subject, &predicate, &object, &limits)
@@ -1360,7 +1364,8 @@ fn serve(
                 .ok_or_else(|| HttpError::bad_request(format!("{step}: a step number")))?;
             let options = &workspaces.options;
             let room = || 0;
-            let limits = ws.pipeline_limits(options, None, &room, None)?;
+            let databases = crate::lift_databases(state, caller);
+            let limits = ws.pipeline_limits(options, None, &room, None, databases)?;
             let mut run = running(&ws)?;
             run.complete(&root, i, &limits)
                 .map_err(HttpError::bad_request)?;

@@ -219,8 +219,9 @@ Anything reads no databases): `table=<name>` (`station`, `rail.station`, or quot
 as `"Station"`) or `sql=<query>` (one `SELECT`, `VALUES` or `TABLE` statement). The query
 names no database itself: it reads from the database `tripletrail lift --database <url>` gives,
 or from a named connection, `database=<name>`, that `--connection <name>=<url>` gives
-(repeatable). A query cannot reach any other database. Pipeline lift steps read from
-`TRIPLETRAIL_DATABASE`.
+(repeatable). A query cannot reach any other database. Lift steps of `tripletrail pipeline run`
+read from `TRIPLETRAIL_DATABASE`; those of a workspace on a server also from the connections of
+[`--fx-connection`](server.md#live-database-tables).
 
 ```sparql
 PREFIX xyz: <http://sparql.xyz/facade-x/data/>
