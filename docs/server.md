@@ -3427,7 +3427,10 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   and transactions do too (`PUT` removes only what the caller sees; reads in a transaction
   read the caller's view), for a caller who may write the whole dataset. Namespace changes,
   bulk loads, the service description and the admin reads answer 403 for now, and dataset
-  listings show the dataset without counts or graphs. The Access page does not edit a policy with row rules (edit its file).
+  listings show the dataset without counts or graphs. The Access page
+  changes the graph access of a policy with row rules and keeps its rules, and its **Row rules**
+  section lists, adds and changes them (see
+  [the guide](guide/12-access-control.md#rows-hidden-from-some-callers)).
 
   `GET /$/access/datasets/{ds}/explain?agent=&groups=` (server admins) explains a caller's
   access (`agent` an IRI or `anonymous`, the default; `groups` separated by commas): whether
@@ -3612,7 +3615,8 @@ graphs at once" sets a column for every graph whose IRI starts with a prefix; th
 written one `sg:readGraph`, `sg:appendGraph` or `sg:writeGraph` per graph, so the file stays plain sparql-guard. "View
 as someone else" opens the query page as an agent with groups (or anonymously), with a banner
 saying whose view it is until you stop it; it lasts for the browser tab. The map, the
-graph explorer and the top bar's search box show that caller's view too; describe pages, opened
+graph explorer, Records, Search and the top bar's search box show that caller's view too, and
+Records and Search offer no change meanwhile (#2629); describe pages, opened
 as plain links, still show your own. The **History**
 table lists every change, shows what it changed as a line diff, and restores an earlier
 version.

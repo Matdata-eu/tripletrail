@@ -104,6 +104,10 @@ window.TripleTrailRecords = (function () {
     history.replaceState(null, "", "/$/ui/records/" + enc(state.ds) + (search ? "?" + search : ""));
   }
 
+  /** The `classes` as the page may offer them: none to edit where it only reads, as while an admin
+   *  views as someone (#2629). */
+  const offered = (classes) => (ui.readOnly ? classes.map((c) => ({ ...c, writable: false })) : classes);
+
   // ---------- the page ----------
   async function render(shared, args) {
     ui = shared;
@@ -118,7 +122,7 @@ window.TripleTrailRecords = (function () {
     let classes, onlyShaped;
     try {
       const listed = await ui.api("GET", "/" + enc(ds) + "/search/classes");
-      classes = listed.classes;
+      classes = offered(listed.classes);
       // The dataset shows only the classes with shapes (#1481).
       onlyShaped = listed.generatedShapes === false;
     } catch (e) { root.replaceChildren(el("p", { class: "error loading" }, e.message)); return; }
@@ -243,7 +247,7 @@ window.TripleTrailRecords = (function () {
   /** Reads the classes again after the shapes changed (#1487), and shows `c`'s grid with them. */
   async function reclass(c) {
     let classes;
-    try { classes = (await ui.api("GET", base() + "/search/classes")).classes; } catch (e) { ui.fail(e); return; }
+    try { classes = offered((await ui.api("GET", base() + "/search/classes")).classes); } catch (e) { ui.fail(e); return; }
     if (!state || state.cls !== c) return;
     state.classes = classes;
     state.cls = classes.find((x) => x.class === c.class) || c;
