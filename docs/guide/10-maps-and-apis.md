@@ -1164,7 +1164,8 @@ one with a label its label. A list (`rdf:List`) is one node named by its members
 exploring there. A chain of list cells that loops or does not end stays a blank node.
 Click a node to open its links. Click S01 and then Brussels-South, and the graph grows to the sections leaving
 Brussels-South and the stations at their other ends. The new nodes appear around the one you
-opened; the nodes already drawn stay where they are.
+opened; the nodes already drawn stay where they are. When a new one is outside the canvas, the
+view moves to show them.
 
 - A node with many links of one kind shows the first 8 and a box such as `has (9,950 more)`;
   click it for 50 more.
