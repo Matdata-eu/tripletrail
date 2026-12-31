@@ -140,7 +140,7 @@ test("Search shows what the caller viewed sees, in its counts, facets and on its
   await results.getByText("S1", { exact: true }).first().waitFor();
   assert.equal(await results.getByText("S7", { exact: true }).count(), 0);
   await results.getByRole("radio", { name: "Map" }).click();
-  await page.locator("#page-search [data-ready=true]").waitFor();
+  await page.locator("#page-search canvas").waitFor();
   assert.deepEqual(sent.filter(([, as]) => as !== "anonymous"), []);
   assert.ok(sent.some(([path]) => path.startsWith("/ds/ogc/")), "the map read no geometry");
   await page.getByRole("button", { name: "Stop viewing as" }).click();
