@@ -1,12 +1,14 @@
 // Explore shows what it finds and tells classes apart: the view moves to a found path and to the
 // nearest ends when they are outside it, and stays when they are not (#2036); a node takes its
 // colour and its name in the legend from its most specific class, as its describe page does (#2037).
+// So does it for what a click on a node opens (#2627), and "Path from here" says what is wrong with
+// what was typed (#2628).
 // `TRIPLETRAIL_BIN` names the `tripletrail` binary (`target/debug/tripletrail` by default).
 
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,8 +62,8 @@ async function serve(turtle, ...args) {
   return base;
 }
 
-async function open(base, path) {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+async function open(base, path, viewport = { width: 1440, height: 900 }) {
+  const context = await browser.newContext({ viewport });
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
   await context.route("**/*", (route) =>
     route.request().url().startsWith(base) ? route.continue() : route.abort());
@@ -143,6 +145,75 @@ test("the view moves to the nearest ends, and the map's panel keeps them in view
   await page.getByRole("button", { name: "Map", exact: true }).click();
   await page.locator(".ex-map").waitFor();
   assert.deepEqual(await outside(page), []);
+});
+
+/** The guide's sample network. */
+const NETWORK = readFileSync(join(workspace, "docs", "guide", "data", "network.ttl"), "utf8");
+const RAIL = "https://example.org/rail#";
+const around = (name) => "/$/ui/explore/ds?iri=" + encodeURIComponent(RAIL + name);
+
+/** The guide's example, "Click S01 and then Brussels-South", on a desktop and a phone. */
+const OPENED = [{ width: 1440, height: 900 }, { width: 390, height: 844 }].map((viewport) => [viewport, "BXC", ["S01", "Brussels-South"]]);
+
+test("what a click on a node opens is in view (#2627)", async (t) => {
+  const base = await serve(NETWORK);
+  const names = (page) => page.locator(".ex-node").evaluateAll((all) => all.map((g) => g.textContent));
+  for (const [viewport, from, clicks] of OPENED) {
+    const { context, page, errors } = await open(base, around(from), viewport);
+    t.after(() => context.close());
+    for (const click of clicks) {
+      const node = page.locator(".ex-node", { hasText: click }).first();
+      await node.waitFor();
+      await outside(page); // still
+      const before = await names(page);
+      await node.click();
+      await page.waitForFunction((n) => document.querySelectorAll(".ex-node").length > n, before.length);
+      const out = await outside(page);
+      assert.deepEqual(out.filter((name) => !before.includes(name)), [], `${from}, ${click} at ${viewport.width}`);
+    }
+    assert.deepEqual(errors, []);
+  }
+});
+
+test("the view stays when what a node opens is in view already (#2627)", async (t) => {
+  const { page } = await start(t, CHAIN, explore("n0"));
+  await page.locator(".ex-node", { hasText: "Node 1" }).waitFor();
+  await outside(page);
+  // Zoomed out, with room on every side.
+  const box = await page.locator(".ex-node", { hasText: "Node 0" }).locator("circle").first().boundingBox();
+  await page.mouse.move(box.x + 5, box.y + 5);
+  for (let i = 0; i < 6; i++) await page.mouse.wheel(0, 200);
+  await outside(page);
+  const before = await transform(page);
+  const place = (name) => page.locator(".ex-node", { hasText: name }).first().getAttribute("transform");
+  const nodes = [await place("Node 0"), await place("Node 1")];
+  await page.locator(".ex-node", { hasText: "Node 1" }).click();
+  await page.locator(".ex-node", { hasText: "Node 2" }).waitFor();
+  assert.deepEqual(await outside(page), []);
+  assert.equal(await transform(page), before);
+  assert.deepEqual([await place("Node 0"), await place("Node 1")], nodes);
+});
+
+test("Path from here says what is wrong with what was typed (#2628)", async (t) => {
+  const { page } = await start(t, NETWORK, around("BXN"));
+  await page.getByRole("button", { name: "Path from here" }).click();
+  const form = page.locator(".ex-path-to");
+  const input = form.getByRole("textbox", { name: "Path to the IRI" });
+  const note = form.getByRole("status");
+  const find = async (text) => { await input.fill(text); await form.getByRole("button", { name: "Find" }).click(); };
+  await find("Ottignies");
+  await note.filter({ hasText: "Ottignies is not an IRI. Select the node, or paste its IRI." }).waitFor();
+  assert.equal(await input.inputValue(), "Ottignies");
+  assert.equal(await input.getAttribute("aria-invalid"), "true");
+  await find(RAIL + "Otignies");
+  await note.filter({ hasText: "Nothing in the data has the IRI " + RAIL + "Otignies." }).waitFor();
+  assert.equal(await input.inputValue(), RAIL + "Otignies");
+  await find(RAIL + "BXN");
+  await note.filter({ hasText: "itself" }).waitFor();
+  // The guide's path, 6 links, also with the brackets that SPARQL has.
+  await find("<" + RAIL + "OTN>");
+  await page.locator("path.ex-edge.ex-path").first().waitFor();
+  assert.equal(await page.locator("path.ex-edge.ex-path").count(), 6);
 });
 
 const CLASSES = `@prefix ex: <${EX}> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
