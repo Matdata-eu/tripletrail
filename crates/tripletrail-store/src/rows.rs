@@ -235,6 +235,8 @@ pub struct RowFilter {
     /// When set, quads in graphs outside these (the default graph is 0) are hidden: a caller
     /// who reads some graphs only, as the union of all graphs (#204).
     graphs: Option<FxHashSet<u64>>,
+    /// Quads in these graphs are hidden ([`RowFilter::hide_graph`]).
+    hidden_graphs: FxHashSet<u64>,
     /// Shared sets hidden but for a few of their resources each ([`RowFilter::hide_shared`]).
     shared: Vec<Shared>,
     /// [`RowFilter::fingerprint`], made once (#708): a filter is shared by every query on a
@@ -267,11 +269,13 @@ pub(crate) struct Hidden {
     /// hidden quad is a key, but for those the filter hides wholly.
     pub(crate) counts: FxHashMap<u64, u64>,
     /// Whether the counts are exact: not when some quads are hidden one by one (the copies of
-    /// a triple in several graphs), whose predicates are keys without being counted.
+    /// a triple in several graphs), whose predicates are keys without being counted, nor when
+    /// whole graphs are hidden, whose quads are not read
+    /// ([`RowFilter::hides_none_on`] tests the graph).
     pub(crate) exact: bool,
     /// The geometry literals that hidden quads have as their object, sorted, each once: the
     /// only ones a view through the filter can lose (#925). `None` when the filter hides
-    /// whole predicates, whose quads are not read.
+    /// whole predicates or graphs, whose quads are not read.
     pub(crate) geometries: Option<Vec<u64>>,
 }
 
@@ -338,6 +342,7 @@ impl PartialEq for RowFilter {
             && self.subject_predicates == other.subject_predicates
             && self.quads == other.quads
             && self.graphs == other.graphs
+            && self.hidden_graphs == other.hidden_graphs
             && self.shared.len() == other.shared.len()
             && self.shared.iter().zip(&other.shared).all(|(a, b)| {
                 same_ids(&a.hidden, &b.hidden) && a.shown == b.shown && a.references == b.references
@@ -491,6 +496,23 @@ impl RowFilter {
             && self.shared.is_empty()
             && self.graphs.is_none()
             && !matches!(graph, crate::GraphSelector::AnyNamed)
+            && self.hides_no_graph_of(graph)
+    }
+
+    /// Whether none of the graphs `graph` reads is hidden as a whole.
+    fn hides_no_graph_of(&self, graph: crate::GraphSelector) -> bool {
+        use crate::GraphSelector;
+        self.hidden_graphs.is_empty()
+            || match graph {
+                GraphSelector::Default => !self.hidden_graphs.contains(&0),
+                GraphSelector::Graph(id) => !self.hidden_graphs.contains(&id.0),
+                GraphSelector::All | GraphSelector::AnyNamed => false,
+            }
+    }
+
+    /// The graphs hidden as a whole ([`RowFilter::hide_graph`]).
+    pub fn hidden_graphs(&self) -> &FxHashSet<u64> {
+        &self.hidden_graphs
     }
 
     /// Whether no quad with this subject, predicate and object (any of them `None`) in
@@ -517,6 +539,7 @@ impl RowFilter {
                     _ => false,
                 })
             && self.quads.is_empty()
+            && self.hides_no_graph_of(graph)
             && match (&self.graphs, graph) {
                 (None, _) => true,
                 (Some(g), GraphSelector::Default) => g.contains(&0),
@@ -621,6 +644,7 @@ impl RowFilter {
             + self.subject_predicates.capacity() * 24
             + self.quads_heap_size()
             + self.graphs.as_ref().map_or(0, |g| g.capacity() * 16)
+            + self.hidden_graphs.capacity() * 16
             + self
                 .shared
                 .iter()
@@ -644,6 +668,12 @@ impl RowFilter {
     pub fn hide_quad(&mut self, quad: [u64; 4]) {
         self.changed();
         self.quads.insert(quad);
+    }
+
+    /// Hides every quad in `graph` (0: the default graph).
+    pub fn hide_graph(&mut self, graph: crate::TermId) {
+        self.changed();
+        self.hidden_graphs.insert(graph.0);
     }
 
     /// Hides every quad outside `graphs` (the default graph is 0), on top of what else this
@@ -671,6 +701,7 @@ impl RowFilter {
         out.predicates.extend(&other.predicates);
         out.subject_predicates.extend(&other.subject_predicates);
         out.quads.extend(&other.quads);
+        out.hidden_graphs.extend(&other.hidden_graphs);
         out.shared.extend(other.shared.iter().cloned());
         if let Some(graphs) = &other.graphs {
             out.show_only_graphs(graphs.iter().copied());
@@ -729,6 +760,7 @@ impl RowFilter {
             && self.subject_predicates.is_empty()
             && self.quads.is_empty()
             && self.graphs.is_none()
+            && self.hidden_graphs.is_empty()
             && self.shared.is_empty()
     }
 
@@ -743,6 +775,7 @@ impl RowFilter {
                 && self.subject_predicates.contains(&(q[0], q[1])))
             || (!self.quads.is_empty() && self.quads.contains(q))
             || self.graphs.as_ref().is_some_and(|g| !g.contains(&q[3]))
+            || (!self.hidden_graphs.is_empty() && self.hidden_graphs.contains(&q[3]))
             || (!self.shared.is_empty()
                 && self
                     .shared
@@ -792,6 +825,9 @@ impl RowFilter {
             g.sort_unstable();
         }
         graphs.hash(&mut h);
+        let mut hidden: Vec<u64> = self.hidden_graphs.iter().copied().collect();
+        hidden.sort_unstable();
+        hidden.hash(&mut h);
         for shared in &self.shared {
             (shared.hidden.key, &shared.shown, shared.references).hash(&mut h);
         }
@@ -1125,7 +1161,7 @@ mod tests {
     /// made with the same changes and never asked before, and equal filters have equal ones.
     #[test]
     fn a_kept_fingerprint_follows_every_change() {
-        let changes: [&dyn Fn(&mut RowFilter); 7] = [
+        let changes: [&dyn Fn(&mut RowFilter); 9] = [
             &|f| f.hide_resource(TermId(1), false),
             &|f| f.hide_resource(TermId(2), true),
             &|f| f.hide_predicate(TermId(3)),
@@ -1133,6 +1169,8 @@ mod tests {
             &|f| f.forget(&[1]),
             &|f| f.show_only_graphs([0, 6, 7]),
             &|f| f.show_only_graphs([0, 7]),
+            &|f| f.hide_graph(TermId(6)),
+            &|f| f.hide_graph(TermId(7)),
         ];
         let mut asked = RowFilter::new();
         let mut fresh = RowFilter::new();
@@ -1417,6 +1455,13 @@ mod tests {
         assert!(!both.hides(&[2, 3, 4, 0]));
         assert!(!both.hides(&[2, 3, 8, 5]));
         assert_eq!(both, b.merged(&a));
+        let mut c = RowFilter::new();
+        c.hide_graph(TermId(5));
+        assert!(!c.is_empty());
+        for f in [a.merged(&c), c.merged(&a)] {
+            assert!(f.hides(&[7, 3, 4, 5]) && f.hides(&[1, 3, 4, 0]));
+            assert!(!f.hides(&[7, 3, 4, 0]));
+        }
         assert_eq!(both.fingerprint(), b.merged(&a).fingerprint());
         assert!(
             !RowFilter::new()
@@ -1453,6 +1498,12 @@ mod tests {
         assert!(h.hides_none_of(None, None, None, Graph(TermId(9))));
         assert!(!h.hides_none_of(None, None, None, Graph(TermId(8))));
         assert!(!h.hides_none_of(None, None, None, All));
+        let mut i = RowFilter::new();
+        i.hide_graph(TermId(9));
+        assert!(i.hides_none_of(None, None, None, Default));
+        assert!(i.hides_none_of(None, None, None, Graph(TermId(8))));
+        assert!(!i.hides_none_of(None, None, None, Graph(TermId(9))));
+        assert!(!i.hides_none_of(None, None, None, All));
         let mut k = RowFilter::new();
         k.hide_shared(Arc::new(SharedHidden::new([10, 11])), vec![11], false);
         assert!(!k.hides_none_of(None, Some(6), Some(7), All));

@@ -2619,6 +2619,166 @@ fn records_and_search_viewed_as_someone_keep_to_row_rules() {
     }
 }
 
+/// Callers under row rules read the data, not what a kept entailment adds to it, and the rules
+/// themselves go by both. The admin reads the entailed triples, and is told when the graph they
+/// are in has a name that other servers don't know.
+#[cfg(feature = "enterprise")]
+#[test]
+fn callers_under_row_rules_read_the_data_beside_a_kept_entailment() {
+    use tripletrail::store::entail::Regime;
+    let dir = tripletrail_testdir::tempdir("auth-rows-entailed");
+    std::fs::write(
+        dir.join("kg.ttl"),
+        format!(
+            "{SG}@prefix sh: <http://www.w3.org/ns/shacl#> .
+             ex:Rows a sg:Policy ; sg:group \"rows\" ; sg:readAllGraphs true ;
+               sg:visibleIf ex:Open ; sg:hideProperties ex:NoPhones .
+             ex:Open a sh:NodeShape ; sh:targetClass ex:Doc ;
+               sh:property [ sh:path ex:status ; sh:hasValue \"open\" ] .
+             ex:NoPhones a sh:NodeShape ; sh:property [ sh:path ex:phone ] .
+             ex:Edits a sg:Policy ; sg:group \"edits\" ; sg:readAllGraphs true ;
+               sg:editableIf ex:Open ."
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [
+                {{"sha256": "{}", "agent": "http://example.org/r", "groups": ["rows"]}},
+                {{"sha256": "{}", "agent": "http://example.org/e", "groups": ["edits"]}},
+                {{"sha256": "{}", "agent": "http://example.org/ops", "groups": ["tripletrail:admin"]}}
+            ]}}, "datasets": {{"kg": {{"policies": ["kg.ttl"]}}}}}}"#,
+            hash("rows"),
+            hash("edits"),
+            hash("ops")
+        ),
+    )
+    .unwrap();
+    // ex:memo is a document only by its author, whom nobody declared one of.
+    let data = "@prefix ex: <http://example.org/> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:partOf a <http://www.w3.org/2002/07/owl#TransitiveProperty> .
+        ex:buyer rdfs:range ex:Customer . ex:phone rdfs:subPropertyOf ex:contact .
+        ex:author rdfs:domain ex:Doc .
+        ex:x a ex:Public ; ex:partOf ex:hid . ex:z a ex:Public .
+        ex:hid a ex:Doc ; ex:status \"secret\" ; ex:partOf ex:z ; ex:buyer ex:co .
+        ex:memo ex:author ex:ann ; ex:title \"memo\" .
+        ex:ann a ex:Person ; ex:phone \"555\" .
+        <urn:g> { ex:z ex:note \"in a graph\" . }";
+    let names = |entailed: Option<(&str, Regime)>, union: bool| {
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::TriG, data.as_bytes()).unwrap();
+        engine.set_union_default_graph(union);
+        if let Some((graph, regime)) = entailed {
+            let graph = tripletrail::oxigraph::model::NamedNode::new_unchecked(graph);
+            engine.set_entailment(Some(graph), regime).unwrap();
+        }
+        let options = Options {
+            threads: 2,
+            auth_config: Some(dir.join("guard.json")),
+            ..Options::default()
+        };
+        let server = Server::bind("127.0.0.1:0", [("kg".to_owned(), engine)], options).unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let read = |key: &str| -> Vec<String> {
+            let query = "SELECT DISTINCT ?s ?p ?o { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } }";
+            let answer = ureq::get(&format!("{base}/kg/sparql"))
+                .set("X-API-Key", key)
+                .set("Accept", "text/csv")
+                .query("query", query)
+                .call()
+                .unwrap();
+            let mut rows: Vec<String> = answer
+                .into_string()
+                .unwrap()
+                .lines()
+                .skip(1)
+                .map(|l| l.replace("http://example.org/", ""))
+                .collect();
+            rows.sort();
+            rows
+        };
+        let update = |text: &str| {
+            ureq::post(&format!("{base}/kg/update"))
+                .set("X-API-Key", "ops")
+                .set("Content-Type", "application/sparql-update")
+                .send_string(&format!("PREFIX ex: <http://example.org/> {text}"))
+                .unwrap();
+        };
+        let before = (read("rows"), read("edits"), read("ops"));
+        // A write that shows a document, and one that adds a hidden number.
+        update("INSERT DATA { ex:memo ex:status \"open\" . ex:bob ex:phone \"556\" ; ex:age 5 }");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut after = read("rows");
+        while !after.iter().any(|r| r == "bob,age,5") && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            after = read("rows");
+        }
+        let entailment = |value: &str| -> serde_json::Value {
+            let answer = ureq::post(&format!("{base}/$/datasets/kg/entailment?{value}"))
+                .set("X-API-Key", "ops")
+                .call()
+                .unwrap();
+            serde_json::from_str(&answer.into_string().unwrap()).unwrap()
+        };
+        let kept = entailed.map(|(graph, regime)| {
+            let regime = tripletrail::regime_name(regime);
+            let kept = entailment(&format!("entailment={regime}&entailmentGraph={graph}"));
+            let off = entailment("entailment=none");
+            (
+                kept["warning"].clone(),
+                off["warning"].clone(),
+                read("rows"),
+            )
+        });
+        (before, after, kept)
+    };
+    let title = "memo,title,memo".to_owned();
+    for union in [false, true] {
+        let ((rows, edits, all), later, _) = names(None, union);
+        // Without an entailment, nothing says that the memo is a document.
+        assert!(rows.contains(&title), "{rows:?}");
+        assert!(
+            rows.iter()
+                .all(|r| !r.starts_with("hid,") && !r.contains("555"))
+        );
+        assert_eq!(edits, all);
+        for regime in [Regime::Rdfs, Regime::OwlRl] {
+            for graph in [tripletrail::INFERRED_GRAPH, "urn:entailed"] {
+                let about = format!(
+                    "{} in {graph}, union: {union}",
+                    tripletrail::regime_name(regime)
+                );
+                let ((r, e, a), after, kept) = names(Some((graph, regime)), union);
+                // The memo is one now, without a status: hidden, and nothing else changes.
+                let expected: Vec<_> = rows
+                    .iter()
+                    .filter(|r| !r.starts_with("memo,"))
+                    .cloned()
+                    .collect();
+                assert_eq!(r, expected, "{about}");
+                // Someone nothing is hidden from reads what the admin reads.
+                assert!(a.contains(&"ann,contact,555".to_owned()), "{about}: {a:?}");
+                assert_eq!(e, a, "{about}");
+                assert_eq!(after, later, "{about}, after a write");
+                let (kept, off, last) = kept.unwrap();
+                if graph == tripletrail::INFERRED_GRAPH {
+                    assert!(kept.is_null() && off.is_null(), "{about}: {kept} {off}");
+                    assert_eq!(last, later, "{about}, no longer kept");
+                } else {
+                    assert!(kept.as_str().unwrap().contains("on a replica"), "{kept}");
+                    assert!(
+                        off.as_str().unwrap().contains("DROP GRAPH <urn:entailed>"),
+                        "{off}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The describe page, its view model and explain under row rules (#202): the same answers as
 /// from a server holding only the rows the caller may see.
 // Row-level policies are an enterprise feature (#818).

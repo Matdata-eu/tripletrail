@@ -108,7 +108,7 @@ const SHAPES: &str = "urn:x-tripletrail:pipeline:shapes";
 const SH: &str = "http://www.w3.org/ns/shacl#";
 /// The step kinds a pipeline knows, in the order of the issue.
 /// The graph of a `reason` step without one.
-const INFERRED_GRAPH: &str = "urn:tripletrail:inferred";
+use tripletrail::INFERRED_GRAPH;
 const KINDS: &[&str] = &[
     "lift", "load", "update", "infer", "reason", "validate", "export", "python", "publish",
 ];

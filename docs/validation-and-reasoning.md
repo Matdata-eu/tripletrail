@@ -454,7 +454,9 @@ give it a graph of its own (`tripletrail entail` prints how many triples left).
 The inferred graph mixes what every graph implies. A caller allowed to read it sees
 consequences of graphs it may not read (a type derived from a triple in a restricted graph,
 say): with [access control](server.md#dataset-access-with-policies), grant the inferred graph only to callers who may read all
-graphs.
+graphs. Callers under [row rules](enterprise.md#row-rules-and-entailment) that hide rows or
+properties don't read it, whatever they are granted: they read the data as it is written. The
+rules themselves go by the data and what is inferred from it.
 
 On 5 million quads with a class tree of 1,000 classes it derives 14.5 million triples in 10 s
 on 4 cores, most of it writing them; running it again with nothing changed takes 1.6 s.
