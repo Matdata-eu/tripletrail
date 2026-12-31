@@ -1836,6 +1836,34 @@ fn a_bad_area_of_a_search_is_refused() {
     assert_eq!(status, 422, "{body}");
 }
 
+/// The places of a feature that has several are always in one order in the query, whatever the
+/// order they were written in.
+#[test]
+fn an_area_of_several_places_has_one_order() {
+    let queries = [["POINT(8 6)", "POINT(1 3)"], ["POINT(1 3)", "POINT(8 6)"]].map(|places| {
+        let base = shapes_around_a_square();
+        for place in places {
+            let update = format!(
+                "INSERT DATA {{ <http://example.com/pair> \
+                 <http://www.opengis.net/ont/geosparql#asWKT> \
+                 \"{place}\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> }}"
+            );
+            ureq::post(&format!("{base}/net/update"))
+                .send_form(&[("update", &update)])
+                .unwrap();
+        }
+        let area = json!({ "geometry": "http://example.com/pair" });
+        let model = json!({ "class": "Place", "area": area }).to_string();
+        ureq::post(&format!("{base}/net/search/sparql"))
+            .send_form(&[("m", &model)])
+            .unwrap()
+            .into_string()
+            .unwrap()
+    });
+    assert!(queries[0].contains("POINT(8 6)"), "{}", queries[0]);
+    assert_eq!(queries[0], queries[1]);
+}
+
 /// #1645: the facet counts take a long area as a form too, as the results do.
 #[test]
 fn a_long_area_goes_in_a_form() {

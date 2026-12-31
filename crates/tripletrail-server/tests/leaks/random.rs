@@ -926,15 +926,30 @@ fn values(views: [&[Quad]; 2]) -> BTreeSet<String> {
 }
 
 /// The names of the properties that resources of each class have in `views`, by class, as
-/// [`value`] writes them.
+/// [`value`] writes them. Of two properties with one local name, one is called `label` and the
+/// other `label_2`, and a write may turn that round: the numbers are among the names, as far as
+/// a view has so many of them.
 fn properties(views: [&[Quad]; 2]) -> BTreeMap<String, BTreeSet<String>> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for view in views {
+        let mut of: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
         for class in view.iter().filter(|q| q.p == "a") {
-            let its = view.iter().filter(|q| q.s == class.s);
-            let names = its.map(|q| value(q.p.rsplit(':').next().unwrap_or_default()));
+            let its = view.iter().filter(|q| q.s == class.s).map(|q| q.p);
             let name = class.o.trim_start_matches("ex:").to_owned();
-            out.entry(name).or_default().extend(names);
+            of.entry(name).or_default().extend(its);
+        }
+        for (class, properties) in of {
+            let names = out.entry(class).or_default();
+            let mut same: BTreeMap<&str, usize> = BTreeMap::new();
+            for p in properties {
+                let local = p.rsplit(':').next().unwrap_or_default();
+                let n = same.entry(local).or_default();
+                *n += 1;
+                names.insert(value(&match *n {
+                    1 => local.to_owned(),
+                    n => format!("{local}_{n}"),
+                }));
+            }
         }
     }
     out
@@ -1304,6 +1319,38 @@ fn a_link_to_a_feature_says_its_iri() {
         assert_eq!(more("urn:x:rel8"), None, "{text}");
         assert!(more("urn:x:rel9").is_some(), "{text}");
     }
+}
+
+/// A caller may be told the numbered name of a property it reads, and no name of another one.
+#[test]
+fn a_number_in_a_name_is_known_for_as_many_properties() {
+    let quad = |s: &str, p: &'static str, o: &str| Quad {
+        g: "",
+        s: s.to_owned(),
+        p,
+        o: o.to_owned(),
+    };
+    let one = [
+        quad("ex:a", "a", "ex:Feature"),
+        quad("ex:a", "ex:label", "\"x\""),
+    ];
+    let two = [&one[..], &[quad("ex:a", "rdfs:label", "\"y\"")]].concat();
+    let page = |name: &str| -> Answer {
+        let text = format!("<!doctype html><th>{name}</th>");
+        (200, String::new(), text)
+    };
+    let new = page("n");
+    let told = |views: [&[Quad]; 2], name: &str| {
+        let seen = &properties(views)["Feature"];
+        says_more(&page(name), None, &new, seen).is_none()
+    };
+    assert!(told([&one, &two], "label"));
+    assert!(told([&one, &two], "label_2"));
+    assert!(told([&two, &one], "label_2"));
+    // Once each in two views is one property, and what no view has is not told.
+    assert!(!told([&one, &one], "label_2"));
+    assert!(!told([&two, &two], "label_3"));
+    assert!(!told([&two, &two], "hiddenprop"));
 }
 
 #[test]
