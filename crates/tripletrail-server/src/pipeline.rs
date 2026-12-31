@@ -767,6 +767,8 @@ pub struct Options<'a> {
     pub store: Option<PathBuf>,
     /// The URLs lift steps may read (none by default).
     pub remote: tripletrail::fx::remote::RemoteLocations,
+    /// The databases lift steps may read (none by default).
+    pub databases: crate::lift::LiftDatabases,
 }
 
 /// What a file of a step did.
@@ -1453,10 +1455,7 @@ impl Run<'_> {
                 // The updates of `then` may leave fewer.
                 max_triples: self.options.max_quads.filter(|_| then.is_empty()),
                 remote: self.options.remote.clone(),
-                #[cfg(feature = "postgres")]
-                database: std::env::var("TRIPLETRAIL_DATABASE").ok(),
-                #[cfg(feature = "postgres")]
-                connections: HashMap::new(),
+                databases: self.options.databases.clone(),
             },
         )
         .map_err(|e| e.to_string())?;

@@ -5527,6 +5527,28 @@ pub(crate) fn may_read(state: &State, caller: Option<&auth::Caller>, names: &[&s
     }
 }
 
+/// The databases that the lifts `caller` runs on this server may read: the administrator's
+/// connections, for who may query a dataset without limits, as for a `SERVICE` in a query.
+pub(crate) fn lift_databases(state: &State, caller: Option<&auth::Caller>) -> lift::LiftDatabases {
+    #[cfg(feature = "postgres")]
+    {
+        let allowed = caller.is_none() || {
+            let registry = state.registry.read_unpoisoned();
+            let mut names = registry.datasets.keys();
+            names.any(|name| may_read(state, caller, &[name]))
+        };
+        lift::LiftDatabases::Named(Arc::new(database_sources::ForLifts::new(
+            state.fx.as_ref().and_then(|fx| fx.databases.clone()),
+            allowed,
+        )))
+    }
+    #[cfg(not(feature = "postgres"))]
+    {
+        let _ = (state, caller);
+        lift::LiftDatabases::None
+    }
+}
+
 /// Whether `caller` may read the dataset or some of its graphs (#201), for the listings of
 /// datasets: `Some(None)` all of it, `Some(Some(graphs))` only those graphs, `None` nothing.
 pub(crate) fn may_list(

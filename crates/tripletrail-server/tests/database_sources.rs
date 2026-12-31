@@ -279,3 +279,232 @@ fn queries_read_the_shared_tables() {
         .get(0);
     assert_eq!(count, 2);
 }
+
+const MAPPING: &str = r#"@prefix rr: <http://www.w3.org/ns/r2rml#> .
+@prefix rml: <http://semweb.mmlab.be/ns/rml#> .
+@prefix d2rq: <http://www.wiwiss.fu-berlin.de/suhl/bizer/D2RQ/0.1#> .
+<#DB> a d2rq:Database ; d2rq:jdbcDSN "@AT@" MORE .
+<#Station> rml:logicalSource [ rml:source <#DB> ; rr:sqlVersion rr:SQL2008 ; SOURCE ] ;
+  rr:subjectMap [ rr:template "http://ex/station/{code}" ; rr:class <http://ex/Station> ] .
+"#;
+
+const YARRRML: &str = "sources:
+  db: {access: '@AT@', type: postgresql, query: SELECT code FROM fx_lift_station}
+mappings:
+  station: {sources: db, s: 'http://ex/station/$(code)', po: [[a, 'http://ex/Station']]}
+";
+
+fn rml(dsn: &str, more: &str) -> (&'static str, String) {
+    let text = MAPPING
+        .replace("@AT@", dsn)
+        .replace("MORE", more)
+        .replace("SOURCE", "rml:query \"SELECT code FROM fx_lift_station\"");
+    ("m.rml.ttl", text)
+}
+
+/// A server with access control and the connection `rail`: `admin`, `reader` (reads `kg`),
+/// `partial` (one graph of it) and `none` are the keys.
+fn serve_with_keys(dir: &std::path::Path, rail: &str) -> String {
+    let engine = Engine::new_tripletrail();
+    std::fs::write(
+        dir.join("policy.ttl"),
+        r#"@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+<urn:all> a sg:Policy ; sg:agent <urn:agent:reader> ; sg:readAllGraphs true .
+<urn:some> a sg:Policy ; sg:agent <urn:agent:partial> ; sg:readGraph <urn:g> ."#,
+    )
+    .unwrap();
+    let key = |id: &str, groups: &str| {
+        let hash =
+            tripletrail_server::auth::to_hex(&tripletrail_server::auth::sha256(id.as_bytes()));
+        format!(
+            r#"{{"id": "{id}", "sha256": "{hash}", "agent": "urn:agent:{id}", "groups": [{groups}]}}"#
+        )
+    };
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{}, {}, {}, {}]}}, "policies": ["policy.ttl"]}}"#,
+            key("admin", r#""tripletrail:admin""#),
+            key("reader", ""),
+            key("partial", ""),
+            key("none", "")
+        ),
+    )
+    .unwrap();
+    let mut sources = DatabaseSources::default();
+    let url = rail.to_owned();
+    sources
+        .connections
+        .insert("rail".to_owned(), DatabaseSource { url });
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            database_sources: sources,
+            auth_config: Some(dir.join("guard.json")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    base
+}
+
+/// The outcome of a workspace's pipeline that lifts `file`: the step as JSON.
+fn lift(base: &str, key: &str, (name, text): &(&str, String)) -> serde_json::Value {
+    let send = |method: &str, path: &str, body: &str| -> serde_json::Value {
+        let answer = ureq::request(method, &format!("{base}/$/workspaces{path}"))
+            .set("Authorization", &format!("Bearer {key}"))
+            .set("Content-Type", "application/json")
+            .send_string(body)
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{key} {path}: {}",
+                    match e {
+                        ureq::Error::Status(_, r) => r.into_string().unwrap(),
+                        e => e.to_string(),
+                    }
+                )
+            })
+            .into_string()
+            .unwrap();
+        serde_json::from_str(&answer).unwrap_or_default()
+    };
+    let id = send("POST", "", "{}")["id"].as_str().unwrap().to_owned();
+    send("PUT", &format!("/{id}/files/lift/{name}"), text);
+    let pipeline = format!("steps:\n  - lift: lift/{name}\n");
+    send("PUT", &format!("/{id}/files/pipeline.yaml"), &pipeline);
+    let step = send("POST", &format!("/{id}/pipeline"), "{}")["steps"][0]["report"].clone();
+    send("DELETE", &format!("/{id}"), "");
+    step
+}
+
+/// A mapping on a server reads the connections that the administrator named, for callers who may
+/// query a dataset, and no other address.
+#[test]
+fn lifts_on_a_server_use_named_connections_only() {
+    let dir = tripletrail_testdir::tempdir("fx-lift-named");
+    // Nothing may connect to this one.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    other.set_nonblocking(true).unwrap();
+    let port = other.local_addr().unwrap().port();
+    // The administrator's: hangs up on whoever connects.
+    let named = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let rail = format!("postgresql://reader@{}/x", named.local_addr().unwrap());
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    std::thread::spawn(move || {
+        for _ in named.incoming() {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let calls = || calls.load(std::sync::atomic::Ordering::SeqCst);
+    let base = serve_with_keys(&dir, &rail);
+    let addresses = [
+        format!("jdbc:postgresql://127.0.0.1:{port}/x"),
+        format!("postgresql://me:hidden@127.0.0.1:{port}/x"),
+        format!("http://127.0.0.1:{port}/x"),
+        format!("host=127.0.0.1 port={port} user=me"),
+        "postgresql:///x?host=/tmp".to_owned(),
+        // The address of a named connection is no name either.
+        rail.clone(),
+    ];
+    for key in ["admin", "reader", "none"] {
+        let mut errors = std::collections::BTreeSet::new();
+        for dsn in &addresses {
+            let table = MAPPING
+                .replace("@AT@", dsn)
+                .replace("MORE", "")
+                .replace("SOURCE", "rr:tableName \"station\"");
+            for file in [
+                rml(dsn, ""),
+                ("t.rml.ttl", table),
+                ("m.yarrrml", YARRRML.replace("@AT@", dsn)),
+            ] {
+                let step = lift(&base, key, &file);
+                assert_eq!(step["status"], "failed", "{key} {dsn} {step}");
+                let error = step["files"][0]["error"].as_str().unwrap().to_owned();
+                assert!(
+                    !error.contains("hidden") && !error.contains("127.0.0.1"),
+                    "{error}"
+                );
+                errors.insert(error);
+            }
+        }
+        // The same words for all, whatever is at the address.
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let error = errors.pop_first().unwrap();
+        assert_eq!(error.contains("--fx-connection"), key != "none", "{error}");
+    }
+    let refused = other.accept().map(|_| ()).unwrap_err();
+    assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(calls(), 0);
+
+    let query = "CONSTRUCT { ?r a <http://ex/Station> } WHERE { \
+                 SERVICE <x-sparql-anything:table=station,database=rail> { ?r ?p ?c } }";
+    let files = [
+        rml("rail", ""),
+        ("m.yarrrml", YARRRML.replace("@AT@", "rail")),
+        ("q.rq", query.to_owned()),
+    ];
+    // As for a SERVICE in a query, the connections are for who reads a dataset without limits.
+    for key in ["none", "partial"] {
+        for file in &files {
+            let step = lift(&base, key, file);
+            assert!(step.to_string().contains("without limits"), "{key} {step}");
+        }
+    }
+    let own_user = rml("rail", "; d2rq:username \"me\"");
+    let step = lift(&base, "reader", &own_user);
+    assert!(step.to_string().contains("no user name"), "{step}");
+    assert_eq!(calls(), 0);
+    for (i, file) in files.iter().enumerate() {
+        lift(&base, "reader", file);
+        assert!(calls() > i, "{}", file.0);
+    }
+}
+
+#[test]
+#[ignore = "needs TRIPLETRAIL_TEST_POSTGRES, a PostgreSQL database it may write a table to"]
+fn lifts_read_named_connections() {
+    let url = std::env::var("TRIPLETRAIL_TEST_POSTGRES").expect("set TRIPLETRAIL_TEST_POSTGRES");
+    let mut client = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    client
+        .batch_execute(
+            "DROP TABLE IF EXISTS fx_lift_station; \
+             CREATE TABLE fx_lift_station (code text, km numeric); \
+             INSERT INTO fx_lift_station VALUES ('OSL', 0), ('LLS', 21.5), (NULL, 1);",
+        )
+        .unwrap();
+    let dir = tripletrail_testdir::tempdir("fx-lift-read");
+    let base = serve_with_keys(&dir, &url);
+    let table = MAPPING
+        .replace("@AT@", "rail")
+        .replace("MORE", "")
+        .replace("SOURCE", "rr:tableName \"fx_lift_station\"");
+    for file in [
+        rml("rail", ""),
+        ("t.rml.ttl", table),
+        ("m.yarrrml", YARRRML.replace("@AT@", "rail")),
+    ] {
+        for key in ["admin", "reader"] {
+            let step = lift(&base, key, &file);
+            assert_eq!(step["status"], "ok", "{} {step}", file.0);
+            assert_eq!(step["quadsAfter"], 2, "{} {step}", file.0);
+        }
+    }
+    // Read-only, as a SERVICE is.
+    let write = MAPPING.replace("@AT@", "rail").replace("MORE", "").replace(
+        "SOURCE",
+        "rml:query \"DELETE FROM fx_lift_station RETURNING code\"",
+    );
+    let step = lift(&base, "admin", &("w.rml.ttl", write));
+    assert_eq!(step["status"], "failed", "{step}");
+    let count: i64 = client
+        .query_one("SELECT count(*) FROM fx_lift_station", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 3);
+}

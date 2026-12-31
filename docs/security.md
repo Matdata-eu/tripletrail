@@ -33,7 +33,7 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
 | Browser | MatGUI, the Workbench, the HTML pages (describe, Linked Data, OGC API); the browser sends saved passwords and cookies with any page's request | The server's own pages, on its own origin |
 | Model providers | The AI assistant's prompts and tool results, from the browser | The user, who picks the provider and holds the key |
 | Remote SPARQL endpoints | `SERVICE` calls and their answers | Only the endpoints in `--service-allow` |
-| Facade-X sources | Inline `content=`, and tables and SQL of the `--fx-connection` databases | The database's own permissions for that role |
+| Facade-X sources and mappings | Inline `content=`, and tables and SQL of the `--fx-connection` databases (and of `TRIPLETRAIL_DATABASE`, for the lifts of workspaces) | The database's own permissions for that role |
 | The data itself | Literals, IRIs and geometries, written by whoever may write, or loaded from elsewhere | Nothing: data is never trusted as code or markup |
 | Disk | Dataset directories, backups, logs | The operating system's account and file permissions |
 
@@ -73,6 +73,9 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
   - Such a caller may not call `SERVICE`.
 - **Facade-X databases are not filtered by dataset policies.** Any caller who may query a
   dataset may read what the `--fx-connection` role can read.
+- **A server connects only to databases that its administrator named.** A query or mapping gives the
+  name of a connection, never an address, also in a workspace. A caller who may read no dataset,
+  or only a part of each, reads none of them.
 
 ### Another web site, in the user's browser
 
