@@ -582,6 +582,13 @@ The answer (a longer JSON object; these are parts of it) says that S01 is hidden
 to see, for each pattern of a query, how many matches there are and how many Bob sees.
 Admins, and callers whose policies have no row rules, see everything.
 
+If the dataset keeps an [entailment](06-validation-and-reasoning.md) (`--rdfs` or `--owl-rl`),
+Bob reads the data without what is inferred from it, because an inferred triple may follow from
+a row he cannot see. The rules do use the inferred triples: a section that is one only by
+inference is hidden from him like the others. Keep the entailment in its usual graph,
+`urn:tripletrail:inferred`; [Row rules and entailment](../enterprise.md#row-rules-and-entailment)
+says why.
+
 ### Try a rule before you save it
 
 Should Bob see only line 25? Before anything is saved, a server admin can ask what a changed

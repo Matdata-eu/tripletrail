@@ -153,6 +153,7 @@ pub fn set_lookup_joins(on: bool) {
 }
 pub use oxigraph;
 #[doc(hidden)]
+pub use row_rules::INFERRED_GRAPH;
 pub use row_rules::set_background_row_rules_limit;
 pub use row_rules::{
     ANONYMOUS, NEEDS_ENTERPRISE, REQUESTING_AGENT, ResourceExplained, RowCompiler, RowRule,
@@ -3521,7 +3522,11 @@ impl Engine {
                     return Viewed::Query(query);
                 };
                 let Some(filter) = self.view_filter(base, None, rows, || {
-                    base.union_copies(scan, &cancelled).map(merge)
+                    match rows.map(|r| r.hidden_graphs()) {
+                        Some(hidden) => base.union_copies_without(hidden, scan, &cancelled),
+                        None => base.union_copies(scan, &cancelled),
+                    }
+                    .map(merge)
                 }) else {
                     return Viewed::Query(query);
                 };
@@ -3535,6 +3540,9 @@ impl Engine {
                         GraphName::NamedNode(n) => base.term_id(n.as_ref().into()),
                         GraphName::BlankNode(b) => base.term_id(b.as_ref().into()),
                     })
+                    // A triple is read in a graph that is shown, not in the hidden one that
+                    // holds it too.
+                    .filter(|id| rows.is_none_or(|r| !r.hidden_graphs().contains(&id.0)))
                     .collect();
                 ids.sort_unstable();
                 ids.dedup();
