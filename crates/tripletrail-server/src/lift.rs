@@ -15,15 +15,15 @@ use crate::lift_out::{Limits, Output};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tripletrail::Engine;
-use tripletrail::fx::FxConfig;
+use tripletrail::fx::{DatabaseQuery, Databases, FxConfig, FxError, Select};
 use tripletrail::oxigraph::io::{RdfFormat, RdfSerializer};
-use tripletrail::oxigraph::model::TripleRef;
+use tripletrail::oxigraph::model::{Literal, TripleRef};
 use tripletrail::oxigraph::sparql::QueryResults;
-use tripletrail_rml::{FsLoader, Loader, Mapping};
+use tripletrail_rml::{Cell, FsLoader, Loader, LogicalSource, Mapping, RmlError, SourceRef, Table};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -47,12 +47,90 @@ pub struct LiftArgs {
     pub max_triples: Option<usize>,
     /// The URLs Facade-X locations may name.
     pub remote: tripletrail::fx::remote::RemoteLocations,
-    /// The database of R2RML mappings, which name none.
+    /// The databases mappings and Facade-X sources may read.
+    pub databases: LiftDatabases,
+}
+
+/// The databases a lift may read: none unless it is told.
+#[derive(Clone, Debug, Default)]
+pub enum LiftDatabases {
+    #[default]
+    None,
+    /// On a command line, whose user runs their own mappings: also the databases that these name.
     #[cfg(feature = "postgres")]
-    pub database: Option<String>,
-    /// Named connections, for Facade-X sources with `database=<name>`.
+    Any {
+        /// The database of R2RML mappings, which name none.
+        default: Option<String>,
+        /// Named connections, for Facade-X sources with `database=<name>`.
+        named: HashMap<String, String>,
+    },
+    /// On a server: these only. A mapping gives the name of one as its database, never an address.
+    Named(Arc<dyn Databases>),
+}
+
+/// Reads the sources of a lift's mappings.
+struct Sources {
+    files: FsLoader,
     #[cfg(feature = "postgres")]
-    pub connections: HashMap<String, String>,
+    any: Option<Arc<tripletrail_rml::DatabaseLoader<FsLoader>>>,
+    named: Option<Arc<dyn Databases>>,
+}
+
+impl Loader for Sources {
+    fn load(&self, source: &LogicalSource) -> std::result::Result<Vec<u8>, RmlError> {
+        self.files.load(source)
+    }
+
+    fn table(&self, source: &LogicalSource) -> std::result::Result<Table, RmlError> {
+        #[cfg(feature = "postgres")]
+        if let Some(loader) = &self.any {
+            return loader.table(source);
+        }
+        let Some(databases) = &self.named else {
+            return self.files.table(source);
+        };
+        let sql = match &source.source {
+            SourceRef::Table(t) => format!("SELECT * FROM {t}"),
+            SourceRef::Query(q) => q.trim().trim_end_matches(';').to_owned(),
+            _ => return self.files.table(source),
+        };
+        let name = match &source.database {
+            Some(d) if d.username.is_some() || d.password.is_some() => {
+                return Err(RmlError::Mapping(
+                    "on a server a mapping gives no user name or password for a database: the \
+                     server's connection has its own"
+                        .into(),
+                ));
+            }
+            Some(d) => Some(d.dsn.as_str()),
+            None => None,
+        };
+        let all = Select {
+            wanted: &|_| true,
+            key: &str::to_owned,
+            conditions: &[],
+            one_of: &[],
+            limit: None,
+        };
+        let rows = databases
+            .rows(name, &DatabaseQuery::Sql(sql), &all, usize::MAX)
+            .map_err(|e| match e {
+                FxError::Denied(m) | FxError::Option(m) => RmlError::Mapping(m),
+                e => RmlError::Source {
+                    location: name.map_or_else(|| "database".into(), |n| format!("database {n}")),
+                    message: e.to_string(),
+                },
+            })?;
+        let cell = |l: Literal| Cell::new(l.value(), l.datatype());
+        Ok(Table {
+            columns: rows.columns,
+            rows: rows
+                .rows
+                .into_iter()
+                .map(|row| row.into_iter().map(|v| v.map(cell)).collect())
+                .collect(),
+        })
+    }
 }
 
 /// One query's outcome.
@@ -168,7 +246,6 @@ pub fn lift(engine: &Engine, args: LiftArgs) -> Result<LiftReport> {
         Some(base) => base,
         None => std::env::current_dir()?,
     };
-    #[cfg_attr(not(feature = "postgres"), allow(unused_mut))]
     let mut config = FxConfig {
         fixed_limits: false,
         databases: None,
@@ -179,19 +256,34 @@ pub fn lift(engine: &Engine, args: LiftArgs) -> Result<LiftReport> {
     let file_loader = FsLoader {
         config: config.clone(),
     };
-    #[cfg(feature = "postgres")]
-    let shared = {
-        let loader = std::sync::Arc::new(
-            tripletrail_rml::DatabaseLoader::new(file_loader, args.database.clone())
-                .with_named(args.connections.clone()),
-        );
-        config.databases = Some(loader.clone());
-        loader
+    let mut sources = Sources {
+        files: file_loader,
+        #[cfg(feature = "postgres")]
+        any: None,
+        named: None,
     };
-    #[cfg(feature = "postgres")]
-    let loader = &*shared;
-    #[cfg(not(feature = "postgres"))]
-    let loader = &file_loader;
+    match args.databases {
+        LiftDatabases::None => {}
+        #[cfg(feature = "postgres")]
+        LiftDatabases::Any { default, named } => {
+            let loader = Arc::new(
+                tripletrail_rml::DatabaseLoader::new(
+                    FsLoader {
+                        config: config.clone(),
+                    },
+                    default,
+                )
+                .with_named(named),
+            );
+            config.databases = Some(loader.clone());
+            sources.any = Some(loader);
+        }
+        LiftDatabases::Named(databases) => {
+            config.databases = Some(databases.clone());
+            sources.named = Some(databases);
+        }
+    }
+    let loader = &sources;
     let targets_dir: PathBuf = args
         .output_dir
         .clone()
