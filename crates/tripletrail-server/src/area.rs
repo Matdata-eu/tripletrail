@@ -899,7 +899,8 @@ fn kept() -> &'static std::sync::Mutex<Kept> {
     })
 }
 
-/// The area as a CRS84 geometry: WKT, or the geometry of the resource an IRI names.
+/// The area as a CRS84 geometry: WKT, or the geometry of the resource an IRI names. Several are
+/// one collection, always in the same order: it is part of the query that a search shows.
 fn area_geometry(entry: &Entry, view: &View, area: &str) -> Result<geo::Geometry<f64>, HttpError> {
     let is_iri = ["http://", "https://", "urn:"].iter().any(|p| {
         area.get(..p.len())
@@ -923,7 +924,7 @@ fn area_geometry(entry: &Entry, view: &View, area: &str) -> Result<geo::Geometry
         entry,
         &format!(
             "SELECT DISTINCT ?w WHERE {{ {{ {iri} <{GEO}asWKT> ?w }} UNION \
-             {{ {iri} <{GEO}hasGeometry>/<{GEO}asWKT> ?w }} }} LIMIT 100"
+             {{ {iri} <{GEO}hasGeometry>/<{GEO}asWKT> ?w }} }} ORDER BY ?w LIMIT 100"
         ),
         Some(LOOKUP),
         view,
