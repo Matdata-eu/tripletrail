@@ -1,6 +1,7 @@
 //! Linked Data publishing (#141): dataset IRIs dereference with content negotiation, as in the
 //! W3C "Best Practice Recipes for Publishing RDF Vocabularies" (recipes 3 and 5).
 
+use std::path::PathBuf;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
 use tripletrail_server::{Options, Server};
@@ -21,6 +22,10 @@ op:BE1 a ex:OperationalPoint ; rdfs:label "Brussel-Zuid" ;
 fn start(see_other: bool) -> String {
     let engine = Engine::new_tripletrail();
     engine.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+    serve(engine, see_other, None)
+}
+
+fn serve(engine: Engine, see_other: bool, auth_config: Option<PathBuf>) -> String {
     let server = Server::bind(
         "127.0.0.1:0",
         [("kg".to_owned(), engine)],
@@ -28,6 +33,7 @@ fn start(see_other: bool) -> String {
             threads: 2,
             base_iris: vec![("https://data.example.org/".to_owned(), "kg".to_owned())],
             see_other,
+            auth_config,
             ..Options::default()
         },
     )
@@ -185,4 +191,126 @@ fn any_iri_can_be_described_by_query() {
     assert_eq!(r.into_string().unwrap().lines().count(), 2);
     let missing = ureq::get(&format!("{base}/kg/describe")).call();
     assert!(matches!(missing, Err(ureq::Error::Status(400, _))));
+}
+
+/// Two resources with letters outside ASCII, one that is there both ways, and one whose IRI has a
+/// percent-encoded space.
+const LETTERS: &str = r#"
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix id: <https://data.example.org/id/> .
+<https://data.example.org/id/Liège> rdfs:label "Luik" ; rdfs:seeAlso <https://data.example.org/id/só> .
+<https://data.example.org/id/日本.x> rdfs:label "Japan" .
+<https://data.example.org/id/café> rdfs:label "as letters" .
+<https://data.example.org/id/caf%C3%A9> rdfs:label "as sent" .
+<https://data.example.org/id/b%20c> rdfs:label "a space" .
+<https://data.example.org/v/é#Term> rdfs:label "a term" .
+"#;
+
+/// #2626: clients send a letter outside ASCII percent-encoded.
+#[test]
+fn an_iri_with_letters_outside_ascii_is_found_at_its_address() {
+    let start = |see_other: bool| {
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, LETTERS.as_bytes()).unwrap();
+        serve(engine, see_other, None)
+    };
+    let base = start(false);
+    let told = |path: &str, accept: Option<&str>| {
+        let r = get(&base, path, accept);
+        (r.status(), r.into_string().unwrap())
+    };
+    for accept in [
+        "text/turtle",
+        "application/ld+json",
+        "application/n-triples",
+        "application/rdf+xml",
+        "text/html",
+    ] {
+        let (status, body) = told("/id/Li%C3%A8ge", Some(accept));
+        assert_eq!(status, 200, "{accept}: {body}");
+        assert!(body.contains("Luik"), "{accept}: {body}");
+    }
+    for path in [
+        "/id/Li%C3%A8ge.ttl",
+        "/id/Li%c3%a8ge.html",
+        "/id/Li%C3%A8ge?format=view",
+    ] {
+        let (status, body) = told(path, None);
+        assert_eq!(status, 200, "{path}: {body}");
+        assert!(body.contains("Luik"), "{path}: {body}");
+    }
+    let (_, triples) = told("/id/Li%C3%A8ge.nt", None);
+    assert!(
+        triples.starts_with("<https://data.example.org/id/Liège> "),
+        "{triples}"
+    );
+    assert!(told("/id/%E6%97%A5%E6%9C%AC.x", None).1.contains("Japan"));
+    // A vocabulary of hash IRIs, and what only another resource names.
+    assert!(told("/v/%C3%A9", None).1.contains("a term"));
+    let (status, page) = told("/id/s%C3%B3", Some("text/html"));
+    assert_eq!(status, 200, "{page}");
+    // The IRI as it was sent wins, and ASCII stays encoded.
+    let sent = told("/id/caf%C3%A9", None).1;
+    assert!(
+        sent.contains("as sent") && !sent.contains("as letters"),
+        "{sent}"
+    );
+    assert!(told("/id/b%20c", None).1.contains("a space"));
+    // What is not there is named as it was sent.
+    let (status, body) = told("/id/n%C3%A9ant", None);
+    assert_eq!(status, 404);
+    assert!(body.contains("/id/n%C3%A9ant>"), "{body}");
+    // The addresses in headers are ASCII.
+    let r = get(&base, "/id/Li%C3%A8ge.ttl", None);
+    let links = r.header("Link").unwrap();
+    assert!(
+        links.contains("<https://data.example.org/id/Li%C3%A8ge.jsonld>"),
+        "{links}"
+    );
+    let base = start(true);
+    let r = get(&base, "/id/Li%C3%A8ge", Some("text/turtle"));
+    assert_eq!(r.status(), 303);
+    let to = r.header("Location").unwrap();
+    assert_eq!(to, "https://data.example.org/id/Li%C3%A8ge.ttl");
+    let path = to.strip_prefix("https://data.example.org").unwrap();
+    assert_eq!(get(&base, path, None).status(), 200);
+}
+
+/// The address of a resource that the caller may not read answers as that of one that is not
+/// there, in either form of its IRI.
+#[test]
+fn letters_outside_ascii_keep_to_access() {
+    let dir = tripletrail_testdir::tempdir("linked-data-letters");
+    let sg = "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+        @prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.org/> .\n";
+    let open = dir.join("open.ttl");
+    let graph = "ex:P a sg:Policy ; sg:agent sg:Anyone ; sg:readGraph ex:open .";
+    std::fs::write(&open, format!("{sg}{graph}")).unwrap();
+    std::fs::write(
+        dir.join("auth.json"),
+        r#"{"auth": {"anonymous": true}, "datasets": {"kg": {"policies": ["open.ttl"]}}}"#,
+    )
+    .unwrap();
+    let data = "@prefix ex: <http://example.org/> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        ex:open { <https://data.example.org/id/Liège> a ex:Place ; rdfs:label \"Luik\" .
+                  <https://data.example.org/id/Mège> a ex:Place ; ex:closed true ; rdfs:label \"Mège\" . }
+        ex:shut { <https://data.example.org/id/Hélécine> rdfs:label \"Heylissem\" . }";
+    let ask = |path: &str| {
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::TriG, data.as_bytes()).unwrap();
+        let base = serve(engine, false, Some(dir.join("auth.json")));
+        [None, Some("text/html")].map(|accept| get(&base, path, accept).status())
+    };
+    assert_eq!(ask("/id/Li%C3%A8ge"), [200, 200]);
+    assert_eq!(ask("/id/H%C3%A9l%C3%A9cine"), [404, 404]);
+    assert_eq!(ask("/id/M%C3%A8ge"), [200, 200]);
+    #[cfg(feature = "enterprise")]
+    {
+        let rule = "ex:P sg:visibleIf ex:Open . ex:Open a sh:NodeShape ; sh:targetClass ex:Place ;
+            sh:property [ sh:path ex:closed ; sh:maxCount 0 ] .";
+        std::fs::write(&open, format!("{sg}{graph}\n{rule}")).unwrap();
+        assert_eq!(ask("/id/Li%C3%A8ge"), [200, 200]);
+        assert_eq!(ask("/id/M%C3%A8ge"), [404, 404]);
+    }
 }
