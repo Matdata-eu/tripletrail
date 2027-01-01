@@ -193,6 +193,10 @@ for this version by name. No change to the store format is planned between this 
 - Relations between a geometry collection that holds a detailed area and many other geometries are
   slower than in 0.7: 34 seconds for the outline of Canada against 300 lines, where it took 1.6
   seconds with partly wrong answers (#2643).
+- A class of which more than about 1,000 features have no geometry of their own can be missing from the
+  map and the OGC collections for callers with row rules or access to some graphs only, where features
+  can also take a geometry from one they are `geo:sfWithin`. The first map after a write then takes
+  10 seconds or more. Other callers see the class (#2661).
 
 ### Changed
 
