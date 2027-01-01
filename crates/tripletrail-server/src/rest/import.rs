@@ -171,6 +171,21 @@ pub(crate) fn import(
             })?,
     };
     let targets = mapping(set, &headers, &columns, &geometry_columns)?;
+    // Each row would be a record with nothing but its class (#2647).
+    if geometry_columns.is_empty() && targets.iter().all(Option::is_none) {
+        return Err(HttpError::bad_request(format!(
+            "No column of the CSV goes to a key of {}, so there is nothing to import: its columns \
+             are {}, its keys {}{}",
+            set.slug,
+            headers.join(", "),
+            keys(set),
+            if headers.iter().any(|h| h.contains('\t')) {
+                ". The cells are separated by tabs: separate them by , or ;"
+            } else {
+                ""
+            }
+        )));
+    }
     let matched = matching(&all, set, &headers, &columns, &targets)?;
     let commas = read_commas(set, delimiter, &headers, &mut rows, &targets, asked);
     // Each matched column's values, looked up once: value → the records that have it.
