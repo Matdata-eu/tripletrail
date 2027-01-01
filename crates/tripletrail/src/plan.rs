@@ -751,6 +751,11 @@ fn expression(e: Expression, bound: &HashSet<Name>) -> Expression {
 /// are constants. Functions that give a new value per call (`RAND`, `NOW`, `UUID`, `BNODE`),
 /// `IRI` (relative to the base IRI), custom functions and expressions that raise an error are
 /// left as they are.
+///
+/// Planning is not stopped with the query and does not count against its memory, so only what is
+/// short is computed here ([`MAX_FOLDED`]), and no regular expression. The evaluator computes the
+/// rest, within the query's limits; it keeps the pattern of one row for the next, so a pattern that
+/// is the same for all rows is compiled once there too.
 fn fold(e: Expression) -> Expression {
     use Expression as E;
     let constant = |e: &E| matches!(e, E::NamedNode(_) | E::Literal(_));
@@ -781,14 +786,59 @@ fn fold(e: Expression) -> Expression {
                     | Function::BNode
                     | Function::Iri
                     | Function::Custom(_)
+                    | Function::Regex
+                    | Function::Replace
             ) && args.iter().all(constant)
         }
         _ => false,
     };
-    if !foldable {
+    if !foldable || operands_len(&e) > MAX_FOLDED {
         return e;
     }
-    evaluate_constant(&e).unwrap_or(e)
+    match evaluate_constant(&e) {
+        Some(value) if constant_len(&value) <= MAX_FOLDED => value,
+        _ => e,
+    }
+}
+
+/// The longest constant operands, together, that [`fold`] computes with, and the longest value that
+/// it puts in the plan, in bytes: room for any namespace or pattern written in a query.
+const MAX_FOLDED: usize = 1024;
+
+/// The length of a constant; 0 for other expressions.
+fn constant_len(e: &Expression) -> usize {
+    match e {
+        Expression::NamedNode(n) => n.as_str().len(),
+        Expression::Literal(l) => {
+            l.value().len() + l.datatype().as_str().len() + l.language().map_or(0, str::len)
+        }
+        _ => 0,
+    }
+}
+
+/// The lengths of the operands of `e`, which are constants, together.
+fn operands_len(e: &Expression) -> usize {
+    use Expression as E;
+    let all = |v: &[E]| v.iter().map(constant_len).sum::<usize>();
+    match e {
+        E::Or(l, r)
+        | E::And(l, r)
+        | E::Equal(l, r)
+        | E::SameTerm(l, r)
+        | E::Greater(l, r)
+        | E::GreaterOrEqual(l, r)
+        | E::Less(l, r)
+        | E::LessOrEqual(l, r)
+        | E::Add(l, r)
+        | E::Subtract(l, r)
+        | E::Multiply(l, r)
+        | E::Divide(l, r) => constant_len(l) + constant_len(r),
+        E::UnaryPlus(i) | E::UnaryMinus(i) | E::Not(i) => constant_len(i),
+        E::In(l, r) => constant_len(l) + all(r),
+        E::If(c, t, f) => constant_len(c) + constant_len(t) + constant_len(f),
+        E::Coalesce(v) | E::FunctionCall(_, v) => all(v),
+        _ => 0,
+    }
 }
 
 /// The value of an expression without variables, on an empty dataset: `None` when it raises
