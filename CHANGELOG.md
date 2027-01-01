@@ -142,7 +142,8 @@ for this version by name. No change to the store format is planned between this 
     in a triple term is found as it was written (#2576).
   - Callers under row rules that hide rows or properties read the data as it is written, without the
     inferred triples of a kept entailment (`--rdfs`, `--owl-rl`). After a write they wait until the
-    map's counts and lists are made again. See **Changed** below.
+    map's counts and lists are made again: shortly after a small write, longer after a write of more
+    than 1,000 resources, a compaction or a change of the rules. See **Changed** below.
   - Records and Search offer no editing during **View as** (#2629).
   - `REGEX` and `REPLACE` read `[a-z-[b]]`, `&&` within brackets, and with the flag `x` a `#` or a
     space within brackets, as XPath does, so a pattern with one of these can match other texts
@@ -178,7 +179,10 @@ for this version by name. No change to the store format is planned between this 
   about `lift` steps in the pipelines of workspaces that read the database of `TRIPLETRAIL_DATABASE`.
   Each query there may now take 30 seconds and give 100,000 rows and 100,000,000 bytes, as on the
   connections of `--fx-connection`; a larger one is an error. Raise these options of `serve` for
-  larger tables. `tripletrail lift` and `tripletrail pipeline run` have no such limits.
+  larger tables. `tripletrail lift` and `tripletrail pipeline run` have no such limits. The rows that
+  all triples maps of a mapping read from databases count together against `--query-memory`, also with
+  `--fx-connection`. A mapping whose rows need more is refused: raise the limit, or split the mapping
+  over several steps.
 
 ### Known issues
 
@@ -1559,8 +1563,7 @@ for this version by name. No change to the store format is planned between this 
 - A leader that was replaced and comes back as a follower drops every write of its own that the new leader
   doesn't have. One that was still being written to disk at that moment could stay, so that the member
   held data that the others didn't. No client was told that such a write had succeeded.
-- An expression without variables, such as `REPLACE("a-b", "-", "")` in a `BIND`, keeps to the query's timeout
-  and memory limit like any other. Short ones are still computed once, when the query is planned.
+- All expressions of a query keep to its timeout and memory limit.
 - Spatial tests on areas take less memory for some shapes, and count it against `--query-memory`.
 - The rows that a `lift` step reads from databases count against the query memory
   (`--query-memory`), those of all its triples maps together.
