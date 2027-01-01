@@ -1787,7 +1787,8 @@ curl -s -X PATCH -H 'Content-Type: application/geo+json' \
   two (`geo:hasGeometry/geo:asWKT`): into the feature's geometry node, or a new one for a new
   feature, and in the CRS of the literal it replaces, so data kept in a projected CRS stays in
   it. A feature without a geometry gets the CRS that all the geometries of its class are in, or
-  CRS84 when they are in several; one that CRS cannot hold is refused with 422. A geometry sent back unchanged (to the centimetre) is not written again. `Content-Crs`
+  CRS84 when they are in several; one that CRS cannot hold is refused with 422. A geometry sent back unchanged (to the centimetre) is not written again.
+  Metres sent without the header `Content-Crs` are refused with 422, as they can't be degrees. `Content-Crs`
   says the CRS of the coordinates you send: CRS84 (the default), EPSG:4326, EPSG:3857, or for a
   `PUT` or `PATCH` the CRS that the feature's geometry is stored in. A `GET` of the feature names
   that one in the header `TripleTrail-Stored-Crs` when it is not CRS84, and gives the stored
