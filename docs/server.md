@@ -5472,7 +5472,12 @@ reader's shapes, and a limited caller sees only what it can read.
   large one, which a dataset written to every few minutes would otherwise make the first
   visitor after each write wait for. On a small dataset they are made within that second; on
   a large one a class a write adds shows on a request after that. A change of the shapes shows
-  at once. A caller with row rules or hidden properties waits for the new ones each time.
+  at once. A caller with row rules or hidden properties waits for the new ones each time, as an
+  answer from before the write could show what the rules hide now. For such a caller the profile
+  is brought up to date: a sample of each class is read again, and of the other instances only
+  those that the write touched or that the rules now hide or show. Every instance is read again
+  after a write of more than 1,000 resources, a compaction, or a change of the rules or of a kept
+  entailment.
   SHACL's own classes (`sh:NodeShape` and the like) and those of saved queries are left out, and the Records page opens
   on the first class with records.
 - `GET /{ds}/search/results?m=…` runs a search, given as JSON:

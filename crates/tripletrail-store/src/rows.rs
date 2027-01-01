@@ -747,6 +747,40 @@ impl RowFilter {
         }
     }
 
+    /// The resources about which `before` and this may hide other quads, in no order and maybe
+    /// more than once: hidden by one of them, or with a property or a copy of a quad hidden by
+    /// one. `None` when they hide other predicates, graphs or shared sets, or past `max`.
+    pub fn changed_since(&self, before: &RowFilter, max: usize) -> Option<Vec<u64>> {
+        let same = self.predicates == before.predicates
+            && self.graphs == before.graphs
+            && self.hidden_graphs == before.hidden_graphs
+            && self.shared.len() == before.shared.len()
+            && (self.shared.iter().zip(&before.shared))
+                .all(|(a, b)| same_ids(&a.hidden, &b.hidden) && a.references == b.references);
+        if !same {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut add = |ids: &mut dyn Iterator<Item = u64>| {
+            out.extend(ids.take((max + 1).saturating_sub(out.len())));
+            out.len() <= max
+        };
+        let mut both = |a: &RowFilter, b: &RowFilter| {
+            add(&mut a.subjects.iter().filter(|&id| !b.subjects.contains(id)))
+                && add(&mut a.objects().iter().filter(|&id| !b.objects().contains(id)))
+                && add(&mut (a.subject_predicates.iter())
+                    .filter(|sp| !b.subject_predicates.contains(sp))
+                    .map(|sp| sp.0))
+                && add(&mut (a.quads.iter().filter(|q| !b.quads.contains(*q)))
+                    .flat_map(|q| [q[0], q[2]]))
+                && a.shared.iter().zip(&b.shared).all(|(a, b)| {
+                    add(&mut (a.shown.iter().copied())
+                        .filter(|id| b.shown.binary_search(id).is_err()))
+                })
+        };
+        (both(self, before) && both(before, self)).then_some(out)
+    }
+
     /// Whether this hides `predicate` on some subject.
     pub fn hides_predicate_on_some(&self, predicate: u64) -> bool {
         self.subject_predicates.iter().any(|&(_, p)| p == predicate)
@@ -1439,6 +1473,42 @@ mod tests {
 
     /// A merged filter hides what either hides, and a graph restriction hides the quads of
     /// the other graphs only.
+    #[test]
+    fn what_two_filters_hide_otherwise_is_told() {
+        let shared = Arc::new(SharedHidden::new(100..200));
+        let filter = |shown: &[u64], hidden: &[u64], on: &[u64]| {
+            let mut f = RowFilter::new();
+            f.hide_shared(Arc::clone(&shared), shown.to_vec(), true);
+            for &id in hidden {
+                f.hide_resource(crate::TermId(id), true);
+            }
+            for &id in on {
+                f.hide_predicate_on(crate::TermId(id), crate::TermId(7));
+            }
+            f
+        };
+        let changed = |a: &RowFilter, b: &RowFilter, max| {
+            let mut ids = a.changed_since(b, max)?;
+            ids.sort_unstable();
+            ids.dedup();
+            Some(ids)
+        };
+        let before = filter(&[101, 102], &[1, 2], &[3]);
+        assert_eq!(changed(&before.clone(), &before, 0), Some(vec![]));
+        let now = filter(&[102, 103], &[2, 5], &[4]);
+        let all = vec![1, 3, 4, 5, 101, 103];
+        assert_eq!(changed(&now, &before, 10), Some(all.clone()));
+        assert_eq!(changed(&before, &now, 10), Some(all));
+        assert_eq!(changed(&now, &before, 3), None);
+        // Another graph or predicate hides quads of resources it does not name.
+        let mut other = before.clone();
+        other.hide_graph(crate::TermId(9));
+        assert_eq!(changed(&other, &before, 10), None);
+        let mut other = before.clone();
+        other.hide_predicate(crate::TermId(9));
+        assert_eq!(changed(&other, &before, 10), None);
+    }
+
     #[test]
     fn a_merged_filter_hides_what_either_hides() {
         let mut a = RowFilter::new();
