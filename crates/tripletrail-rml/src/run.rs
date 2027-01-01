@@ -64,12 +64,14 @@ impl Cell {
 }
 
 /// A table's rows as JSON objects of their cells by column, a cell being `null` or
-/// `[lexical, datatype]`: the records of an SQL source.
-fn table_records(table: Table) -> serde_json::Value {
-    table
-        .rows
-        .into_iter()
-        .map(|row| {
+/// `[lexical, datatype]`: the records of an SQL source. They are kept until the mapping is
+/// done, so they count against its budget.
+fn table_records(table: Table) -> Result<serde_json::Value, RmlError> {
+    let mut held = Held::default();
+    let mut records = Vec::with_capacity(table.rows.len());
+    for row in table.rows {
+        held.add(record_bytes(&table.columns, &row))?;
+        records.push(
             table
                 .columns
                 .iter()
@@ -84,10 +86,39 @@ fn table_records(table: Table) -> serde_json::Value {
                     )
                 })
                 .collect::<serde_json::Map<_, _>>()
-                .into()
+                .into(),
+        );
+    }
+    held.keep()?;
+    Ok(serde_json::Value::Array(records))
+}
+
+/// About the bytes the record of `row` takes: a map's entries are kept in nodes with room for
+/// eleven, and about half of them full once it has more than one node.
+fn record_bytes(columns: &[String], row: &[Option<Cell>]) -> usize {
+    use serde_json::Value;
+    const ALLOCATION: usize = 16;
+    const IN_NODE: usize = 11;
+    let entries = if row.len() <= IN_NODE {
+        IN_NODE
+    } else {
+        2 * row.len()
+    };
+    let cells: usize = columns
+        .iter()
+        .zip(row)
+        .map(|(c, cell)| {
+            c.len()
+                + ALLOCATION
+                + cell.as_ref().map_or(0, |cell| {
+                    2 * size_of::<Value>()
+                        + cell.lexical.len()
+                        + cell.datatype.as_str().len()
+                        + 3 * ALLOCATION
+                })
         })
-        .collect::<Vec<serde_json::Value>>()
-        .into()
+        .sum();
+    size_of::<Value>() + entries * (size_of::<String>() + size_of::<Value>()) + cells
 }
 
 /// A [`Loader`] of in-memory files, by the path written in the mapping.
@@ -1905,7 +1936,7 @@ fn read_source(
             return Err(RmlError::Unsupported("XML sources in logical views".into()));
         }
         Formulation::XPath => {}
-        Formulation::Sql => return Ok(table_records(loader.table(source)?)),
+        Formulation::Sql => return table_records(loader.table(source)?),
         f => {
             return Err(RmlError::Unsupported(format!(
                 "reference formulation {f:?}"
@@ -1978,5 +2009,51 @@ mod tests {
         s.clear();
         iri_safe("Zoë", &mut s, false);
         assert_eq!(s, "Zo%C3%AB");
+    }
+
+    /// A loader whose every table has the same rows.
+    struct Tables;
+
+    impl Loader for Tables {
+        fn load(&self, source: &LogicalSource) -> Result<Vec<u8>, RmlError> {
+            MemoryLoader::default().load(source)
+        }
+
+        fn table(&self, _: &LogicalSource) -> Result<Table, RmlError> {
+            let cell = |i: usize| Some(Cell::new(i.to_string(), xsd::INTEGER));
+            Ok(Table {
+                columns: vec!["id".into(), "nothing".into()],
+                rows: (0..1000).map(|i| vec![cell(i), None]).collect(),
+            })
+        }
+    }
+
+    #[test]
+    fn rows_of_all_tables_count_against_the_budget() {
+        let mapping = |tables: usize| {
+            let maps: String = (0..tables)
+                .map(|t| {
+                    format!(
+                        r#"<#T{t}> rr:logicalTable [ rr:tableName "t{t}" ] ;
+                          rr:subjectMap [ rr:template "http://ex/{t}/{{id}}" ] ;
+                          rr:predicateObjectMap [
+                            rr:predicate <http://ex/p> ; rr:objectMap [ rr:column "id" ] ] .
+                        "#
+                    )
+                })
+                .collect();
+            let text = format!("@prefix rr: <http://www.w3.org/ns/r2rml#> .\n{maps}");
+            Mapping::parse_turtle(&text, Some("http://ex/mapping")).unwrap()
+        };
+        let lift = |tables: usize| {
+            let mapping = mapping(tables);
+            let budget = cancel::Budget::new(3_000_000);
+            let control = cancel::Control::new(std::sync::Arc::new(|| false))
+                .with_budget(std::sync::Arc::clone(&budget));
+            let plan = cancel::scope(Some(control), || Plan::new(&mapping, &Tables).map(|_| ()));
+            (plan, budget.is_over())
+        };
+        assert!(matches!(lift(2), (Ok(()), false)));
+        assert!(matches!(lift(20), (Err(RmlError::Stopped), true)));
     }
 }
