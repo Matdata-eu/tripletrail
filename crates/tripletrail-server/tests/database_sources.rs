@@ -8,7 +8,7 @@ use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
 use tripletrail::oxigraph::model::NamedNode;
 use tripletrail_server::database_sources::{DatabaseSource, DatabaseSources};
-use tripletrail_server::{Options, Server};
+use tripletrail_server::{Options, Server, WorkspaceOptions};
 
 fn serve(sources: DatabaseSources) -> String {
     let engine = Engine::new().unwrap();
@@ -343,6 +343,11 @@ fn serve_with_keys(dir: &std::path::Path, rail: &str) -> String {
             threads: 4,
             database_sources: sources,
             auth_config: Some(dir.join("guard.json")),
+            // Without one, the first workspace makes a folder in the temporary one, which stays.
+            workspaces: WorkspaceOptions {
+                dir: Some(dir.join("workspaces")),
+                ..Default::default()
+            },
             ..Options::default()
         },
     )
