@@ -1760,9 +1760,13 @@ fn add_dataset(state: &State, params: &Params) -> Result<Reply, HttpError> {
     // A dataset on disk is kept across restarts when the server has a --location for the
     // file (#1570); one in memory has nothing to come back to.
     let kept = entry.location.is_some() && state.options.location.is_some();
+    let warning = crate::entailment_warning(state, &entry, None);
     registry.datasets.insert(name.clone(), entry);
     created.dir = None;
     let mut v = describe(state, &registry, &name, false).unwrap_or(Value::Null);
+    if let Some(warning) = warning {
+        v["warning"] = warning.into();
+    }
     drop(registry);
     if kept {
         crate::kept::record(state, &name);
@@ -2435,23 +2439,25 @@ fn entailment(state: &State, name: &str, params: &Params) -> Result<Reply, HttpE
     }
     check_replace(&entry.engine, into.as_ref(), params)?;
     let started = Instant::now();
+    let before = entry.engine.rdfs_entailment();
     let done = match &kept {
         Some((g, regime)) => entry.engine.set_entailment(Some(g.clone()), *regime)?,
         None => entry.engine.set_rdfs_entailment(None)?,
     };
     crate::kept::save_or_500(state)?;
-    Ok(json_reply(
-        200,
-        &json!({
-            "dataset": entry.name,
-            "entailment": kept.as_ref().map_or("none", |(_, r)| tripletrail::regime_name(*r)),
-            "graph": into.as_ref().map(NamedNode::as_str),
-            "triples": done.map(|d| d.triples),
-            "added": done.map(|d| d.added),
-            "removed": done.map(|d| d.removed),
-            "seconds": started.elapsed().as_secs_f64(),
-        }),
-    ))
+    let mut answer = json!({
+        "dataset": entry.name,
+        "entailment": kept.as_ref().map_or("none", |(_, r)| tripletrail::regime_name(*r)),
+        "graph": into.as_ref().map(NamedNode::as_str),
+        "triples": done.map(|d| d.triples),
+        "added": done.map(|d| d.added),
+        "removed": done.map(|d| d.removed),
+        "seconds": started.elapsed().as_secs_f64(),
+    });
+    if let Some(warning) = crate::entailment_warning(state, &entry, before.as_ref()) {
+        answer["warning"] = warning.into();
+    }
+    Ok(json_reply(200, &answer))
 }
 
 fn snapshot(state: &State, name: &str, params: &Params) -> Result<Reply, HttpError> {

@@ -5417,6 +5417,9 @@ pub(crate) fn warm_row_rules(state: &State, entry: &admin::Entry) {
     {
         return;
     }
+    if let Some(warning) = entailment_warning(state, entry, None) {
+        eprintln!("warning: {warning}");
+    }
     let names = [entry.name.as_str()];
     for caller in auth.shared_callers(&names) {
         let access = auth.access(&caller, &names);
@@ -5430,6 +5433,37 @@ pub(crate) fn warm_row_rules(state: &State, entry: &admin::Entry) {
             entry.engine.warm_row_rules(rules);
         }
     }
+}
+
+/// What an admin should know of a dataset with row rules whose entailment is kept in a graph with
+/// a name of its own, or was until now (`before`): only the server that keeps it there leaves
+/// that graph out of what callers under row rules read.
+pub(crate) fn entailment_warning(
+    state: &State,
+    entry: &admin::Entry,
+    before: Option<&NamedNode>,
+) -> Option<String> {
+    let kept = entry.engine.rdfs_entailment();
+    let graph = kept.as_ref().or(before)?.as_str();
+    if graph == tripletrail::INFERRED_GRAPH
+        || !state.auth.as_ref()?.hides_rows_of(&[entry.name.as_str()])
+    {
+        return None;
+    }
+    let name = &entry.name;
+    Some(if kept.is_some() {
+        format!(
+            "{name} has row rules and keeps its entailment in <{graph}>. Callers under row rules do \
+             not read that graph here, but they do on a replica, and on a server that no longer \
+             keeps the entailment. Keep it in <{}>, which every server leaves out",
+            tripletrail::INFERRED_GRAPH
+        )
+    } else {
+        format!(
+            "{name} has row rules, and callers under them now read <{graph}>, which holds what was \
+             entailed from every row. Remove it with DROP GRAPH <{graph}>"
+        )
+    })
 }
 
 /// What a caller sees of a dataset: the graphs it may read (#203; all without) and the row

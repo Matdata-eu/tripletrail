@@ -29,6 +29,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
+use tripletrail::store::entail::Regime;
 use tripletrail_server::auth::{sha256, to_hex};
 use tripletrail_server::routes::{route_of, routes};
 use tripletrail_server::{Handle, Options, Server};
@@ -142,6 +143,19 @@ const EVERY_GRAPH: &str = "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
 /// Two servers whose datasets `ds` have the contractor's `policy`: the first loads the TriG
 /// documents of `a` in order, the second those of `b`.
 fn start(name: &str, policy: &str, union_default_graph: bool, a: &[String], b: &[String]) -> Pair {
+    start_entailed(name, policy, union_default_graph, a, b, None)
+}
+
+/// [`start`], both servers keeping the entailment of their data, if a regime is given, in the
+/// graph given.
+fn start_entailed(
+    name: &str,
+    policy: &str,
+    union_default_graph: bool,
+    a: &[String],
+    b: &[String],
+    entailment: Option<(&str, Regime)>,
+) -> Pair {
     let dir = tripletrail_testdir::tempdir(&format!("leaks-{name}"));
     std::fs::write(dir.join("ds.ttl"), policy).unwrap();
     std::fs::write(dir.join("all.ttl"), EVERY_GRAPH).unwrap();
@@ -156,10 +170,15 @@ fn start(name: &str, policy: &str, union_default_graph: bool, a: &[String], b: &
         ),
     )
     .unwrap();
-    let serve = |data: &[String], sub: &str| {
+    let serve = |data: &[String], sub: &str, entailment: Option<(&str, Regime)>| {
         let engine = Engine::new_tripletrail();
         for trig in data {
             engine.load(RdfFormat::TriG, trig.as_bytes()).unwrap();
+        }
+        if let Some((graph, regime)) = entailment {
+            let graph = tripletrail::oxigraph::model::NamedNode::new_unchecked(graph);
+            let kept = engine.set_entailment(Some(graph), regime).unwrap().unwrap();
+            assert!(kept.triples > 0, "nothing is entailed");
         }
         engine.set_union_default_graph(union_default_graph);
         let kept = engine.clone();
@@ -178,7 +197,7 @@ fn start(name: &str, policy: &str, union_default_graph: bool, a: &[String], b: &
         server.spawn();
         (base, kept)
     };
-    let ((a, engine), (b, _)) = (serve(a, "ws-a"), serve(b, "ws-b"));
+    let ((a, engine), (b, _)) = (serve(a, "ws-a", entailment), serve(b, "ws-b", entailment));
     Pair {
         a,
         b,
@@ -1765,6 +1784,45 @@ fn row_rules_hide_rows_from_every_reader() {
 #[test]
 fn row_rules_hide_rows_from_every_reader_under_a_union_default_graph() {
     compare(&row_rules(true, "rows-union"));
+}
+
+/// What the resources and properties of the row rule tests are to each other, in both servers:
+/// with it, the entailment of [`row_hidden`] has triples between what the contractor sees.
+#[cfg(feature = "enterprise")]
+fn row_schema() -> String {
+    format!(
+        "{PREFIXES}@prefix owl: <http://www.w3.org/2002/07/owl#> .\n<urn:release> {{\n\
+         ex:hiddenprop rdfs:subPropertyOf ex:contact . ex:secret rdfs:subPropertyOf ex:contact .\n\
+         ex:owner rdfs:range ex:Owner . ex:part a owl:TransitiveProperty .\n}}\n"
+    )
+}
+
+/// The contractor's answers on a dataset that keeps an entailment, in the usual graph and in
+/// another: the same as where only what it is allowed was entailed.
+#[cfg(feature = "enterprise")]
+fn row_rules_entailed(regime: Regime, graph: &str, union_default_graph: bool, name: &str) {
+    let more =
+        format!("{PREFIXES}<urn:release> {{ ex:sec1 ex:part ex:rel4 ; ex:owner ex:rel5 . }}\n");
+    compare(&start_entailed(
+        name,
+        ROW_RULES,
+        union_default_graph,
+        &[release(), row_visible(), row_schema(), row_hidden(), more],
+        &[release(), row_visible(), row_schema()],
+        Some((graph, regime)),
+    ));
+}
+
+#[cfg(feature = "enterprise")]
+#[test]
+fn row_rules_read_the_data_beside_a_kept_rdfs_entailment() {
+    row_rules_entailed(Regime::Rdfs, "urn:tripletrail:inferred", false, "rows-rdfs");
+}
+
+#[cfg(feature = "enterprise")]
+#[test]
+fn row_rules_read_the_data_beside_a_kept_owl_entailment_under_a_union_default_graph() {
+    row_rules_entailed(Regime::OwlRl, "urn:x:entailed", true, "rows-owl-union");
 }
 
 /// The `Cache-Control` of a tile answer to `path` on `base` with API key `key` (none:
