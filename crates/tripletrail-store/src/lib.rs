@@ -1127,13 +1127,21 @@ impl Store {
     }
 
     /// Refuses (`true`) every write but [`Store::transaction_from_leader`], or takes writes
-    /// again (`false`): for a leader that becomes a follower (#781). Returns once a write that
-    /// was running has committed, so that the write-ahead log does not move after it.
-    pub fn refuse_own_writes(&self, refuse: bool) {
-        let _writer = self.inner.writer.lock_unpoisoned();
+    /// again (`false`): for a leader that becomes a follower (#781). Once it has refused them, the
+    /// writes that were running have committed and are on disk, so that [`Store::log_position`]
+    /// counts all that the store holds (#1145). An error when they cannot get there: the store
+    /// then holds writes that its log does not.
+    pub fn refuse_own_writes(&self, refuse: bool) -> Result<(), StoreError> {
+        let writer = self.inner.writer.lock_unpoisoned();
         self.inner
             .own_writes_refused
             .store(refuse, std::sync::atomic::Ordering::SeqCst);
+        drop(writer);
+        match &self.inner.shipping {
+            // A commit lets go of the writer lock before its sync (#709).
+            Some(shipping) if refuse => shipping.wait_synced().map_err(StoreError::from),
+            _ => Ok(()),
+        }
     }
 
     /// Applies logged transactions read at open.
@@ -6705,6 +6713,52 @@ mod tests {
         held(12);
     }
 
+    /// #1145: a store that begins to refuse its own writes while one is still being synced counts
+    /// that one in its log's position, where a follower goes on from; and says so when it cannot.
+    #[test]
+    fn refusing_own_writes_waits_for_the_sync_of_the_last_one() {
+        use std::sync::mpsc;
+        let dir = tripletrail_testdir::tempdir("refuse-own-writes");
+        let store = Store::open(&dir).unwrap();
+        let n = |s: &str| NamedNode::new_unchecked(format!("http://e/{s}"));
+        let quad = |s: &str| Quad::new(n(s), n("p"), n("o"), GraphName::DefaultGraph);
+        store.insert(&quad("a")).unwrap();
+        let before = store.log_position().unwrap().length;
+
+        let (started, syncing) = mpsc::channel();
+        let (let_go, held) = mpsc::channel();
+        let (answer, position) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                persist::HOLD_SYNC.set(Some((started, held)));
+                store.insert(&quad("b")).unwrap();
+            });
+            syncing.recv().unwrap();
+            assert_eq!(store.len(), 2, "readers see it before it is on disk");
+            assert_eq!(store.log_position().unwrap().length, before);
+            scope.spawn(|| {
+                store.refuse_own_writes(true).unwrap();
+                answer.send(store.log_position().unwrap().length).unwrap();
+            });
+            let early = position.recv_timeout(std::time::Duration::from_millis(200));
+            let_go.send(()).unwrap();
+            assert!(
+                early.is_err(),
+                "the position {early:?} lacks the last write"
+            );
+            assert!(position.recv().unwrap() > before);
+        });
+        assert!(matches!(
+            store.insert(&quad("c")),
+            Err(StoreError::ReadOnly)
+        ));
+
+        // A write that is not on disk, though readers see it.
+        store.refuse_own_writes(false).unwrap();
+        persist::FAIL_SYNC.set(true);
+        store.insert(&quad("d")).unwrap_err();
+        store.refuse_own_writes(true).unwrap_err();
+    }
     /// #1576: a store killed while a merge in the background is folding in quads that were
     /// deleted meanwhile opens with the right quads, and so does one closed after the merge.
     #[test]
