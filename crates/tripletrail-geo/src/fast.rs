@@ -9,7 +9,7 @@
 use crate::literal::Geom;
 use crate::overlay::crossings_fit;
 use crate::postgis_processing::{each_line, segments};
-use crate::ticking::{Ticking, tick, tick_over, ticking};
+use crate::ticking::{Ticking, fits, tick, tick_over, ticking};
 use geo::coordinate_position::CoordPos;
 use geo::dimensions::Dimensions;
 use geo::kernels::{Kernel, Orientation, RobustKernel};
@@ -46,6 +46,9 @@ pub struct Prepared {
 /// Edges per band, on average; a polygon with fewer edges has one band.
 const EDGES_PER_BAND: usize = 8;
 const MAX_BANDS: usize = 1 << 16;
+/// How many bands an edge may lie in, on average. Tall edges get fewer bands for it: a
+/// band then lists hardly more edges than the ones that any line at its height goes through.
+const BANDS_PER_EDGE: usize = 16;
 
 impl Prepared {
     /// The edges of `g`, if it is a non-empty polygon, multipolygon, rectangle or triangle.
@@ -79,8 +82,16 @@ impl Prepared {
         if edges.is_empty() {
             return None;
         }
-        let bands = (edges.len() / EDGES_PER_BAND).clamp(1, MAX_BANDS);
-        let height = (rect.max().y - rect.min().y) / bands as f64;
+        let tall = rect.max().y - rect.min().y;
+        tick_over(edges.len());
+        let mut bands = (edges.len() / EDGES_PER_BAND).clamp(1, MAX_BANDS);
+        if bands > 1 {
+            // How many edges a horizontal line goes through, on average.
+            let met = edges.iter().map(|e| (e[1].y - e[0].y).abs()).sum::<f64>() / tall;
+            let most = (edges.len() * BANDS_PER_EDGE) as f64 / met;
+            bands = bands.min(most as usize).max(1);
+        }
+        let height = tall / bands as f64;
         let mut prepared = Self {
             edges,
             min: rect.min(),
@@ -92,6 +103,7 @@ impl Prepared {
         };
         let mut counts = vec![0u32; bands];
         for e in &prepared.edges {
+            tick();
             let (lo, hi) = prepared.bands_of(e[0].y.min(e[1].y), e[0].y.max(e[1].y));
             for c in &mut counts[lo..=hi] {
                 *c += 1;
@@ -103,9 +115,11 @@ impl Prepared {
             total += c;
         }
         prepared.offsets[bands] = total;
+        fits(size_of_val(prepared.edges.as_slice()) + total as usize * size_of::<u32>());
         prepared.members = vec![0; total as usize];
         let mut fill = prepared.offsets.clone();
         for (k, e) in prepared.edges.iter().enumerate() {
+            tick();
             let (lo, hi) = prepared.bands_of(e[0].y.min(e[1].y), e[0].y.max(e[1].y));
             for slot in &mut fill[lo..=hi] {
                 prepared.members[*slot as usize] = k as u32;
@@ -196,8 +210,9 @@ impl Prepared {
         let (b0, b1) = self.bands_of(lo, hi);
         // An edge spanning several bands is met once per band: fine for a yes/no answer.
         (b0..=b1).any(|b| {
-            self.edges_in(b)
-                .any(|[a, c]| Line::new(*a, *c).intersects(&s))
+            let mut edges = self.edges_in(b);
+            tick_over(edges.size_hint().0);
+            edges.any(|[a, c]| Line::new(*a, *c).intersects(&s))
         })
     }
 
@@ -214,7 +229,9 @@ impl Prepared {
         }
         let (b0, b1) = self.bands_of(lo, hi);
         for band in b0..=b1 {
-            for [a, b] in self.edges_in(band) {
+            let edges = self.edges_in(band);
+            tick_over(edges.size_hint().0);
+            for [a, b] in edges {
                 f(Line::new(*a, *b));
             }
         }
@@ -962,6 +979,49 @@ mod tests {
         use std::str::FromStr;
         let w = wkt::Wkt::<f64>::from_str(wkt).unwrap();
         Geom::new(Geometry::try_from(w).unwrap(), Crs::Crs84)
+    }
+
+    /// An area of `n` rectangles, each from its lower left to its upper right corner.
+    fn rectangles(n: u32, corners: impl Fn(f64) -> [f64; 4]) -> Geometry<f64> {
+        let rectangle = |i| {
+            let [x0, y0, x1, y1] = corners(f64::from(i));
+            geo::Rect::new((x0, y0), (x1, y1)).to_polygon()
+        };
+        Geometry::MultiPolygon((0..n).map(rectangle).collect())
+    }
+
+    /// An edge lies in a few bands on average, however tall the edges are.
+    #[test]
+    fn edges_lie_in_few_bands() {
+        let strips = rectangles(2_000, |i| [i * 1e-4, 0.0, i * 1e-4 + 5e-5, 1.0]);
+        let stacked = rectangles(2_000, |i| [i * 1e-7, i * 1e-7, 1.0 + i * 1e-7, 1.0]);
+        for g in [&strips, &stacked] {
+            let p = Prepared::new(g).unwrap();
+            assert!(p.members.len() <= p.edges.len() * (BANDS_PER_EDGE + 2));
+        }
+        let p = Prepared::new(&strips).unwrap();
+        for i in (0..2_000).step_by(97).map(f64::from) {
+            for y in [0.001, 0.5, 0.999] {
+                let at = |x: f64| p.position(Coord { x, y });
+                assert!(matches!(at(i * 1e-4 + 2e-5), Position::Interior));
+                assert!(matches!(at(i * 1e-4), Position::Boundary));
+                assert!(matches!(at(i * 1e-4 + 7e-5), Position::Exterior));
+                let from = Coord {
+                    x: i * 1e-4 + 2e-5,
+                    y,
+                };
+                let to = |x| Line::new(from, Coord { x, y });
+                assert!(p.segment_meets_edge(to(i * 1e-4 + 7e-5)));
+                assert!(!p.segment_meets_edge(to(i * 1e-4 + 3e-5)));
+            }
+        }
+        // Edges that are not tall keep their bands.
+        let squares = rectangles(2_000, |i| {
+            let (x, y) = (i % 100.0, (i / 100.0).floor());
+            [x, y, x + 0.5, y + 0.5]
+        });
+        let p = Prepared::new(&squares).unwrap();
+        assert_eq!(p.band_count(), p.edges.len() / EDGES_PER_BAND);
     }
 
     /// Every fast path against `relate()` on a grid of points and a few shapes.
