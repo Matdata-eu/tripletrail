@@ -4921,17 +4921,20 @@ fn run() -> Result<()> {
                     max_triples: None,
                     remote: urls.remote()?,
                     #[cfg(feature = "postgres")]
-                    database,
-                    #[cfg(feature = "postgres")]
-                    connections: connections
-                        .iter()
-                        .map(|c| match c.split_once('=') {
-                            Some((name, url)) if !name.trim().is_empty() => {
-                                Ok((name.trim().to_owned(), url.to_owned()))
-                            }
-                            _ => Err(format!("--connection {c:?}: give NAME=URL")),
-                        })
-                        .collect::<std::result::Result<_, _>>()?,
+                    databases: lift::LiftDatabases::Any {
+                        default: database,
+                        named: connections
+                            .iter()
+                            .map(|c| match c.split_once('=') {
+                                Some((name, url)) if !name.trim().is_empty() => {
+                                    Ok((name.trim().to_owned(), url.to_owned()))
+                                }
+                                _ => Err(format!("--connection {c:?}: give NAME=URL")),
+                            })
+                            .collect::<std::result::Result<_, _>>()?,
+                    },
+                    #[cfg(not(feature = "postgres"))]
+                    databases: lift::LiftDatabases::None,
                 },
             )?;
             match report.failed() {
@@ -5102,8 +5105,10 @@ fn run() -> Result<()> {
                     overwrite_targets: false,
                     max_triples: None,
                     remote: Default::default(),
-                    database: Some(database),
-                    connections: std::collections::HashMap::new(),
+                    databases: lift::LiftDatabases::Any {
+                        default: Some(database),
+                        named: std::collections::HashMap::new(),
+                    },
                 },
             );
             let _ = std::fs::remove_dir_all(&dir);
@@ -5232,6 +5237,13 @@ fn run() -> Result<()> {
                 python: Some(python),
                 store: location.as_ref().map(|l| l.join(&dataset)),
                 remote: urls.remote()?,
+                #[cfg(feature = "postgres")]
+                databases: lift::LiftDatabases::Any {
+                    default: std::env::var("TRIPLETRAIL_DATABASE").ok(),
+                    named: std::collections::HashMap::new(),
+                },
+                #[cfg(not(feature = "postgres"))]
+                databases: lift::LiftDatabases::None,
             };
             let total = pipeline.steps.len();
             let result = pipeline::run(&pipeline, &engine, &options, &|i, done| match done {

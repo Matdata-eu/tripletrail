@@ -2359,7 +2359,8 @@ files needs, as exports and reports are written into the workspace. Each step ru
 server's query timeout (300 s when it sets none); the store may hold at most four times
 `--workspace-max-triples` quads after a step, files are read and written only inside the
 workspace, what the steps write must fit in the room the workspace has left, and lift steps read
-only the workspace's files. Snapshots are kept in memory until the server restarts.
+only the workspace's files and the [databases that the administrator
+named](#live-database-tables). Snapshots are kept in memory until the server restarts.
 
 ### Backups
 
@@ -7071,6 +7072,9 @@ tripletrail serve --location data \
   `table=` or as `sql=` (one statement, in a read-only transaction). What they can read is
   what the connection's role can read: give it a role with `SELECT` on what callers may
   see, and nothing more. Dataset access policies do not filter these rows.
+- The [pipelines of workspaces](#workbench-workspaces) read the same connections, for the same callers and
+  within the same limits: a query with `database=NAME`, and an RML or YARRRML mapping with the name
+  as its database (`d2rq:jdbcDSN "NAME"`, `access: NAME`; see [rml.md](rml.md#on-a-server)).
 - `--fx-timeout` (seconds, default 30) is the longest one call may take, reading the rows
   included: it is the PostgreSQL `statement_timeout`, and TripleTrail also cancels the query
   when it is up, so SQL that changes the setting does not run on.
