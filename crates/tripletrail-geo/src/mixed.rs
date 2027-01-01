@@ -45,6 +45,8 @@ pub struct MixedCrs {
     times: OnceLock<()>,
     /// The first letter of a date pattern that has no meaning, as a sentence.
     pattern: OnceLock<String>,
+    /// The first call to another server that was not made, as a sentence (#2656).
+    blocked: OnceLock<String>,
     /// Why its service calls had no rows; `None` when nobody asks.
     empty_calls: Option<Mutex<Vec<EmptyCall>>>,
     /// What the text of the query already shows, each once.
@@ -120,6 +122,7 @@ impl MixedCrs {
             || self.unused_rules.get().is_some()
             || self.times.get().is_some()
             || self.pattern.get().is_some()
+            || self.blocked.get().is_some()
             || !self.empty_calls().is_empty()
     }
 
@@ -181,6 +184,7 @@ impl MixedCrs {
             degrees,
             times,
             self.pattern.get().cloned(),
+            self.blocked.get().cloned(),
             self.unused_rules.get().cloned(),
         ];
         notes.extend(from_rows.into_iter().flatten());
@@ -264,6 +268,13 @@ pub fn unknown_pattern_letter(function: &str, letter: char, letters: &str) {
                  {letters}. Put text that is not part of the date between single quotes."
             ))
         });
+    });
+}
+
+/// Notes that a `SERVICE` of the query on this thread was not called: `message` says why.
+pub fn blocked_call(message: &str) {
+    note(|notes| {
+        notes.blocked.get_or_init(|| one_line(message));
     });
 }
 

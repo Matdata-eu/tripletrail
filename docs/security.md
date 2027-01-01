@@ -131,7 +131,9 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
 ### A malicious remote endpoint or database
 
 - **`SERVICE` calls:**
-  - There are no remote endpoints until `--service-allow` lists them.
+  - There are no remote endpoints until `--service-allow` lists them. A blocked call is a 403 that names
+    the endpoint as the query does and the rule, never the list or an address the name resolves to.
+  - Callers with access to only some graphs or rows call no other server at all.
   - Endpoints are matched by scheme, host, port and a path prefix on a `/` boundary.
   - Only `http` and `https` are called, endpoints with user info never, and redirects
     are not followed.
