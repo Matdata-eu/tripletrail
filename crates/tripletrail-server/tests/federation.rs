@@ -2,6 +2,10 @@
 
 #![cfg(feature = "remote-service")]
 
+#[path = "support/ports.rs"]
+mod ports;
+
+use ports::free_port;
 use std::time::Duration;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
@@ -533,4 +537,107 @@ fn a_call_ends_when_its_client_leaves() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// A server on `port` whose list holds its own address, with a dataset `kg` and one `other`.
+fn serve_own(port: u16) -> String {
+    let server = Server::bind(
+        &format!("127.0.0.1:{port}"),
+        ["kg", "other"].map(|name| {
+            let data = format!("<http://ex/{name}> <http://ex/in> \"{name}\" .\n");
+            (name.to_owned(), engine(&data))
+        }),
+        Options {
+            threads: 4,
+            remote_services: RemoteConfig {
+                allow: vec![
+                    format!("http://localhost:{port}/"),
+                    format!("http://127.0.0.1:{port}"),
+                ],
+                ..RemoteConfig::default()
+            },
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    server.spawn();
+    format!("http://127.0.0.1:{port}")
+}
+
+/// A server on its own list gets calls at the query endpoints of its datasets only.
+#[test]
+fn of_itself_a_server_calls_query_endpoints_only() {
+    let port = free_port();
+    let base = serve_own(port);
+    for host in ["localhost", "127.0.0.1"] {
+        let own = format!("http://{host}:{port}");
+        for path in ["/other/sparql", "/other/query"] {
+            let q = format!("SELECT ?n {{ SERVICE <{own}{path}> {{ ?s <http://ex/in> ?n }} }}");
+            assert_eq!(query(&base, &q), (200, "?n\n\"other\"\n".to_owned()));
+        }
+        for path in [
+            "/$/ping",
+            "/%24/ping",
+            "/other",
+            "/other/update",
+            "/other/data",
+        ] {
+            let (code, body) = query(
+                &base,
+                &format!("SELECT * {{ SERVICE <{own}{path}> {{ ?s ?p ?o }} }}"),
+            );
+            assert_eq!(code, 400, "{path}: {body}");
+            assert!(body.contains("only the query endpoint"), "{body}");
+        }
+    }
+}
+
+/// Calls of a server to itself never hold all its workers.
+#[test]
+fn calls_to_itself_leave_workers_for_others() {
+    let port = free_port();
+    let base = serve_own(port);
+    let own = format!("http://localhost:{port}/other/sparql");
+    // One after the other, in one query, each has its place.
+    let q = format!(
+        "SELECT (COUNT(*) AS ?n) {{ {{ SERVICE <{own}> {{ ?s ?p ?o }} }} UNION \
+         {{ SERVICE <{own}> {{ ?s ?p ?o }} }} SERVICE <{own}> {{ ?a ?b ?c }} }}"
+    );
+    assert_eq!(query(&base, &q), (200, "?n\n2\n".to_owned()));
+
+    let q = format!("SELECT * {{ SERVICE <{own}> {{ ?s ?p ?o }} }}");
+    let barrier = std::sync::Barrier::new(41);
+    let (codes, slowest) = std::thread::scope(|s| {
+        let calls: Vec<_> = (0..40)
+            .map(|_| {
+                s.spawn(|| {
+                    barrier.wait();
+                    (0..5).map(|_| query(&base, &q)).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        barrier.wait();
+        let slowest = (0..20)
+            .map(|_| {
+                let asked = std::time::Instant::now();
+                assert_eq!(query(&base, "ASK { ?s ?p ?o }").0, 200);
+                asked.elapsed()
+            })
+            .max()
+            .unwrap();
+        let answers: Vec<_> = calls.into_iter().flat_map(|c| c.join().unwrap()).collect();
+        (answers, slowest)
+    });
+    assert!(slowest < Duration::from_secs(5), "{slowest:?}");
+    assert!(codes.iter().any(|(code, _)| *code == 200));
+    for (code, body) in codes.iter().filter(|(code, _)| *code != 200) {
+        assert_eq!(*code, 503, "{body}");
+        assert!(body.contains("at most 1 at once"), "{body}");
+    }
+
+    // A call that calls the server again finds no place, and ends at once.
+    let q = format!("SELECT * {{ SERVICE <{own}> {{ SERVICE <{own}> {{ ?s ?p ?o }} }} }}");
+    let (code, body) = query(&base, &q);
+    assert_eq!(code, 503, "{body}");
+    assert!(body.contains("at most 1 at once"), "{body}");
 }

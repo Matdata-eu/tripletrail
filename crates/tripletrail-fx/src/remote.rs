@@ -60,6 +60,15 @@ pub fn allows(allow: &[String], url: &str) -> bool {
         .any(|entry| entry.covers(&url))
 }
 
+/// The host (`[v6]` in brackets), port and path of an http(s) URL without user info that
+/// [`allows`] can allow.
+pub fn host_port_path(url: &str) -> Option<(String, u16, String)> {
+    let Endpoint {
+        host, port, path, ..
+    } = Endpoint::parse(url)?;
+    Some((host, port, path))
+}
+
 /// The parts of an http(s) IRI the allowlist compares.
 #[derive(Debug, PartialEq)]
 struct Endpoint {
