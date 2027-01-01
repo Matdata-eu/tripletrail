@@ -140,8 +140,10 @@ for this version by name. No change to the store format is planned between this 
     (#2562). So a report on the same data can have other results.
   - **Queries as in Fuseki:** `GROUP_CONCAT` keeps the order of its sub-select (#2575), and a literal
     in a triple term is found as it was written (#2576).
-  - Callers under row rules that hide rows or properties no longer get the inferred triples of a kept
-    entailment (`--rdfs`, `--owl-rl`). See **Changed** below.
+  - Callers under row rules that hide rows or properties read the data as it is written, without the
+    inferred triples of a kept entailment (`--rdfs`, `--owl-rl`). After a write they wait until the
+    map's counts and lists are made again. See **Changed** below.
+  - Records and Search offer no editing during **View as** (#2629).
   - `REGEX` and `REPLACE` read `[a-z-[b]]`, `&&` within brackets, and with the flag `x` a `#` or a
     space within brackets, as XPath does, so a pattern with one of these can match other texts
     (#2567). A pattern that is too large is an error, where the filter dropped every row (#2608).
@@ -179,6 +181,11 @@ for this version by name. No change to the store format is planned between this 
   ones. Queries in its tabs work. The fix needs a later version of MatGUI (#2224).
 - Intersections, differences and buffers of large or detailed shapes, with thousands of corners, can
   take up to 1.7 times as long as in 0.7.1. Most of it is work that makes the answers right (#2476).
+- Relations between a geometry collection that holds a detailed area and many other geometries are
+  slower than in 0.7: 34 seconds for the outline of Canada against 300 lines, where it took 1.6
+  seconds with partly wrong answers (#2643).
+- After a write, callers under row rules wait for the map, the OGC collections and the Search classes
+  until these are made again: 16 to 19 seconds with 200,000 features. Other callers don't wait.
 
 ### Changed
 
@@ -1528,11 +1535,12 @@ for this version by name. No change to the store format is planned between this 
 - The built-in services (`pgr`, `path`, `window`, `st`) of a query count in the query's one
   memory total (`--query-memory`, `queryMemory`, `query-memory=`), with the rows of their
   answers. If a query with several calls is refused now, raise the limit.
-- `REGEX`, `REPLACE` and `sh:pattern` stop at the timeout within one match of a long text too.
+- `REGEX`, `REPLACE` and `sh:pattern` stop at the timeout within one match of a long text too. A
+  `REPLACE` whose large pattern has very many groups is refused on a very long text, with an error that
+  says how long the text may be.
 - A caller with row rules or hidden properties gets map counts, feature lists, collections,
-  queryables, styles and class lists of the data after a write, as queries do, instead of those
-  kept until new ones are made. Such a caller may wait a little longer for the first map after a
-  write; for others nothing changes.
+  queryables, styles and class lists of the data after a write, as queries do. Such a caller may wait
+  for the first map after a write; for others nothing changes.
 - The union and the symmetric difference of areas that touch in one point are valid: areas of their
   own instead of one ring that passes the point twice (#2435).
 - The union of a set that holds two slightly different versions of an area, such as one with all
