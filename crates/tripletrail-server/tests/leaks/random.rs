@@ -211,6 +211,24 @@ fn resources() -> Vec<String> {
     features.chain(others).chain(own).collect()
 }
 
+/// What relates the properties of [`data`] to others, where an entailment is kept: some of what it
+/// entails names no resource or property that a rule may hide.
+fn schema() -> impl Iterator<Item = Quad> {
+    [
+        ("ex:secret", "rdfs:subPropertyOf", "ex:contact"),
+        ("ex:kind", "rdfs:subPropertyOf", "ex:contact"),
+        ("ex:owner", "rdfs:range", "ex:Owner"),
+        ("ex:part", "rdfs:range", "ex:Part"),
+    ]
+    .into_iter()
+    .map(|(s, p, o)| Quad {
+        g: GRAPHS[0],
+        s: s.to_owned(),
+        p,
+        o: o.to_owned(),
+    })
+}
+
 fn data(r: &mut Random) -> Vec<Quad> {
     let mut out = Vec::new();
     for s in resources() {
@@ -632,7 +650,14 @@ impl Drop for Running {
 }
 
 /// A server with `quads` (loaded in their order) and `policies`; key `w` may write everything.
-fn serve(name: &str, quads: &[Quad], policies: &str, union: bool, together: bool) -> Running {
+fn serve(
+    name: &str,
+    quads: &[Quad],
+    policies: &str,
+    union: bool,
+    together: bool,
+    entailment: Option<Regime>,
+) -> Running {
     let dir = tripletrail_testdir::tempdir(&format!("leaks-random-{name}"));
     std::fs::write(
         dir.join("ds.ttl"),
@@ -670,6 +695,10 @@ fn serve(name: &str, quads: &[Quad], policies: &str, union: bool, together: bool
     let engine = Engine::new_tripletrail();
     engine.write_quads(Replace::Nothing, parsed(quads)).unwrap();
     engine.set_union_default_graph(union);
+    if let Some(regime) = entailment {
+        let graph = rdf::NamedNode::new_unchecked(tripletrail::INFERRED_GRAPH);
+        engine.set_entailment(Some(graph), regime).unwrap();
+    }
     let kept = engine.clone();
     let mut options = Options {
         threads: 4,
@@ -1189,7 +1218,16 @@ fn run(seed: u64, part: usize) -> Vec<String> {
     let mut r = Random::new(seed);
     let rows = cfg!(feature = "enterprise") && r.chance(80);
     let union = r.chance(40);
-    let quads = data(&mut r);
+    let mut quads = data(&mut r);
+    // Every third keeps an entailment, which callers under rules don't read.
+    let entailment = match seed % 6 {
+        0 => Some(Regime::OwlRl),
+        3 => Some(Regime::Rdfs),
+        _ => None,
+    };
+    if entailment.is_some() {
+        quads = distinct(quads.into_iter().chain(schema()).collect());
+    }
     let mut policies = [(); 2].map(|()| Policy::random(&mut r, rows));
     // Often one policy for both, whose rules may name the caller: the same rules then hide
     // something else from each.
@@ -1233,7 +1271,8 @@ fn run(seed: u64, part: usize) -> Vec<String> {
         ..p
     }));
     let serve = |name: String, quads: &[Quad], policies: &str| {
-        serve(&format!("{seed}-{name}"), quads, policies, union, together)
+        let name = format!("{seed}-{name}");
+        serve(&name, quads, policies, union, together, entailment)
     };
     let all = serve("all".to_owned(), &ordered, &text);
     let only = serve("only".to_owned(), &views[0], &plain);
@@ -1300,7 +1339,9 @@ fn run(seed: u64, part: usize) -> Vec<String> {
     });
     out.extend(found);
     if !out.is_empty() {
-        let about = format!("seed {seed}, union default graph: {union}\n{text}");
+        let about = format!(
+            "seed {seed}, union default graph: {union}, entailment: {entailment:?}\n{text}"
+        );
         out.insert(0, about);
     }
     out
@@ -1444,7 +1485,7 @@ fn what_a_write_hides_is_in_no_answer_after_it() {
             [ sh:path [ sh:oneOrMorePath [ sh:inversePath ex:next ] ] ; sh:maxCount 1000 ] ,
             [ sh:path [ sh:zeroOrMorePath [ sh:inversePath ex:next ] ] ; sh:maxCount 1000 ] .
         pol:second a sg:Policy ; sg:group \"second\" ; sg:readAllGraphs true .";
-    let server = serve("written", &quads, policies, false, false);
+    let server = serve("written", &quads, policies, false, false, None);
     // Whether the answer has the name, also in the bytes of a tile.
     let shows = |r: &Request, name: &str| {
         let (code, _, text) = answer(&server.base, "c", r);

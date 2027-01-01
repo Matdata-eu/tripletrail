@@ -1557,6 +1557,19 @@ impl Auth {
             .any(|p| !p.rows.is_empty())
     }
 
+    /// Whether a policy of the dataset has rules that hide rows or properties.
+    pub(crate) fn hides_rows_of(&self, names: &[&str]) -> bool {
+        let hides =
+            |r: &tripletrail::RowRule| !matches!(r, tripletrail::RowRule::EditableIf { .. });
+        let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
+        let config = &loaded.config;
+        config.policies_on
+            && config
+                .policies(names)
+                .iter()
+                .any(|p| p.rows.iter().any(hides))
+    }
+
     /// Whether any dataset policies are configured.
     pub(crate) fn policies_on(&self) -> bool {
         self.loaded
