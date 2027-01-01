@@ -910,6 +910,19 @@ fn copy_reads_before_drop(update: &mut spargebra::Update, union_default: bool) {
 }
 
 impl Error {
+    /// Whether the query made no call to a remote endpoint because the server already makes as
+    /// many as it may ([`remote::RemoteConfig::calls`]). A server answers 503.
+    pub fn is_refused_service(&self) -> bool {
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(self);
+        while let Some(e) = cause {
+            if e.is::<spareval::ServiceRefused>() {
+                return true;
+            }
+            cause = e.source();
+        }
+        false
+    }
+
     /// Whether the error is the request's fault: a wrong parameter of one of the engine's own
     /// services (`path`, `pgr`, `window`, `st`), or a SERVICE no handler answers, anywhere in
     /// the chain of causes. A server answers it as a bad request.
@@ -7038,7 +7051,18 @@ struct Services {
 /// A SERVICE call that failed.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-struct ServiceError(String);
+struct ServiceError(
+    String,
+    /// The server made no call: it is too busy.
+    #[source]
+    Option<spareval::ServiceRefused>,
+);
+
+impl From<String> for ServiceError {
+    fn from(message: String) -> Self {
+        Self(message, None)
+    }
+}
 
 /// A built-in service, called with the tables of the query it was made for.
 struct WithTables<S>(S, tripletrail_store::HeldTables);
@@ -7091,21 +7115,26 @@ impl Services {
                 pattern,
                 base_iri,
             )
-            .map_err(|e| ServiceError(e.to_string()));
+            .map_err(|e| e.to_string().into());
         }
         #[cfg(feature = "remote-service")]
         if let Some(remote) = &self.remote {
-            return remote
-                .call(name, pattern, base_iri)
-                .map_err(|e| ServiceError(e.to_string()));
+            return remote.call(name, pattern, base_iri).map_err(|e| match e {
+                remote::RemoteError::Busy(refused) => {
+                    ServiceError(refused.to_string(), Some(refused))
+                }
+                remote::RemoteError::Failed(message) => message.into(),
+            });
         }
-        Err(ServiceError(if name.starts_with(tripletrail_fx::SCHEME) {
-            format!("SERVICE <{name}>: Facade-X calls are not enabled here")
-        } else {
-            let message = blocked::not_listed(name);
-            tripletrail_geo::blocked_call(&message);
-            message
-        }))
+        Err(ServiceError::from(
+            if name.starts_with(tripletrail_fx::SCHEME) {
+                format!("SERVICE <{name}>: Facade-X calls are not enabled here")
+            } else {
+                let message = blocked::not_listed(name);
+                tripletrail_geo::blocked_call(&message);
+                message
+            },
+        ))
     }
 }
 

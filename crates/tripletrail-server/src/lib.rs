@@ -416,6 +416,10 @@ pub struct Options {
     /// and how long answers are reused.
     #[cfg(feature = "remote-service")]
     pub remote_services: tripletrail::remote::RemoteConfig,
+    /// How many of those calls run at once, over all datasets: a quarter of `threads` by
+    /// default, and at least one. It sets `remote_services.calls`.
+    #[cfg(feature = "remote-service")]
+    pub service_max_calls: Option<usize>,
     /// PostgreSQL tables queries may read live through Facade-X
     /// (`SERVICE <x-sparql-anything:table=…,database=<name>>`, #216): none by default.
     #[cfg(feature = "postgres")]
@@ -558,6 +562,8 @@ impl Default for Options {
             tls_key: None,
             #[cfg(feature = "remote-service")]
             remote_services: Default::default(),
+            #[cfg(feature = "remote-service")]
+            service_max_calls: None,
             #[cfg(feature = "postgres")]
             database_sources: Default::default(),
             workspaces: WorkspaceOptions::default(),
@@ -1163,6 +1169,8 @@ impl Server {
         #[cfg(feature = "remote-service")]
         {
             let addresses = public.into_iter().chain(http.server_addr().to_ip());
+            options.remote_services.calls =
+                tripletrail::remote::CallLimit::of_server(threads, options.service_max_calls);
             options.remote_services.own = Some(Arc::new(tripletrail::remote::OwnServer::new(
                 addresses.collect(),
                 &options.allowed_hosts,
@@ -1636,6 +1644,7 @@ impl From<tripletrail::Error> for HttpError {
             tripletrail::Error::IndexBuilding => Self(503, message),
             tripletrail::Error::Dataset(ref d) if past_the_grant(d) => Self(403, message),
             _ if e.is_bad_service_request() => Self(400, message),
+            _ if e.is_refused_service() => Self(503, message),
             _ if message.contains("read-only") => Self(405, "The dataset is read-only".to_owned()),
             _ if message.contains("cancelled") => Self(503, TIMED_OUT.to_owned()),
             _ if message.contains("more memory than its limit") => Self(503, message),
@@ -1648,6 +1657,7 @@ impl From<tripletrail::Error> for HttpError {
             // A SERVICE that the server does not call; a remote endpoint that failed is a bad
             // gateway.
             _ if tripletrail::blocked::says_blocked(&message) => Self(403, message),
+            // Refused by this server too, for a call in a call to itself.
             _ if message.contains("of the calls to itself") => Self(503, message),
             _ if message.contains("SERVICE <") => Self(502, message),
             // CREATE of a graph that exists, CLEAR or DROP of one that does not: a bad
@@ -2653,6 +2663,7 @@ fn handle(state: &Arc<State>, mut request: Request) {
         let busy = status == 503
             && (message == ogc::QUERIES_BUSY
                 || message == import::FILES_BUSY
+                || message.starts_with("SERVICE <")
                 || message.ends_with(admin::BEING_OPENED)
                 || message == tripletrail::Error::IndexBuilding.to_string());
         let mut reply = if problem_json && (400..500).contains(&status) {

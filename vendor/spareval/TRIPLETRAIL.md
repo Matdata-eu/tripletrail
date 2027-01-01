@@ -215,6 +215,9 @@ version the rest of the workspace uses).
 36. **What a service holds counts on its query's total** (`src/eval.rs`): `CallingQuery` gives the
    total of the query that calls a service or a function on this thread, and a query that these
    make counts on it too.
+37. **A `SERVICE` that was refused fails, also with `SILENT`** (`src/service.rs`, `src/eval.rs`): a
+   handler whose error has a `ServiceRefused` among its sources did not make the call for now, and
+   an empty solution would read as its answer.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

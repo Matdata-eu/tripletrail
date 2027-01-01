@@ -40,7 +40,7 @@ pub use crate::matching::{Pattern, Watch, watch};
 pub use crate::pattern::{compile_kept_pattern, compile_own_pattern, compile_pattern, compile_pattern_within, compile_quick_pattern, is_quick_pattern};
 pub use crate::model::{QueryResults, QuerySolution, QuerySolutionIter, QueryTripleIter};
 use crate::service::ServiceHandlerRegistry;
-pub use crate::service::{DefaultServiceHandler, ServiceHandler};
+pub use crate::service::{DefaultServiceHandler, ServiceHandler, ServiceRefused};
 pub use crate::update::{DeleteInsertIter, DeleteInsertQuad};
 use json_event_parser::{JsonEvent, WriterJsonSerializer};
 use oxiri::Iri;

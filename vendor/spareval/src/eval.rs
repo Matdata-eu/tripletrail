@@ -2312,7 +2312,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                             // tripletrail: a call that ended with its query did not fail.
                             if let Err(stopped) = eval.dataset.cancellation_token.ensure_alive() {
                                 Box::new(once(Err(stopped)))
-                            } else if silent {
+                            } else if silent && !crate::service::refused(&e) {
                                 Box::new(once(Ok(from)))
                             } else {
                                 Box::new(once(Err(e)))

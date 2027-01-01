@@ -727,3 +727,155 @@ fn calls_to_itself_leave_workers_for_others() {
     assert_eq!(code, 503, "{body}");
     assert!(body.contains("at most 1 at once"), "{body}");
 }
+
+/// An endpoint that never answers, and says when a call arrives.
+fn hanging_endpoint() -> (String, std::sync::mpsc::Receiver<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (arrives, arrived) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for stream in listener.incoming().flatten() {
+            open.push(stream);
+            let _ = arrives.send(());
+        }
+    });
+    (base, arrived)
+}
+
+/// A server with the datasets `kg` and `other`, and its calls to `endpoint` of up to `timeout`.
+fn serve_two(endpoint: &str, threads: usize, most: Option<usize>, timeout: Duration) -> String {
+    let server = Server::bind(
+        "127.0.0.1:0",
+        ["kg", "other"].map(|name| {
+            (
+                name.to_owned(),
+                engine("<http://ex/a> <http://ex/p> \"1\" .\n"),
+            )
+        }),
+        Options {
+            threads,
+            service_max_calls: most,
+            remote_services: RemoteConfig {
+                allow: vec![endpoint.to_owned()],
+                timeout,
+                ..RemoteConfig::default()
+            },
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    base
+}
+
+/// Sends a query or an update: the status, `Retry-After` and the body.
+fn send(base: &str, dataset: &str, kind: &str, text: &str) -> (u16, Option<String>, String) {
+    let sent = ureq::post(&format!("{base}/{dataset}/{kind}")).send_form(&[(kind, text)]);
+    let answer = match sent {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("{e}"),
+    };
+    let after = answer.header("Retry-After").map(str::to_owned);
+    (answer.status(), after, answer.into_string().unwrap())
+}
+
+/// A call past the limit ends its query with a 503 that says so, however the call is written, and
+/// the limit is one for all datasets.
+#[test]
+fn a_call_past_the_limit_is_refused() {
+    let (endpoint, arrived) = hanging_endpoint();
+    let base = serve_two(&endpoint, 4, Some(1), Duration::from_secs(60));
+    let call = format!("SERVICE <{endpoint}> {{ ?s ?p ?o }}");
+    let holds = format!("SELECT * {{ {call} }}");
+    let silent = call.replace("SERVICE", "SERVICE SILENT");
+    let forms = [
+        ("query", format!("SELECT * {{ {call} }}")),
+        ("query", format!("SELECT * {{ {silent} }}")),
+        (
+            "query",
+            format!("SELECT * {{ ?s ?p ?o OPTIONAL {{ {silent} }} }}"),
+        ),
+        (
+            "query",
+            format!("ASK {{ ?s ?p ?o FILTER EXISTS {{ {silent} }} }}"),
+        ),
+        (
+            "query",
+            format!("SELECT (COUNT(*) AS ?n) {{ {{ {silent} }} UNION {{ {call} }} }}"),
+        ),
+        (
+            "query",
+            format!("SELECT * {{ VALUES ?ep {{ <{endpoint}> }} SERVICE ?ep {{ ?s ?p ?o }} }}"),
+        ),
+        ("update", format!("INSERT {{ ?s ?p 2 }} WHERE {{ {call} }}")),
+        (
+            "update",
+            format!("INSERT {{ <urn:s> <urn:p> 2 }} WHERE {{ {silent} }}"),
+        ),
+    ];
+    let base = &base;
+    // It holds the one turn for longer than the others wait.
+    std::thread::spawn({
+        let (base, holds) = (base.clone(), holds);
+        move || query(&base, &holds)
+    });
+    arrived.recv().unwrap();
+    std::thread::scope(|scope| {
+        for (i, (kind, text)) in forms.iter().enumerate() {
+            let dataset = ["kg", "other"][i % 2];
+            scope.spawn(move || {
+                let (code, after, body) = send(base, dataset, kind, text);
+                assert_eq!(code, 503, "{text}: {body}");
+                assert_eq!(after.as_deref(), Some("1"), "{text}");
+                assert!(
+                    body.contains("as many calls to other endpoints"),
+                    "{text}: {body}"
+                );
+            });
+        }
+    });
+    assert!(
+        arrived.try_recv().is_err(),
+        "a call was made past the limit"
+    );
+    for dataset in ["kg", "other"] {
+        let all = "SELECT (COUNT(*) AS ?n) { ?s ?p ?o }";
+        let (code, _, body) = send(base, dataset, "query", all);
+        assert_eq!(code, 200);
+        assert!(body.contains("\"1\""), "{body}");
+    }
+}
+
+/// Without an option, a slow endpoint leaves workers for the queries that call none.
+#[test]
+fn slow_calls_leave_workers_for_others() {
+    let (endpoint, arrived) = hanging_endpoint();
+    let timeout = Duration::from_secs(8);
+    let base = &serve_two(&endpoint, 8, None, timeout);
+    let slow = &format!("SELECT * {{ SERVICE <{endpoint}> {{ ?s ?p ?o }} }}");
+    std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..64)
+            .map(|i| scope.spawn(move || send(base, ["kg", "other"][i % 2], "query", slow).0))
+            .collect();
+        arrived.recv().unwrap();
+        arrived.recv().unwrap();
+        let slowest = (0..10)
+            .flat_map(|_| ["kg", "other"])
+            .map(|dataset| {
+                std::thread::sleep(Duration::from_millis(50));
+                let asked = std::time::Instant::now();
+                assert_eq!(send(base, dataset, "query", "ASK { ?s ?p ?o }").0, 200);
+                asked.elapsed()
+            })
+            .max()
+            .unwrap();
+        // Well before the calls end, also on a slow machine.
+        assert!(slowest < Duration::from_secs(4), "{slowest:?}");
+        let codes: Vec<u16> = calls.into_iter().map(|c| c.join().unwrap()).collect();
+        // Those that ran failed at their own timeout.
+        assert_eq!(codes.iter().filter(|c| **c == 502).count(), 2, "{codes:?}");
+        assert!(codes.iter().all(|c| matches!(c, 502 | 503)), "{codes:?}");
+    });
+}
