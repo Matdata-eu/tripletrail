@@ -30,8 +30,7 @@ const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
 /// The most instances a later path way is narrowed to ([`Ways::narrowed`]).
 const MAX_LEFT: usize = 1000;
 /// The most instances without a geometry on the first way that are looked up by name on the
-/// later ones ([`Ways::narrowed`]), [`MAX_LEFT`] in a query; past it a later way is read for the
-/// whole class.
+/// later ones ([`Ways::narrowed`]); past it a later way is read for the whole class.
 const MAX_ASKED: usize = 100_000;
 /// The most instances a window keeps by their lines' boxes; past it the way is read whole.
 const MAX_NEAR: usize = 10_000;
@@ -256,25 +255,6 @@ impl Ways {
         if left.len() > MAX_ASKED {
             return None;
         }
-        // Those of `left` that `p` gives a geometry, until they are more than a way may name.
-        // `None` when they could not be read.
-        let until = timeout.map(|t| Instant::now() + t);
-        let on = |p: &str, left: &[String]| -> Option<Vec<String>> {
-            let mut here = Vec::new();
-            for some in left.chunks(MAX_LEFT) {
-                if here.len() > MAX_LEFT {
-                    break;
-                }
-                if until.is_some_and(|u| Instant::now() > u) {
-                    return None;
-                }
-                here.extend(named(&format!(
-                    "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} ?f {p} ?g }} ORDER BY ?f",
-                    some.join(" ")
-                ))?);
-            }
-            Some(here)
-        };
         let mut ways = vec![first.clone()];
         for way in later {
             let Way::Path(p) = way else {
@@ -284,7 +264,14 @@ impl Ways {
             if left.is_empty() {
                 continue;
             }
-            let Some(here) = on(p, &left).filter(|here| here.len() <= MAX_LEFT) else {
+            // All of them in one query: what it costs is mostly reading the way's relation, which
+            // each of several queries would do again (200,000 features: 0.2 s each).
+            let here = named(&format!(
+                "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} ?f {p} ?g }} ORDER BY ?f LIMIT {}",
+                left.join(" "),
+                MAX_LEFT + 1
+            ));
+            let Some(here) = here.filter(|here| here.len() <= MAX_LEFT) else {
                 // Could not be read, or gives a geometry to more than can be named: it stays
                 // as it is, and the ways after it look at the same instances.
                 ways.push(way.clone());
