@@ -5935,7 +5935,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   A geometry the same as the feature's to 1.5e-7 degrees is not written again. `Content-Crs`
   gives the body's CRS: CRS84 (default), EPSG:4326, EPSG:3857 or the
   one the feature is stored in (for a new one, or one without a geometry, the one its class is
-  in), whose coordinates are then stored as given. A write answers the feature as
+  in), whose coordinates are then stored as given. A position whose longitude is not between
+  -180 and 180, or latitude between -90 and 90, in that CRS is refused with `422`, which names the
+  value, also with `dry=true` (#2646): metres sent without `Content-Crs`, for instance. Only a
+  geometry that the feature has already is left as it is. A write answers the feature as
   it is now, in that CRS, with its `ETag`.
 - **`ETag`** (#1087). A feature (`…/items/{id}`) has an `ETag` made from its properties and its
   geometry in CRS84, whatever the representation asked for. `PUT`, `PATCH` and `DELETE` with
@@ -6656,6 +6659,8 @@ curl http://localhost:7878/kg/api/openapi.json
     answer's `decimal` is the sign that was used, the columns read so have `"decimal": "comma"`,
     and `warnings` names them, and those whose decimal commas are refused or stay text (#2014).
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
+    So is a file of which no column goes to a key, `id` or the geometry (#2647), such as one
+    separated by tabs: nothing is written.
     A column of a link (a key whose values are records of another dataset) takes their IRIs,
     or (#1495) `{"key": "from", "match": "code"}`: each value (each of several, separated by
     `|`) is looked up among the target dataset's records by that key, one of their

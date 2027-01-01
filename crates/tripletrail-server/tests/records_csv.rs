@@ -213,3 +213,40 @@ fn the_rows_say_when_a_cell_has_not_all_values() {
     assert_eq!(c2["values"]["road"], "N101");
     assert_eq!(c2["moreValues"], json!({ "road": 3 }));
 }
+
+/// #2647: a file without a column for any key would be as many empty records as it has rows.
+#[test]
+fn a_file_without_a_column_for_a_key_is_refused() {
+    let (_dir, base) = start();
+    let before = triples(&base);
+    let import = |csv: &str, columns: Value, dry: bool| {
+        let body = json!({ "dataset": "Contract", "csv": csv, "columns": columns });
+        let answer = ureq::post(&format!("{base}/kg/api/import?dry={dry}"))
+            .set("Authorization", &format!("Bearer {TOKEN}"))
+            .set("Content-Type", "application/json")
+            .send_string(&body.to_string());
+        let r = match answer {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => panic!("{e}"),
+        };
+        (r.status(), r.into_string().unwrap())
+    };
+    for dry in [true, false] {
+        let (status, body) = import("nope\nx\ny\n", json!({}), dry);
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("nothing to import"), "{body}");
+        assert!(!body.contains("tabs"), "{body}");
+        let (status, body) = import("code\nC9\n", json!({ "code": null }), dry);
+        assert_eq!(status, 400, "{body}");
+        let (status, body) = import("id\tcode\nhttp://example.com/c9\tC9\n", json!({}), dry);
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("separated by tabs"), "{body}");
+    }
+    assert_eq!(triples(&base), before);
+    // One column with a key is enough, and so is the id.
+    for csv in ["nope,code\nx,C9\n", "id\nhttp://example.com/c9\n"] {
+        let (status, body) = import(csv, json!({}), false);
+        assert_eq!(status, 200, "{body}");
+    }
+    assert_ne!(triples(&base), before);
+}
