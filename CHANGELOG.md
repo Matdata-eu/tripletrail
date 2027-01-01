@@ -189,8 +189,6 @@ for this version by name. No change to the store format is planned between this 
 - Relations between a geometry collection that holds a detailed area and many other geometries are
   slower than in 0.7: 34 seconds for the outline of Canada against 300 lines, where it took 1.6
   seconds with partly wrong answers (#2643).
-- After a write, callers under row rules wait for the map, the OGC collections and the Search classes
-  until these are made again: 16 to 19 seconds with 200,000 features. Other callers don't wait.
 
 ### Changed
 
@@ -470,6 +468,13 @@ for this version by name. No change to the store format is planned between this 
 - The union of detailed areas, such as the borders of all countries, or of thousands of areas around
   one corner, takes less than half the time. An intersection with a detailed area and the Voronoi
   diagram of thousands of points take 15 to 30% less (#2476).
+- The first map, list of collections or class list after a write no longer waits while the server
+  looks for other ways to a geometry, when every feature of a class has one already. With a way
+  over `geo:sfWithin` that search took longest: about 1.5 of 1.6 s with 20,000 features, and it
+  grew with the data.
+- After a small write, a caller under row rules waits less for the first map, list of collections or
+  class list: what the server knows of each class is brought up to date from what the write
+  changed, rather than read again from every instance.
 
 ### Fixed
 
