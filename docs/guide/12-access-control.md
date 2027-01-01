@@ -191,7 +191,7 @@ Policies go further:
   the graph made for them, and the rest of the dataset looks empty to them. They may still
   call the `st:` service ([chapter 4](04-spatial.md)), routing ([chapter 5](05-routing.md)),
   path search and the window service, which read only their graphs, in queries and in
-  updates; other services are refused to them.
+  updates; other services are refused to them, and a call to another server with a `403` that says so.
 - `sg:visibleIf` and `sg:hideProperties` hide resources or properties that a SHACL shape
   describes, inside every query, map tile and API answer (next section; TripleTrail Enterprise).
 - Once one dataset has policies, datasets without any are closed to all but admins.
@@ -516,7 +516,9 @@ seq,station,km
 3,Leuven,50
 ```
 
-A `SERVICE` other than these is refused to him, as is one of them called inside another.
+A `SERVICE` other than these is refused to him, as is one of them called inside another. For another
+server the message names the rule: `your access is limited to some graphs, and such callers may not
+send data to other servers (rule: limited access)`.
 
 RDF 1.2 statements about statements keep to his view as well: a triple term `<<( s p o )>>`
 whose triple he may not see is hidden from him, and so is every reifier or annotation that

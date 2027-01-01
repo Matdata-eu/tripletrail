@@ -3130,8 +3130,9 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   check shapes on the store itself, are refused (#203). An update may call the same services:
   their sub-selects read the graphs of its `WHERE` (the readable named graphs, or its `USING`
   narrowed to them), and the operations of one update that call one must read the same
-  graphs. Under row rules (#202), queries and updates with a `SERVICE` are refused (400). Any other `SERVICE`, one called inside another, and `SERVICE` in an explain are
-  refused (400), and the
+  graphs. Under row rules (#202) queries may call them too, and an update no `SERVICE` at all. Any
+  other `SERVICE`, one called inside another, and `SERVICE` in an explain are refused: with 403 and the rule `limited access` when it calls another server
+  ([federated queries](#federated-queries)), also with `SILENT`, else with 400. The
   dataset's admin reads (profile, shapes, validate, infer, stats) still answer 404
   for it.
 - `sg:writeGraph <g>` (a write term proposed for the sparql-guard spec) lets the caller write
@@ -6603,7 +6604,7 @@ Not available: creating or deleting repositories through `/repositories/{id}` (u
 ## Federated queries
 
 `SERVICE <https://...>` calls a remote SPARQL endpoint, for an endpoint the server allows.
-There are none by default, so a remote SERVICE is refused (400) until you list it:
+There are none by default, so a remote SERVICE is refused (403) until you list it:
 
 ```sh
 tripletrail serve --location /data --dataset kg \
@@ -6620,7 +6621,7 @@ tripletrail serve --location /data --dataset kg \
   with user info (`user@host`) never, and redirects are not followed, so an allowed
   endpoint cannot send a call elsewhere.
 - An entry may be this server's own address. Whatever the entry says, only the query endpoints of its
-  datasets are then called (`/{ds}/sparql`, `/{ds}/query`); any other path is a `400`. Such a call
+  datasets are then called (`/{ds}/sparql`, `/{ds}/query`); any other path is a `403`. Such a call
   waits for a worker while it holds one, so at most `(--threads - 1) / 2` of them run at once (one
   when that is less, none with one thread), and a call beyond that is a `503` at once. The server
   knows itself by its port at any address of the machine that it listens on, and by the names in
@@ -6642,7 +6643,14 @@ tripletrail serve --location /data --dataset kg \
   stays. `LATERAL` does the same anywhere:
   `VALUES ?ep { <https://query.wikidata.org/sparql> } LATERAL { SERVICE ?ep { ... } }`. A row
   that reaches the SERVICE without an endpoint is an error (500), as on Fuseki.
-- Errors: an endpoint that is not allowed is 400. A remote failure (an HTTP error, a timeout
+- A blocked call is a 403, in a query and in an update. The message names the endpoint and the rule:
+  `not listed` (`--service-allow` has no entry for it), `own address` (a path of this server that is
+  not a query endpoint), or `limited access` (the caller reads only some graphs or rows, and sends
+  nothing to other servers, whatever the list says). It never shows the list.
+- With `SERVICE SILENT` a call blocked by the first two stays one empty solution, as SPARQL 1.1 has it;
+  the answer's `TripleTrail-Warning` header then has the message, the log has the same line, and the
+  Query page shows it above the results.
+- Errors: a blocked call is 403, as above. A remote failure (an HTTP error, a timeout
   or an answer that is too large) is 502, with the endpoint's status and message.
 - Bind join: when a SERVICE is joined with the rest of its group (or is the only thing in an
   `OPTIONAL`), that rest is evaluated first, and its distinct values of the variables the

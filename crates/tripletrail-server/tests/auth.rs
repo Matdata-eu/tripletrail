@@ -1144,6 +1144,26 @@ fn a_graph_grant_shows_only_its_graphs() {
         form_urlencoded::byte_serialize(service.as_bytes()).collect::<String>()
     );
     assert_eq!(get(&path, "contractor"), Err(400));
+    // Another server is refused to a limited caller whatever the server's list says (#2656).
+    for service in ["SERVICE <https://example.org/sparql>", "SERVICE ?ep"] {
+        for form in ["query", "explain"] {
+            let text = format!("SELECT * {{ ?s ?p ?ep {service} {{ ?s ?p ?o }} }}");
+            let answer = ureq::get(&format!("{base}/assets/{form}"))
+                .query("query", &text)
+                .set("X-API-Key", "contractor")
+                .call();
+            let Err(ureq::Error::Status(code, answer)) = answer else {
+                panic!("{form}: {answer:?}");
+            };
+            let body = answer.into_string().unwrap();
+            assert_eq!(code, 403, "{form}: {body}");
+            let message = format!(
+                "{service} was blocked: your access is limited to some graphs, and such callers \
+                 may not send data to other servers (rule: limited access)."
+            );
+            assert!(body.contains(&message), "{form}: {body}");
+        }
+    }
     let insert = ureq::post(&format!("{base}/assets/update")).set("X-API-Key", "contractor");
     assert_eq!(status(insert, Some(INSERT)).0, 403);
 

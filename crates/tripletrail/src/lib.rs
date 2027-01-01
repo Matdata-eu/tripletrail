@@ -49,6 +49,7 @@ mod profile;
 pub mod propfn;
 mod range;
 pub use range::RangeWarmUp;
+pub mod blocked;
 #[cfg(feature = "remote-service")]
 mod own_address;
 #[cfg(feature = "remote-service")]
@@ -277,7 +278,7 @@ impl ReadableGraphs {
             | spargebra::Query::Describe { pattern, .. }
             | spargebra::Query::Ask { pattern, .. } => pattern,
         };
-        scoped_services_only(pattern, &query.to_string(), SOME_GRAPHS)?;
+        scoped_services_only(pattern, &query.to_string(), blocked::Limit::Graphs)?;
         let own = match query {
             spargebra::Query::Select { dataset, .. }
             | spargebra::Query::Construct { dataset, .. }
@@ -385,16 +386,13 @@ fn bound_parameters(iri: &str) -> Option<&'static [&'static [&'static str]]> {
     }
 }
 
-/// How [`scoped_services_only`] names the limit of a caller who reads only some graphs.
-const SOME_GRAPHS: &str = "with access to only some graphs";
-
 /// Refuses a `SERVICE` other than [`SCOPED_SERVICES`], and one of them called inside another
 /// (the inner one would read the store). `text` is the query's text: every `SERVICE` in it
 /// must be one found here, so one inside an `EXISTS` (not walked) is refused too.
 fn scoped_services_only(
     pattern: &spargebra::algebra::GraphPattern,
     text: &str,
-    limit: &str,
+    limit: blocked::Limit,
 ) -> Result<(), Error> {
     use spargebra::algebra::GraphPattern as G;
     fn walk(p: &G, found: &mut usize) -> Result<(), ()> {
@@ -430,9 +428,12 @@ fn scoped_services_only(
     }
     let mut found = 0;
     let refused = || {
-        Error::Request(format!(
-            "SERVICE is not available {limit}, except st:, window:, path: and pgr:, not nested"
-        ))
+        let limited = match limit {
+            blocked::Limit::Graphs => "with access to only some graphs",
+            blocked::Limit::Rows => "under row-level access rules",
+        };
+        let built_in = format!("{limited}, except st:, window:, path: and pgr:, not nested");
+        limit.refusal(text, &built_in)
     };
     walk(pattern, &mut found).map_err(|()| refused())?;
     if text.matches("SERVICE ").count() != found {
@@ -630,7 +631,7 @@ fn limit_update(
                     let text = where_.to_string();
                     let calls_service = text.contains("SERVICE ");
                     if calls_service {
-                        scoped_services_only(where_, &text, SOME_GRAPHS)?;
+                        scoped_services_only(where_, &text, blocked::Limit::Graphs)?;
                     }
                     let keep = |n: &NamedNode| r.contains(n.as_ref().into());
                     *using = Some(match using.take() {
@@ -3561,7 +3562,7 @@ impl Engine {
             | spargebra::Query::Construct { pattern, .. }
             | spargebra::Query::Describe { pattern, .. }
             | spargebra::Query::Ask { pattern, .. }) = &query;
-            scoped_services_only(pattern, &text, "under row-level access rules")?;
+            scoped_services_only(pattern, &text, blocked::Limit::Rows)?;
         }
         let union = !has_own_dataset(&query);
         let dataset = options
@@ -3936,9 +3937,8 @@ impl Engine {
         let narrowed = match readable {
             // Explain counts rows without the services' scope: no SERVICE at all here.
             Some(_) if query.to_string().contains("SERVICE ") => {
-                return Err(Error::Request(
-                    "SERVICE is not available with access to only some graphs".to_owned(),
-                ));
+                return Err(blocked::Limit::Graphs
+                    .refusal(&query.to_string(), "with access to only some graphs"));
             }
             Some(r) => Some(r.narrow(&query, None)?),
             None => None,
@@ -4451,9 +4451,9 @@ impl Engine {
         };
         // A service's sub-select would read the store past the row filter, as for queries.
         if update.to_string().contains("SERVICE ") {
-            return Err(Error::Request(
-                "SERVICE is not available under row-level access rules".to_owned(),
-            ));
+            return Err(
+                blocked::Limit::Rows.refusal(&update.to_string(), "under row-level access rules")
+            );
         }
         for op in &update.operations {
             if !matches!(
@@ -6927,7 +6927,9 @@ impl Services {
         Err(ServiceError(if name.starts_with(tripletrail_fx::SCHEME) {
             format!("SERVICE <{name}>: Facade-X calls are not enabled here")
         } else {
-            format!("SERVICE <{name}>: no such service (remote endpoints must be allowed first)")
+            let message = blocked::not_listed(name);
+            tripletrail_geo::blocked_call(&message);
+            message
         }))
     }
 }

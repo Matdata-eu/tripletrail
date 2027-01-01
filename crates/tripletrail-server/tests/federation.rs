@@ -174,8 +174,9 @@ fn service_to_a_remote_endpoint() {
         &local,
         &format!("SELECT * {{ SERVICE <{other}> {{ ?s ?p ?o }} }}"),
     );
-    assert_eq!(code, 400);
-    assert!(body.contains("not an allowed remote endpoint"), "{body}");
+    assert_eq!(code, 403);
+    assert!(body.contains(&not_listed(other)), "{body}");
+    assert!(!body.contains(&remote), "the list is not shown: {body}");
     let (code, body) = query(
         &local,
         &format!(
@@ -225,8 +226,92 @@ fn remote_services_are_off_by_default() {
         &local,
         "SELECT * { SERVICE <https://query.wikidata.org/sparql> { ?s ?p ?o } }",
     );
-    assert_eq!(code, 400);
-    assert!(body.contains("must be allowed"), "{body}");
+    assert_eq!(code, 403);
+    let blocked = not_listed("https://query.wikidata.org/sparql");
+    assert!(body.contains(&blocked), "{body}");
+}
+
+/// What a caller is told of an endpoint that is not on the list.
+fn not_listed(endpoint: &str) -> String {
+    format!(
+        "SERVICE <{endpoint}> was blocked: this endpoint is not on the server's list of allowed \
+         endpoints (rule: not listed). An administrator can add it with --service-allow."
+    )
+}
+
+/// A blocked call is a 403 that names the endpoint and the rule, in an update and for an endpoint
+/// from the data too. With `SILENT` it stays an empty solution, and a header says it (#2656).
+#[test]
+fn a_blocked_call_says_so() {
+    let other = "http://127.0.0.1:9/sparql";
+    let allowed = RemoteConfig {
+        allow: vec!["https://example.org/listed".to_owned()],
+        ..RemoteConfig::default()
+    };
+    for config in [RemoteConfig::default(), allowed] {
+        let base = serve("<http://ex/a> <http://ex/type> <http://ex/T> .\n", config);
+        let send = |path: &str, kind: &str, text: &str| {
+            let sent = ureq::post(&format!("{base}/kg/{path}")).send_form(&[(kind, text)]);
+            let answer = match sent {
+                Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+                Err(e) => panic!("{e}"),
+            };
+            let warning = answer.header("TripleTrail-Warning").map(str::to_owned);
+            (answer.status(), warning, answer.into_string().unwrap())
+        };
+        let variable = format!("VALUES ?ep {{ <{other}> }} SERVICE ?ep {{ ?s ?p ?o }}");
+        let fixed = format!("SERVICE <{other}> {{ ?s ?p ?o }}");
+        for pattern in [&fixed, &variable] {
+            for (path, kind, text) in [
+                ("sparql", "query", format!("SELECT * {{ {pattern} }}")),
+                ("sparql", "query", format!("ASK {{ {pattern} }}")),
+                (
+                    "update",
+                    "update",
+                    format!("INSERT {{ ?s ?p ?o }} WHERE {{ {pattern} }}"),
+                ),
+            ] {
+                let (code, _, body) = send(path, kind, &text);
+                assert_eq!(code, 403, "{text}: {body}");
+                assert!(body.contains(&not_listed(other)), "{text}: {body}");
+                assert!(!body.contains("example.org"), "{body}");
+            }
+            let silent = pattern.replace("SERVICE", "SERVICE SILENT");
+            let text = format!("SELECT ?a {{ ?a <http://ex/type> ?t {silent} }}");
+            let (code, warning, body) = send("sparql", "query", &text);
+            assert_eq!(code, 200, "{body}");
+            assert!(body.contains("http://ex/a"), "{body}");
+            assert_eq!(warning.as_deref(), Some(&*not_listed(other)));
+            let text = format!("INSERT {{ <urn:s> <urn:p> 1 }} WHERE {{ {silent} }}");
+            let (code, warning, body) = send("update", "update", &text);
+            assert_eq!(code, 200, "{body}");
+            assert_eq!(warning.as_deref(), Some(&*not_listed(other)));
+        }
+        let (code, warning, _) = send("sparql", "query", "SELECT * { ?s ?p ?o }");
+        assert_eq!((code, warning), (200, None));
+    }
+}
+
+/// What a remote endpoint refuses is its own failure, also when it says it as this server does.
+#[test]
+fn a_call_that_the_endpoint_blocks_is_a_bad_gateway() {
+    let data = "<http://ex/a> <http://ex/type> <http://ex/T> .\n";
+    let remote = serve(data, RemoteConfig::default());
+    let local = serve(
+        data,
+        RemoteConfig {
+            allow: vec![remote.clone()],
+            ..RemoteConfig::default()
+        },
+    );
+    let (code, body) = query(
+        &local,
+        &format!(
+            "SELECT * {{ SERVICE <{remote}/kg/sparql> {{ SERVICE <http://127.0.0.1:9/> {{ ?s ?p ?o }} }} }}"
+        ),
+    );
+    assert_eq!(code, 502, "{body}");
+    assert!(body.contains("HTTP 403"), "{body}");
 }
 
 #[test]
@@ -586,8 +671,9 @@ fn of_itself_a_server_calls_query_endpoints_only() {
                 &base,
                 &format!("SELECT * {{ SERVICE <{own}{path}> {{ ?s ?p ?o }} }}"),
             );
-            assert_eq!(code, 400, "{path}: {body}");
+            assert_eq!(code, 403, "{path}: {body}");
             assert!(body.contains("only the query endpoint"), "{body}");
+            assert!(body.contains("(rule: own address)"), "{body}");
         }
     }
 }

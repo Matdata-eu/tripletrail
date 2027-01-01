@@ -24,6 +24,8 @@ pub struct MixedCrs {
     degrees: OnceLock<Crs>,
     /// Whether a time with a timezone met one without, and they were not compared.
     times: OnceLock<()>,
+    /// The first call to another server that was not made, as a sentence (#2656).
+    blocked: OnceLock<String>,
 }
 
 impl MixedCrs {
@@ -45,6 +47,7 @@ impl MixedCrs {
             || self.unmeasured.get().is_some()
             || self.heights.get().is_some()
             || self.times.get().is_some()
+            || self.blocked.get().is_some()
     }
 
     /// What to tell the user, on one line of ASCII; `None` when there is nothing.
@@ -96,12 +99,27 @@ impl MixedCrs {
                 name(b)
             )
         });
-        let notes: Vec<String> = [refused, grouped, unmeasured, heights, degrees, times]
-            .into_iter()
-            .flatten()
-            .collect();
+        let notes: Vec<String> = [
+            refused,
+            grouped,
+            unmeasured,
+            heights,
+            degrees,
+            times,
+            self.blocked.get().cloned(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         (!notes.is_empty()).then(|| notes.join(" "))
     }
+}
+
+/// `text` with only what a header can hold.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .collect()
 }
 
 /// `EPSG:31370`, `CRS84`, or the IRI without the characters a header can't hold.
@@ -160,6 +178,13 @@ pub(crate) fn refused(a: &Crs, b: &Crs) {
 pub fn undecided_times() {
     note(|notes| {
         notes.times.get_or_init(|| ());
+    });
+}
+
+/// Notes that a `SERVICE` of the query on this thread was not called: `message` says why.
+pub fn blocked_call(message: &str) {
+    note(|notes| {
+        notes.blocked.get_or_init(|| one_line(message));
     });
 }
 

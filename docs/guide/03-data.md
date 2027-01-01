@@ -583,8 +583,24 @@ Ghent-Sint-Pieters,9
 `SERVICE ?endpoint` calls the endpoint once for each endpoint the patterns before it find, as
 Fuseki does; in an `OPTIONAL`, the rows it has no answer for stay. Name the full endpoint, as above,
 when it is on the same server: of itself, a server calls only the query endpoints of its datasets,
-without the caller's access rights, and only a few at once (`503` for the others). An endpoint that is not
-allowed is refused with a `400`; `SERVICE SILENT` gives no rows when the call fails. See
+without the caller's access rights, and only a few at once (`503` for the others).
+
+A call that the server may not make is refused with a `403`, and the message says which rule blocked
+it:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/rail/sparql \
+  --data-urlencode 'query=SELECT * { SERVICE <https://example.org/sparql> { ?s ?p ?o } }'
+```
+
+<!-- test: output contains -->
+```text
+SERVICE <https://example.org/sparql> was blocked: this endpoint is not on the server's list of allowed endpoints (rule: not listed). An administrator can add it with --service-allow.
+```
+
+`SERVICE SILENT` gives no rows when the call fails. When it was blocked, the answer's
+`TripleTrail-Warning` header has the same message, and the Query page shows it above the results. See
 [federated queries](../server.md#federated-queries) for the time and size limits.
 
 ## Find similar resources

@@ -8,6 +8,7 @@
 //! bound by a `LATERAL` or a sub-query before it) are evaluated by the query engine around
 //! these calls.
 
+use crate::own_address::NoPlace;
 pub use crate::own_address::OwnServer;
 use oxigraph::model::Variable;
 use oxigraph::sparql::QuerySolution;
@@ -130,9 +131,7 @@ impl RemoteService {
         base_iri: Option<&Iri<String>>,
     ) -> Result<QuerySolutionIter<'static>, RemoteError> {
         if !self.allows(endpoint) {
-            return Err(RemoteError(format!(
-                "SERVICE <{endpoint}> is not an allowed remote endpoint"
-            )));
+            return Err(blocked(crate::blocked::not_listed(endpoint)));
         }
         let query = Query::Select {
             dataset: None,
@@ -178,7 +177,7 @@ impl RemoteService {
                 Some(own) => own.place_for(&to)?,
                 None => None,
             };
-            post(agent, &to, &text, limit)
+            Ok(post(agent, &to, &text, limit))
         })
         .map_err(|e| fail(e.to_string()))?
         .ok_or_else(|| fail("the query stopped".to_owned()))?;
@@ -188,6 +187,11 @@ impl RemoteService {
                 idle.push(agent);
             }
         }
+        let response = match response {
+            Ok(response) => response,
+            Err(NoPlace::Path) => return Err(blocked(crate::blocked::own_address(endpoint))),
+            Err(NoPlace::Busy(why)) => return Err(fail(why)),
+        };
         let Response { code, media, body } = response.map_err(fail)?;
         if code >= 400 {
             let text = String::from_utf8_lossy(&body);
@@ -219,6 +223,13 @@ impl RemoteService {
             }
         }
     }
+}
+
+/// The error of a call that isn't made, which `SERVICE SILENT` leaves out: so it is noted for the
+/// answer's warning too.
+fn blocked(message: String) -> RemoteError {
+    tripletrail_geo::blocked_call(&message);
+    RemoteError(message)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

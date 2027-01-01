@@ -1623,13 +1623,9 @@ impl From<tripletrail::Error> for HttpError {
                 Self(400, message)
             }
             _ if damaged_file(&message).is_some() => Self::damaged(&message),
-            // A SERVICE the server may not call is the query's fault; a remote endpoint that
-            // failed is a bad gateway.
-            _ if message.contains("not an allowed remote endpoint")
-                || message.contains("remote endpoints must be allowed") =>
-            {
-                Self(400, message)
-            }
+            // A SERVICE that the server does not call; a remote endpoint that failed is a bad
+            // gateway.
+            _ if tripletrail::blocked::says_blocked(&message) => Self(403, message),
             _ if message.contains("of the calls to itself") => Self(503, message),
             _ if message.contains("SERVICE <") => Self(502, message),
             // CREATE of a graph that exists, CLEAR or DROP of one that does not: a bad
@@ -4731,13 +4727,20 @@ pub(crate) fn protocol(
             may_write_as(state, request, context)?;
             update_within_quota(context, || tripletrail::Engine::update_only_removes(&u))?;
             let (engine, _deadline) = with_deadline(engine, timeout);
+            let noted = Arc::new(tripletrail::geo::MixedCrs::default());
+            let update = || {
+                tripletrail::geo::noting_mixed_crs(Some(Arc::clone(&noted)), || {
+                    engine.update_counted(&u, &update_options)
+                })
+            };
             #[cfg(feature = "otel")]
-            let counts = otel::step("sparql.update", || {
-                engine.update_counted(&u, &update_options)
-            })?;
+            let counts = otel::step("sparql.update", update)?;
             #[cfg(not(feature = "otel"))]
-            let counts = engine.update_counted(&u, &update_options)?;
-            Ok(update_answer(request, context, counts))
+            let counts = update()?;
+            let mut reply = update_answer(request, context, counts);
+            let warnings: Vec<String> = noted.warning().into_iter().collect();
+            reply.headers.extend(warning_header("update", &warnings));
+            Ok(reply)
         }
         (_, Some(_), Some(_)) => Err(HttpError::bad_request("Both a query and an update")),
         ("query", None, Some(_)) => Err(HttpError::bad_request(queries_only(path))),
@@ -4871,6 +4874,28 @@ fn update_answer(
     }
     reply.headers.push(("Vary", "Accept".to_owned()));
     reply
+}
+
+/// The `TripleTrail-Warning` header with `warnings` of a query or update, which the log has too;
+/// `None` without any.
+fn warning_header(of: &str, warnings: &[String]) -> Option<(&'static str, String)> {
+    if warnings.is_empty() {
+        return None;
+    }
+    for warning in warnings {
+        eprintln!("{of}: {warning}");
+    }
+    // A header holds ASCII; a name in another script is percent-encoded.
+    let text = warnings.join(" ");
+    let ascii = text.chars().fold(String::new(), |mut out, c| {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            out.push_str(&crate::rest::percent_encode(c.encode_utf8(&mut [0; 4])));
+        }
+        out
+    });
+    Some(("TripleTrail-Warning", ascii))
 }
 
 /// The base IRI of [`Options::base_iris`] that `url` falls under (the longest), and its
@@ -6451,22 +6476,7 @@ fn run_query(
     }
     // What was evaluated before answering, which is all of an empty or a small answer.
     warnings.extend(mixed.warning());
-    if !warnings.is_empty() {
-        for warning in &warnings {
-            eprintln!("query: {warning}");
-        }
-        // A header holds ASCII; a name in another script is percent-encoded.
-        let text = warnings.join(" ");
-        let ascii = text.chars().fold(String::new(), |mut out, c| {
-            if c.is_ascii() {
-                out.push(c);
-            } else {
-                out.push_str(&crate::rest::percent_encode(c.encode_utf8(&mut [0; 4])));
-            }
-            out
-        });
-        headers.push(("TripleTrail-Warning", ascii));
-    }
+    headers.extend(warning_header("query", &warnings));
     Ok(Reply {
         status: 200,
         content_type: Some(content_type.to_owned()),
