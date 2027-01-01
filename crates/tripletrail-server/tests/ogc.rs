@@ -6210,6 +6210,97 @@ fn part_4_edits_features() {
     let (status, _, _) = send("GET", &location, &[], None, &[]);
     assert_eq!(status, 200);
 
+    // Metres without their CRS (#2646), or any position that is nowhere: refused, with the value
+    // and the way out, and nothing is written.
+    let metres = json!({
+        "type": "Feature",
+        "geometry": { "type": "Point", "coordinates": [484000, 6591000] },
+        "properties": { "name": "Metres" }
+    });
+    let count = || {
+        let all = "SELECT * { ?s ?p ?o }";
+        match engine.query(all).unwrap() {
+            tripletrail::oxigraph::sparql::QueryResults::Solutions(s) => s.count(),
+            _ => unreachable!(),
+        }
+    };
+    let before = count();
+    for (method, url) in [("POST", &items), ("PUT", &p2), ("PATCH", &p2)] {
+        for query in ["", "?dry=true"] {
+            let url = format!("{url}{query}");
+            let (status, _, body) = send(method, &url, &[], Some(&metres), &[]);
+            assert_eq!(status, 422, "{method} {url}: {body}");
+            assert!(body.contains("longitude 484000"), "{body}");
+            assert!(body.contains("Content-Crs"), "{body}");
+        }
+    }
+    let crs = |code: &str| format!("<http://www.opengis.net/def/crs/EPSG/0/{code}>");
+    let point = |x: f64, y: f64| json!({ "type": "Point", "coordinates": [x, y] });
+    let patch = |geometry: &Value, crs: Option<&str>| {
+        let headers: Vec<(&str, &str)> = crs.iter().map(|c| ("Content-Crs", *c)).collect();
+        let body = json!({ "geometry": geometry });
+        let (status, _, body) = send("PATCH", &p2, &headers, Some(&body), &[]);
+        (status, body)
+    };
+    for (geometry, crs, why) in [
+        (point(4.0, 950.0), None, "latitude 950"),
+        (point(4.0, -90.5), None, "latitude -90.5"),
+        (
+            json!({ "type": "LineString", "coordinates": [[4, 50], [400, 50]] }),
+            None,
+            "longitude 400",
+        ),
+        (
+            json!({ "type": "GeometryCollection", "geometries": [point(4.0, 50.0), point(-181.0, 50.0)] }),
+            None,
+            "longitude -181",
+        ),
+        (point(95.0, 4.0), Some(crs("4326")), "latitude 95"),
+        (point(50.0, 190.0), Some(crs("4326")), "longitude 190"),
+        (point(3e7, 0.0), Some(crs("3857")), "x 30000000"),
+    ] {
+        let (status, body) = patch(&geometry, crs.as_deref());
+        assert_eq!(status, 422, "{geometry}: {body}");
+        assert!(body.contains(why), "{body}");
+    }
+    assert_eq!(count(), before);
+    // The edges of the world are in it, and the metres are written with their CRS.
+    let edge = 20037508.342789244;
+    for (geometry, crs) in [
+        (point(-180.0, 90.0), None),
+        (point(90.0, 180.0), Some(crs("4326"))),
+        (point(-edge, edge), Some(crs("3857"))),
+        (point(edge, -edge), Some(crs("3857"))),
+    ] {
+        let (status, body) = patch(&geometry, crs.as_deref());
+        assert_eq!(status, 200, "{geometry}: {body}");
+    }
+    let mercator = crs("3857");
+    let headers = [("Content-Crs", mercator.as_str())];
+    let (status, place, body) = send("POST", &items, &headers, Some(&metres), &["Location"]);
+    assert_eq!(status, 201, "{body}");
+    assert!(ask(
+        "ASK { ?p ex:name \"Metres\" ; geo:hasGeometry/geo:asWKT ?w \
+         FILTER(STRSTARTS(STR(?w), \"POINT(4.34\")) }"
+    ));
+    let metres = place[0].clone().expect("a Location");
+    assert_eq!(send("DELETE", &metres, &[], None, &[]).0, 204);
+    // One that is in the data already stays as it is while another property changes.
+    engine
+        .update(
+            "PREFIX ex: <http://example.com/> PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+             INSERT DATA { ex:far a ex:Platform ; ex:name \"Far\" ; \
+             geo:hasGeometry [ geo:asWKT \"POINT(484000 6591000)\"^^geo:wktLiteral ] }",
+        )
+        .unwrap();
+    let far = item("http://example.com/far");
+    let (_, _, body) = send("GET", &format!("{far}?properties=*"), &[], None, &[]);
+    let mut feature: Value = serde_json::from_str(&body).unwrap();
+    feature["properties"]["name"] = json!("Far away");
+    let (status, _, body) = send("PUT", &far, &[], Some(&feature), &[]);
+    assert_eq!(status, 200, "{body}");
+    assert!(ask("ASK { ex:far ex:name \"Far away\" }"));
+
     // An unknown property is refused, and nothing is written.
     let (status, _, body) = send(
         "PATCH",

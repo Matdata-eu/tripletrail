@@ -932,26 +932,38 @@ fn position(numbers: &[f64]) -> String {
     format!("position {numbers:?}")
 }
 
-/// The resources and literals in `views`, as [`value`] writes them, and the positions in the
-/// geometries among them.
+/// The resources and literals in `views`, as [`value`] writes them, and the positions and the
+/// GeoJSON types of the geometries among them.
 fn values(views: [&[Quad]; 2]) -> BTreeSet<String> {
     let text = |t: &String| match t.strip_prefix('"') {
         Some(rest) => value(rest.split('"').next().unwrap_or_default()),
         None => value(&t.trim_matches(['<', '>']).replace("ex:", "urn:x:")),
     };
+    const TYPES: [&str; 7] = [
+        "Point",
+        "LineString",
+        "Polygon",
+        "MultiPoint",
+        "MultiLineString",
+        "MultiPolygon",
+        "GeometryCollection",
+    ];
     let quads = views.concat();
-    let positions = quads
-        .iter()
-        .filter(|q| q.o.ends_with("wktLiteral"))
-        .flat_map(|q| {
-            let points = q.o.split(['(', ')', ',']);
-            points.filter_map(|p| {
-                let numbers: Result<Vec<f64>, _> = p.split_whitespace().map(str::parse).collect();
-                numbers.ok().filter(|n| n.len() > 1).map(|n| position(&n))
-            })
-        });
+    let geometries = || quads.iter().filter(|q| q.o.ends_with("wktLiteral"));
+    let types = geometries().filter_map(|q| {
+        let name = q.o.trim_start_matches('"').split('(').next()?.trim();
+        let known = TYPES.iter().find(|t| t.eq_ignore_ascii_case(name));
+        known.map(|t| value(t))
+    });
+    let positions = geometries().flat_map(|q| {
+        let points = q.o.split(['(', ')', ',']);
+        points.filter_map(|p| {
+            let numbers: Result<Vec<f64>, _> = p.split_whitespace().map(str::parse).collect();
+            numbers.ok().filter(|n| n.len() > 1).map(|n| position(&n))
+        })
+    });
     let texts = quads.iter().flat_map(|q| [text(&q.s), text(&q.o)]);
-    texts.chain(positions).collect()
+    texts.chain(positions).chain(types).collect()
 }
 
 /// The names of the properties that resources of each class have in `views`, by class, as
@@ -1360,6 +1372,29 @@ fn a_link_to_a_feature_says_its_iri() {
         assert_eq!(more("urn:x:rel8"), None, "{text}");
         assert!(more("urn:x:rel9").is_some(), "{text}");
     }
+}
+
+/// The type of a geometry is known to a caller who can read one of that type, and to no other.
+#[test]
+fn the_type_of_a_geometry_is_known_from_those_read() {
+    let point = Quad {
+        g: "",
+        s: "ex:g".to_owned(),
+        p: "geo:asWKT",
+        o: "\"POINT(6.7 1.6)\"^^geo:wktLiteral".to_owned(),
+    };
+    let seen = values([&[], &[point]]);
+    let more = |geometry: &str| {
+        let text = format!(r#"{{"geometry": {{"type": "{geometry}"}}}}"#);
+        says_more(
+            &(200, String::new(), text),
+            None,
+            &(400, String::new(), String::new()),
+            &seen,
+        )
+    };
+    assert_eq!(more("Point"), None);
+    assert!(more("Polygon").is_some());
 }
 
 /// A caller may be told the numbered name of a property it reads, and no name of another one.

@@ -462,6 +462,10 @@ pub(crate) fn write(
                         (Some((json, _)), Some(old)) => same_geometry(json, old),
                         _ => false,
                     };
+                    // What the feature has already may be anywhere.
+                    if !same {
+                        in_degrees(&given, crs)?;
+                    }
                     (parsed.map(|(_, g)| g), same)
                 }
             };
@@ -619,6 +623,47 @@ fn parse_geometry(
     }
     let geom = geojson(&lon_lat).ok_or_else(|| not_geojson(given))?;
     Ok(Some((lon_lat, geom)))
+}
+
+/// Refuses a GeoJSON geometry in `crs` with a position that is nowhere on Earth, such as one in
+/// metres whose CRS the request does not name (#2646).
+fn in_degrees(given: &Value, crs: OutCrs) -> Result<(), HttpError> {
+    // What a conversion from metres may be past the antimeridian by.
+    const ROUNDING: f64 = 1e-9;
+    let outside = std::cell::Cell::new(None);
+    map_coordinates(&mut given.clone(), &|a, b| {
+        let (lon, lat) = crs.unproject(a, b);
+        let why = if lon.abs() > 180.0 + ROUNDING {
+            Some((
+                "longitude",
+                180,
+                if crs == OutCrs::Epsg4326 { b } else { a },
+            ))
+        } else if lat.abs() > 90.0 + ROUNDING {
+            Some(("latitude", 90, if crs == OutCrs::Epsg4326 { a } else { b }))
+        } else {
+            None
+        };
+        outside.set(outside.get().or(why));
+        (a, b)
+    });
+    let Some((axis, limit, value)) = outside.get() else {
+        return Ok(());
+    };
+    let is = if crs == OutCrs::WebMercator {
+        format!("The geometry's x {value} is a {axis} that")
+    } else {
+        format!("The geometry's {axis} {value}")
+    };
+    Err(HttpError(
+        422,
+        format!(
+            "{is} is not between -{limit} and {limit}. The coordinates are read in <{}>: give \
+             another CRS in the header Content-Crs, such as <{}> for Web Mercator metres",
+            crs.iri(),
+            OutCrs::WebMercator.iri()
+        ),
+    ))
 }
 
 /// A GeoJSON geometry, its coordinates taken for longitude and latitude.
