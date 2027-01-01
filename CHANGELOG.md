@@ -11,7 +11,7 @@ Changes after 1.0.0-rc.1. Fixes that also ship in 0.7.x are backported to `relea
 the release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
 
-## 1.0.0-rc.1 - 2026-12-28
+## 1.0.0-rc.1 - 2027-01-01
 
 The first release candidate of 1.0: 0.7.x made faster, with the fixes of several rounds of user
 tests, and no large new features. Some answers and defaults change, so read the upgrade notes first.
@@ -140,6 +140,11 @@ for this version by name. No change to the store format is planned between this 
     (#2562). So a report on the same data can have other results.
   - **Queries as in Fuseki:** `GROUP_CONCAT` keeps the order of its sub-select (#2575), and a literal
     in a triple term is found as it was written (#2576).
+  - Callers under row rules that hide rows or properties no longer get the inferred triples of a kept
+    entailment (`--rdfs`, `--owl-rl`). See **Changed** below.
+  - `REGEX` and `REPLACE` read `[a-z-[b]]`, `&&` within brackets, and with the flag `x` a `#` or a
+    space within brackets, as XPath does, so a pattern with one of these can match other texts
+    (#2567). A pattern that is too large is an error, where the filter dropped every row (#2608).
   - `ofn:daysBetween` counts whole days of 24 hours and is never negative; `tt:daysBetween` counts
     from date to date (#2293).
 - `expires` of a key or user in the access configuration must be a date that exists: `2027-02-30` was read
@@ -152,6 +157,21 @@ for this version by name. No change to the store format is planned between this 
   you have a pattern for aliases only, name each alias exactly, or cover the datasets behind them. A
   key or user in `tripletrail:admin` whose `datasets` names only an alias may read through it. To let
   it write or administer, name the dataset as well.
+- **A row rule that refers to something its policy files do not have is refused** (TripleTrail
+  Enterprise), as any other policy file that cannot be enforced: a server does not start with it, a
+  running one keeps the policies it has, and the **Access** page does not save it. That is a
+  `sh:node`, `sh:property`, `sh:not`, `sh:and`, `sh:or` or `sh:xone` that names a missing shape, a
+  property shape without `sh:path`, a misspelt `sg:` term as a value, and a `sg:hideProperties`
+  shape without a `sh:property` of its own or that refers to other shapes. The error names the shape
+  and what it misses. Try your policy files on a copy before you upgrade.
+- **A mapping on a server names its database, and gives no address.** This is about `lift` steps in the
+  pipelines of workspaces. Where a mapping there has the address of a database (`d2rq:jdbcDSN`, or
+  `access:` in YARRRML), start the server with `--fx-connection rail=postgresql://reader:…@host/db`,
+  put `rail` in the mapping in place of the address, and take the user name and password out of it.
+  Such a lift reads at most `--fx-max-rows` rows (100,000) and `--fx-max-bytes` bytes per query:
+  raise these for larger tables. The caller must be one who may query a dataset without limits,
+  also for the database of `TRIPLETRAIL_DATABASE`, which is now read in a read-only transaction.
+  `tripletrail lift`, `tripletrail pipeline run` and the Python package work as before.
 
 ### Known issues
 
@@ -162,11 +182,6 @@ for this version by name. No change to the store format is planned between this 
 - Unions, intersections, differences and buffers of large or detailed shapes, with thousands of
   corners or tens of thousands of polygons in one union, can take 1.3 to 1.7 times as long as in
   0.7.1. Most of it is work that makes the answers right. 1.1 makes the unions faster (#2476).
-- Small updates with a `WHERE`, sent by several clients at once, take 1.2 to 1.3 times as long as in
-  0.7.1. This is repaired in 1.0.0 (#2595).
-- `REGEX`, `REPLACE` and `sh:pattern` do not read a few parts of XPath's patterns: `\i` and `\c`
-  are not known, `[a-z-[b]]` does not leave the b out, `&&` within brackets means "in both", and
-  with the flag `x`, `#` starts a comment. A later version reads them (#2562, #2567).
 
 ### Changed
 
@@ -377,6 +392,22 @@ for this version by name. No change to the store format is planned between this 
   without them doesn't have.** It took an `OPTIONAL` and another pattern that share a variable, such as
   `GRAPH ?g { OPTIONAL { ?g ex:next ?e } ?e ex:name ?n }`
   ([#2585](https://github.com/Matdata-eu/tripletrail/issues/2585)).
+- `REGEX` and `REPLACE` read their patterns as XPath does, as `sh:pattern` does (#2567).
+  `REGEX("b", "^[a-z-[b]]$")` is false now, since `-[b]` leaves the b out; `\i` and `\c` are the
+  characters of XML names; and `&&` within brackets is two times the character. With the flag `x`,
+  `#` is a character and starts no comment, and spaces within brackets count.
+- The form that edits a shape takes these patterns too; it refused `\i` and `\c` (#2567).
+- `REGEX` and `REPLACE` take patterns of up to 10 MB when compiled, such as `^\w{1,20}$`, as
+  `sh:pattern` does. A pattern that is too large is an error that names it; before, it gave no
+  value, so a filter dropped every row.
+- Callers under row rules that hide rows or properties read a dataset with a kept entailment
+  (`--rdfs`, `--owl-rl`) as its data is written, without the graph of the inferred triples. The
+  rules go by both. The start log and the admin API warn when that graph has a name of its own.
+  See [row rules and entailment](docs/enterprise.md#row-rules-and-entailment).
+- An RML or YARRRML mapping in a workspace's pipeline can read the databases of `serve
+  --fx-connection NAME=URL`: it gives the name as its database (`d2rq:jdbcDSN "rail"`,
+  `access: rail`). A server reads no other databases, and only for callers who may query a dataset
+  without limits.
 
 ### Deprecated
 
@@ -423,6 +454,10 @@ for this version by name. No change to the store format is planned between this 
   constant writes every route built the network again (#2060).
 - A buffer in metres of a wide shape has fewer corners, and the same ones each time. Voronoi cells
   of points nearly in a row are exact: some were off by a few percent (#2442).
+- A buffer of very many lines, such as the streets of a large town, is made of groups that lie
+  together, in less than half the time (#2442).
+- Queries that look things up row by row (`EXISTS`, `OPTIONAL`, joins on a few values) are up to
+  16 % faster: a lookup no longer copies six shared counters, but two (#2605).
 
 ### Fixed
 
@@ -1441,6 +1476,63 @@ for this version by name. No change to the store format is planned between this 
 - A number at the end of its range no longer overflows (#2496): `st:ST_InteriorRingN` has no value
   for the smallest integer, and routing refuses a start time whose year or hour is too large to count
   with, where it computed with a wrong time.
+- The relations of a geometry collection with members of different kinds, such as `st:ST_Contains`,
+  `geof:sfWithin`, `st:ST_Overlaps` and `st:ST_Relate`, are right: the collection counts as the union
+  of its members. `ST_Contains` could be true for a polygon that no member contained (#2391).
+- `st:ST_Relate`, `st:ST_Contains`, `geof:sfCrosses` and the other relations are right for lines
+  that cross a polygon or another line at a place that has no exact coordinates. A line that is
+  part of a multi-line could count as not contained in it (#2400).
+- A buffer with a negative distance of detailed areas that lie in each other, such as a collection of
+  a region and its towns, no longer loses a strip along the inner borders (#2442).
+- `sh:pattern` takes `\i` and `\c`, the characters of XML names, and `[a-z-[aeiou]]` leaves the
+  vowels out; it kept them in (#2562).
+- A range facet on the map gives the lowest and highest of its numbers as `min` and `max`, whatever
+  stands beside them. A text such as `"unknown"` came out as the `min`, and the answer could change once
+  the map's index was ready. `NaN` is no longer counted as a number
+  ([#2582](https://github.com/Matdata-eu/tripletrail/issues/2582)).
+- A `--location` that is itself a store of Oxigraph or pyoxigraph is refused with a message, by
+  every command. Before, `serve` and `load` started an empty dataset in it.
+- On a phone, the Search page of a dataset with vectors fits the window (#2620): Words · Meaning
+  and its settings are on a line of their own under the search text.
+- On a phone, the Access page fits the window (#2621): its tables scroll sideways by themselves,
+  by touch and with the arrow keys, so Revoke and Edit access are within reach.
+- Map tools (#2623): the chosen tool can be read with the pointer on it in the light theme, and
+  the ruler button can be seen while its panel is open in the dark theme.
+- With `--base-iri`, a resource whose IRI has a letter outside ASCII (`…/id/Liège`) can be opened at
+  its own address, which clients send as `/id/Li%C3%A8ge` (#2626). It answered 404. See
+  [Linked Data](docs/server.md#linked-data).
+- Explore: what a click on a node opens is in view (#2627). When a new node settles outside the
+  canvas, the view moves to the opened node and its new nodes; else it stays. See
+  [the Explore page](docs/guide/10-maps-and-apis.md#the-explore-page).
+- Explore: **Path from here** says when what was typed is not an IRI, or is an IRI that the data does
+  not have, in place of "No path of at most 8 links" (#2628).
+- Records and Search show what the other caller sees while an admin uses **View as** (#2629), as the
+  map and Explore do. They showed the admin's own data under the banner. Meanwhile they offer no
+  editing, adding or importing. See
+  [Access control](docs/guide/12-access-control.md).
+- The full-text index is built and updated beside the requests, so other requests are answered in
+  the meantime and a build goes on for the next search. A search that can't wait for it answers
+  503 with `Retry-After` and says that the index is still being built.
+- A pattern of `REGEX`, `REPLACE` or `sh:pattern` may have 250,000 bytes, with `\i` and `\c`
+  written out, and those of one shapes graph take 200 MB at most when compiled. Patterns that
+  differ per row stop with the query's timeout.
+- `pgr_contraction` needs less memory and time.
+- A query with more than 30 `REGEX` and `REPLACE` counts all its compiled patterns against
+  `--query-memory`, and compiles each once.
+- Large fixed patterns of `REGEX` and `REPLACE` stop with the query's timeout too, and the limits of
+  patterns that ignore case hold however the pattern asks for it.
+- The limits of patterns also hold for `fn:matches`, for the `matches` conditions of the Search API,
+  where a request with too many large ones gets a 422, for `tts:labelStrip` and for the option
+  `archive.matches`. A pattern may hold about 3,000 classes such as `\W` or `\p{L}`.
+- **Validation:** the report of a SHACL validation counts against `--query-memory`, and takes less memory. One that does not fit answers `503` and names the limit.
+- The built-in services (`pgr`, `path`, `window`, `st`) of a query count in the query's one
+  memory total (`--query-memory`, `queryMemory`, `query-memory=`), with the rows of their
+  answers. If a query with several calls is refused now, raise the limit.
+- `REGEX`, `REPLACE` and `sh:pattern` stop at the timeout within one match of a long text too.
+- A caller with row rules or hidden properties gets map counts, feature lists, collections,
+  queryables, styles and class lists of the data after a write, as queries do, instead of those
+  kept until new ones are made. Such a caller may wait a little longer for the first map after a
+  write; for others nothing changes.
 
 ## 0.7.2 - 2026-12-26
 
