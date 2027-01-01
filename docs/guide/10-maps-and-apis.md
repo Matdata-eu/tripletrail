@@ -1553,7 +1553,8 @@ curl -s -X PATCH -H 'Content-Type: application/geo+json' \
 - The geometry is written through the shape's first geometry way when it is one property or
   two (`geo:hasGeometry/geo:asWKT`): into the feature's geometry node, or a new one for a new
   feature, and in the CRS of the literal it replaces, so data kept in a projected CRS stays in
-  it. A geometry sent back unchanged (to the centimetre) is not written again. `Content-Crs`
+  it. A geometry sent back unchanged (to the centimetre) is not written again.
+  Metres sent without the header `Content-Crs` are refused with 422, as they can't be degrees. `Content-Crs`
   says the CRS of the coordinates you send: CRS84 (the default), EPSG:4326 or EPSG:3857.
 - Each feature has an `ETag`; a write with `If-Match` and an older tag is refused with 412, so
   two editors do not silently overwrite each other.

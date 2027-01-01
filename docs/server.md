@@ -5580,7 +5580,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   `geo:hasGeometry/geo:asWKT`): into the feature's existing geometry node, else a new blank
   node, as a `geo:wktLiteral` in the CRS of the literal it replaces (CRS84 when there is none).
   A geometry the same as the feature's to 1.5e-7 degrees is not written again. `Content-Crs`
-  gives the body's CRS: CRS84 (default), EPSG:4326 or EPSG:3857. A write answers the feature as
+  gives the body's CRS: CRS84 (default), EPSG:4326 or EPSG:3857. A position whose longitude is not between
+  -180 and 180, or latitude between -90 and 90, in that CRS is refused with `422`, which names the
+  value, also with `dry=true` (#2646): metres sent without `Content-Crs`, for instance. Only a
+  geometry that the feature has already is left as it is. A write answers the feature as
   it is now, in that CRS, with its `ETag`.
 - **`ETag`** (#1087). A feature (`…/items/{id}`) has an `ETag` made from its properties and its
   geometry in CRS84, whatever the representation asked for. `PUT`, `PATCH` and `DELETE` with
@@ -6267,6 +6270,8 @@ curl http://localhost:7878/kg/api/openapi.json
     `"graph"` in the body is the named graph that the new records go to, when the default graph is
     the union of all graphs (#2417); a record that a row changes stays in its own graph.
     A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
+    So is a file of which no column goes to a key, `id` or the geometry (#2647), such as one
+    separated by tabs: nothing is written.
     A column of a link (a key whose values are records of another dataset) takes their IRIs,
     or (#1495) `{"key": "from", "match": "code"}`: each value (each of several, separated by
     `|`) is looked up among the target dataset's records by that key, one of their
