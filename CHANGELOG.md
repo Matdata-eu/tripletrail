@@ -177,11 +177,8 @@ for this version by name. No change to the store format is planned between this 
 
 - On a server that needs a key, the Query page cannot save queries in the dataset or list the saved
   ones. Queries in its tabs work. The fix needs a later version of MatGUI (#2224).
-- The union of polygons that touch in one point can be one ring that touches itself, which
-  `ST_IsValid` and other GIS tools refuse. Its area is right, and `st:ST_MakeValid` repairs it (#2435).
-- Unions, intersections, differences and buffers of large or detailed shapes, with thousands of
-  corners or tens of thousands of polygons in one union, can take 1.3 to 1.7 times as long as in
-  0.7.1. Most of it is work that makes the answers right. 1.1 makes the unions faster (#2476).
+- Intersections, differences and buffers of large or detailed shapes, with thousands of corners, can
+  take up to 1.7 times as long as in 0.7.1. Most of it is work that makes the answers right (#2476).
 
 ### Changed
 
@@ -458,6 +455,9 @@ for this version by name. No change to the store format is planned between this 
   together, in less than half the time (#2442).
 - Queries that look things up row by row (`EXISTS`, `OPTIONAL`, joins on a few values) are up to
   16 % faster: a lookup no longer copies six shared counters, but two (#2605).
+- The union of detailed areas, such as the borders of all countries, or of thousands of areas around
+  one corner, takes less than half the time. An intersection with a detailed area and the Voronoi
+  diagram of thousands of points take 15 to 30% less (#2476).
 
 ### Fixed
 
@@ -1533,6 +1533,11 @@ for this version by name. No change to the store format is planned between this 
   queryables, styles and class lists of the data after a write, as queries do, instead of those
   kept until new ones are made. Such a caller may wait a little longer for the first map after a
   write; for others nothing changes.
+- The union and the symmetric difference of areas that touch in one point are valid: areas of their
+  own instead of one ring that passes the point twice (#2435).
+- The union of a set that holds two slightly different versions of an area, such as one with all
+  decimals and one in millimetres, keeps a hole that touches the outline. It could be filled, which
+  made the area too large.
 
 ## 0.7.2 - 2026-12-26
 
