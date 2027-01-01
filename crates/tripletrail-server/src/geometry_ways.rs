@@ -167,6 +167,11 @@ impl Ways {
     /// earlier one out (RINF's running tracks, of which a handful take their geometry two links
     /// away: 34 s for a tile of a filter on their speed). A later way of more instances, or one
     /// whose instances could not be read in `timeout`, stays as it is.
+    ///
+    /// The instances without a geometry on the first way are looked up first: mostly there are
+    /// none, and no later way is read, or few, and each later way is read for those alone. Read
+    /// for the whole class, a way over a computed relation (`geo:sfWithin`) takes a spatial
+    /// search per instance, after every write: 16 s for 200,000 of them.
     pub(crate) fn narrowed(
         &self,
         entry: &Entry,
@@ -174,6 +179,9 @@ impl Ways {
         class: &str,
         timeout: Option<Duration>,
     ) -> Ways {
+        if let Some(ways) = self.narrowed_to_left(entry, view, class, timeout) {
+            return ways;
+        }
         let mut ways: Vec<Way> = Vec::with_capacity(self.0.len());
         for (i, way) in self.0.iter().enumerate() {
             let Way::Path(p) = way else {
@@ -214,6 +222,60 @@ impl Ways {
             }
         }
         Ways(ways)
+    }
+
+    /// [`Ways::narrowed`] from the instances that the first way leaves without a geometry:
+    /// `None` when they are more than [`MAX_LEFT`], cannot be named or could not be read.
+    fn narrowed_to_left(
+        &self,
+        entry: &Entry,
+        view: &View,
+        class: &str,
+        timeout: Option<Duration>,
+    ) -> Option<Ways> {
+        let (first, later) = self.0.split_first()?;
+        let named = |query: &str| -> Option<Vec<String>> {
+            let rows = crate::ogc::run(entry, query, timeout, view).ok()?;
+            rows.iter()
+                .map(|r| match r.first() {
+                    Some(Some(Term::NamedNode(n))) => Some(n.to_string()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut left = named(&format!(
+            "SELECT DISTINCT ?f WHERE {{ ?f a <{class}> . FILTER NOT EXISTS {{ {} }} }} \
+             ORDER BY ?f LIMIT {}",
+            first.bind("?f", "?x", 0),
+            MAX_LEFT + 1
+        ))?;
+        if left.len() > MAX_LEFT {
+            return None;
+        }
+        let mut ways = vec![first.clone()];
+        for way in later {
+            let Way::Path(p) = way else {
+                ways.push(way.clone());
+                continue;
+            };
+            if left.is_empty() {
+                continue;
+            }
+            let Some(here) = named(&format!(
+                "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} ?f {p} ?g }} ORDER BY ?f",
+                left.join(" ")
+            )) else {
+                // Could not be read: it stays as it is, and the ways after it look at the
+                // same instances.
+                ways.push(way.clone());
+                continue;
+            };
+            if !here.is_empty() {
+                left.retain(|f| !here.contains(f));
+                ways.push(Way::Few(p.clone(), here));
+            }
+        }
+        Some(Ways(ways))
     }
 
     /// These ways for a read within `window` (WKT in CRS84) by `s`, a variable: the line way
@@ -780,6 +842,55 @@ fn read_boxes(engine: &tripletrail::Engine, view: &View, query: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Later ways go when the first gives every instance a geometry, and name the few it
+    /// leaves without otherwise, each on the first way that gives it one.
+    #[test]
+    fn later_ways_keep_only_the_instances_left() {
+        use oxigraph::io::RdfFormat;
+        let narrowed = |data: &str| {
+            let engine = tripletrail::Engine::new_tripletrail();
+            let data = format!("PREFIX ex: <http://example.com/>\n{data}");
+            engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+            let entry = Entry::new(
+                "ways".to_owned(),
+                engine,
+                None,
+                crate::admin::Mode::ReadWrite,
+            );
+            let ways = Ways::of_paths(&[
+                "<http://example.com/a>",
+                "<http://example.com/b>",
+                "<http://example.com/c>",
+            ]);
+            ways.narrowed(&entry, &View::default(), "http://example.com/C", None)
+        };
+        let path = |p: &str| Way::Path(format!("<http://example.com/{p}>"));
+        let few = |p: &str, f: &[&str]| {
+            let f = f.iter().map(|f| format!("<http://example.com/{f}>"));
+            Way::Few(format!("<http://example.com/{p}>"), f.collect())
+        };
+        let all = "ex:f a ex:C ; ex:a 1 ; ex:b 2 . ex:g a ex:C ; ex:a 1 ; ex:c 2 . ex:x ex:b 3 .";
+        assert_eq!(narrowed(all).0, [path("a")]);
+        let some = "ex:h a ex:C ; ex:b 1 ; ex:c 2 . ex:i a ex:C ; ex:c 2 . ex:j a ex:C .";
+        assert_eq!(
+            narrowed(&format!("{all} {some}")).0,
+            [path("a"), few("b", &["h"]), few("c", &["i"])]
+        );
+        // A blank node cannot be named: its way is read for every instance, as before.
+        assert_eq!(
+            narrowed(&format!("{all} {some} [] a ex:C ; ex:b 1 .")).0,
+            [path("a"), path("b"), few("c", &["i"])]
+        );
+        // More than are named: those with a value on a later way may still be few.
+        let many: String = (0..=MAX_LEFT)
+            .map(|i| format!("ex:m{i} a ex:C .\n"))
+            .collect();
+        assert_eq!(
+            narrowed(&format!("{all} {some} {many}")).0,
+            [path("a"), few("b", &["h"]), few("c", &["i"])]
+        );
+    }
 
     /// The boxes of a line way are their dataset's (#584): another dataset has none, and they
     /// go with the dataset's entry, even while it is the one that read them.
