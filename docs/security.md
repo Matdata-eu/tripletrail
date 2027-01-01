@@ -139,6 +139,9 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
     are not followed.
   - Answers are capped (`--service-max-bytes`, `--service-timeout`) and parsed as results,
     never as queries.
+  - Only some calls run at once, over all datasets (`--service-max-calls`, by default a quarter of
+    `--threads`), so that a slow endpoint leaves workers for other queries. Past the limit a query gets
+    a 503. Keep the limit well below `--threads` when you set it.
 - **The server's own address in `--service-allow`:**
   - A query can then ask the server's other datasets. The call comes from the server itself, without
     the caller's identity: it may read what a caller without credentials may, from the server's own

@@ -223,3 +223,28 @@ fn wrap_service_error(error: impl Error + Send + Sync + 'static) -> QueryEvaluat
         Err(error) => QueryEvaluationError::Service(error),
     }
 }
+
+/// tripletrail: a service that this server did not call, as it is too busy. As the error of a
+/// handler, or a source of it, it ends the query, also under `SILENT`: the endpoint did not fail.
+#[derive(Debug)]
+pub struct ServiceRefused(pub String);
+
+impl std::fmt::Display for ServiceRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for ServiceRefused {}
+
+/// tripletrail: whether `error` is or comes from a [`ServiceRefused`].
+pub(crate) fn refused(error: &QueryEvaluationError) -> bool {
+    let mut cause: Option<&(dyn Error + 'static)> = Some(error);
+    while let Some(e) = cause {
+        if e.is::<ServiceRefused>() {
+            return true;
+        }
+        cause = e.source();
+    }
+    false
+}
