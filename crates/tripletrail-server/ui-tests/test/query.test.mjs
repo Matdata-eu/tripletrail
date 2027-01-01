@@ -165,6 +165,21 @@ SELECT ?s WHERE { ?s geo:asWKT ?w FILTER(${f}) }`;
   await warning.waitFor({ state: "detached" });
 });
 
+test("Query: a blocked SERVICE says which rule blocked it, SILENT too (#2656)", async (t) => {
+  const call = (silent) => `SELECT * WHERE { SERVICE ${silent}<https://example.org/sparql> { ?s ?p ?o } }`;
+  const page = await openQuery(t, call("SILENT "));
+  await page.click(".yasgui-runButton");
+  const warning = page.locator(".yasr .query-warning");
+  await warning.waitFor();
+  assert.match(await warning.innerText(), /<https:\/\/example\.org\/sparql> was blocked: .*rule: not listed/s);
+
+  await page.evaluate((q) => document.querySelector(".CodeMirror").CodeMirror.setValue(q), call(""));
+  const answered = page.waitForResponse((r) => r.url().endsWith("/ds/sparql"));
+  await page.click(".yasgui-runButton");
+  assert.equal((await answered).status(), 403);
+  await page.locator(".yasr").getByText(/was blocked: this endpoint is not on the server's list/).first().waitFor();
+});
+
 test("Query: a syntax error shows the server's message, not a table", async (t) => {
   const page = await openQuery(t, "SELECT ?s WHERE { ?s ?p }");
   await page.click(".yasgui-runButton");

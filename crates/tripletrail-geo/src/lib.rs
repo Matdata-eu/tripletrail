@@ -88,7 +88,8 @@ pub use literal::{
     wkt_literal,
 };
 pub use mixed::{
-    EmptyCall, MixedCrs, mixed_crs_notes, noting_mixed_crs, undecided_times, unknown_pattern_letter,
+    EmptyCall, MixedCrs, blocked_call, mixed_crs_notes, noting_mixed_crs, undecided_times,
+    unknown_pattern_letter,
 };
 pub use postgis_processing::{wkb, wkb_literal};
 pub use predicate::{GeomPredicate, geom_predicate};

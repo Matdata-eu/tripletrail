@@ -24,6 +24,15 @@ pub struct OwnServer {
 #[derive(Debug)]
 pub(crate) struct Place(Arc<OwnServer>);
 
+/// Why a call to the server itself is not made.
+#[derive(Debug)]
+pub(crate) enum NoPlace {
+    /// Its path is not that of a dataset's query endpoint.
+    Path,
+    /// As many run as may: the message.
+    Busy(String),
+}
+
 impl Drop for Place {
     fn drop(&mut self) {
         self.0.running.fetch_sub(1, Ordering::AcqRel);
@@ -60,7 +69,7 @@ impl OwnServer {
 
     /// Lets a call to `endpoint` begin: `None` when that is another server, else a place, which
     /// the call holds while it runs; or why it can't.
-    pub(crate) fn place_for(self: &Arc<Self>, endpoint: &str) -> Result<Option<Place>, String> {
+    pub(crate) fn place_for(self: &Arc<Self>, endpoint: &str) -> Result<Option<Place>, NoPlace> {
         let Some((host, port, path)) = tripletrail_fx::remote::host_port_path(endpoint) else {
             return Ok(None);
         };
@@ -73,11 +82,7 @@ impl OwnServer {
             return Ok(None);
         };
         if !is_query_endpoint(path) {
-            return Err(
-                "not an allowed remote endpoint: of this server itself, only the query \
-                        endpoint of a dataset can be called, /{dataset}/sparql"
-                    .to_owned(),
-            );
+            return Err(NoPlace::Path);
         }
         let free = self
             .running
@@ -86,11 +91,11 @@ impl OwnServer {
             });
         match free {
             Ok(_) => Ok(Some(Place(Arc::clone(self)))),
-            Err(_) => Err(format!(
+            Err(_) => Err(NoPlace::Busy(format!(
                 "this server takes at most {} at once of the calls to itself, as each holds two \
                  of its workers (--threads): try again later, or query the other dataset directly",
                 self.most
-            )),
+            ))),
         }
     }
 
@@ -186,10 +191,8 @@ mod tests {
         match own.place_for(endpoint) {
             Ok(None) => None,
             Ok(Some(_)) => Some(true),
-            Err(e) => {
-                assert!(e.contains("only the query endpoint"), "{e}");
-                Some(false)
-            }
+            Err(NoPlace::Path) => Some(false),
+            Err(NoPlace::Busy(e)) => panic!("{e}"),
         }
     }
 
@@ -282,7 +285,9 @@ mod tests {
             let own = own("127.0.0.1:7878", threads);
             let ask = || own.place_for("http://localhost:7878/kg/sparql");
             let held: Vec<_> = (0..most).map(|_| ask().unwrap().unwrap()).collect();
-            let why = ask().unwrap_err();
+            let Err(NoPlace::Busy(why)) = ask() else {
+                panic!("a place beyond {most}");
+            };
             assert!(why.contains(&format!("at most {most} at once")), "{why}");
             drop(held);
             assert_eq!(ask().is_ok(), most > 0);
