@@ -7039,6 +7039,15 @@ tripletrail serve --location /data --dataset kg \
   `https://example.org.evil.com`. Only `http` and `https` endpoints are called, endpoints
   with user info (`user@host`) never, and redirects are not followed, so an allowed
   endpoint cannot send a call elsewhere.
+- An entry may be this server's own address. Whatever the entry says, only the query endpoints of its
+  datasets are then called (`/{ds}/sparql`, `/{ds}/query`); any other path is a `400`. Such a call
+  waits for a worker while it holds one, so at most `(--threads - 1) / 2` of them run at once (one
+  when that is less, none with one thread), and a call beyond that is a `503` at once. The server
+  knows itself by its port at any address of the machine that it listens on, and by the names in
+  `--allowed-host` at that port, 80 and 443, with `--base-path` or without. It doesn't know a name or
+  port that a proxy or a container forwards to it, nor `--allowed-host` patterns (`*`,
+  `.example.org`): don't list those, or list the full query endpoint. See
+  [security](security.md#a-malicious-remote-endpoint-or-database).
 - Each call sends the SERVICE pattern as a `SELECT *` query (POST,
   `application/sparql-query`) and reads SPARQL JSON, XML or TSV results.
 - `--service-timeout` (30 s) bounds a call, and `--service-max-bytes` (64 MiB) bounds its

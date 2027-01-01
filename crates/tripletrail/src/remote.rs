@@ -8,6 +8,7 @@
 //! bound by a `LATERAL` or a sub-query before it) are evaluated by the query engine around
 //! these calls.
 
+pub use crate::own_address::OwnServer;
 use oxigraph::model::Variable;
 use oxigraph::sparql::QuerySolution;
 use oxigraph::sparql::QuerySolutionIter;
@@ -37,6 +38,8 @@ pub struct RemoteConfig {
     pub max_bytes: usize,
     /// How long an answer is reused for the same endpoint and query; zero to never reuse.
     pub cache_ttl: Duration,
+    /// The server whose queries these are, if any: what a call to itself may do.
+    pub own: Option<Arc<OwnServer>>,
 }
 
 impl Default for RemoteConfig {
@@ -46,6 +49,7 @@ impl Default for RemoteConfig {
             timeout: Duration::from_secs(30),
             max_bytes: 64 << 20,
             cache_ttl: Duration::ZERO,
+            own: None,
         }
     }
 }
@@ -167,9 +171,17 @@ impl RemoteService {
         let limit = self.config.max_bytes;
         let agent = lock(&self.idle).pop().unwrap_or_else(|| self.new_agent());
         let (to, text) = (endpoint.to_owned(), query.to_owned());
-        let response = until_stopped(&agent, move |agent| post(agent, &to, &text, limit))
-            .map_err(|e| fail(e.to_string()))?
-            .ok_or_else(|| fail("the query stopped".to_owned()))?;
+        let own = self.config.own.clone();
+        let response = until_stopped(&agent, move |agent| {
+            // Held until the answer is read.
+            let _place = match &own {
+                Some(own) => own.place_for(&to)?,
+                None => None,
+            };
+            post(agent, &to, &text, limit)
+        })
+        .map_err(|e| fail(e.to_string()))?
+        .ok_or_else(|| fail("the query stopped".to_owned()))?;
         {
             let mut idle = lock(&self.idle);
             if idle.len() < IDLE_AGENTS {

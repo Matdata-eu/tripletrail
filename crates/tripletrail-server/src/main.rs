@@ -2072,7 +2072,7 @@ struct ServeAccessArgs {
     tls_key: Option<PathBuf>,
     /// Remote SPARQL endpoints that `SERVICE <...>` may call: IRI prefixes, repeated or
     /// comma-separated (e.g. https://query.wikidata.org/sparql). None by default, so remote
-    /// SERVICE calls fail.
+    /// SERVICE calls fail. Of this server itself, only query endpoints are called.
     #[cfg(feature = "remote-service")]
     #[arg(
         long = "service-allow",
@@ -3932,6 +3932,8 @@ fn serve(args: ServeArgs) -> Result<()> {
                 max_bytes: service_max_bytes,
                 cache_ttl: Duration::try_from_secs_f64(service_cache_seconds)
                     .map_err(|_| "--service-cache-seconds takes a number of seconds")?,
+                // Known once it listens.
+                own: None,
             },
             #[cfg(feature = "postgres")]
             database_sources,

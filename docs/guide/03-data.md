@@ -545,7 +545,7 @@ endpoints a query may call. Here the other endpoint is a second dataset of the s
 
 <!-- test: serve -->
 ```sh
-tripletrail serve --location db --dataset rail --service-allow http://localhost:7878/
+tripletrail serve --location db --dataset rail --service-allow http://localhost:7878/depots/sparql
 ```
 
 <!-- test: run -->
@@ -584,7 +584,9 @@ Ghent-Sint-Pieters,9
 ```
 
 `SERVICE ?endpoint` calls the endpoint once for each endpoint the patterns before it find, as
-Fuseki does; in an `OPTIONAL`, the rows it has no answer for stay. An endpoint that is not
+Fuseki does; in an `OPTIONAL`, the rows it has no answer for stay. Name the full endpoint, as above,
+when it is on the same server: of itself, a server calls only the query endpoints of its datasets,
+without the caller's access rights, and only a few at once (`503` for the others). An endpoint that is not
 allowed is refused with a `400`; `SERVICE SILENT` gives no rows when the call fails. See
 [federated queries](../server.md#federated-queries) for the time and size limits.
 

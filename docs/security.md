@@ -137,6 +137,16 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
     are not followed.
   - Answers are capped (`--service-max-bytes`, `--service-timeout`) and parsed as results,
     never as queries.
+- **The server's own address in `--service-allow`:**
+  - A query can then ask the server's other datasets. The call comes from the server itself, without
+    the caller's identity: it may read what a caller without credentials may, from the server's own
+    machine. What a reverse proxy refuses, it does not refuse for such a call.
+  - Only the query endpoints of datasets are called, and only some calls run at once. This holds for
+    the addresses and names by which the server [knows itself](server.md#federated-queries), not for a
+    public name or a port that something else forwards to it.
+  - So list the full endpoint (`http://localhost:7878/depots/sparql`), never the host alone, and set
+    `--admin-token` or `--auth-config` also behind a proxy. Better list no own address on a server that
+    others can reach.
 - **Facade-X databases:**
   - Calls run in a read-only transaction.
   - `--fx-timeout` sets the statement timeout, and TripleTrail cancels the query at its
