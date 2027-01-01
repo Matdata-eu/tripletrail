@@ -461,7 +461,7 @@ fn counts(
     reader: Reader,
     wait: Duration,
 ) -> Vec<Option<Members>> {
-    let Some(version) = crate::ogc::data_version(state, entry) else {
+    let Some(version) = crate::ogc::data_version_for(state, entry, view) else {
         return sets
             .iter()
             .map(|s| s.instances.map(Members::counted))
@@ -485,7 +485,9 @@ fn counts(
             old => {
                 let previous = old.and_then(|(_, old, previous)| {
                     old.stale.store(true, Ordering::Release);
-                    if old.done.load(Ordering::Acquire) {
+                    if !view.may_lag() {
+                        None
+                    } else if old.done.load(Ordering::Acquire) {
                         Some(Arc::clone(old))
                     } else {
                         previous.clone()
@@ -739,6 +741,28 @@ struct Model {
 
 /// The most memory a `matches` condition's compiled expression may take.
 const MAX_REGEX_SIZE: usize = 1 << 20;
+/// And those of one request together, with what reading them takes.
+const MAX_REGEXES_SIZE: usize = 32 << 20;
+
+/// Whether the `matches` conditions of a request are regular expressions, within the limits.
+fn check_expressions<'a>(conditions: impl Iterator<Item = &'a Condition>) -> Result<(), HttpError> {
+    let mut size = 0;
+    for w in conditions.filter(|w| w.op == "matches") {
+        let (_, bytes) =
+            spareval::compile_kept_pattern(&w.value, None, MAX_REGEX_SIZE).map_err(|e| {
+                let start: String = w.value.chars().take(200).collect();
+                HttpError(422, format!("{start} is no regular expression: {e}"))
+            })?;
+        size += bytes;
+        if size > MAX_REGEXES_SIZE {
+            return Err(HttpError(
+                422,
+                "The regular expressions of the conditions are too large together".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Operators that take no value.
 const NO_VALUE: [&str; 4] = ["exists", "missing", "true", "false"];
@@ -810,6 +834,11 @@ fn model(params: &Params) -> Result<Model, HttpError> {
             None => conditions.push(one(w)),
         }
     }
+    check_expressions(
+        conditions
+            .iter()
+            .flat_map(|c| std::iter::once(c).chain(&c.any)),
+    )?;
     let show = shows
         .iter()
         .filter_map(|k| k.as_str().map(str::to_owned))
@@ -1036,13 +1065,8 @@ fn condition<'a>(
         // Find and replace (#1154) counts what it would change: the text as typed, case and
         // all, or a regular expression, both as the replace on the page reads them.
         "has" => format!("CONTAINS(STR({v}), {})", literal(&w.value)),
-        "matches" => {
-            regex::RegexBuilder::new(&w.value)
-                .size_limit(MAX_REGEX_SIZE)
-                .build()
-                .map_err(|e| bad(format!("{} is no regular expression: {e}", w.value)))?;
-            format!("REGEX(STR({v}), {})", literal(&w.value))
-        }
+        // `check_expressions` has seen it.
+        "matches" => format!("REGEX(STR({v}), {})", literal(&w.value)),
         "true" | "false" => format!("{v} = {}", w.op),
         op if by_time::OPERATORS.contains(&op) => by_time::filter(op, v, value),
         "is" if matches!(kind, "reference" | "iri") => {

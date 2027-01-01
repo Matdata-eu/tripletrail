@@ -7,7 +7,7 @@
 use crate::View;
 use crate::admin::Entry;
 use crate::geometry_ways::Rank;
-use crate::ogc::{Collection, Facet, collections_for, data_version, run, visible};
+use crate::ogc::{Collection, Facet, collections_for, data_version, data_version_for, run};
 use crate::{HttpError, Params, Reply, State};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -1205,11 +1205,7 @@ pub(crate) fn route(
         match (&previewed, &shared) {
             (Some(c), _) => Ok((Arc::clone(c), None)),
             (None, Some((c, made_for))) => Ok((Arc::clone(c), *made_for)),
-            (None, None) => {
-                let (collections, made_for) = collections_for(state, entry, Reader::Map)?;
-                let collections = visible(state, entry, Reader::Map, &collections, made_for, view)?;
-                Ok((collections, made_for))
-            }
+            (None, None) => crate::ogc::seen_by(state, entry, Reader::Map, view),
         }
     };
     if rest == ["style.json"] {
@@ -1288,7 +1284,7 @@ pub(crate) fn route(
         // Several collections in one request (#92): each one's counts, and the facets they
         // share summed over them.
         let (collections, made_for) = shown()?;
-        let now = data_version(state, entry);
+        let now = data_version_for(state, entry, view);
         let version = made_for.filter(|v| Some(*v) == now);
         // A preview's counts are never kept, so never stale either.
         let stale_for = now.filter(|_| previewed.is_none());
@@ -1405,7 +1401,7 @@ pub(crate) fn route(
         // and looking every value's label up again took 0.55 s on RINF. A fresh one, which
         // the facet index brought up to date may give before that (#508), takes those of the
         // data as it is: a write can change a value's label.
-        let now = data_version(state, entry);
+        let now = data_version_for(state, entry, view);
         let (stale_ones, fresh_ones): (Vec<_>, Vec<_>) = each
             .into_iter()
             .enumerate()
@@ -1443,7 +1439,7 @@ pub(crate) fn route(
     }
     if rest == ["features"] {
         let (collections, made_for) = shown()?;
-        let now = data_version(state, entry);
+        let now = data_version_for(state, entry, view);
         let version = made_for.filter(|v| Some(*v) == now);
         // As for the facets: a preview's list is never stale.
         let now = now.filter(|_| previewed.is_none());
@@ -1484,7 +1480,7 @@ pub(crate) fn route(
             .find(|c| c.id == *id)
             .ok_or_else(|| HttpError(404, format!("No collection {id}")))?;
         let (_, made_for) = shown()?;
-        let now = data_version(state, entry);
+        let now = data_version_for(state, entry, view);
         let version = made_for.filter(|v| Some(*v) == now);
         let mut counts = facet_counts(
             entry,
@@ -1537,7 +1533,7 @@ pub(crate) fn route(
     // A caller who may read only some graphs (#203) sees the collections with features in
     // them, and tiles of those graphs, kept apart from other callers' tiles.
     let (collections, made_for) = shown()?;
-    let version = made_for.filter(|v| Some(*v) == data_version(state, entry));
+    let version = made_for.filter(|v| Some(*v) == data_version_for(state, entry, view));
     let grants = view.fingerprint();
     let (chosen, every_zoom) = if *layer == "all" {
         all_selection(&collections, params)?
@@ -1691,7 +1687,9 @@ pub(crate) fn route(
     // While the collections are made again after a write that kept the shapes, the data
     // version as it is.
     let rewarming = match (version, made_for) {
-        (None, Some(made_for)) => data_version(state, entry).filter(|now| now.1 == made_for.1),
+        (None, Some(made_for)) => {
+            data_version_for(state, entry, view).filter(|now| now.1 == made_for.1)
+        }
         _ => None,
     };
     // The facet index each collection's tile is drawn from (#870), and the data version its
@@ -2576,8 +2574,67 @@ impl Test {
     }
 }
 
-/// The number a literal of an XSD numeric datatype holds, as `isNumeric` takes it.
+/// What makes `?v` a value of a range facet of numbers, as [`number`] reads it: no text, no
+/// literal that its datatype does not allow, and not NaN, which is not even equal to itself
+/// (#2582).
+const IS_NUMBER: &str = "isNumeric(?v) && ?v <= ?v";
+
+/// What makes `?v` a value of a range facet without numbers: a date or time that its datatype
+/// allows, for only those can be compared with another (#2582). The year 1 is far enough from any
+/// date for the comparison not to hang on a time zone.
+const IS_DATE: &str = "!isNumeric(?v) && COALESCE(\
+    ?v < \"0001-01-01\"^^<http://www.w3.org/2001/XMLSchema#date>, \
+    ?v < \"0001-01-01T00:00:00\"^^<http://www.w3.org/2001/XMLSchema#dateTime>, \
+    ?v < \"0001\"^^<http://www.w3.org/2001/XMLSchema#gYear>, \
+    ?v < \"0001-01\"^^<http://www.w3.org/2001/XMLSchema#gYearMonth>, \
+    ?v < \"00:00:00\"^^<http://www.w3.org/2001/XMLSchema#time>, \
+    ?v < \"00:00:00Z\"^^<http://www.w3.org/2001/XMLSchema#time>) IN (true, false)";
+
+/// A bound of a range facet as an answer gives it: a number, or `INF` and `-INF`, which JSON
+/// has no number for.
+fn bound_json(n: f64) -> serde_json::Value {
+    if n.is_finite() {
+        n.into()
+    } else if n > 0.0 {
+        "INF".into()
+    } else {
+        "-INF".into()
+    }
+}
+
+/// The number that [`bound_json`] wrote; None for a date or time.
+fn bound_number(bound: &serde_json::Value) -> Option<f64> {
+    match bound.as_str() {
+        Some("INF") => Some(f64::INFINITY),
+        Some("-INF") => Some(f64::NEG_INFINITY),
+        _ => bound.as_f64(),
+    }
+}
+
+/// The number a literal of an XSD numeric datatype holds, as [`IS_NUMBER`] takes it.
 pub(crate) fn number(t: &Term) -> Option<f64> {
+    literal_number(t).filter(|n| !n.is_nan())
+}
+
+/// Whether `t` is a date or time that its datatype allows, as [`IS_DATE`] takes it.
+fn is_date(t: &Term) -> bool {
+    use oxsdatatypes::{Date, DateTime, GYear, GYearMonth, Time};
+    let Term::Literal(l) = t else {
+        return false;
+    };
+    let text = l.value();
+    let datatype = l.datatype().as_str();
+    match datatype.strip_prefix("http://www.w3.org/2001/XMLSchema#") {
+        Some("date") => text.parse::<Date>().is_ok(),
+        Some("dateTime" | "dateTimeStamp") => text.parse::<DateTime>().is_ok(),
+        Some("gYear") => text.parse::<GYear>().is_ok(),
+        Some("gYearMonth") => text.parse::<GYearMonth>().is_ok(),
+        Some("time") => text.parse::<Time>().is_ok(),
+        _ => false,
+    }
+}
+
+fn literal_number(t: &Term) -> Option<f64> {
     use oxsdatatypes::{Decimal, Double, Float, Integer};
     const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
     let Term::Literal(l) = t else {
@@ -2948,7 +3005,7 @@ fn feature_values(
     let iris: Vec<String> = features.iter().map(|f| f.to_string()).collect();
     let query = if range {
         format!(
-            "SELECT ?f (MAX(?v) AS ?value) WHERE {{ VALUES ?f {{ {} }}{bind} FILTER(isNumeric(?v)) }} GROUP BY ?f",
+            "SELECT ?f (MAX(?v) AS ?value) WHERE {{ VALUES ?f {{ {} }}{bind} FILTER({IS_NUMBER}) }} GROUP BY ?f",
             iris.join(" ")
         )
     } else {
@@ -3361,6 +3418,11 @@ fn range_bound(text: &str, datatype: Option<&str>) -> Option<String> {
         }
         _ => {
             let n: f64 = text.parse().ok()?;
+            if n.is_infinite() {
+                // As an answer gives the bound of a facet with such a value (#2582).
+                let sign = if n > 0.0 { "" } else { "-" };
+                return Some(format!("\"{sign}INF\"^^<{XSD}double>"));
+            }
             n.is_finite().then(|| format!("{n:?}"))
         }
     }
@@ -3556,12 +3618,14 @@ fn read_facet(
             index.span(&facet.key, positions),
             index.maxima(&facet.key, positions),
         ) {
+            // Infinity has no classes of an even width, as in the answer of the queries.
+            let ends = [span.min, span.max].map(|n| n.filter(|n| n.is_finite()));
             let mut out = json!({
                 "key": facet.key,
                 "title": facet.title,
                 "range": true,
-                "min": span.min,
-                "max": span.max,
+                "min": span.min.map(bound_json),
+                "max": span.max.map(bound_json),
                 "count": span.count,
                 "withValue": maxima.len(),
             });
@@ -3577,9 +3641,9 @@ fn read_facet(
             // The map coloured by it: its legend, as the tiles colour each feature by its
             // highest number (#880). Else the classes of its legend or of `bins`.
             let classes = if colored {
-                Some(color_classes(&facet.classes, span.min, span.max))
+                Some(color_classes(&facet.classes, ends[0], ends[1]))
             } else {
-                legend(facet, bins, span.min, span.max)
+                legend(facet, bins, ends[0], ends[1])
             };
             if let Some(classes) = classes {
                 out["classes"] = classes_json(&classes, Some(&class_counts(&classes, &maxima)));
@@ -4123,6 +4187,7 @@ fn counted_facets(
     // before, marked stale, instead of counting every facet of every collection again while
     // the visitor waits (30 s for RINF's 31 collections). Only with the same shapes.
     if plain
+        && view.may_lag()
         && let Some(now) = stale_for
         && let Some((counted_on, counts)) = entry
             .map
@@ -4760,26 +4825,59 @@ fn counted_facets(
             let v = if facet.mixed_dates { "STR(?v)" } else { "?v" };
             let query = format!(
                 "SELECT (MIN({v}) AS ?min) (MAX({v}) AS ?max) (COUNT(DISTINCT ?f) AS ?n) \
-                   (COUNT(DISTINCT IF(isNumeric(?v), ?f, ?ttNone)) AS ?features) WHERE {{ \
+                   (COUNT(DISTINCT IF({IS_NUMBER}, ?f, ?ttNone)) AS ?features) WHERE {{ \
                    {members}{facet_where} FILTER(isLiteral(?v)) }}",
             );
             let rows = run(&query)?;
-            let bound = |t: &Option<Term>| match t {
-                Some(Term::Literal(l)) => match l.value().parse::<f64>() {
-                    Ok(n) if n.is_finite() => json!(n),
-                    _ => json!(l.value()),
+            let row = rows.first();
+            let counted = |i: usize| row.map_or(0, |r| number(&r[i]));
+            let numbers = counted(3) > 0;
+            // Beside numbers, or without them beside dates, other literals are no values (#2582).
+            // Literals are in order by kind, so when the first and the last are values, they are
+            // the bounds; else those of the values alone are asked for.
+            let is_value = |t: &Option<Term>| {
+                t.as_ref().is_none_or(|t| {
+                    if numbers {
+                        self::number(t).is_some()
+                    } else {
+                        is_date(t)
+                    }
+                })
+            };
+            let mut bounds = row.map_or(Vec::new(), |r| r[..2].to_vec());
+            if facet.mixed_dates || !bounds.iter().all(is_value) {
+                let (v, filter) = if numbers {
+                    ("?v", IS_NUMBER)
+                } else {
+                    (v, IS_DATE)
+                };
+                bounds = run(&format!(
+                    "SELECT (MIN({v}) AS ?min) (MAX({v}) AS ?max) WHERE {{ \
+                       {members}{facet_where} FILTER({filter}) }}",
+                ))?
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+            }
+            let bound = |i: usize| match bounds.get(i) {
+                Some(Some(t @ Term::Literal(l))) => match self::number(t) {
+                    Some(n) => bound_json(n),
+                    // A year is a number too.
+                    None => match l.value().parse::<f64>() {
+                        Ok(n) if n.is_finite() => json!(n),
+                        _ => json!(l.value()),
+                    },
                 },
                 _ => serde_json::Value::Null,
             };
-            let row = rows.first();
             let mut out = json!({
                 "key": facet.key,
                 "title": facet.title,
                 "range": true,
-                "min": row.map_or(serde_json::Value::Null, |r| bound(&r[0])),
-                "max": row.map_or(serde_json::Value::Null, |r| bound(&r[1])),
-                "count": row.map_or(0, |r| number(&r[2])),
-                "withValue": row.map_or(0, |r| number(&r[3])),
+                "min": bound(0),
+                "max": bound(1),
+                "count": counted(2),
+                "withValue": counted(3),
             });
             if let Some(unit) = &facet.unit {
                 out["unit"] = unit.clone().into();
@@ -4797,7 +4895,7 @@ fn counted_facets(
                 // Each feature in the class of its highest number, as its tiles colour it.
                 let query = format!(
                     "SELECT {} WHERE {{ {{ SELECT ?f (MAX(?v) AS ?m) WHERE {{ \
-                       {members}{} FILTER(isNumeric(?v)) }} GROUP BY ?f }} }}",
+                       {members}{} FILTER({IS_NUMBER}) }} GROUP BY ?f }} }}",
                     class_sums(&classes),
                     facet_last(facet, &all.sparql, &drawn),
                 );
@@ -4820,7 +4918,7 @@ fn counted_facets(
                 } else {
                     let query = format!(
                         "SELECT {} WHERE {{ {{ SELECT ?f (MAX(?v) AS ?m) WHERE {{ \
-                           {members}{facet_where} FILTER(isNumeric(?v)) }} GROUP BY ?f }} }}",
+                           {members}{facet_where} FILTER({IS_NUMBER}) }} GROUP BY ?f }} }}",
                         class_sums(&classes),
                     );
                     let rows = run(&query)?;
@@ -5181,21 +5279,27 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
             if units.len() > 1 {
                 continue;
             }
-            // Bounds are numbers, or the text of dates and times (ISO, so they sort as text);
+            // Bounds are numbers, infinity too, or the text of dates and times (ISO: in order as text);
             // a collection without values has none. Of both kinds: not shared.
             let bounds: Vec<&Value> = facets
                 .iter()
                 .flat_map(|(_, f)| [&f["min"], &f["max"]])
                 .filter(|v| !v.is_null())
                 .collect();
-            let (min, max) = if bounds.iter().all(|v| v.is_number()) {
-                let numbers =
-                    |key: &'static str| facets.iter().filter_map(move |(_, f)| f[key].as_f64());
+            let (min, max) = if bounds.iter().all(|v| bound_number(v).is_some()) {
+                let numbers = |key: &'static str| {
+                    facets
+                        .iter()
+                        .filter_map(move |(_, f)| bound_number(&f[key]))
+                };
                 (
-                    numbers("min").reduce(f64::min).map(Value::from),
-                    numbers("max").reduce(f64::max).map(Value::from),
+                    numbers("min").reduce(f64::min).map(bound_json),
+                    numbers("max").reduce(f64::max).map(bound_json),
                 )
-            } else if bounds.iter().all(|v| v.is_string()) {
+            } else if bounds
+                .iter()
+                .all(|v| v.is_string() && bound_number(v).is_none())
+            {
                 let texts =
                     |key: &'static str| facets.iter().filter_map(move |(_, f)| f[key].as_str());
                 (
@@ -6971,6 +7075,26 @@ fn iris_of_numbers(
 
 #[cfg(test)]
 mod tests {
+    /// The text of a date is no neighbour of an infinite number.
+    #[test]
+    fn dates_and_infinite_numbers_share_no_range() {
+        let of = |min: &str, max: &str| {
+            serde_json::json!({"collection": min, "features": 1, "facets": [
+                {"key": "k", "title": "K", "range": true, "min": min, "max": max, "count": 1}]})
+        };
+        let shared = |a, b| super::combine_facets(vec![a, b])["shared"].clone();
+        let dates = || of("2024-01-01", "2024-02-01");
+        assert_eq!(shared(dates(), of("INF", "INF")), serde_json::json!([]));
+        assert_eq!(
+            shared(dates(), of("2023-01-01", "2023-01-02"))[0]["min"],
+            "2023-01-01"
+        );
+        assert_eq!(
+            shared(of("-INF", "INF"), of("INF", "INF"))[0]["min"],
+            "-INF"
+        );
+    }
+
     #[test]
     fn a_layer_past_the_limit_keeps_one_feature_per_cell() {
         // 300,000 points over a 512-unit square: 1.1 per unit.
@@ -9269,11 +9393,11 @@ mod tests {
         let error = index.related(&test, Some(past)).unwrap_err();
         assert_eq!((error.0, error.1.as_str()), (503, crate::TIMED_OUT));
 
-        // A line that crosses itself millions of times is refused.
+        // A line that crosses each track thousands of times is refused.
         let zigzag: Vec<_> = (0..6000_u32)
             .map(|i| {
-                let (x, y) = (i * 7919 % 6007, i * 104_729 % 6011);
-                format!("{} {}", 4.0 + f64::from(x) / 3e4, 50.0 + f64::from(y) / 6e5)
+                let x = if i % 2 == 0 { 3.95 } else { 4.35 };
+                format!("{x} {}", 50.0 + f64::from(i) / 6e5)
             })
             .collect();
         let test = crate::area::AreaTest {
@@ -9283,7 +9407,7 @@ mod tests {
             ..test
         };
         let memory = tripletrail::store::with_join_memory;
-        let error = memory(16 << 20, || index.related(&test, Some(far))).unwrap_err();
+        let error = memory(1 << 19, || index.related(&test, Some(far))).unwrap_err();
         assert!(super::out_of_memory(&error), "{}", error.1);
     }
 

@@ -593,6 +593,10 @@ A mapping that names its own database connects to the host it names. To run a ma
 did not write, give `allowed` (the folders it may read): it then may not name a database of
 its own unless you also pass `databases=True`.
 
+On a server, in the pipeline of a workspace, a mapping names no address at all: it gives the name
+of a connection that the administrator set up with `serve --fx-connection`, such as
+`d2rq:jdbcDSN "rail"` or `access: rail`. See [mappings on a server](../rml.md#on-a-server).
+
 See [the Python package](../../python/README.md#rml-mappings).
 
 For a lift that is one step of a larger job (lift, load, update, validate, export), use a

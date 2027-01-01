@@ -35,9 +35,17 @@ The value ranges (`sh:minInclusive` and the like) and `sh:lessThan` compare as t
 that can't be compared are a result. Integers and decimals are compared exactly, whatever their
 number of digits; with an `xsd:float` or `xsd:double`, as numbers of that type.
 
-`sh:pattern` takes regular expressions as `REGEX` does. Back-references (`(a)\1`), Unicode blocks
-(`\p{IsGreek}`) and XPath's `\i` and `\c` aren't supported: the shapes are then refused, with the
-pattern in the message.
+`sh:pattern` takes the regular expressions of XPath, with `\i` and `\c`
+for the characters of XML names and `[a-z-[aeiou]]` for a range without some. Back-references
+(`(a)\1`) and Unicode blocks (`\p{IsGreek}`) aren't supported: the shapes are then refused, with
+the pattern in the message.
+A pattern may have 250,000 bytes, with `\i` and `\c` written out as the ranges they stand for, and
+about 3,000 classes such as `\W` or `\p{L}`. The patterns of one shapes graph take 200 MB at most
+when compiled.
+SPARQL's `REGEX` and `REPLACE` read their patterns the same way, up to 10 MB when compiled:
+`^\w{1,100}$` takes about 5 MB. A pattern past one of these limits is an error (`400`) that says
+which. A pattern with a fault gives no value, as SPARQL has it. A match stops at the timeout, however
+long the text.
 
 A `LIMIT` or `OFFSET` in the SPARQL of a shape counts the rows of one focus node (#1860), in a
 SPARQL-based constraint, a SPARQL validator and a rule: `ORDER BY ?value LIMIT 1` reports the
@@ -446,7 +454,9 @@ give it a graph of its own (`tripletrail entail` prints how many triples left).
 The inferred graph mixes what every graph implies. A caller allowed to read it sees
 consequences of graphs it may not read (a type derived from a triple in a restricted graph,
 say): with [access control](server.md#dataset-access-with-policies), grant the inferred graph only to callers who may read all
-graphs.
+graphs. Callers under [row rules](enterprise.md#row-rules-and-entailment) that hide rows or
+properties don't read it, whatever they are granted: they read the data as it is written. The
+rules themselves go by the data and what is inferred from it.
 
 On 5 million quads with a class tree of 1,000 classes it derives 14.5 million triples in 10 s
 on 4 cores, most of it writing them; running it again with nothing changed takes 1.6 s.

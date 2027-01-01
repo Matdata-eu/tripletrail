@@ -59,6 +59,7 @@ pub mod statagg;
 mod statistics;
 pub mod temporal;
 pub mod text;
+mod text_build;
 mod topk;
 pub mod ttfn;
 pub mod udf;
@@ -143,6 +144,7 @@ pub fn set_lookup_joins(on: bool) {
 }
 pub use oxigraph;
 #[doc(hidden)]
+pub use row_rules::INFERRED_GRAPH;
 pub use row_rules::set_background_row_rules_limit;
 pub use row_rules::{
     ANONYMOUS, NEEDS_ENTERPRISE, REQUESTING_AGENT, ResourceExplained, RowCompiler, RowRule,
@@ -946,6 +948,9 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Shacl(#[from] validate::ShaclError),
+    /// A search that could not wait for the full-text index, which is still being built.
+    #[error("the full-text index is still being built: try again soon")]
+    IndexBuilding,
     /// A GeoParquet file that cannot be read or written (feature `geoparquet`).
     #[error("GeoParquet: {0}")]
     GeoParquet(String),
@@ -1113,7 +1118,7 @@ pub struct Engine {
     /// query's time (#186). Each query clones it and adds its services.
     functions: Arc<OnceLock<SparqlEvaluator>>,
     /// The full-text index of `tt:search` (#188), built on the first search after a change.
-    text: Arc<Mutex<Option<Arc<text::TextIndex>>>>,
+    text: text_build::Kept,
     /// The properties the full-text indexes cover: [`text::INDEXED`] and the dataset's own.
     text_properties: Arc<Mutex<Arc<[NamedNode]>>>,
     /// Full-text indexes of what callers limited to some graphs or rows see (#203), by
@@ -1697,7 +1702,7 @@ impl Engine {
             #[cfg(feature = "remote-service")]
             remote: None,
             functions: Arc::default(),
-            text: Arc::default(),
+            text: text_build::Kept::default(),
             text_properties: Arc::new(Mutex::new(text::default_properties())),
             text_views: Arc::default(),
             service_dataset: None,
@@ -3103,36 +3108,20 @@ impl Engine {
     }
 
     /// The full-text index of the store's current data: built on the first call, brought up
-    /// to date with the changes since on a later one.
+    /// to date with the changes since on a later one, both on a thread of its own. An engine
+    /// that is cancelled while it waits gets [`Error::IndexBuilding`], and the build goes on.
     pub fn text_index(&self) -> Result<Arc<text::TextIndex>, Error> {
         let Dataset::TripleTrail(store) = &self.store else {
             return Err(Error::Request(
                 "tt:search needs the tripletrail store".to_owned(),
             ));
         };
-        let properties = self.text_properties();
-        let mut index = self.text.lock_unpoisoned();
-        if let Some(i) = &*index
-            && i.generation == store.generation()
-            && *i.properties() == properties
-        {
-            return Ok(Arc::clone(i));
-        }
-        let source = text::Source {
-            properties,
-            ..text::Source::store(store)
+        let cancelled = || self.is_cancelled();
+        let cancelled: Option<&dyn Fn() -> bool> = match self.cancellation {
+            Some(_) => Some(&cancelled),
+            None => None,
         };
-        let unstopped = || Ok(());
-        // Patched in place unless a search still holds it, then on a copy.
-        let updated = match index.take() {
-            Some(mut i) => {
-                Arc::make_mut(&mut i).update_from(&source, &unstopped)?;
-                i
-            }
-            None => Arc::new(text::TextIndex::build_from(&source, &unstopped)?),
-        };
-        *index = Some(Arc::clone(&updated));
-        Ok(updated)
+        self.text.get(store, &self.text_properties(), cancelled)
     }
 
     /// What `tt:search` reads for a query on `dataset` (#203): the quads of `snapshot` (a view
@@ -3420,7 +3409,11 @@ impl Engine {
                     return Viewed::Query(query);
                 };
                 let Some(filter) = self.view_filter(base, None, rows, || {
-                    base.union_copies(scan, &cancelled).map(merge)
+                    match rows.map(|r| r.hidden_graphs()) {
+                        Some(hidden) => base.union_copies_without(hidden, scan, &cancelled),
+                        None => base.union_copies(scan, &cancelled),
+                    }
+                    .map(merge)
                 }) else {
                     return Viewed::Query(query);
                 };
@@ -3434,6 +3427,9 @@ impl Engine {
                         GraphName::NamedNode(n) => base.term_id(n.as_ref().into()),
                         GraphName::BlankNode(b) => base.term_id(b.as_ref().into()),
                     })
+                    // A triple is read in a graph that is shown, not in the hidden one that
+                    // holds it too.
+                    .filter(|id| rows.is_none_or(|r| !r.hidden_graphs().contains(&id.0)))
                     .collect();
                 ids.sort_unstable();
                 ids.dedup();
@@ -3483,6 +3479,7 @@ impl Engine {
         // tables of ids read through the view, when they cover it (#889).
         if executor_ids() && !Hints::current().id_rewrites_off {
             let tabled = view.clone().with_pending_tables();
+            let tabled = tabled.with_stop(self.cancellation.clone());
             let eval = idtree::Eval {
                 snapshot: &tabled,
                 cancelled: &cancelled,
@@ -3682,7 +3679,9 @@ impl Engine {
         // The view the query is evaluated on, taken before the rewrites that read what is
         // derived from it: the range columns must not be newer than it (#328).
         let at = match &self.store {
-            Dataset::TripleTrail(store) => Some(query_snapshot(store)),
+            Dataset::TripleTrail(store) => {
+                Some(query_snapshot(store).with_stop(self.cancellation.clone()))
+            }
             Dataset::Oxigraph(_) => None,
         };
         if rewrite && self.spatial_rewrite_on() {
@@ -3927,7 +3926,9 @@ impl Engine {
         let reads_union = self.reads_named_graphs_as_default();
         // As run_query_scoped: the view taken before the rewrites (#328).
         let at = match &self.store {
-            Dataset::TripleTrail(store) => Some(query_snapshot(store)),
+            Dataset::TripleTrail(store) => {
+                Some(query_snapshot(store).with_stop(self.cancellation.clone()))
+            }
             Dataset::Oxigraph(_) => None,
         };
         let narrowed = match readable {
@@ -5108,8 +5109,15 @@ impl Engine {
     /// map. The indexes are built again on the next search.
     pub fn set_text_properties(&self, extra: &[NamedNode]) {
         *self.text_properties.lock_unpoisoned() = text::properties_with(extra);
-        *self.text.lock_unpoisoned() = None;
+        self.text.clear();
         self.text_views.lock_unpoisoned().clear();
+    }
+
+    /// At most this many searches with a cancellation token wait longer than a moment while the
+    /// full-text index is built; the others fail with [`Error::IndexBuilding`]. All wait when it
+    /// is not set.
+    pub fn set_text_waiting(&self, most: usize) {
+        self.text.set_waiting(most);
     }
 
     /// The properties full-text search indexes: [`text::INDEXED`], then the dataset's own
@@ -5792,9 +5800,7 @@ impl Engine {
             spatial.extend(views.iter().map(|v| Arc::clone(&v.3)));
         }
         let mut text: Vec<Arc<text::TextIndex>> = Vec::new();
-        if let Ok(i) = self.text.try_lock() {
-            text.extend(i.iter().cloned());
-        }
+        text.extend(self.text.current());
         if let Ok(views) = self.text_views.try_lock() {
             for (_, slot) in views.iter() {
                 if let Ok(i) = slot.try_lock() {
@@ -5865,7 +5871,7 @@ impl Engine {
             }
             match part {
                 "textIndex" => {
-                    *self.text.lock_unpoisoned() = None;
+                    self.text.clear();
                     self.text_views.lock_unpoisoned().clear();
                 }
                 "spatialIndex" => {
@@ -6150,6 +6156,7 @@ impl Engine {
                     ones: rows.len(),
                     ids: rows.ids.clone(),
                 };
+                let snapshot = &snapshot.clone().with_stop(self.cancellation.clone());
                 let eval = idtree::Eval {
                     snapshot,
                     cancelled: &cancelled,

@@ -12,7 +12,9 @@ use oxrdf::{BlankNode, Literal, NamedNode, NamedNodeRef, Term, Variable};
 use oxsdatatypes::{Date, DayTimeDuration, Duration, Time, TimezoneOffset, YearMonthDuration};
 use oxsdatatypes::{DateTime, Decimal, Double, Float, Integer};
 use rand::random;
-use regex::{Regex, RegexBuilder};
+use crate::matching::{Pattern, watch};
+use crate::pattern::{REGEX_SIZE_LIMIT, compile_query_pattern};
+use regex::Regex;
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
 use spargebra::algebra::Function;
@@ -28,7 +30,6 @@ use thiserror::Error;
 pub type CustomFunctionRegistry =
     HashMap<NamedNode, Arc<dyn (Fn(&[Term]) -> Option<Term>) + Send + Sync>>;
 
-const REGEX_SIZE_LIMIT: usize = 1_000_000;
 
 pub trait ExpressionEvaluatorContext<'a> {
     type Term: Clone + Eq + 'a;
@@ -875,7 +876,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                 let replacement = build_value_evaluator(&parameters[2], context)?;
                 let token = context.cancellation_token();
                 if let Some(regex) =
-                    compile_static_pattern_if_exists(&parameters[1], parameters.get(3))
+                    compile_static_pattern_if_exists(&parameters[1], parameters.get(3), token.as_ref())
                 {
                     Rc::new(move |tuple| {
                         let (text, language) = to_string_and_language(arg(tuple)?)?;
@@ -896,6 +897,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         .get(3)
                         .map(|flags| build_value_evaluator(flags, context))
                         .transpose()?;
+                    let patterns = RowPatterns::default();
                     Rc::new(move |tuple| {
                         let ExpressionTerm::StringLiteral(pattern) = pattern(tuple)? else {
                             return None;
@@ -908,7 +910,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         } else {
                             None
                         };
-                        let regex = compile_pattern(&pattern, options.as_deref())?;
+                        let regex = patterns.get(&pattern, options.as_deref(), token.as_ref())?;
                         let (text, language) = to_string_and_language(arg(tuple)?)?;
                         let ExpressionTerm::StringLiteral(replacement) = replacement(tuple)? else {
                             return None;
@@ -1381,12 +1383,13 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
             }
             Function::Regex => {
                 let text = build_value_evaluator(&parameters[0], context)?;
+                let token = context.cancellation_token();
                 if let Some(regex) =
-                    compile_static_pattern_if_exists(&parameters[1], parameters.get(2))
+                    compile_static_pattern_if_exists(&parameters[1], parameters.get(2), token.as_ref())
                 {
                     Rc::new(move |tuple| {
                         let (text, _) = to_string_and_language(text(tuple)?)?;
-                        Some(regex.is_match(&text).into())
+                        Some(regex.is_match(&text, watch(token.as_ref()))?.into())
                     })
                 } else {
                     let pattern = build_value_evaluator(&parameters[1], context)?;
@@ -1394,6 +1397,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         .get(2)
                         .map(|flags| build_value_evaluator(flags, context))
                         .transpose()?;
+                    let patterns = RowPatterns::default();
                     Rc::new(move |tuple| {
                         let ExpressionTerm::StringLiteral(pattern) = pattern(tuple)? else {
                             return None;
@@ -1406,9 +1410,9 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                         } else {
                             None
                         };
-                        let regex = compile_pattern(&pattern, options.as_deref())?;
+                        let regex = patterns.get(&pattern, options.as_deref(), token.as_ref())?;
                         let (text, _) = to_string_and_language(text(tuple)?)?;
-                        Some(regex.is_match(&text).into())
+                        Some(regex.is_match(&text, watch(token.as_ref()))?.into())
                     })
                 }
             }
@@ -1921,7 +1925,7 @@ fn to_argument_compatible_strings(
 /// group number or name, a group the pattern does not have, or a `\` at the end is an error
 /// (`None`), but only when the pattern matches, as in Jena.
 pub fn regex_replace<'t>(regex: &Regex, text: &'t str, replacement: &str) -> Option<Cow<'t, str>> {
-    regex_replace_within(regex, text, replacement, &|_| true)
+    Pattern::new(regex.clone(), 0, "").replace(text, replacement, &|_| true, None)
 }
 
 /// tripletrail: whether a query may have a value of `bytes` ([`crate::CancellationToken`]).
@@ -1931,11 +1935,11 @@ fn fits(token: Option<&crate::CancellationToken>, bytes: usize) -> bool {
 
 fn replace<'t>(
     token: Option<&crate::CancellationToken>,
-    regex: &Regex,
+    pattern: &Pattern,
     text: &'t str,
     replacement: &str,
 ) -> Option<Cow<'t, str>> {
-    regex_replace_within(regex, text, replacement, &|bytes| fits(token, bytes))
+    pattern.replace(text, replacement, &|bytes| fits(token, bytes), watch(token))
 }
 
 /// tripletrail: the bytes of `text` percent-encoded by `ENCODE_FOR_URI`.
@@ -1948,45 +1952,14 @@ fn encoded_len(text: &str) -> usize {
         .sum()
 }
 
-/// [`regex_replace`], which stops with `None` once `fits` says that a result of so many bytes
-/// is too long: every match may put the whole text, or a long replacement, in the result.
-pub fn regex_replace_within<'t>(
-    regex: &Regex,
-    text: &'t str,
-    replacement: &str,
-    fits: &dyn Fn(usize) -> bool,
-) -> Option<Cow<'t, str>> {
-    let mut matches = regex.captures_iter(text).peekable();
-    if matches.peek().is_none() {
-        return Some(Cow::Borrowed(text));
-    }
-    let pieces = parse_replacement(regex, replacement)?;
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for captures in matches {
-        let whole = captures.get(0)?;
-        out.push_str(&text[last..whole.start()]);
-        for piece in &pieces {
-            let piece = match piece {
-                ReplacementPiece::Text(t) => t.as_str(),
-                ReplacementPiece::Group(g) => captures.get(*g).map_or("", |m| m.as_str()),
-            };
-            fits(out.len() + piece.len()).then_some(())?;
-            out.push_str(piece);
-        }
-        last = whole.end();
-    }
-    out.push_str(&text[last..]);
-    Some(Cow::Owned(out))
-}
-
-enum ReplacementPiece {
+/// A piece of the replacement of `REPLACE`.
+pub(crate) enum ReplacementPiece {
     Text(String),
     Group(usize),
 }
 
 /// The pieces of a replacement string, read as Java's `Matcher.appendReplacement` reads it.
-fn parse_replacement(regex: &Regex, replacement: &str) -> Option<Vec<ReplacementPiece>> {
+pub(crate) fn parse_replacement(regex: &Regex, replacement: &str) -> Option<Vec<ReplacementPiece>> {
     let groups = regex.captures_len() - 1;
     let mut pieces = Vec::new();
     let mut text = String::new();
@@ -2038,10 +2011,65 @@ fn parse_replacement(regex: &Regex, replacement: &str) -> Option<Vec<Replacement
     Some(pieces)
 }
 
+/// tripletrail: the patterns of a `REGEX` or `REPLACE` that has one for each row. It keeps the one
+/// of the row before, as many rows may have the same.
+#[derive(Default)]
+struct RowPatterns {
+    last: std::cell::RefCell<Option<LastPattern>>,
+    /// The most bytes of one so far, which are counted against the query's memory.
+    counted: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct LastPattern {
+    pattern: String,
+    flags: Option<String>,
+    regex: Option<Rc<Pattern>>,
+}
+
+impl RowPatterns {
+    /// `None` too when the query is to stop: rows are looked at many at a time, and a pattern
+    /// may take as long as all of them.
+    fn get(
+        &self,
+        pattern: &str,
+        flags: Option<&str>,
+        token: Option<&crate::CancellationToken>,
+    ) -> Option<Rc<Pattern>> {
+        let mut last = self.last.borrow_mut();
+        if let Some(l) = &*last
+            && l.pattern == pattern
+            && l.flags.as_deref() == flags
+        {
+            return l.regex.clone();
+        }
+        let regex = if let Some(token) = token {
+            if token.is_cancelled() {
+                return None;
+            }
+            token.pattern(pattern, flags).map(|(regex, bytes)| {
+                let regex = regex.counting(Arc::clone(&self.counted));
+                regex.count(bytes, token);
+                Rc::new(regex)
+            })
+        } else {
+            compile_query_pattern(pattern, flags, REGEX_SIZE_LIMIT)
+                .ok()
+                .map(|(regex, _)| Rc::new(regex))
+        };
+        *last = Some(LastPattern {
+            pattern: pattern.to_owned(),
+            flags: flags.map(ToOwned::to_owned),
+            regex: regex.clone(),
+        });
+        regex
+    }
+}
+
 fn compile_static_pattern_if_exists(
     pattern: &Expression,
     options: Option<&Expression>,
-) -> Option<Regex> {
+    token: Option<&crate::CancellationToken>,
+) -> Option<Pattern> {
     let static_pattern = if let Expression::Literal(pattern) = pattern {
         (pattern.datatype() == xsd::STRING).then(|| pattern.value())
     } else {
@@ -2057,39 +2085,18 @@ fn compile_static_pattern_if_exists(
         Some(None)
     };
     if let (Some(static_pattern), Some(static_options)) = (static_pattern, static_options) {
-        compile_pattern(static_pattern, static_options)
+        // tripletrail: it is kept until the query ends, and counts against its memory.
+        let Some(token) = token else {
+            return compile_query_pattern(static_pattern, static_options, REGEX_SIZE_LIMIT)
+                .ok()
+                .map(|(regex, _)| regex);
+        };
+        let (regex, bytes) = token.pattern(static_pattern, static_options)?;
+        regex.count(bytes, token);
+        Some(regex)
     } else {
         None
     }
-}
-
-fn compile_pattern(pattern: &str, flags: Option<&str>) -> Option<Regex> {
-    let mut pattern = Cow::Borrowed(pattern);
-    let flags = flags.unwrap_or_default();
-    if flags.contains('q') {
-        pattern = regex::escape(&pattern).into();
-    }
-    let mut regex_builder = RegexBuilder::new(&pattern);
-    regex_builder.size_limit(REGEX_SIZE_LIMIT);
-    for flag in flags.chars() {
-        match flag {
-            's' => {
-                regex_builder.dot_matches_new_line(true);
-            }
-            'm' => {
-                regex_builder.multi_line(true);
-            }
-            'i' => {
-                regex_builder.case_insensitive(true);
-            }
-            'x' => {
-                regex_builder.ignore_whitespace(true);
-            }
-            'q' => (),        // Already supported
-            _ => return None, // invalid option
-        }
-    }
-    regex_builder.build().ok()
 }
 
 /// Equality operator (=)

@@ -12,14 +12,17 @@
 use crate::profile::term;
 use crate::{HttpError, Params, Reply, json_reply};
 use serde_json::{Map, Value, json};
+use std::cell::Cell;
+use std::io::Write;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tiny_http::Request;
 use tripletrail::Engine;
 use tripletrail::language::WriteFormatted as _;
-use tripletrail::oxigraph::io::{RdfFormat, RdfSerializer};
+use tripletrail::oxigraph::io::{RdfFormat, RdfSerializer, WriterQuadSerializer};
 use tripletrail::oxigraph::model::{GraphName, GraphNameRef, NamedNode, Term, Triple};
-use tripletrail::oxigraph::sparql::QueryResults;
+use tripletrail::oxigraph::sparql::{CancellationToken, QueryResults};
+use tripletrail::pgr::held::HeldRows;
 use tripletrail::shacl::{Origin, RuleRun};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
@@ -59,15 +62,110 @@ fn number(params: &Params, name: &str, max: usize) -> Result<Option<usize>, Http
 }
 
 pub(crate) fn rdf_reply(format: RdfFormat, triples: &[Triple]) -> Result<Reply, HttpError> {
-    let mut serializer = RdfSerializer::from_format(format)
-        .with_prefix("sh", SH)
-        .map_err(|e| HttpError(500, e.to_string()))?
-        .for_writer(Vec::new());
+    let mut serializer = serializer(format, Vec::new())?;
     for t in triples {
         serializer.write_triple(t)?;
     }
     let bytes = serializer.finish()?;
     Ok(Reply::bytes(200, format.media_type(), bytes))
+}
+
+fn serializer<W: Write>(format: RdfFormat, out: W) -> Result<WriterQuadSerializer<W>, HttpError> {
+    Ok(RdfSerializer::from_format(format)
+        .with_prefix("sh", SH)
+        .map_err(|e| HttpError(500, e.to_string()))?
+        .for_writer(out))
+}
+
+/// What the answer to a validation holds, against the query memory. Past the limit it stops
+/// the run, which then fails: a report is whole or not given.
+struct ReportMemory {
+    held: HeldRows,
+    stop: CancellationToken,
+    over: Cell<bool>,
+}
+
+impl ReportMemory {
+    /// `engine` for the run, which this can stop.
+    fn of(engine: &Engine) -> (Engine, Self) {
+        let (engine, stop) = engine.with_child_cancellation();
+        let memory = Self {
+            held: engine.held_rows(),
+            stop,
+            over: Cell::new(false),
+        };
+        (engine, memory)
+    }
+
+    /// Whether `bytes` more fit.
+    fn hold(&self, bytes: usize) -> bool {
+        if !self.over.get() && self.held.add_bytes(bytes).is_err() {
+            self.over.set(true);
+            self.stop.cancel();
+        }
+        !self.over.get()
+    }
+
+    /// The result of the run, or why it was stopped.
+    fn end<T>(&self, run: Result<T, tripletrail::Error>) -> Result<T, HttpError> {
+        if self.over.get() {
+            return Err(HttpError(
+                503,
+                format!(
+                    "The validation report needs more memory than its limit of {} bytes (the \
+                     query memory: --query-memory, or queryMemory of the dataset)",
+                    self.held.limit()
+                ),
+            ));
+        }
+        run.map_err(shacl_error)
+    }
+}
+
+/// The text of an answer, as far as it fits.
+struct ReportText<'a> {
+    text: Vec<u8>,
+    memory: &'a ReportMemory,
+}
+
+impl Write for ReportText<'_> {
+    fn write(&mut self, more: &[u8]) -> std::io::Result<usize> {
+        if !self.memory.hold(more.len()) {
+            return Err(std::io::Error::other("the report does not fit"));
+        }
+        self.text.write(more)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The report that `run` gives as triples, written as they come.
+pub(crate) fn report_reply<T>(
+    engine: &Engine,
+    format: RdfFormat,
+    run: impl FnOnce(&Engine, &mut dyn FnMut(Triple)) -> Result<T, tripletrail::Error>,
+) -> Result<Reply, HttpError> {
+    let (engine, memory) = ReportMemory::of(engine);
+    let out = ReportText {
+        text: Vec::new(),
+        memory: &memory,
+    };
+    let mut serializer = serializer(format, out)?;
+    let mut failed = None;
+    let ran = run(&engine, &mut |t| {
+        if failed.is_none() {
+            failed = serializer.write_triple(&t).err();
+        }
+    });
+    memory.end(ran)?;
+    if let Some(e) = failed {
+        return Err(e.into());
+    }
+    let finished = serializer.finish();
+    memory.end(Ok(()))?;
+    Ok(Reply::bytes(200, format.media_type(), finished?.text))
 }
 
 /// A shapes graph that does not compile is a `422` saying why (the shape lint of #401: compile
@@ -107,30 +205,38 @@ pub(crate) fn validate(
     let (engine, _deadline) = crate::with_deadline(target.engine, target.timeout);
     let data = target.data.as_ref();
     if let Some(format) = rdf_wanted(request, params)? {
-        let mut triples = Vec::new();
-        engine
-            .validate_report_checked(&target.shapes, data, &[], true, &mut |t| triples.push(t))
-            .map_err(shacl_error)?;
-        return rdf_reply(format, &triples);
+        return report_reply(&engine, format, |engine, sink| {
+            engine.validate_report_checked(&target.shapes, data, &[], true, sink)
+        });
     }
     let limit = number(params, "limit", 1_000_000)?.unwrap_or(RESULTS);
-    let mut results = Vec::new();
+    let (engine, memory) = ReportMemory::of(&engine);
+    // The results as text, a comma after each.
+    let mut results = ReportText {
+        text: Vec::new(),
+        memory: &memory,
+    };
+    let mut listed = 0usize;
     let mut total = 0usize;
     // Results of a severity that makes the data not conform (all but sh:Debug and sh:Trace).
     let mut disallowed = 0usize;
     let mut cells = tripletrail::shacl::Cells::default();
-    let (counts, _) = engine
-        .validate_checked(&target.shapes, data, &[], true, &mut |r| {
-            total += 1;
-            if tripletrail::shacl::disallows_conformance(r.severity) {
-                disallowed += 1;
-            }
-            cells.add(&r);
-            if results.len() < limit {
-                results.push(result_json(&r));
-            }
-        })
-        .map_err(shacl_error)?;
+    let mut nodes = 0usize;
+    let ran = engine.validate_checked(&target.shapes, data, &[], true, &mut |r| {
+        total += 1;
+        if tripletrail::shacl::disallows_conformance(r.severity) {
+            disallowed += 1;
+        }
+        cells.add(&r);
+        let more = cells.focus_nodes_held() - nodes;
+        nodes += more;
+        if memory.hold(more * FOCUS_NODE) && listed < limit {
+            // It fails only past the limit, which ends the run.
+            let _ = write!(results, "{},", result_json(&r));
+            listed += 1;
+        }
+    });
+    let (counts, _) = memory.end(ran)?;
     let shapes: Vec<Value> = counts
         .iter()
         .map(|c| {
@@ -151,23 +257,37 @@ pub(crate) fn validate(
         .filter(|c| !c.property && c.focus_nodes == 0)
         .map(|c| term(&c.shape))
         .collect();
-    Ok(json_reply(
-        200,
-        &json!({
-            "conforms": disallowed == 0,
-            "resultCount": total,
-            "results": results,
-            "truncated": total > results.len(),
-            "shapes": shapes,
-            "summary": summary_json(&cells.finish()),
-            "coverage": {
-                "untargetedClasses": untargeted(&engine, target)?,
-                "emptyShapes": empty,
-            },
-            "ms": started.elapsed().as_millis() as u64,
-        }),
-    ))
+    // The keys in their order, with the text of the results between.
+    let before = json!({
+        "conforms": disallowed == 0,
+        "coverage": {
+            "untargetedClasses": untargeted(&engine, target)?,
+            "emptyShapes": empty,
+        },
+        "ms": started.elapsed().as_millis() as u64,
+        "resultCount": total,
+    })
+    .to_string();
+    let after = json!({
+        "shapes": shapes,
+        "summary": summary_json(&cells.finish()),
+        "truncated": total > listed,
+    })
+    .to_string();
+    let mut text = results.text;
+    text.pop();
+    text.splice(
+        0..0,
+        format!("{},\"results\":[", &before[..before.len() - 1]).into_bytes(),
+    );
+    text.extend_from_slice(b"],");
+    text.extend_from_slice(&after.as_bytes()[1..]);
+    Ok(Reply::bytes(200, "application/json", text))
 }
+
+/// About the bytes that a validation keeps for a focus node of a cell of its summary, there and
+/// among the failing focus nodes of the shape.
+const FOCUS_NODE: usize = 48;
 
 /// The classes with instances in the data that no shape of the shapes graph targets (by
 /// `sh:targetClass` or as an implicit class target), directly or through a superclass.

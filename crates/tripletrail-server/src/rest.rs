@@ -775,7 +775,7 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
         file_most_specific(state, entry, view, &shapes, &mut sets)?;
         return Ok(Arc::new(sets));
     }
-    let version = crate::ogc::data_version(state, entry);
+    let version = crate::ogc::data_version_for(state, entry, view);
     let profiles = crate::shapes::asked_profiles(reader)
         .into_iter()
         .map(NamedNode::into_string)
@@ -838,7 +838,10 @@ pub(crate) fn sets_kept_or_fresh(
     reader: Reader,
     until: std::time::Instant,
 ) -> Result<Sets, HttpError> {
-    let version = crate::ogc::data_version(state, entry);
+    let version = crate::ogc::data_version_for(state, entry, view);
+    if !view.may_lag() {
+        return sets_for(state, entry, view, reader);
+    }
     let previewing = PREVIEW.with(|p| p.borrow().is_some());
     let profiles: Vec<NamedNode> = crate::shapes::asked_profiles(reader);
     let key = (

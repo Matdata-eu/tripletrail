@@ -408,6 +408,7 @@ async function openSmall(node, groups) {
 /** Expands `node`: its groups, small ones drawn at once. */
 async function expand(node, quiet) {
   if (!node.iri || state.open.has(node.iri)) return;
+  const had = new Set(state.nodes.keys());
   state.open.add(node.iri);
   const groups = await summary(node);
   // The small groups come in one query, the opened pages of large ones beside it (#1107).
@@ -427,7 +428,13 @@ async function expand(node, quiet) {
   }
   if (full) ui.toast("At most " + MAX_NODES.toLocaleString() + " nodes: hide or collapse some first.", "bad");
   await Promise.all([openSmall(node, small), ...paged.map((g) => openGroup(g, state.openGroups.get(g.key), true))]);
-  if (!quiet) { await describeNodes(); restart(); save(); }
+  if (quiet) return;
+  await describeNodes();
+  restart();
+  // What it opened, with the node itself (#2627).
+  const opened = [...[...state.nodes.keys()].filter((id) => !had.has(id)), ...[...state.groups.values()].filter((g) => g.node === node).map((g) => g.key)];
+  if (opened.length) show([node.id, ...opened], true);
+  save();
 }
 /** Shows `pages` pages of `group`'s neighbours. */
 async function openGroup(group, pages, quiet) {
@@ -537,6 +544,11 @@ async function describeNodes() {
     }
     for (const n of part) n.described = true;
   }));
+}
+/** Whether a triple starts or ends at `iri`. */
+async function inData(iri) {
+  const x = iriRef(iri);
+  return (await select("SELECT ?p WHERE { { " + x + " ?p ?o } UNION { ?s ?p " + x + " } } LIMIT 1")).length > 0;
 }
 /**
  * Adds a shortest path from `a` to `b` (IRIs), over links of any predicate followed either
@@ -864,11 +876,16 @@ let frame = null;
 let userView = false;
 /** Whether the view follows the layout while it settles: when a link is opened, not on expands. */
 let following = false;
-/** The nodes to have in view while the layout settles: a found path, or the nearest ends (#2036). */
+/** The nodes and group boxes to have in view while the layout settles: a found path, the nearest
+ *  ends (#2036), or what a node opened. */
 let toShow = null;
-/** Moves the view to the nodes of `ids` once one of them is outside it, until the layout settles. */
-function show(ids) {
+/** Whether they only have to be in view where they settle: a new node may leave it on its way. */
+let whenStill = false;
+/** Moves the view to the bodies of `ids` once one of them is outside it, until the layout settles.
+ *  With `still` it waits until they hardly move, so that the view moves once, or not at all. */
+function show(ids, still) {
   toShow = new Set(ids);
+  whenStill = !!still;
 }
 /** Whether the body `b` is inside the canvas, whose rectangle is `r`. */
 function inView(b, r) {
@@ -967,8 +984,8 @@ function tick() {
   if (done) for (const b of bodies) b.fresh = false;
   // While a link opens, the view follows the layout unless the user took over.
   if (following && !userView && (state.ticks % 30 === 0 || done)) fit(true);
-  if (toShow && !userView && (state.ticks % 30 === 0 || done)) {
-    const found = nodes.filter((n) => toShow.has(n.id));
+  if (toShow && !userView && (done || (whenStill ? state.ticks > 20 && most < 1 : state.ticks % 30 === 0))) {
+    const found = [...nodes.filter((n) => toShow.has(n.id)), ...groups.filter((g) => toShow.has(g.key))];
     const r = svg && svg.getBoundingClientRect();
     if (r && r.width && found.some((n) => !inView(n, r))) fit(true, found);
   }
@@ -1242,13 +1259,25 @@ async function select_(n) {
       state.paths.length || state.nearest ? el("button", { class: "btn small", onclick: clearPaths }, "Clear paths") : null),
     n.iri && state.pathFrom === n.id ? el("form", { class: "toolbar ex-path-to", onsubmit: async (ev) => {
       ev.preventDefault();
-      const to = ev.target.elements.to.value.trim();
+      const form = ev.target;
+      const typed = form.elements.to.value.trim();
+      const to = typed.replace(/^<(.*)>$/, "$1");
+      /** Says beside the box why there is no path, and leaves what was typed (#2628). */
+      const say = (text, wrong) => {
+        form.querySelector(".ex-path-note").textContent = text;
+        form.elements.to.setAttribute("aria-invalid", String(!!wrong));
+      };
+      say("");
       if (!to) return;
+      if (!isIri(to) || !iriRef(to)) { say(typed + " is not an IRI. Select the node, or paste its IRI.", true); return; }
       try {
         if (await addPath(n.iri, to)) { state.pathFrom = null; const t = state.nodes.get(to); select_(t || n); }
-        else ui.toast("No path of at most " + MAX_PATH + " links from " + n.label + " to " + to + " (rdf:type, hidden links and blank nodes left out).");
+        else if (to === n.iri) say("That is " + n.label + " itself.", true);
+        else if (!(await inData(to))) say("Nothing in the data has the IRI " + to + ".", true);
+        else say("No path of at most " + MAX_PATH + " links from " + n.label + " to " + to + " (rdf:type, hidden links and blank nodes left out).");
       } catch (e) { ui.fail(e); }
-    } }, el("input", { name: "to", class: "small", placeholder: "or to the IRI…", "aria-label": "Path to the IRI" }), el("button", { class: "btn small", type: "submit" }, "Find")) : null,
+    } }, el("input", { name: "to", class: "small", placeholder: "or to the IRI…", "aria-label": "Path to the IRI", "aria-describedby": "ex-path-note" }), el("button", { class: "btn small", type: "submit" }, "Find"),
+      el("p", { class: "ex-path-note small", id: "ex-path-note", role: "status", "aria-live": "polite" })) : null,
     // The form stays open as its matches are selected, until it is closed.
     state.nearestFrom && state.nodes.has(state.nearestFrom) ? nearestForm(state.nodes.get(state.nearestFrom)) : null,
   ];

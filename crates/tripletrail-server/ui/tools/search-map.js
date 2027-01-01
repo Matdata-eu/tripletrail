@@ -102,6 +102,8 @@ function layersNote(title, titles) {
 /** Geometries already fetched, by dataset, collection and IRI. */
 const geometries = new Map();
 const styles = new Map();
+/** Forgets what was fetched, for another caller. */
+const forget = () => { geometries.clear(); styles.clear(); };
 
 /** Each row's geometry from the OGC API, six at a time; a row without one gets null. */
 async function geometriesOf(get, base, ds, collection, rows) {
@@ -188,4 +190,4 @@ async function show(element, { get = fetch, base, vendor, ds, collection, rows, 
   return { map, highlight: (i) => { wanted = i; if (ready) highlight(i); }, missing: geoms.filter((g) => !g).length, drawn: features.length };
 }
 
-export { mapQuery, leftNote, layersNote, typesQuery, featureId, show };
+export { mapQuery, leftNote, layersNote, typesQuery, featureId, forget, show };

@@ -110,6 +110,8 @@ version the rest of the workspace uses).
 15. **A cancellation token can have a parent** (#878, `src/eval.rs`, `CancellationToken::child`):
    a child token is cancelled when it or any token it came from is, so the queries of one
    request each keep their own time limit and all stop when the request does.
+   A token holds two `Arc`s (#2605): the flags, and what one query shares (`QueryState`). Every
+   lookup copies the token, so put a new field in one of those instead of in an `Arc` of its own.
 16. **`NOW()` is read on its first call** (#971, `src/eval.rs`, `SimpleEvaluator::now`): the
    local time (whose time zone costs a file read) was read for every query; it is now read when
    a query first calls `NOW()`, and every call of that query still gets the same value.
@@ -194,6 +196,21 @@ version the rest of the workspace uses).
 33. **Zero-length paths as in Jena** (#2577, `src/eval.rs`): none in a graph that the dataset
     doesn't have, and in an `EXISTS` a variable that the row outside binds
     (`SimpleEvaluator::outer`) is a constant end.
+35. **Patterns are XPath's** (#2562, #2567, `src/pattern.rs`): `compile_pattern` turns what
+   `REGEX`, `REPLACE` and `sh:pattern` write otherwise than Rust's `regex` into its syntax:
+   `\i`, `\c`, `[a-z-[b]]`, `&&` within brackets, and `#` and spaces with the flag `x`. The id
+   executor and the SHACL validator use it too. The library's size limit counts only what a
+   pattern is compiled to, so the length of the pattern written out and the characters that
+   ignoring case goes through have limits here; a pattern that is kept counts against the query's
+   memory, and those that take long stop with the query. What ignoring case goes through is
+   counted from the pattern as `regex-syntax`, the library's own parser, reads it, and what classes
+   such as `\w` take is estimated before it does. All patterns of requests, shapes and options go
+   through this file. A match that may take long (`src/matching.rs`) is read with the lazy automaton
+   of `regex-automata`, the library within `regex`, in steps that look at the query's token.
+   What that automaton can't read goes through the states of the same library's NFA here.
+36. **What a service holds counts on its query's total** (`src/eval.rs`): `CallingQuery` gives the
+   total of the query that calls a service or a function on this thread, and a query that these
+   make counts on it too.
 
 The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
 whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`

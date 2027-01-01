@@ -12,8 +12,8 @@ use crate::ticking::{fits, tick, tick_now, within_room};
 use geo::kernels::{Kernel, RobustKernel};
 use geo::orient::{Direction, Orient};
 use geo::{
-    BooleanOps, BoundingRect, Buffer, Coord, Geometry, Line, LineString, MultiLineString,
-    MultiPoint, MultiPolygon, Orientation, Polygon, Rect,
+    BooleanOps, BoundingRect, Buffer, Coord, Geometry, GeometryCollection, Line, LineString,
+    MultiLineString, MultiPoint, MultiPolygon, Orientation, Polygon, Rect,
 };
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
@@ -40,6 +40,10 @@ const FEW_IN_UNION: usize = 1 << 14;
 /// corners.
 const NEAR_IN_BUFFER: usize = 64;
 const MOST_IN_BUFFER: usize = 1 << 24;
+/// The same for one of the parts that a buffer is made of: smaller parts are quicker where many
+/// lines are near each other, and larger ones where few are.
+const NEAR_IN_PART: usize = 12;
+const FEW_IN_PART: usize = 256;
 /// The memory they take: most parts that are near each other don't cross.
 const NEAR_BYTES: usize = 64;
 /// The memory for the buffer of one segment, which has two sides, and for the arc around a point: a
@@ -90,10 +94,10 @@ const RUN: usize = 16;
 /// Whether at most `few` pairs of `boxes` that meet are `near`, found from runs of boxes: exact, and
 /// quick for the edges of ordinary shapes. `None` when it takes too long, as many runs meet while
 /// their boxes don't.
-fn few_in_runs(
+pub(crate) fn few_in_runs(
     boxes: &[Rect<f64>],
     few: usize,
-    near: &impl Fn(usize, usize) -> bool,
+    near: &mut impl FnMut(usize, usize) -> bool,
 ) -> Option<bool> {
     let meet = |a: &Rect<f64>, b: &Rect<f64>| {
         (a.min().x <= b.max().x)
@@ -154,12 +158,12 @@ fn few_in_runs(
 
 /// Whether at most `few` pairs of `edges`, whose boxes are `boxes`, are `near`: counted, or guessed
 /// from some of the edges when that takes too long. The same edges always give the same answer.
-fn few_pairs(boxes: &[Rect<f64>], few: usize, near: impl Fn(usize, usize) -> bool) -> bool {
+fn few_pairs(boxes: &[Rect<f64>], few: usize, mut near: impl FnMut(usize, usize) -> bool) -> bool {
     let n = boxes.len();
     if n.saturating_mul(n) / 2 <= few {
         return true;
     }
-    if let Some(is_few) = few_in_runs(boxes, few, &near) {
+    if let Some(is_few) = few_in_runs(boxes, few, &mut near) {
         return is_few;
     }
     let tree = tree(boxes);
@@ -270,18 +274,7 @@ fn union_of(mut polygons: Vec<Polygon<f64>>) -> MultiPolygon<f64> {
         return geo::algorithm::unary_union(&polygons);
     }
     // Two halves, side by side along the longer side of the whole.
-    let center = |p: &Polygon<f64>| {
-        p.bounding_rect()
-            .map_or_else(Coord::default, |r| r.center())
-    };
-    let extent =
-        MultiPoint::from_iter(polygons.iter().map(|p| geo::Point(center(p)))).bounding_rect();
-    if extent.is_some_and(|r| r.width() >= r.height()) {
-        polygons.sort_by(|a, b| center(a).x.total_cmp(&center(b).x));
-    } else {
-        polygons.sort_by(|a, b| center(a).y.total_cmp(&center(b).y));
-    }
-    let second = polygons.split_off(polygons.len() / 2);
+    let second = split_off_half(&mut polygons);
     overlay(Overlay::Union, &union_of(polygons), &union_of(second))
 }
 
@@ -291,58 +284,112 @@ fn union_of(mut polygons: Vec<Polygon<f64>>) -> MultiPolygon<f64> {
     reason = "with few segments near each other"
 )]
 pub(crate) fn buffer(g: &Geometry<f64>, r: f64) -> MultiPolygon<f64> {
-    let by = Coord {
-        x: r.abs(),
-        y: r.abs(),
-    };
-    let wider = |b: Rect<f64>| Rect::new(b.min() - by, b.max() + by);
-    let mut boxes: Vec<Rect<f64>> = segments(g)
-        .iter()
-        .map(|s| wider(s.bounding_rect()))
-        .collect();
     let mut points = Vec::new();
     add_points(g, &mut points);
-    boxes.extend(points.iter().map(|p| wider(p.bounding_rect())));
+    let boxes = boxes_around(g, &points, r.abs());
     let arcs = (turns(g) + 2.0 * points.len() as f64) * ARC_BYTES;
     fits(boxes.len() * BUFFERED_BYTES + arcs as usize);
-    // Each part of a buffer has an arc of some twenty edges at every end.
-    let few = (NEAR_IN_BUFFER * boxes.len()).clamp(FEW_BYTES / CROSSING_BYTES, MOST_IN_BUFFER);
-    let few = few.min(room() / NEAR_BYTES);
     if r == 0.0 || !r.is_finite() {
         return g.buffer(r);
     }
     // Where many of them cross it takes far more memory than in parts.
+    // Each part of a buffer has an arc of some twenty edges at every end.
+    let few = (NEAR_IN_BUFFER * boxes.len()).clamp(FEW_BYTES / CROSSING_BYTES, MOST_IN_BUFFER);
+    let few = few.min(room() / NEAR_BYTES);
     if few_pairs(&boxes, few, |_, _| true)
         && let Some(whole) = within_room(|| g.buffer(r))
     {
         return whole;
     }
-    let mut areas = Vec::new();
-    let mut parts = Vec::new();
-    let mut around = |lines: &[LineString<f64>]| {
-        for l in lines {
-            around(&l.0, r.abs(), &mut parts);
-        }
-    };
     let polygons = crate::postgis_processing::polygons_of(g);
-    for p in &polygons {
-        around(std::slice::from_ref(p.exterior()));
-        around(p.interiors());
+    if r < 0.0 && polygons.len() > 1 {
+        // Each on its own: the border of one takes nothing from another that it lies in.
+        let smaller = polygons
+            .into_iter()
+            .flat_map(|p| buffer(&Geometry::Polygon(p), r).0);
+        return dissolve(&smaller.collect::<Vec<_>>());
     }
-    areas.extend(polygons);
+    let mut lines: Vec<LineString<f64>> = Vec::new();
+    for p in &polygons {
+        lines.push(p.exterior().clone());
+        lines.extend(p.interiors().iter().cloned());
+    }
     if r > 0.0 {
-        let mut lines = Vec::new();
         add_lines(g, &mut lines);
-        around(&lines);
-        for piece in points.chunks(PIECE) {
-            tick_now();
-            parts.extend(MultiPoint(piece.to_vec()).buffer(r).0);
-        }
-        parts.append(&mut areas);
+        lines.extend(points.iter().map(|p| LineString(vec![p.0])));
+    }
+    let mut pieces = Vec::new();
+    for l in &lines {
+        add_pieces(&l.0, r.abs(), &mut pieces);
+    }
+    drop(lines);
+    let mut parts = Vec::new();
+    in_parts(pieces, r.abs(), &mut parts);
+    if r > 0.0 {
+        parts.extend(polygons);
         dissolve(&parts)
     } else {
-        overlay(Overlay::Difference, &dissolve(&areas), &dissolve(&parts))
+        overlay(Overlay::Difference, &dissolve(&polygons), &dissolve(&parts))
     }
+}
+
+/// The boxes of the buffers of the segments and points of `g`.
+fn boxes_around(g: &Geometry<f64>, points: &[geo::Point<f64>], r: f64) -> Vec<Rect<f64>> {
+    let by = Coord { x: r, y: r };
+    let wider = |b: Rect<f64>| Rect::new(b.min() - by, b.max() + by);
+    let lines = segments(g).into_iter().map(|s| s.bounding_rect());
+    let points = points.iter().map(BoundingRect::bounding_rect);
+    lines.chain(points).map(wider).collect()
+}
+
+/// Adds the buffers by `r` of `pieces` of lines, some of a single point, to `parts`: of as many at
+/// once as have few others near them and fit in the memory. Those that lie together go together,
+/// so that few edges of one part cross those of another.
+#[expect(clippy::disallowed_methods, reason = "with few pieces near each other")]
+fn in_parts(mut pieces: Vec<LineString<f64>>, r: f64, parts: &mut Vec<Polygon<f64>>) {
+    tick_now();
+    let (points, lines): (Vec<_>, Vec<_>) = pieces.iter().cloned().partition(|l| l.0.len() == 1);
+    let points: Vec<_> = points.iter().map(|l| geo::Point(l.0[0])).collect();
+    let g = match (points.is_empty(), lines.is_empty()) {
+        (true, true) => return,
+        (true, false) => Geometry::MultiLineString(MultiLineString(lines)),
+        (false, true) => Geometry::MultiPoint(MultiPoint(points.clone())),
+        (false, false) => Geometry::GeometryCollection(GeometryCollection(vec![
+            Geometry::MultiLineString(MultiLineString(lines)),
+            Geometry::MultiPoint(MultiPoint(points.clone())),
+        ])),
+    };
+    if pieces.len() == 1 {
+        parts.extend(g.buffer(r).0);
+        return;
+    }
+    let boxes = boxes_around(&g, &points, r);
+    let few = (NEAR_IN_PART * boxes.len()).max(FEW_IN_PART);
+    if few_pairs(&boxes, few.min(room() / NEAR_BYTES), |_, _| true)
+        && let Some(whole) = within_room(|| g.buffer(r))
+    {
+        parts.extend(whole.0);
+        return;
+    }
+    drop((g, boxes));
+    let second = split_off_half(&mut pieces);
+    in_parts(pieces, r, parts);
+    in_parts(second, r, parts);
+}
+
+/// Takes the half of `parts` that lies furthest along the longer side of the place they are in.
+fn split_off_half<T: BoundingRect<f64>>(parts: &mut Vec<T>) -> Vec<T> {
+    let center = |p: &T| {
+        let b: Option<Rect<f64>> = p.bounding_rect().into();
+        b.map_or_else(Coord::default, |r| r.center())
+    };
+    let extent = MultiPoint::from_iter(parts.iter().map(|p| geo::Point(center(p)))).bounding_rect();
+    if extent.is_some_and(|r| r.width() >= r.height()) {
+        parts.sort_by(|a, b| center(a).x.total_cmp(&center(b).x));
+    } else {
+        parts.sort_by(|a, b| center(a).y.total_cmp(&center(b).y));
+    }
+    parts.split_off(parts.len() / 2)
 }
 
 /// How much the lines and rings of `g` turn at their corners, in half circles.
@@ -358,14 +405,12 @@ fn turns(g: &Geometry<f64>) -> f64 {
     turns / std::f64::consts::PI
 }
 
-/// A buffer of many lines or points is made of buffers of so many segments or points, or more when
-/// few of them are near each other.
+/// A long line is cut in pieces of so many segments, or more when few of them are near each other.
 const PIECE: usize = 16;
 const LONG_PIECE: usize = 1 << 10;
 
-/// Adds the buffers of the pieces of a line.
-#[expect(clippy::disallowed_methods, reason = "a piece")]
-fn around(line: &[Coord<f64>], r: f64, parts: &mut Vec<Polygon<f64>>) {
+/// Adds the pieces of a line.
+fn add_pieces(line: &[Coord<f64>], r: f64, pieces: &mut Vec<LineString<f64>>) {
     let n = line.len().saturating_sub(1);
     let by = Coord { x: r, y: r };
     let near = |line: &[Coord<f64>]| {
@@ -378,14 +423,14 @@ fn around(line: &[Coord<f64>], r: f64, parts: &mut Vec<Polygon<f64>>) {
     };
     if n <= PIECE || (n <= LONG_PIECE && near(line)) {
         tick_now();
-        if n > 0 || !line.is_empty() {
-            parts.extend(LineString(line.to_vec()).buffer(r).0);
+        if !line.is_empty() {
+            pieces.push(LineString(line.to_vec()));
         }
         return;
     }
     let middle = (n / 2).next_multiple_of(PIECE).min(n - 1);
-    around(&line[..=middle], r, parts);
-    around(&line[middle..], r, parts);
+    add_pieces(&line[..=middle], r, pieces);
+    add_pieces(&line[middle..], r, pieces);
 }
 
 fn add_points(g: &Geometry<f64>, out: &mut Vec<geo::Point<f64>>) {
@@ -493,14 +538,14 @@ mod tests {
         let mut edges: Vec<Line<f64>> = LineString(coast(900)).lines().collect();
         edges.extend(LineString(coast(700)).lines());
         let boxes: Vec<_> = edges.iter().map(BoundingRect::bounding_rect).collect();
-        let near = |i: usize, j: usize| cross(&edges[i], &edges[j]);
+        let mut near = |i: usize, j: usize| cross(&edges[i], &edges[j]);
         let pairs = (0..edges.len())
             .flat_map(|i| (0..i).map(move |j| (i, j)))
             .filter(|(i, j)| near(*i, *j))
             .count();
         assert!(pairs > 100, "{pairs}");
-        assert_eq!(few_in_runs(&boxes, pairs, &near), Some(true));
-        assert_eq!(few_in_runs(&boxes, pairs - 1, &near), Some(false));
+        assert_eq!(few_in_runs(&boxes, pairs, &mut near), Some(true));
+        assert_eq!(few_in_runs(&boxes, pairs - 1, &mut near), Some(false));
     }
 
     /// A detailed shape is not made of pieces, which takes far longer and has more corners (#2442).

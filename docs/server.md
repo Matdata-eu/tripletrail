@@ -223,7 +223,7 @@ how that request runs (#238). Other engines read them as comments.
 | `#pragma tt.optimizer off` (or `tt.join-order fixed`) | Join the patterns in the written order: no join reordering, and no planning of `EXISTS` patterns. |
 | `#pragma tt.spatial-rewrite off` | Evaluate GeoSPARQL filters and joins as written, without the spatial index. |
 | `#pragma tt.range-rewrite off` | Evaluate numeric, date and date-time range `FILTER`s without the range index. |
-| `#pragma tt.id-rewrites off` | Evaluate counts and rows without the shortcuts on term ids. These shortcuts order their own joins, so a `COUNT` keeps its order under `tt.optimizer off` unless this hint is given too. |
+| `#pragma tt.id-rewrites off` | Evaluate counts and rows without the shortcuts on term ids. These shortcuts order their own joins, so a `COUNT` keeps its order under `tt.optimizer off` unless this hint is given too. A request with more than 30 `REGEX` and `REPLACE` runs as with this hint. |
 | `#pragma tt.equality-rewrite off` | Evaluate a `FILTER(?a = ?b)` between parts of the pattern that share no variable as written, testing every pair of their rows, instead of joining the parts on the values' key. |
 | `#pragma tt.result-cache off` | The result cache neither answers nor keeps the query. |
 | `#pragma tt.executor ids` (or `spareval`) | Which executor answers the query, over `--executor`: `ids` answers a `SELECT` or `CONSTRUCT` whose pattern runs on term ids straight from the id tables; `spareval` hands it to the evaluator. `/{ds}/explain` says which one did under `executor`. |
@@ -258,7 +258,8 @@ with `--mcp` an [MCP endpoint](#mcp) for AI agents (`/{ds}/mcp`).
 
 A command that fails prints one line, `Error: ` and what failed, to standard error and exits with
 status 1. The line names the file or address: `Error: missing.ttl does not exist`,
-`Error: cannot listen on 127.0.0.1:7878: address already in use`.
+`Error: cannot listen on 127.0.0.1:7878: address already in use`. A `--location` that is itself a
+store of Oxigraph or pyoxigraph is refused, and left as it is.
 
 ```sh
 tripletrail serve --dataset kg --timeout 600                                  # in memory
@@ -412,7 +413,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   predicate, a subquery or `SERVICE`. An index is made whole instead after a bulk load, a
   commit of more quads, a write of a blank node or of `rdfs:subClassOf` and the like, or when
   half of the features changed. Other filtered counts are always counted on the data
-  as it is.
+  as it is. All this is for callers without row rules or hidden properties. For those who have
+  them, counts, features, collections, queryables and styles are made for the data after the
+  write, as their rules apply to it, while they wait: they never get `"stale": true`.
   `--no-warm-up`
   (`TRIPLETRAIL_NO_WARM_UP`) leaves all of them to the first query or map request that needs them. A dataset that is not on
   TripleTrail's store keeps no such caches and is skipped.
@@ -898,7 +901,7 @@ admin token is accepted there too. Queries need no token.
 | `DELETE /$/datasets/{name}` | detach once its running requests finish; `delete-files=true` also removes its directory (only a dataset directory); refused while an alias points at it unless `force=true` |
 | `POST /$/datasets/{alias}/swap?to=` | point an alias elsewhere; `release=true` detaches the old target when idle, and `delete-files=true` with it also removes the old target's directory, as `DELETE` does (#1571; without `release=true`, a `400`) |
 | `POST /$/datasets/{name}/snapshot?location=` | save the dataset as a new dataset directory |
-| `POST /$/datasets/{name}/entailment?entailment=rdfs\|owl-rl\|none` | start keeping the RDFS or OWL 2 RL entailment (entailing once; `entailmentGraph=` as above) or stop. A graph that holds triples (and is not the one kept now) is refused with 409, because entailing replaces its content; give `replace=true` to replace it, as after a restart when it holds the old entailment. Moving it to another graph empties the old one. Stopping leaves the graph as it is, as data that no longer follows writes (`DROP GRAPH` it if it should go). A dataset on disk made or attached through `POST /$/datasets` keeps the setting across restarts ([in `.datasets.json`](#datasets-and-aliases-kept-across-restarts)); for a dataset of the start flags, give `--rdfs` or `--owl-rl` to keep it |
+| `POST /$/datasets/{name}/entailment?entailment=rdfs\|owl-rl\|none` | start keeping the RDFS or OWL 2 RL entailment (entailing once; `entailmentGraph=` as above) or stop. A graph that holds triples (and is not the one kept now) is refused with 409, because entailing replaces its content; give `replace=true` to replace it, as after a restart when it holds the old entailment. Moving it to another graph empties the old one. Stopping leaves the graph as it is, as data that no longer follows writes (`DROP GRAPH` it if it should go). A dataset on disk made or attached through `POST /$/datasets` keeps the setting across restarts ([in `.datasets.json`](#datasets-and-aliases-kept-across-restarts)); for a dataset of the start flags, give `--rdfs` or `--owl-rl` to keep it. The answer has a `warning` when callers under [row rules](enterprise.md#row-rules-and-entailment) could read the graph on another server, or now that it is no longer kept |
 | `POST /$/datasets/{name}/generated-shapes?generatedShapes=true\|false` | show every class in the data (`true`, the default) or only the classes that a node shape of the dataset's pack, own set or data targets (`false`; #1481): the generated node shapes of the others are hidden from every reader, as if each were named with `tts:hidesGenerated`. A declared class keeps what its generated shape found (geometry, value lists, counts); SPARQL and the data are unchanged. Readers see the change at their next request. Kept in the dataset's shapes folder (`settings.json`), so a restart, a copy, a snapshot and a store backup (`kind=store`) with its restore keep it, as they keep the own shapes (an N-Quads backup holds the data only); `GET /$/datasets/{name}` shows it as `generatedShapes`, and the `TripleTrail-Shapes` header of `…/shapes` adds `generatedShapes=false` |
 | `POST /$/backup/{name}` | write `<name>_<date>_<time>.nq.gz` to the backup directory in the background; 202 with a task id. The backup holds exactly what was committed when it started. With `kind=store`, write `<name>_<date>_<time>.store` instead: a copy of the dataset's store (see below) |
 | `GET /$/backups-list` | backup files, each with its kind (`nquads` or `store`), dataset, time and size |
@@ -2216,7 +2219,8 @@ files needs, as exports and reports are written into the workspace. Each step ru
 server's query timeout (300 s when it sets none); the store may hold at most four times
 `--workspace-max-triples` quads after a step, files are read and written only inside the
 workspace, what the steps write must fit in the room the workspace has left, and lift steps read
-only the workspace's files. Snapshots are kept in memory until the server restarts.
+only the workspace's files and the [databases that the administrator
+named](#live-database-tables). Snapshots are kept in memory until the server restarts.
 
 ### Backups
 
@@ -3179,7 +3183,9 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   (one whose object is a triple term) is hidden whole, as in sparql-guard. The
   shapes are in the same policy files. Rules of every policy that applies are added up (deny
   wins); visibility is judged over the graphs the caller may read, not over a query's own
-  dataset. A literal target (of `sh:targetObjectsOf`) is a value, not a resource, and is
+  dataset. Callers from whom the rules hide anything do not read the graph of a kept entailment
+  (see [row rules and entailment](enterprise.md#row-rules-and-entailment)).
+  A literal target (of `sh:targetObjectsOf`) is a value, not a resource, and is
   never hidden. Admins of the server or the dataset see everything.
 
   They are enforced inside the store: every quad scan of the caller's query drops what the
@@ -3211,7 +3217,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   write after about one compute of its own rules, however many other rule sets are computed
   after the same write, and after about two while writes keep coming (one such compute per
   rule set runs at a time, and one more follows when the data moved on meanwhile). Such a read does not see the write yet, and never sees what its rules
-  hide.
+  hide. What the server keeps for such callers (the map's counts, collections, class lists) is
+  kept for the version it was read from, and used for that version alone.
   A caller writing under row rules reads its own write: its hidden set is ready when the write
   returns. When the server attaches a dataset or reads its access configuration again, it
   starts computing the hidden sets of the anonymous caller and of each group of a policy with
@@ -3250,7 +3257,10 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   and transactions do too (`PUT` removes only what the caller sees; reads in a transaction
   read the caller's view), for a caller who may write the whole dataset. Namespace changes,
   bulk loads, the service description and the admin reads answer 403 for now, and dataset
-  listings show the dataset without counts or graphs. The Access page does not edit a policy with row rules (edit its file).
+  listings show the dataset without counts or graphs. The Access page
+  changes the graph access of a policy with row rules and keeps its rules, and its **Row rules**
+  section lists, adds and changes them (see
+  [the guide](guide/12-access-control.md#rows-hidden-from-some-callers)).
 
   `GET /$/access/datasets/{ds}/explain?agent=&groups=` (server admins) explains a caller's
   access (`agent` an IRI or `anonymous`, the default; `groups` separated by commas): whether
@@ -3276,8 +3286,11 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   constraints, `sh:in`, `sh:hasValue`, `sh:deactivated`, and descriptive terms); anything else
   (`sh:sparql`, `sh:closed`, `sh:lessThan`, …), a recursive shape, a `sg:hideProperties` path
   that is not a plain IRI, or a shape that is not in the files makes the file fail to load,
-  rather than show more than it says. So do unknown `sg:` terms and policies without an agent
-  or group.
+  rather than show more than it says. That holds for the shape of a rule and for each shape it
+  refers to (`sh:node`, `sh:property`, `sh:not`, `sh:and`, `sh:or`, `sh:xone`), and the error names
+  the missing one. A property shape needs a `sh:path`, and a `sg:hideProperties` shape at least one
+  `sh:property` of its own: those of shapes it refers to are not hidden, so it may not refer to
+  any. Unknown `sg:` terms and policies without an agent or group are refused as well.
 
 The file and its policy files are checked for changes every second and reloaded without a restart; a file that no
 longer parses keeps the previous configuration and the error goes to standard error. Without
@@ -3415,7 +3428,8 @@ graphs at once" sets a column for every graph whose IRI starts with a prefix; th
 written one `sg:readGraph`, `sg:appendGraph` or `sg:writeGraph` per graph, so the file stays plain sparql-guard. "View
 as someone else" opens the query page as an agent with groups (or anonymously), with a banner
 saying whose view it is until you stop it; it lasts for the browser tab. The map, the
-graph explorer and the top bar's search box show that caller's view too; describe pages, opened
+graph explorer, Records, Search and the top bar's search box show that caller's view too, and
+Records and Search offer no change meanwhile (#2629); describe pages, opened
 as plain links, still show your own. The **History**
 table lists every change, shows what it changed as a line diff, and restores an earlier
 version.
@@ -3694,15 +3708,18 @@ version.
   own: the rows of a GeoParquet file, and the triples of a `CONSTRUCT` as RDF/JSON. The other
   formats go out row by row. In a SHACL validation the triples that rules make and the
   solutions of SPARQL constraints count together, and an inference counts the triples of its
-  rules. An `ORDER BY` under a `LIMIT`
+  rules. The report of a validation counts on its own, as the text that is sent: one that does
+  not fit fails with 503, and is never cut short. With JSON, `limit=` lists fewer results and
+  still counts them all. An `ORDER BY` under a `LIMIT`
   holds only about twice the rows the `LIMIT` and `OFFSET` read (#874). These parts of the
   evaluator count as one total per query (#874): a `DISTINCT` under an `ORDER BY` holds its
   rows in both and fails where either alone would fit, and an operator's rows stop counting
-  once it is done with them. A join on ids has the limit to itself, and so has a function of
-  the `pgr` service, whose paths and rows count (without the option up to 1 GB). The rows that
-  a built-in service (`pgr`, `path`, `window`, `st`) collects from a sub-select, such as the
-  edges of a network, count on their own, only when a limit is set. Texts of 1 KiB or more that a
-  query computes in a `BIND` or `SELECT` expression count in the query's total,
+  once it is done with them. What a built-in service (`pgr`, `path`, `window`, `st`) holds
+  counts in the same total: the rows it collects from its sub-selects, what its function works
+  with, and the rows of its answer until the query has read them. The calls of one query share
+  the limit that way (without the option, the functions of `pgr` stop at 1 GB). A join on ids
+  has the limit to itself. Texts of 1 KiB or more that a query computes in a `BIND` or
+  `SELECT` expression count in the query's total,
   each different text once, until the query ends. One value (a string, an IRI or a geometry's
   text) may take a quarter of the limit, at least 16 MiB and at most 256 MiB, and 256 MiB
   without a limit: a query that computes a longer one fails with 400 ("computes a value longer
@@ -4780,6 +4797,12 @@ curl -H 'Accept: text/turtle' https://data.example.org/op/BE123
   to its document (`/op/BE123` → `/op/BE123.ttl`), as recipe 5 of the W3C "Best Practice
   Recipes for Publishing RDF Vocabularies" does. Most publishers answer 200 directly, so it is
   off by default.
+- **Letters outside ASCII.** Clients send them percent-encoded: `/id/Li%C3%A8ge` answers the
+  description of `<…/id/Liège>` when nothing is known about the IRI as it was sent (#2626). What
+  is encoded within ASCII, such as `%20`, is never decoded: `/id/b%20c` is the IRI `<…/id/b%20c>`.
+- **An IRI with a query** (`<…/id/q?k=1>`) has no description at its own address, as the
+  parameters there are the server's own (`format`). Use `/{ds}/describe?iri=`, with the IRI
+  percent-encoded.
 - **Any IRI.** `/{ds}/describe?iri=<iri>` describes any resource, also outside the base
   IRIs, with the same formats. With `preview=<id>`, a preview's shapes (`POST
   /{ds}/tiles/preview`) lay out the page in place of the dataset's own, and its links to other
@@ -5188,7 +5211,7 @@ reader's shapes, and a limited caller sees only what it can read.
   large one, which a dataset written to every few minutes would otherwise make the first
   visitor after each write wait for. On a small dataset they are made within that second; on
   a large one a class a write adds shows on a request after that. A change of the shapes shows
-  at once.
+  at once. A caller with row rules or hidden properties waits for the new ones each time.
   SHACL's own classes (`sh:NodeShape` and the like) and those of saved queries are left out, and the Records page opens
   on the first class with records.
 - `GET /{ds}/search/results?m=…` runs a search, given as JSON:
@@ -5854,7 +5877,7 @@ contain (generated for other plain and language-tagged strings, such as names):
   of years (`xsd:gYear`) has `year: true`, so that its numbers are written as 2004 and not 2,004 (#2210). A facet's
   counts are under the filters of the other facets only, so they show what choosing another of
   its values gives. A range facet instead has `range: true` and the `min` and `max` of its
-  values, with `count`, the features that have one, `withValue`, the features that have a
+  numbers, with `count`, the features that have any value, `withValue`, the features that have a
   number (#590; a feature whose values are no number is in `count` only), `unit` (the symbol
   of its property shape's `qudt:hasUnit`, such as `km/h`) and `classes` (its
   `tts:colorClasses`: `upTo` and `label` each, low to high, the last `upTo` null) when it has
@@ -5862,7 +5885,9 @@ contain (generated for other plain and language-tagged strings, such as names):
   `upTo` before it, up to its own), under the other facets' filters as `min` and `max` are, so
   that the counts add up to `withValue`. `bins=N` (2 to 50; another value is `400`) gives each
   range facet without colour classes `N` classes of even width from `min` to `max`, `label`
-  null, counted the same way. With `color={key}`
+  null, counted the same way. Text, a literal that its datatype does not allow and `NaN` are no
+  numbers; infinity is one, given as `"INF"` or `"-INF"`, and then there is one class (#2582). A
+  facet without any number has the `min` and `max` of its dates or times. With `color={key}`
   (`color.{collection}={key}`) naming a range facet, as the map's *Colour by* sends it, its
   `classes` are those the map colours by (its `tts:colorClasses` when they are 2 to 8, else up
   to 8 of one round width over `min` to `max`) and each has a `count`: the features drawn in
@@ -5979,7 +6004,8 @@ answers the same error at once. Other failures (a memory limit) are tried again 
   the map is warmed again for it, unfiltered counts, and those of a `bbox` alone (#501), are
   those of the data before the write, with `"stale": true` (on the answer, and on each
   collection's), as the warm-up above says; under other filters, the facets they do not
-  narrow are counted in the facet index of the data before it, marked the same way (#559). Filters work as on one collection: a
+  narrow are counted in the facet index of the data before it, marked the same way (#559); not
+  for a caller with row rules or hidden properties, who waits for the new counts. Filters work as on one collection: a
   bare `{key}=value` on each collection that has the facet, `{collection}.{key}=value` on that
   one only. A feature of two of the classes is counted in each.
 - Three filters apply to every collection, on the facets and on the tiles alike (#92), with
@@ -6626,6 +6652,9 @@ tripletrail serve --location data \
   `table=` or as `sql=` (one statement, in a read-only transaction). What they can read is
   what the connection's role can read: give it a role with `SELECT` on what callers may
   see, and nothing more. Dataset access policies do not filter these rows.
+- The [pipelines of workspaces](#workbench-workspaces) read the same connections, for the same callers and
+  within the same limits: a query with `database=NAME`, and an RML or YARRRML mapping with the name
+  as its database (`d2rq:jdbcDSN "NAME"`, `access: NAME`; see [rml.md](rml.md#on-a-server)).
 - `--fx-timeout` (seconds, default 30) is the longest one call may take, reading the rows
   included: it is the PostgreSQL `statement_timeout`, and TripleTrail also cancels the query
   when it is up, so SQL that changes the setting does not run on.
@@ -6877,7 +6906,8 @@ the data conforms, in Turtle or the format `Accept` or `format=` asks for.
 - Shapes that do not parse are a `400`, shapes that do not compile a `422`, another method
   than `POST` a `405`. `timeout=` and the dataset's limits apply as for a query: a validation
   that runs longer stops with a `503`, and one whose client closes the connection stops too.
-  The time to parse the shapes counts, and the shapes count against the query memory.
+  The time to parse the shapes counts, and the shapes count against the query memory. So does
+  the report: one that does not fit is a `503` that names the limit, never a part of the report.
 - The data is read from one snapshot of the store, taken when the validation starts. Writes
   go on while it runs and it does not see them (it does not hold the store's dictionary lock
   for the run). The same holds for `/$/datasets/{name}/validate`.

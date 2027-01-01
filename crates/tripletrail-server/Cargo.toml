@@ -38,6 +38,8 @@ getrandom = "0.4"
 # The Import page turns a CONSTRUCT into an INSERT (#20); already in the engine.
 oxttl.workspace = true
 spargebra.workspace = true
+# The one place that compiles the patterns of requests and shapes; already in the engine.
+spareval.workspace = true
 # tts:labelStrip patterns (#260); already in the engine.
 regex.workspace = true
 clap = { version = "4", features = ["derive", "env"] }

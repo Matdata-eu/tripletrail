@@ -151,7 +151,7 @@ pub(crate) enum Component {
     MaxInclusive(Term),
     MinLength(usize),
     MaxLength(usize),
-    Pattern(Regex),
+    Pattern(spareval::Pattern),
     LanguageIn(Vec<String>),
     UniqueLang,
     /// The classes of which each value is an instance: one, or any of a SHACL 1.2 list.
@@ -281,6 +281,7 @@ impl Shapes {
             components: Rc::new(Vec::new()),
             by_type: None,
             left: MAX_WRITTEN,
+            pattern_bytes: 0,
         };
         c.components = Rc::new(c.components()?);
         let mut candidates = Vec::new();
@@ -422,6 +423,8 @@ struct Compiler<'a> {
     /// How many more parts of node expressions and blank node shapes may be written out:
     /// shapes that share blank nodes repeat them ([`MAX_WRITTEN`]).
     left: usize,
+    /// What the compiled patterns take ([`PATTERNS_LIMIT`]).
+    pattern_bytes: usize,
 }
 
 /// See [`Compiler::left`]: far more than any shapes graph has.
@@ -811,7 +814,24 @@ impl Compiler<'_> {
             let Term::Literal(p) = p else {
                 return Err(bad(format!("{node}: sh:pattern must be a string")));
             };
-            cs.push(Component::Pattern(regex(p.value(), &flags)?));
+            let wrong = |e: String| {
+                let mut shown: String = p.value().chars().take(200).collect();
+                if shown.len() < p.value().len() {
+                    shown.push('…');
+                }
+                bad(format!("sh:pattern {shown:?}: {e}"))
+            };
+            let (regex, bytes) =
+                spareval::compile_kept_pattern(p.value(), Some(&flags), PATTERN_LIMIT)
+                    .map_err(wrong)?;
+            self.pattern_bytes += bytes;
+            if self.pattern_bytes > PATTERNS_LIMIT {
+                return Err(wrong(format!(
+                    "the patterns of the shapes take more than {} MB together",
+                    PATTERNS_LIMIT >> 20
+                )));
+            }
+            cs.push(Component::Pattern(regex));
         }
         for l in self.objects(node, sh::LANGUAGE_IN) {
             let ranges = list(self.g, &l)?
@@ -1638,31 +1658,14 @@ fn named_ancestor(g: &dyn DataGraph, t: &Term) -> Option<NamedNode> {
     None
 }
 
-/// An XPath regular expression with `sh:flags`, as a Rust one.
-fn regex(pattern: &str, flags: &str) -> Result<Regex, ShaclError> {
-    let mut prefix = String::new();
-    let mut quote = false;
-    for f in flags.chars() {
-        match f {
-            'i' | 's' | 'm' | 'x' => {
-                if prefix.is_empty() {
-                    prefix.push_str("(?");
-                }
-                prefix.push(f);
-            }
-            'q' => quote = true,
-            _ => return Err(bad(format!("unsupported sh:flags {flags:?}"))),
-        }
-    }
-    if !prefix.is_empty() {
-        prefix.push(')');
-    }
-    let body = if quote {
-        regex::escape(pattern)
-    } else {
-        pattern.to_owned()
-    };
-    Regex::new(&format!("{prefix}{body}")).map_err(|e| bad(format!("sh:pattern {pattern:?}: {e}")))
+/// The most memory that the compiled pattern of a shape may take, in bytes.
+const PATTERN_LIMIT: usize = 10 << 20;
+/// And those of all shapes of one graph.
+const PATTERNS_LIMIT: usize = 200 << 20;
+
+/// `sh:pattern` with `sh:flags`; the error says what is wrong with it.
+pub fn compile_pattern(pattern: &str, flags: &str) -> Result<Regex, String> {
+    spareval::compile_pattern_within(pattern, Some(flags), PATTERN_LIMIT)
 }
 
 /// The checks of `tts:orderedPeriod` (#313), each a SELECT on a property shape's `$PATH` and

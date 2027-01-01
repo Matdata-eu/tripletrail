@@ -2492,7 +2492,7 @@ impl Eval<'_> {
                     for r in rows.clone() {
                         let id = t.row(r)[c];
                         if let Some(text) = reader.string_value(id) {
-                            known.insert(mix(id), test.matches(text));
+                            known.insert(mix(id), test.matches(text, snapshot.stop())?);
                         }
                     }
                 }
@@ -2506,7 +2506,7 @@ impl Eval<'_> {
                     match id.kind() {
                         Kind::String | Kind::LangString => match snapshot.term(id).ok()? {
                             oxigraph::model::Term::Literal(l) => {
-                                Some(Some(test.matches(l.value())))
+                                Some(Some(test.matches(l.value(), snapshot.stop())?))
                             }
                             _ => None,
                         },
@@ -2524,12 +2524,13 @@ impl Eval<'_> {
                 _,
             ) if text_test_on(expr).is_some_and(|(a, _)| !matches!(a, E::Variable(_))) => {
                 let (a, test) = text_test_on(expr)?;
+                let stop = self.snapshot.stop();
                 self.computed_string_test(a, t, move |term| match term {
                     oxigraph::model::Term::Literal(l)
                         if l.datatype() == oxigraph::model::vocab::xsd::STRING
                             || l.language().is_some() =>
                     {
-                        Some(Some(test.matches(l.value())))
+                        Some(Some(test.matches(l.value(), stop)?))
                     }
                     // Not a string literal: an error.
                     _ => Some(None),
@@ -3487,17 +3488,22 @@ pub(crate) enum TextTest {
     Starts(String),
     Ends(String),
     Contains(String),
-    Regex(regex::Regex),
+    Regex(spareval::Pattern),
 }
 
 impl TextTest {
-    pub(crate) fn matches(&self, text: &str) -> bool {
-        match self {
+    /// `None` when `stop` cancels the query.
+    pub(crate) fn matches(
+        &self,
+        text: &str,
+        stop: Option<&oxigraph::sparql::CancellationToken>,
+    ) -> Option<bool> {
+        Some(match self {
             Self::Starts(x) => text.starts_with(x.as_str()),
             Self::Ends(x) => text.ends_with(x.as_str()),
             Self::Contains(x) => text.contains(x.as_str()),
-            Self::Regex(r) => r.is_match(text),
-        }
+            Self::Regex(r) => r.is_match(text, spareval::watch(stop))?,
+        })
     }
 }
 
@@ -3552,31 +3558,8 @@ pub(crate) fn text_test_on(e: &Expression) -> Option<(&Expression, TextTest)> {
                 [f] => simple(f)?,
                 _ => "",
             };
-            let mut pattern = std::borrow::Cow::Borrowed(simple(p)?);
-            if flags.contains('q') {
-                pattern = regex::escape(&pattern).into();
-            }
-            let mut builder = regex::RegexBuilder::new(&pattern);
-            builder.size_limit(1_000_000);
-            for flag in flags.chars() {
-                match flag {
-                    's' => {
-                        builder.dot_matches_new_line(true);
-                    }
-                    'm' => {
-                        builder.multi_line(true);
-                    }
-                    'i' => {
-                        builder.case_insensitive(true);
-                    }
-                    'x' => {
-                        builder.ignore_whitespace(true);
-                    }
-                    'q' => {}
-                    _ => return None,
-                }
-            }
-            Some((v, TextTest::Regex(builder.build().ok()?)))
+            let regex = spareval::compile_quick_pattern(simple(p)?, Some(flags)).ok()?;
+            Some((v, TextTest::Regex(regex)))
         }
         _ => None,
     }

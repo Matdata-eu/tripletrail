@@ -62,6 +62,9 @@ pub(crate) struct Limits<'a> {
     /// The store the first step starts from, never written (an overlay's base, #406);
     /// `None`: an empty one.
     pub start: Option<Engine>,
+    /// The databases lift steps may read: those the administrator named, for a caller who may
+    /// use them.
+    pub databases: crate::lift::LiftDatabases,
 }
 
 /// The step's files as they are now: each file, and each file of a folder.
@@ -364,6 +367,7 @@ impl State {
                 store: None,
                 // Nor does it read URLs for them.
                 remote: Default::default(),
+                databases: limits.databases.clone(),
             };
             let files = fingerprint(root, &pipeline.steps[i]);
             let report = pipeline::run(&pipeline, &work, &options, &|_, _| {});
@@ -564,6 +568,7 @@ impl State {
                 values: self.steps[i].values.clone(),
                 timeout: limits.timeout,
                 max_quads: Some(limits.max_quads),
+                databases: limits.databases.clone(),
                 ..pipeline::Options::default()
             };
             let report = pipeline::run(&replay, &work, &options, &|_, _| {});

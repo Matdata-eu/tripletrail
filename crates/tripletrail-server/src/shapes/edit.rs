@@ -515,7 +515,7 @@ fn set_settings(
         for v in &list {
             objects.push(match (kind, v) {
                 (Kind::Text, Value::String(t)) => {
-                    regex::Regex::new(t).map_err(|e| {
+                    spareval::compile_own_pattern(t).map_err(|e| {
                         bad(format!("{name} {t:?} is not a regular expression: {e}"))
                     })?;
                     Term::from(Literal::new_simple_literal(t))

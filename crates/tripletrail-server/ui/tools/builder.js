@@ -81,6 +81,8 @@ function followTopBar() {
 }
 
 async function render(shared, args) {
+  // Another caller, as when an admin views as someone, sees other places and layers (#2629).
+  if (ui && ui !== shared) { mapFacts.clear(); SearchMap.forget(); }
   ui = shared;
   followTopBar();
   const root = page();
@@ -859,11 +861,10 @@ const nameLink = (row, cls) => el("a", { class: cls, href: row.describe, title: 
 const base = () => ui.ctx.base;
 const mapLink = (row) => el("a", { href: ui.ctx.link("map", shown.ds, "feature=" + encodeURIComponent(row.iri)), "data-route": true,
   title: "Show " + (row.label || row.iri) + " on the Map page" }, "Map");
-/** `fetch` with the caller's key, like the page's other requests (#1821), so that the map draws
+/** `fetch` as the caller, like the page's other requests (#1821), so that the map draws
  *  the results of a dataset closed to anonymous callers too. */
 function withKey(url, opts = {}) {
-  const { Authorization } = ui.requestHeaders(url);
-  return ui.fetch(url, { ...opts, headers: { ...opts.headers, ...(Authorization ? { Authorization } : {}) } });
+  return ui.fetch(url, { ...opts, headers: { ...opts.headers, ...ui.requestHeaders(url) } });
 }
 /** What the Map page has, once per dataset: `path`'s JSON, or null, which is asked again. */
 const mapFacts = new Map();

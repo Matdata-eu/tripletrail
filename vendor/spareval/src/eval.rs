@@ -9,6 +9,8 @@ use crate::expression::{
     build_expression_evaluator, integer_operation, order_cmp_literals, try_build_internal_expression_evaluator,
 };
 use crate::model::{QuerySolutionIter, QueryTripleIter};
+use crate::matching::Pattern;
+use crate::pattern::{Fault, QUERY_SIZE_LIMIT, REGEX_SIZE_LIMIT, compile_query_pattern};
 use crate::service::ServiceHandlerRegistry;
 use crate::{
     AggregateFunctionAccumulator, CustomAggregateFunctionRegistry, QueryDatasetSpecification,
@@ -2340,9 +2342,11 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
             Term::NamedNode(service_name) => service_name,
             term => return Err(QueryEvaluationError::InvalidServiceName(term)),
         };
-        let iter =
+        // tripletrail: what the service holds counts on this query's total.
+        let iter = with_custom_function_call(Some(&self.dataset.cancellation_token), || {
             self.service_handler
-                .handle(&service_name, graph_pattern, self.base_iri.as_deref())?;
+                .handle(&service_name, graph_pattern, self.base_iri.as_deref())
+        })?;
         Ok(encode_bindings(self.dataset.clone(), variables, iter))
     }
 
@@ -5510,7 +5514,8 @@ fn transitive_closure<
                     error
                     @ (QueryEvaluationError::Cancelled
                     | QueryEvaluationError::MemoryLimit(_)
-                    | QueryEvaluationError::ValueTooLong(_)),
+                    | QueryEvaluationError::ValueTooLong(_)
+                    | QueryEvaluationError::PatternTooLarge(_)),
                 ) => {
                     stop = Some(error);
                     break 'walk;
@@ -5670,7 +5675,8 @@ fn top_k<T>(
             Err(
                 error @ (QueryEvaluationError::Cancelled
                     | QueryEvaluationError::MemoryLimit(_)
-                    | QueryEvaluationError::ValueTooLong(_)),
+                    | QueryEvaluationError::ValueTooLong(_)
+                    | QueryEvaluationError::PatternTooLarge(_)),
             ) => {
                 return vec![Err(error)];
             }
@@ -6220,13 +6226,13 @@ fn tuple_bytes<T>(tuple: &InternalTuple<T>) -> usize {
 struct Meter {
     bytes: usize,
     limit: usize,
-    held: Arc<atomic::AtomicUsize>,
+    query: Arc<QueryState>,
 }
 
 impl Drop for Meter {
     fn drop(&mut self) {
         if self.bytes > 0 {
-            self.held.fetch_sub(self.bytes, atomic::Ordering::Relaxed);
+            self.query.held.fetch_sub(self.bytes, atomic::Ordering::Relaxed);
         }
     }
 }
@@ -6266,7 +6272,7 @@ impl Meter {
         Self {
             bytes: 0,
             limit: memory_limit(token),
-            held: Arc::clone(&token.held),
+            query: Arc::clone(&token.query),
         }
     }
 
@@ -6274,7 +6280,7 @@ impl Meter {
     fn release(&mut self, bytes: usize) {
         let bytes = bytes.min(self.bytes);
         self.bytes -= bytes;
-        self.held.fetch_sub(bytes, atomic::Ordering::Relaxed);
+        self.query.held.fetch_sub(bytes, atomic::Ordering::Relaxed);
     }
 
     /// Counts `bytes` more, or the error once the query's operators together hold more than
@@ -6282,7 +6288,7 @@ impl Meter {
     fn charge(&mut self, bytes: usize) -> Result<(), QueryEvaluationError> {
         if self.limit > 0 {
             self.bytes += bytes;
-            let total = self.held.fetch_add(bytes, atomic::Ordering::Relaxed) + bytes;
+            let total = self.query.held.fetch_add(bytes, atomic::Ordering::Relaxed) + bytes;
             if total > self.limit {
                 return Err(QueryEvaluationError::MemoryLimit(self.limit));
             }
@@ -6338,7 +6344,8 @@ impl<I: Iterator<Item = Result<InternalTuple<T>, QueryEvaluationError>>, T> Iter
                     error
                     @ (QueryEvaluationError::Cancelled
                     | QueryEvaluationError::MemoryLimit(_)
-                    | QueryEvaluationError::ValueTooLong(_)),
+                    | QueryEvaluationError::ValueTooLong(_)
+                    | QueryEvaluationError::PatternTooLarge(_)),
                 ) => {
                     self.stop = Some(error);
                     return None;
@@ -6708,48 +6715,77 @@ impl Timer {
 /// To cancel run [`CancellationToken::cancel`] and to check if the token is canceled run [`CancellationToken::is_cancelled`].
 #[derive(Clone, Default)]
 pub struct CancellationToken {
-    value: Arc<AtomicBool>,
+    /// tripletrail (#878): whether this token, or one it was made from, is cancelled.
+    flag: Arc<Flag>,
     /// tripletrail (#189): the memory in bytes the rows one hash join of this query holds may
     /// take, below the process's [`set_build_memory`]; 0 is that limit alone.
     memory: usize,
-    /// tripletrail (#874): the bytes the operators of one query hold together, counted against
-    /// the limit as one total. Fresh for each query ([`CancellationToken::for_query`]).
-    held: Arc<atomic::AtomicUsize>,
-    /// tripletrail (#878): the flags of the tokens this one was made from
-    /// ([`CancellationToken::child`]): cancelling any of them cancels this one too.
-    parents: Arc<[Arc<AtomicBool>]>,
-    /// tripletrail: the limit that a value of this query was past ([`CancellationToken::fits`]),
-    /// 0 while there was none. Fresh for each query, like `texts`.
-    too_long: Arc<atomic::AtomicUsize>,
-    /// tripletrail (#2342): the error that ends this query, of an `EXISTS`, which has no rows to
-    /// pass it on with. Fresh for each query.
-    failed: Arc<Failure>,
-    /// tripletrail: the hashes of the long texts counted in `held`.
-    texts: Arc<Mutex<FxHashSet<u64>>>,
+    /// tripletrail: what the parts of one query share, in one allocation: every lookup copies
+    /// the token, and each `Arc` in it is two atomic operations more. Fresh for each query
+    /// ([`CancellationToken::for_query`]).
+    query: Arc<QueryState>,
     /// tripletrail: the bytes of the longest value, in place of the limit that follows from the
     /// memory limit (0).
     longest: usize,
 }
 
-/// tripletrail: see [`CancellationToken::fail`].
-#[derive(Debug, Default)]
-struct Failure {
-    any: AtomicBool,
-    /// Until [`CancellationToken::stopped`] gives it.
+/// tripletrail: see [`CancellationToken::flag`].
+#[derive(Default)]
+struct Flag {
+    cancelled: AtomicBool,
+    /// The flags of the tokens this one was made from ([`CancellationToken::child`]):
+    /// cancelling any of them cancels this one too.
+    parents: Vec<Arc<Flag>>,
+}
+
+/// tripletrail: see [`CancellationToken::query`].
+#[derive(Default)]
+struct QueryState {
+    /// The bytes the operators of the query hold together, counted against the limit as one
+    /// total (#874). A query that a service or a function of another one makes counts on the
+    /// total of that one.
+    held: Arc<atomic::AtomicUsize>,
+    /// The part of `held` that is kept until this query ends.
+    kept: atomic::AtomicUsize,
+    /// The limit that a value of this query was past ([`CancellationToken::fits`]), 0 while
+    /// there was none.
+    too_long: atomic::AtomicUsize,
+    /// Whether [`CancellationToken::fail`] ended the query.
+    failed: AtomicBool,
+    /// The error that ends this query, of an `EXISTS`, which has no rows to pass it on with
+    /// (#2342), until [`CancellationToken::stopped`] gives it.
     error: Mutex<Option<QueryEvaluationError>>,
+    /// The hashes of the long texts counted in `held`.
+    texts: Mutex<FxHashSet<u64>>,
+}
+
+impl QueryState {
+    fn with_total(held: Arc<atomic::AtomicUsize>) -> Self {
+        let mut state = Self::default();
+        state.held = held;
+        state
+    }
+
+    /// Counts `bytes` until the query ends; the total.
+    fn keep(&self, bytes: usize) -> usize {
+        self.kept.fetch_add(bytes, atomic::Ordering::Relaxed);
+        self.held.fetch_add(bytes, atomic::Ordering::Relaxed) + bytes
+    }
+}
+
+impl Drop for QueryState {
+    fn drop(&mut self) {
+        self.held.fetch_sub(*self.kept.get_mut(), atomic::Ordering::Relaxed);
+    }
 }
 
 impl CancellationToken {
     #[inline]
     pub fn new() -> Self {
         Self {
-            value: Arc::new(AtomicBool::new(false)),
+            flag: Arc::default(),
             memory: 0,
-            held: Arc::default(),
-            parents: Arc::new([]),
-            too_long: Arc::default(),
-            failed: Arc::default(),
-            texts: Arc::default(),
+            query: Arc::default(),
             longest: 0,
         }
     }
@@ -6760,31 +6796,31 @@ impl CancellationToken {
     #[must_use]
     pub fn child(&self) -> Self {
         Self {
-            value: Arc::new(AtomicBool::new(false)),
+            flag: Arc::new(Flag {
+                cancelled: AtomicBool::new(false),
+                parents: self
+                    .flag
+                    .parents
+                    .iter()
+                    .chain(once(&self.flag))
+                    .cloned()
+                    .collect(),
+            }),
             memory: self.memory,
-            held: Arc::default(),
-            parents: self
-                .parents
-                .iter()
-                .cloned()
-                .chain(once(Arc::clone(&self.value)))
-                .collect(),
-            too_long: Arc::default(),
-            failed: Arc::default(),
-            texts: Arc::default(),
+            query: Arc::default(),
             longest: self.longest,
         }
     }
 
     /// tripletrail (#874): this token with a total of held bytes of its own, for one query: an
-    /// engine's token may be shared by queries that run at the same time.
+    /// engine's token may be shared by queries that run at the same time. One made by a service
+    /// or a function counts on the total of the query that calls it.
     #[must_use]
     fn for_query(&self) -> Self {
         Self {
-            held: Arc::default(),
-            too_long: Arc::default(),
-            failed: Arc::default(),
-            texts: Arc::default(),
+            query: Arc::new(QueryState::with_total(
+                CallingQuery::of_thread().held_bytes(),
+            )),
             ..self.clone()
         }
     }
@@ -6805,16 +6841,17 @@ impl CancellationToken {
 
     #[inline]
     pub fn cancel(&self) {
-        self.value.store(true, atomic::Ordering::Relaxed);
+        self.flag.cancelled.store(true, atomic::Ordering::Relaxed);
     }
 
     #[inline]
     pub fn is_cancelled(&self) -> bool {
-        self.value.load(atomic::Ordering::Relaxed)
+        self.flag.cancelled.load(atomic::Ordering::Relaxed)
             || self
+                .flag
                 .parents
                 .iter()
-                .any(|p| p.load(atomic::Ordering::Relaxed))
+                .any(|p| p.cancelled.load(atomic::Ordering::Relaxed))
             || self.refused_a_value()
     }
 
@@ -6828,9 +6865,9 @@ impl CancellationToken {
 
     /// tripletrail: the error of a query that [`CancellationToken::is_cancelled`] ends.
     fn stopped(&self) -> QueryEvaluationError {
-        match self.too_long.load(atomic::Ordering::Relaxed) {
+        match self.query.too_long.load(atomic::Ordering::Relaxed) {
             0 => self
-                .failed
+                .query
                 .error
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -6852,33 +6889,74 @@ impl CancellationToken {
         if bytes <= limit {
             return true;
         }
-        self.too_long.store(limit, atomic::Ordering::Relaxed);
+        self.query.too_long.store(limit, atomic::Ordering::Relaxed);
         false
     }
 
     /// tripletrail (#2342): ends the query with `error`, or with an earlier one.
     fn fail(&self, error: QueryEvaluationError) {
-        self.failed
+        self.query
             .error
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert(error);
-        self.failed.any.store(true, atomic::Ordering::Release);
+        self.query.failed.store(true, atomic::Ordering::Release);
     }
 
     /// tripletrail: whether [`CancellationToken::fits`] refused a value of this query, or
     /// [`CancellationToken::fail`] ended it.
     pub(crate) fn refused_a_value(&self) -> bool {
-        self.too_long.load(atomic::Ordering::Relaxed) != 0
-            || self.failed.any.load(atomic::Ordering::Acquire)
+        self.query.too_long.load(atomic::Ordering::Relaxed) != 0
+            || self.query.failed.load(atomic::Ordering::Acquire)
+    }
+
+    /// tripletrail (#2608): the compiled `REGEX` or `REPLACE` pattern and its bytes. One past a
+    /// limit ends the query, and one with a fault gives no value, as SPARQL has it. A kernel, which
+    /// may be made many times in a query, leaves a large one to the evaluator.
+    pub(crate) fn pattern(&self, pattern: &str, flags: Option<&str>) -> Option<(Pattern, usize)> {
+        // Reading and compiling one may take as long as many rows.
+        if self.is_cancelled() {
+            return None;
+        }
+        let limit = if self.longest == 0 {
+            QUERY_SIZE_LIMIT
+        } else {
+            REGEX_SIZE_LIMIT
+        };
+        match compile_query_pattern(pattern, flags, limit) {
+            Ok(compiled) => Some(compiled),
+            Err(Fault::Wrong(_)) => None,
+            Err(Fault::TooLarge(why)) => {
+                let start: String = pattern.chars().take(100).collect();
+                let more = if start.len() < pattern.len() { "…" } else { "" };
+                self.pattern_too_large(format!("{why} ({start}{more})"));
+                None
+            }
+        }
+    }
+
+    /// tripletrail (#2608): ends the query for a pattern past a limit.
+    pub(crate) fn pattern_too_large(&self, why: String) {
+        self.fail(QueryEvaluationError::PatternTooLarge(why));
     }
 
     /// tripletrail: a token whose values have at most `longest` bytes, for an evaluation that
     /// is given up on for a longer one.
-    pub(crate) fn with_longest_value(longest: usize) -> Self {
+    /// It is cancelled with `query`.
+    pub(crate) fn with_longest_value(longest: usize, query: Option<&Self>) -> Self {
         Self {
             longest,
-            ..Self::new()
+            memory: 0,
+            ..query.map_or_else(Self::new, Self::child)
+        }
+    }
+
+    /// tripletrail: counts `bytes` that the query keeps until it ends against its memory limit,
+    /// which ends it.
+    pub(crate) fn keep_bytes(&self, bytes: usize) {
+        let limit = memory_limit(self);
+        if limit != 0 && self.query.keep(bytes) > limit {
+            self.fail(QueryEvaluationError::MemoryLimit(limit));
         }
     }
 
@@ -6905,11 +6983,12 @@ impl CancellationToken {
         }
         let hash = FxBuildHasher.hash_one(text);
         let new = self
+            .query
             .texts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(hash);
-        if new && self.held.fetch_add(text.len(), atomic::Ordering::Relaxed) + text.len() > limit {
+        if new && self.query.keep(text.len()) > limit {
             return Err(QueryEvaluationError::MemoryLimit(limit));
         }
         Ok(())
@@ -6976,6 +7055,34 @@ thread_local! {
     static CALL_TOKEN: Cell<Option<CancellationToken>> = const { Cell::new(None) };
 }
 
+/// tripletrail: the query that is calling a custom function or a service on this thread, if
+/// any: to count what the call holds on the query's total, and to take along to other threads.
+#[derive(Clone)]
+pub struct CallingQuery(Option<CancellationToken>);
+
+impl CallingQuery {
+    pub fn of_thread() -> Self {
+        Self(CALL_TOKEN.with(|t| {
+            let token = t.take();
+            t.set(token.clone());
+            token
+        }))
+    }
+
+    /// Runs `f` as part of the call.
+    pub fn scope<R>(&self, f: impl FnOnce() -> R) -> R {
+        with_custom_function_call(self.0.as_ref(), f)
+    }
+
+    /// The bytes that the query holds, as one total: who adds to it takes the same off again.
+    /// Outside a call, a new total.
+    pub fn held_bytes(&self) -> Arc<atomic::AtomicUsize> {
+        self.0
+            .as_ref()
+            .map_or_else(Arc::default, |token| Arc::clone(&token.query.held))
+    }
+}
+
 /// tripletrail (#186): whether the query that is calling a custom function on this thread has
 /// been cancelled (a timeout, say). False outside a call. A function registered once and
 /// shared by every query reads its query's cancellation this way, instead of each query
@@ -6996,7 +7103,7 @@ pub fn custom_function_call_memory() -> usize {
         let token = t.take();
         let left = token.as_ref().map_or(usize::MAX, |token| match memory_limit(token) {
             0 => usize::MAX,
-            limit => limit.saturating_sub(token.held.load(atomic::Ordering::Relaxed)),
+            limit => limit.saturating_sub(token.query.held.load(atomic::Ordering::Relaxed)),
         });
         t.set(token);
         left

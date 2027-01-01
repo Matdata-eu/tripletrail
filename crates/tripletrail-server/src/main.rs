@@ -4485,8 +4485,27 @@ fn command_line() -> Result<Vec<std::ffi::OsString>> {
         .map_err(|e| format!("--config {}: {e}", path.display()))?)
 }
 
+/// The `--location` directory of a command, whichever it is.
+fn location_of(command: &clap::ArgMatches) -> Option<&PathBuf> {
+    let own = command.try_get_one::<PathBuf>("location").ok().flatten();
+    own.or_else(|| location_of(command.subcommand()?.1))
+}
+
+/// The command to run.
+fn command() -> Result<Command> {
+    use clap::{CommandFactory, FromArgMatches};
+    let matches = Cli::command().get_matches_from(command_line()?);
+    let cli =
+        Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.format(&mut Cli::command()).exit());
+    // Before anything is written there.
+    if let Some(location) = location_of(&matches) {
+        tripletrail::store::Store::check_location(location)?;
+    }
+    Ok(cli.command)
+}
+
 fn run() -> Result<()> {
-    match Cli::parse_from(command_line()?).command {
+    match command()? {
         #[cfg(feature = "enterprise")]
         Command::License { command } => license_command(command),
         #[cfg(feature = "enterprise")]
@@ -4856,17 +4875,20 @@ fn run() -> Result<()> {
                     max_triples: None,
                     remote: urls.remote()?,
                     #[cfg(feature = "postgres")]
-                    database,
-                    #[cfg(feature = "postgres")]
-                    connections: connections
-                        .iter()
-                        .map(|c| match c.split_once('=') {
-                            Some((name, url)) if !name.trim().is_empty() => {
-                                Ok((name.trim().to_owned(), url.to_owned()))
-                            }
-                            _ => Err(format!("--connection {c:?}: give NAME=URL")),
-                        })
-                        .collect::<std::result::Result<_, _>>()?,
+                    databases: lift::LiftDatabases::Any {
+                        default: database,
+                        named: connections
+                            .iter()
+                            .map(|c| match c.split_once('=') {
+                                Some((name, url)) if !name.trim().is_empty() => {
+                                    Ok((name.trim().to_owned(), url.to_owned()))
+                                }
+                                _ => Err(format!("--connection {c:?}: give NAME=URL")),
+                            })
+                            .collect::<std::result::Result<_, _>>()?,
+                    },
+                    #[cfg(not(feature = "postgres"))]
+                    databases: lift::LiftDatabases::None,
                 },
             )?;
             match report.failed() {
@@ -5037,8 +5059,10 @@ fn run() -> Result<()> {
                     overwrite_targets: false,
                     max_triples: None,
                     remote: Default::default(),
-                    database: Some(database),
-                    connections: std::collections::HashMap::new(),
+                    databases: lift::LiftDatabases::Any {
+                        default: Some(database),
+                        named: std::collections::HashMap::new(),
+                    },
                 },
             );
             let _ = std::fs::remove_dir_all(&dir);
@@ -5167,6 +5191,13 @@ fn run() -> Result<()> {
                 python: Some(python),
                 store: location.as_ref().map(|l| l.join(&dataset)),
                 remote: urls.remote()?,
+                #[cfg(feature = "postgres")]
+                databases: lift::LiftDatabases::Any {
+                    default: std::env::var("TRIPLETRAIL_DATABASE").ok(),
+                    named: std::collections::HashMap::new(),
+                },
+                #[cfg(not(feature = "postgres"))]
+                databases: lift::LiftDatabases::None,
             };
             let total = pipeline.steps.len();
             let result = pipeline::run(&pipeline, &engine, &options, &|i, done| match done {

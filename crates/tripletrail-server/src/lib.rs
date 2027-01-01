@@ -676,6 +676,8 @@ impl State {
     pub(crate) fn prepare(&self, name: &str, engine: Engine) -> Engine {
         engine.set_text_properties(&self.options.text_properties_of(name));
         engine.set_vector_graph_min(self.options.vector_graph_min);
+        // Most workers stay free for other requests while the full-text index is built.
+        engine.set_text_waiting((self.options.threads / 4).max(1));
         engine.set_time_offset(self.options.time_offset_of(name));
         if let tripletrail::store::Dataset::TripleTrail(store) = engine.store() {
             store.set_log_retention(self.options.keep_logs);
@@ -1599,12 +1601,17 @@ impl From<tripletrail::Error> for HttpError {
         match e {
             tripletrail::Error::Syntax(_) | tripletrail::Error::Request(_) => Self(400, message),
             tripletrail::Error::Forbidden(_) => Self(403, message),
+            tripletrail::Error::IndexBuilding => Self(503, message),
             tripletrail::Error::Dataset(ref d) if past_the_grant(d) => Self(403, message),
             _ if e.is_bad_service_request() => Self(400, message),
             _ if message.contains("read-only") => Self(405, "The dataset is read-only".to_owned()),
             _ if message.contains("cancelled") => Self(503, TIMED_OUT.to_owned()),
             _ if message.contains("more memory than its limit") => Self(503, message),
-            _ if message.contains("longer than the limit of") => Self(400, message),
+            _ if message.contains("longer than the limit of")
+                || message.contains("a regular expression that is too large") =>
+            {
+                Self(400, message)
+            }
             _ if damaged_file(&message).is_some() => Self::damaged(&message),
             // A SERVICE the server may not call is the query's fault; a remote endpoint that
             // failed is a bad gateway.
@@ -2555,12 +2562,13 @@ fn handle(state: &Arc<State>, mut request: Request) {
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
         let (status, message) = disk_full(status, message);
         context.trip = metrics::Trip::of_error(status, &message);
-        // The map's queries were all busy (#1544), or a dataset is still being opened
-        // (#1580): a turn comes soon.
+        // The map's queries were all busy (#1544), a dataset is still being opened (#1580), or
+        // the full-text index is being built: a turn comes soon.
         let busy = status == 503
             && (message == ogc::QUERIES_BUSY
                 || message == import::FILES_BUSY
-                || message.ends_with(admin::BEING_OPENED));
+                || message.ends_with(admin::BEING_OPENED)
+                || message == tripletrail::Error::IndexBuilding.to_string());
         let mut reply = if problem_json && (400..500).contains(&status) {
             problem_reply(status, &message)
         } else {
@@ -4903,6 +4911,24 @@ fn dereference(
     let view = View::of(context);
     // Under row rules (#202), one view without what they hide, for every lookup below.
     let rows = row_view(&engine, context)?;
+    // Clients send a letter outside ASCII percent-encoded: `/id/Li%C3%A8ge` is the resource
+    // `/id/Liège`, unless something is known about the IRI as it was sent (#2626).
+    let sent = url;
+    let known = |url: &str| -> Result<bool, HttpError> {
+        let stem = linked_data::split_suffix(url).map(|(stem, _)| stem);
+        for iri in [Some(url), stem].into_iter().flatten() {
+            if let Ok(iri) = NamedNode::new(iri)
+                && linked_data::known(&engine, &iri, readable.as_ref(), rows.as_ref())?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let url = match linked_data::letters_decoded(&sent) {
+        Some(decoded) if !known(&sent)? && known(&decoded)? => decoded,
+        _ => sent.clone(),
+    };
     // `/op/BE1.ttl` is the Turtle document of `/op/BE1`, unless `/op/BE1.ttl` is itself a
     // resource (has triples) and `/op/BE1` is not.
     let (iri, suffix) = match linked_data::split_suffix(&url) {
@@ -4940,8 +4966,13 @@ fn dereference(
         Some(doc) => doc,
         None => linked_data::negotiate(request, params)?,
     };
+    // Where the resource's documents are: headers have the address as it was sent, in ASCII.
+    let address = match (suffix, linked_data::split_suffix(&sent)) {
+        (Some(_), Some((stem, _))) => stem.to_owned(),
+        _ => sent.clone(),
+    };
     if state.options.see_other && suffix.is_none() && params.0.is_empty() {
-        return Ok(linked_data::see_other(&iri, doc));
+        return Ok(linked_data::see_other(&address, doc));
     }
     let node = NamedNode::new(iri.as_str())
         .map_err(|e| HttpError::bad_request(format!("Invalid IRI {iri}: {e}")))?;
@@ -4978,7 +5009,7 @@ fn dereference(
             engine: &engine,
             iri: node,
             doc,
-            links: linked_data::Links::Suffix(iri.clone()),
+            links: linked_data::Links::Suffix(address),
             attached: entry.attached,
             href: &href,
             readable: readable.as_ref(),
@@ -5292,6 +5323,9 @@ pub(crate) fn warm_row_rules(state: &State, entry: &admin::Entry) {
     {
         return;
     }
+    if let Some(warning) = entailment_warning(state, entry, None) {
+        eprintln!("warning: {warning}");
+    }
     let names = [entry.name.as_str()];
     for caller in auth.shared_callers(&names) {
         let access = auth.access(&caller, &names);
@@ -5305,6 +5339,37 @@ pub(crate) fn warm_row_rules(state: &State, entry: &admin::Entry) {
             entry.engine.warm_row_rules(rules);
         }
     }
+}
+
+/// What an admin should know of a dataset with row rules whose entailment is kept in a graph with
+/// a name of its own, or was until now (`before`): only the server that keeps it there leaves
+/// that graph out of what callers under row rules read.
+pub(crate) fn entailment_warning(
+    state: &State,
+    entry: &admin::Entry,
+    before: Option<&NamedNode>,
+) -> Option<String> {
+    let kept = entry.engine.rdfs_entailment();
+    let graph = kept.as_ref().or(before)?.as_str();
+    if graph == tripletrail::INFERRED_GRAPH
+        || !state.auth.as_ref()?.hides_rows_of(&[entry.name.as_str()])
+    {
+        return None;
+    }
+    let name = &entry.name;
+    Some(if kept.is_some() {
+        format!(
+            "{name} has row rules and keeps its entailment in <{graph}>. Callers under row rules do \
+             not read that graph here, but they do on a replica, and on a server that no longer \
+             keeps the entailment. Keep it in <{}>, which every server leaves out",
+            tripletrail::INFERRED_GRAPH
+        )
+    } else {
+        format!(
+            "{name} has row rules, and callers under them now read <{graph}>, which holds what was \
+             entailed from every row. Remove it with DROP GRAPH <{graph}>"
+        )
+    })
 }
 
 /// What a caller sees of a dataset: the graphs it may read (#203; all without) and the row
@@ -5430,6 +5495,32 @@ impl View {
         self.graphs.is_some() || self.rows.is_some()
     }
 
+    /// Whether what was made from the data before a write may answer this caller after it, until
+    /// it is made again: not under row rules or hidden properties, which are judged on the data as
+    /// it is.
+    pub(crate) fn may_lag(&self) -> bool {
+        self.rows.is_none()
+    }
+
+    /// The generation of the store that reads under this view see, for keeping what is made from
+    /// them. Under row rules it may be the one before, while what they hide is worked out after a
+    /// write ([`tripletrail::Engine::row_read`]): what was read then is right for that one only.
+    /// `None` when the store has none, or when that failed.
+    pub(crate) fn generation(&self, entry: &admin::Entry) -> Option<u64> {
+        let tripletrail::store::Dataset::TripleTrail(store) = entry.engine.store() else {
+            return None;
+        };
+        match &self.rows {
+            None => Some(store.generation()),
+            Some(rules) => self
+                .engine(&entry.engine)
+                .row_read(rules)
+                .ok()?
+                .0
+                .generation(),
+        }
+    }
+
     /// A key for what this view shows, for anything cached from a read under it; `None`
     /// when nothing is hidden.
     pub(crate) fn fingerprint(&self) -> Option<u64> {
@@ -5467,6 +5558,28 @@ pub(crate) fn may_read(state: &State, caller: Option<&auth::Caller>, names: &[&s
             auth.access(caller, names).read && auth.row_rules(caller, names).is_none()
         }
         _ => true,
+    }
+}
+
+/// The databases that the lifts `caller` runs on this server may read: the administrator's
+/// connections, for who may query a dataset without limits, as for a `SERVICE` in a query.
+pub(crate) fn lift_databases(state: &State, caller: Option<&auth::Caller>) -> lift::LiftDatabases {
+    #[cfg(feature = "postgres")]
+    {
+        let allowed = caller.is_none() || {
+            let registry = state.registry.read_unpoisoned();
+            let mut names = registry.datasets.keys();
+            names.any(|name| may_read(state, caller, &[name]))
+        };
+        lift::LiftDatabases::Named(Arc::new(database_sources::ForLifts::new(
+            state.fx.as_ref().and_then(|fx| fx.databases.clone()),
+            allowed,
+        )))
+    }
+    #[cfg(not(feature = "postgres"))]
+    {
+        let _ = (state, caller);
+        lift::LiftDatabases::None
     }
 }
 
@@ -5636,13 +5749,9 @@ fn shacl_service(
     let data = graph
         .as_ref()
         .map_or(GraphNameRef::DefaultGraph, |g| g.as_ref().into());
-    let mut triples = Vec::new();
-    engine
-        .validate_graph_report(&shapes, data, union, focus.as_ref(), &mut |t| {
-            triples.push(t)
-        })
-        .map_err(crate::reason::shacl_error)?;
-    crate::reason::rdf_reply(out, &triples)
+    crate::reason::report_reply(&engine, out, |engine, sink| {
+        engine.validate_graph_report(&shapes, data, union, focus.as_ref(), sink)
+    })
 }
 
 /// The memory a triple of a shapes graph takes, besides its texts: the graph has six indexes, and
@@ -7085,6 +7194,13 @@ mod tests {
         ] {
             assert!(check_dataset_name(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_search_during_the_index_build_can_be_tried_again() {
+        let super::HttpError(status, message) = tripletrail::Error::IndexBuilding.into();
+        assert_eq!(status, 503);
+        assert!(message.contains("still being built"), "{message}");
     }
 
     /// Only the requests that take a dataset's writer lock go to the write threads (#1036).

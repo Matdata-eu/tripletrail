@@ -1329,7 +1329,12 @@ fn find_and_replace_counts_its_records_among_thousands() {
         started.elapsed()
     );
 
-    for (value, says) in [("Track (", "no regular expression"), ("", "Give a value")] {
+    let wide = "[ -\u{10FFFF}]";
+    for (value, says) in [
+        ("Track (", "no regular expression"),
+        ("", "Give a value"),
+        (&format!("(?i){}", wide.repeat(3_000)), "large classes"),
+    ] {
         let (code, body) = count(&base, &only("matches", value)).unwrap_err();
         assert_eq!(code, 422, "{body}");
         assert!(body.contains(says), "{body}");

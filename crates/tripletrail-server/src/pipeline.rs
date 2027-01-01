@@ -108,7 +108,7 @@ const SHAPES: &str = "urn:x-tripletrail:pipeline:shapes";
 const SH: &str = "http://www.w3.org/ns/shacl#";
 /// The step kinds a pipeline knows, in the order of the issue.
 /// The graph of a `reason` step without one.
-const INFERRED_GRAPH: &str = "urn:tripletrail:inferred";
+use tripletrail::INFERRED_GRAPH;
 const KINDS: &[&str] = &[
     "lift", "load", "update", "infer", "reason", "validate", "export", "python", "publish",
 ];
@@ -767,6 +767,8 @@ pub struct Options<'a> {
     pub store: Option<PathBuf>,
     /// The URLs lift steps may read (none by default).
     pub remote: tripletrail::fx::remote::RemoteLocations,
+    /// The databases lift steps may read (none by default).
+    pub databases: crate::lift::LiftDatabases,
 }
 
 /// What a file of a step did.
@@ -1453,10 +1455,7 @@ impl Run<'_> {
                 // The updates of `then` may leave fewer.
                 max_triples: self.options.max_quads.filter(|_| then.is_empty()),
                 remote: self.options.remote.clone(),
-                #[cfg(feature = "postgres")]
-                database: std::env::var("TRIPLETRAIL_DATABASE").ok(),
-                #[cfg(feature = "postgres")]
-                connections: HashMap::new(),
+                databases: self.options.databases.clone(),
             },
         )
         .map_err(|e| e.to_string())?;

@@ -4,6 +4,7 @@
 //! in floating point: nothing is rounded to a grid.
 
 use crate::fast::{Position, Prepared};
+use crate::ordinates::Ordinates;
 use crate::ticking::{fits, grows, tick, tick_over};
 use geo::line_intersection::{LineIntersection, line_intersection};
 use geo::{BoundingRect, Coord, Distance, Euclidean, Intersects, Line, LineString, Point, Rect};
@@ -13,14 +14,14 @@ use std::collections::HashSet;
 
 /// A place on a segment: the fraction of the segment before it, and its coordinate.
 #[derive(Clone, Copy, Debug)]
-struct Cut {
-    t: f64,
-    at: Coord<f64>,
+pub(crate) struct Cut {
+    pub(crate) t: f64,
+    pub(crate) at: Coord<f64>,
 }
 
 impl Cut {
     /// `at`, a point of `s`.
-    fn new(s: Line<f64>, at: Coord<f64>) -> Self {
+    pub(crate) fn new(s: Line<f64>, at: Coord<f64>) -> Self {
         let t = if at == s.start {
             0.0
         } else if at == s.end {
@@ -35,7 +36,7 @@ impl Cut {
 }
 
 /// A stretch of a segment.
-type Stretch = (Cut, Cut);
+pub(crate) type Stretch = (Cut, Cut);
 
 /// Stretches in order, with those that touch or overlap made one.
 fn merged(mut stretches: Vec<Stretch>) -> Vec<Stretch> {
@@ -150,10 +151,23 @@ impl Segments {
     pub(crate) fn meeting(
         &self,
         s: Line<f64>,
+        f: impl FnMut(usize, Line<f64>, LineIntersection<f64>),
+    ) {
+        self.meeting_some(s, |_| true, f);
+    }
+
+    /// As [`Self::meeting`], for the segments whose number `wanted` accepts.
+    pub(crate) fn meeting_some(
+        &self,
+        s: Line<f64>,
+        wanted: impl Fn(usize) -> bool,
         mut f: impl FnMut(usize, Line<f64>, LineIntersection<f64>),
     ) {
         let mut look = |i: usize| {
             tick();
+            if !wanted(i) {
+                return;
+            }
             let t = self.all[i];
             if let Some(shared) = line_intersection(s, t) {
                 f(i, t, shared);
@@ -173,7 +187,10 @@ impl Segments {
 
     /// Whether a segment comes within `tolerance` of `p`.
     pub(crate) fn within(&self, p: Coord<f64>, tolerance: f64) -> bool {
-        let close = |l: &Line<f64>| Euclidean.distance(l, &Point(p)) <= tolerance;
+        let close = |l: &Line<f64>| {
+            tick();
+            Euclidean.distance(l, &Point(p)) <= tolerance
+        };
         match &self.tree {
             None => self.all.iter().any(close),
             Some(tree) => {
@@ -188,13 +205,57 @@ impl Segments {
         }
     }
 
+    /// Calls `f` with the number of each segment that comes within `tolerance` of `p` and does not
+    /// end there.
+    pub(crate) fn beside(&self, p: Coord<f64>, tolerance: f64, mut f: impl FnMut(usize)) {
+        let mut look = |i: usize| {
+            tick();
+            if is_beside(&self.all[i], p, tolerance) {
+                f(i);
+            }
+        };
+        match &self.tree {
+            None => (0..self.all.len()).for_each(look),
+            Some(tree) => {
+                let by = Coord {
+                    x: tolerance,
+                    y: tolerance,
+                };
+                let near = AABB::from_corners((p - by).into(), (p + by).into());
+                for found in tree.locate_in_envelope_intersecting(near) {
+                    look(found.data);
+                }
+            }
+        }
+    }
+
     /// Whether `p` is on a segment.
     pub(crate) fn holds(&self, p: Coord<f64>) -> bool {
+        let on = |l: &Line<f64>| {
+            tick();
+            l.intersects(&p)
+        };
         match &self.tree {
-            None => self.all.iter().any(|l| l.intersects(&p)),
+            None => self.all.iter().any(on),
             Some(tree) => tree
                 .locate_in_envelope_intersecting(AABB::from_point(p.into()))
-                .any(|found| self.all[found.data].intersects(&p)),
+                .any(|found| on(&self.all[found.data])),
+        }
+    }
+
+    /// Calls `f` with the number of each segment that `p` is on.
+    pub(crate) fn holding(&self, p: Coord<f64>, mut f: impl FnMut(usize)) {
+        let mut look = |i: usize| {
+            tick();
+            if self.all[i].intersects(&p) {
+                f(i);
+            }
+        };
+        match &self.tree {
+            None => (0..self.all.len()).for_each(look),
+            Some(tree) => tree
+                .locate_in_envelope_intersecting(AABB::from_point(p.into()))
+                .for_each(|found| look(found.data)),
         }
     }
 
@@ -213,7 +274,7 @@ impl Segments {
 }
 
 /// The part of `s` that `shared` is, in the direction of `s`.
-fn stretch(s: Line<f64>, shared: Line<f64>) -> Stretch {
+pub(crate) fn stretch(s: Line<f64>, shared: Line<f64>) -> Stretch {
     let (a, b) = (Cut::new(s, shared.start), Cut::new(s, shared.end));
     if a.t <= b.t { (a, b) } else { (b, a) }
 }
@@ -565,18 +626,16 @@ pub(crate) fn exact_crossings<'a>(
     rounded.dedup();
     let mut exact: Vec<Option<Coord<f64>>> = vec![None; rounded.len()];
     let mut close: Vec<Vec<Line<f64>>> = vec![Vec::new(); rounded.len()];
+    let numbered = rounded.iter().copied().enumerate().collect();
+    let places = Ordinates::new(numbered, |(_, c): &(usize, Coord<f64>)| c.x, true);
     for edge in rings.flat_map(LineString::lines) {
         let r = edge.bounding_rect();
-        let from = rounded.partition_point(|c| c.x < r.min().x - tolerance);
-        for (i, c) in rounded.iter().enumerate().skip(from) {
-            if c.x > r.max().x + tolerance {
-                break;
-            }
+        for &(i, c) in places.between(r.min().x - tolerance, r.max().x + tolerance) {
             tick();
             if exact[i].is_some()
                 || c.y < r.min().y - tolerance
                 || c.y > r.max().y + tolerance
-                || Euclidean.distance(&edge, &Point(*c)) > tolerance
+                || Euclidean.distance(&edge, &Point(c)) > tolerance
             {
                 continue;
             }
@@ -585,7 +644,7 @@ pub(crate) fn exact_crossings<'a>(
                     LineIntersection::SinglePoint { intersection, .. } => Some(intersection),
                     LineIntersection::Collinear { .. } => None,
                 }
-                .filter(|at| Euclidean.distance(&Point(*at), &Point(*c)) <= tolerance)
+                .filter(|at| Euclidean.distance(&Point(*at), &Point(c)) <= tolerance)
             });
             close[i].push(edge);
         }
@@ -605,6 +664,11 @@ pub(crate) struct Clipped {
     pub(crate) outside: Vec<LineString<f64>>,
     /// The points where a line outside the area touches it.
     pub(crate) touches: Vec<Coord<f64>>,
+}
+
+/// Whether `p` is within `tolerance` of `l`, and none of its ends.
+pub(crate) fn is_beside(l: &Line<f64>, p: Coord<f64>, tolerance: f64) -> bool {
+    l.start != p && l.end != p && Euclidean.distance(l, &Point(p)) <= tolerance
 }
 
 /// The coordinate as a key: the same for coordinates that are equal.

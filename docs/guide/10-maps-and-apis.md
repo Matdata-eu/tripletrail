@@ -442,7 +442,8 @@ of each feature up to date for the features the write could have changed only, s
 small write to one graph a new box is counted on the new data within seconds. Once that
 warm-up is over, the counts from before the write are answered no more, even for a
 collection it ran out of time for: those are counted on the new data while the visitor
-waits. `--no-warm-up` leaves it all to the first visitor:
+waits. A caller with [row rules or hidden properties](12-access-control.md) always waits for
+the new data: that caller gets nothing kept from before a write. `--no-warm-up` leaves it all to the first visitor:
 
 <!-- test: run -->
 ```sh
@@ -1163,7 +1164,8 @@ one with a label its label. A list (`rdf:List`) is one node named by its members
 exploring there. A chain of list cells that loops or does not end stays a blank node.
 Click a node to open its links. Click S01 and then Brussels-South, and the graph grows to the sections leaving
 Brussels-South and the stations at their other ends. The new nodes appear around the one you
-opened; the nodes already drawn stay where they are.
+opened; the nodes already drawn stay where they are. When a new one is outside the canvas, the
+view moves to show them.
 
 - A node with many links of one kind shows the first 8 and a box such as `has (9,950 more)`;
   click it for 50 more.

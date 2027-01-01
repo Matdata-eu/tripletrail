@@ -242,7 +242,7 @@ impl RowRules {
         hasher.finish()
     }
 
-    fn key(&self) -> CacheKey {
+    fn key(&self) -> RulesKey {
         let mut graphs = self.graphs.clone();
         if let Some(g) = &mut graphs {
             g.sort_by_key(ToString::to_string);
@@ -292,7 +292,10 @@ pub(crate) struct Cache {
     worker: bool,
 }
 
-type CacheKey = (u64, Vec<RowRule>, Option<String>, Option<Vec<GraphName>>);
+/// The rules of a filter ([`RowRules::key`]), and the graph of the kept entailment that it hides.
+type CacheKey = (RulesKey, Option<NamedNode>);
+
+type RulesKey = (u64, Vec<RowRule>, Option<String>, Option<Vec<GraphName>>);
 
 impl Cache {
     /// Whether the background compute of `key` took too long a short while ago.
@@ -349,6 +352,11 @@ impl Drop for Landing<'_> {
 }
 
 impl Engine {
+    /// The key the filter of `rules` is kept by.
+    fn row_key(&self, rules: &RowRules) -> CacheKey {
+        (rules.key(), self.rdfs_entailment())
+    }
+
     /// Compiles row rules (#202) to a [`RowFilter`] over the store as it is now.
     pub fn compile_row_rules(&self, rules: &RowRules) -> Result<RowFilter, Error> {
         let Dataset::TripleTrail(store) = self.store() else {
@@ -357,6 +365,7 @@ impl Engine {
         let snapshot = store.snapshot();
         let mut filter = compiler()?.compile(&snapshot, rules, &|| self.is_cancelled())?;
         hide_triple_terms(&snapshot, rules, &mut filter);
+        hide_inferred(&snapshot, rules, self.rdfs_entailment(), &mut filter);
         Ok(filter)
     }
 
@@ -439,7 +448,7 @@ impl Engine {
         };
         let snapshot = store.snapshot();
         let generation = snapshot.generation().unwrap_or_default();
-        let key = rules.key();
+        let key = self.row_key(rules);
         {
             let mut cache = self.spatial.row_filters.lock_unpoisoned();
             if cache.generation == generation
@@ -560,14 +569,14 @@ impl Engine {
     }
 
     fn queue_row_rules(&self, cache: &mut Cache, rules: RowRules) {
-        let key = rules.key();
+        let key = self.row_key(&rules);
         if cache.gave_up(&key) {
             return;
         }
         if let Some(again) = cache.queued.get_mut(&key) {
             // Waiting: it will read the store as it is then. Being computed: perhaps on data
             // older than the caller's, so once more after.
-            if !cache.queue.iter().any(|r| r.key() == key) {
+            if !cache.queue.iter().any(|r| self.row_key(r) == key) {
                 *again = true;
             }
             return;
@@ -615,7 +624,7 @@ impl Engine {
             Ok(Ok(())) => return,
             Ok(Err(_)) if token.is_cancelled() => {
                 let mut cache = self.spatial.row_filters.lock_unpoisoned();
-                cache.gave_up.insert(rules.key(), Instant::now());
+                cache.gave_up.insert(self.row_key(rules), Instant::now());
                 format!(
                     "they took more than {} seconds, and are tried again after as long. Until \
                      then, reads under them see the data as it was when they were last computed, \
@@ -640,7 +649,7 @@ impl Engine {
         let Dataset::TripleTrail(store) = self.store() else {
             return;
         };
-        let key = rules.key();
+        let key = self.row_key(rules);
         loop {
             let snapshot = store.snapshot();
             self.in_background(rules, |engine| {
@@ -685,7 +694,7 @@ impl Engine {
                 Ok(())
             });
             let mut cache = self.spatial.row_filters.lock_unpoisoned();
-            let key = rules.key();
+            let key = self.row_key(&rules);
             let again = !cache.gave_up(&key)
                 && cache.queued.get(&key) == Some(&true)
                 && snapshot.generation() < Some(store.generation());
@@ -710,9 +719,10 @@ impl Engine {
         let Some(generation) = snapshot.generation() else {
             let mut filter = compiler()?.compile(snapshot, rules, &|| self.is_cancelled())?;
             hide_triple_terms(snapshot, rules, &mut filter);
+            hide_inferred(snapshot, rules, self.rdfs_entailment(), &mut filter);
             return Ok(Arc::new(filter));
         };
-        let key = rules.key();
+        let key = self.row_key(rules);
         loop {
             let (base, flight) = {
                 let mut cache = self.spatial.row_filters.lock_unpoisoned();
@@ -758,7 +768,8 @@ impl Engine {
                 flight,
                 filter: None,
             };
-            let filter = Arc::new(self.compute_filter(snapshot, rules, generation, base)?);
+            let filter =
+                Arc::new(self.compute_filter(snapshot, rules, generation, base, key.1.clone())?);
             let mut cache = self.spatial.row_filters.lock_unpoisoned();
             // Only a newer generation replaces what is kept: a query on an older snapshot does
             // not throw away the filters of the current one.
@@ -833,6 +844,7 @@ impl Engine {
         rules: &RowRules,
         generation: u64,
         base: Option<(u64, Arc<RowFilter>)>,
+        entailed: Option<NamedNode>,
     ) -> Result<RowFilter, Error> {
         let cancelled = || self.is_cancelled();
         let incremental = match (&base, self.store()) {
@@ -866,6 +878,7 @@ impl Engine {
             None => compiler()?.compile(snapshot, rules, &cancelled)?,
         };
         hide_triple_terms(snapshot, rules, &mut filter);
+        hide_inferred(snapshot, rules, entailed, &mut filter);
         Ok(filter)
     }
 }
@@ -890,6 +903,31 @@ fn earlier_filter(cache: &Cache, key: &CacheKey, generation: u64) -> Option<(u64
             let g = ready.view.generation()?;
             (g < generation).then(|| (g, Arc::clone(&ready.filter)))
         })
+}
+
+/// The graph an entailment is written to when no other is named.
+pub const INFERRED_GRAPH: &str = "urn:tripletrail:inferred";
+
+/// Hides the graph of the kept entailment (`entailed`) and [`INFERRED_GRAPH`], which holds the
+/// one kept before when it is no longer, from a caller some rows or properties are hidden from:
+/// what is entailed follows from every row, and doesn't say from which. The rules are judged
+/// with it before.
+fn hide_inferred(
+    snapshot: &Snapshot,
+    rules: &RowRules,
+    entailed: Option<NamedNode>,
+    filter: &mut RowFilter,
+) {
+    let hides = |r: &RowRule| !matches!(r, RowRule::EditableIf { .. });
+    if !rules.rules.iter().any(hides) {
+        return;
+    }
+    let usual = NamedNode::new_unchecked(INFERRED_GRAPH);
+    for graph in entailed.iter().chain([&usual]) {
+        if let Some(id) = snapshot.term_id(graph.as_ref().into()) {
+            filter.hide_graph(id);
+        }
+    }
 }
 
 /// Hides the RDF 1.2 triple terms whose triple `filter` hides (enterprise #9): a reader of

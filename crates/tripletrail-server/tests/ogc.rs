@@ -5447,10 +5447,9 @@ fn a_range_facet_counts_its_features_per_class() {
             .unwrap_or_else(|| panic!("{key}: {answer}"))
             .clone()
     };
-    // `min` is left out: the queries take the least literal, "unknown", the index the least
-    // number, as before.
+    // "unknown" is no value: the least number is `min` (#2582).
     let speed = json!({
-        "max": 300.0, "count": 6, "withValue": 5,
+        "min": 30.0, "max": 300.0, "count": 6, "withValue": 5,
         "classes": [
             { "upTo": 40.0, "label": "slow", "count": 1 },
             { "upTo": 160.0, "label": "fast", "count": 2 },
@@ -5467,14 +5466,10 @@ fn a_range_facet_counts_its_features_per_class() {
         ],
     });
     let picked = |f: Value| -> Value {
-        let mut out = json!({
-            "max": f["max"], "count": f["count"], "withValue": f["withValue"],
+        json!({
+            "min": f["min"], "max": f["max"], "count": f["count"], "withValue": f["withValue"],
             "classes": f["classes"],
-        });
-        if f["key"] == "length" {
-            out["min"] = f["min"].clone();
-        }
-        out
+        })
     };
     let bbox = "bbox=0,0,10,2&bins=4";
     // Counted by queries, then from the facet index the warm-up makes.

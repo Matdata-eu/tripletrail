@@ -187,6 +187,23 @@ from PostgreSQL: from the source's `d2rq:Database`, or, for R2RML, from `--datab
 PostGIS `geometry` and `geography` columns are `geo:wktLiteral`s with their SRID's CRS IRI
 first (none for SRID 0 and 4326, which PostGIS stores longitude first, so CRS84).
 
+### On a server
+
+A mapping that a server runs (a `lift` step in a workspace's pipeline) reads only the databases
+that the administrator named with [`--fx-connection NAME=URL`](server.md#live-database-tables). The
+mapping gives that name instead of an address, and no user name or password:
+
+```turtle
+<#DB> a d2rq:Database ; d2rq:jdbcDSN "rail" .
+```
+
+In YARRRML that is `access: rail` with `type: postgresql`. Any other value is an error, and nothing
+is connected to. As for a `SERVICE` in a query, the caller must be one who may query a dataset
+without limits, and the query is one read-only statement, within the timeout and the caps of
+`--fx-timeout`, `--fx-max-rows` and `--fx-max-bytes`. An R2RML mapping names no database: it reads
+the one of the server's environment variable `TRIPLETRAIL_DATABASE`, also read-only, and is an error
+without it.
+
 ## Logical targets (RML-IO)
 
 A term map with `rml:logicalTarget` sends the quads it makes to that target's file instead of

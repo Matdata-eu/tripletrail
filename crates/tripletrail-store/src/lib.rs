@@ -126,7 +126,7 @@ use pending::Pending;
 use rayon::iter::Either;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
-use spareval::{ExpressionTerm, InternalQuad, QueryableDataset};
+use spareval::{CancellationToken, ExpressionTerm, InternalQuad, QueryableDataset};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
@@ -1452,6 +1452,7 @@ impl Store {
                 inner: Arc::clone(&self.inner),
                 generation: Some(generation),
                 stored: Some(stored),
+                stop: None,
                 quads: quads_now,
                 data,
                 ephemeral: Arc::default(),
@@ -3953,6 +3954,11 @@ impl<'a> Transaction<'a> {
     /// [`Transaction::insert_all`] of quads as ids of [`Transaction::intern`].
     pub(crate) fn insert_interned(&mut self, ids: Vec<[u64; 4]>) -> usize {
         use rayon::prelude::*;
+        // Here, as in `insert_all`: every update with a WHERE comes this way, most of them with
+        // no quad left, and waking the other threads for it kept the writers waiting.
+        if ids.len() < SMALL_WRITE {
+            return ids.into_iter().filter(|q| self.insert_ids(*q)).count();
+        }
         let present: Vec<bool> = self.store().on_lookup_threads(|| {
             ids.par_iter()
                 .with_min_len(LOOKUP_CHUNK)
@@ -4312,6 +4318,7 @@ impl<'a> Transaction<'a> {
             rows: None,
             generation: None,
             stored: None,
+            stop: None,
         }
     }
 
@@ -4329,6 +4336,7 @@ impl<'a> Transaction<'a> {
             rows: None,
             generation: None,
             stored: None,
+            stop: None,
         }
     }
 }
@@ -4628,6 +4636,8 @@ pub struct Snapshot {
     /// term a later writer adds is not stored for this view, whose quads don't hold it, so
     /// the terms made up for its queries get one id each however the writes interleave.
     stored: Option<usize>,
+    /// Cancels the query that reads this view ([`Snapshot::with_stop`]).
+    stop: Option<CancellationToken>,
 }
 
 /// Up to how many graphs a merged default graph is read graph by graph (see [`GraphMerge`]);
@@ -5003,33 +5013,66 @@ impl Snapshot {
         let mut filter = RowFilter::new();
         filter.show_only_graphs(shown.iter().copied());
         if let Some(all) = all {
-            let mut triples: Vec<[u64; 3]> = all.quad_list().map(|q| [q[0], q[1], q[2]]).collect();
-            triples.sort_unstable();
-            triples.dedup();
-            for [s, p, o] in triples {
-                if cancelled() {
-                    return None;
+            self.hide_copies_in(&all, &|g| shown.contains(&g), &mut filter, cancelled)?;
+        }
+        Some(Arc::new(filter))
+    }
+
+    /// The copies [`Snapshot::union_copies`] hides, in the union of all graphs but `hidden`: a
+    /// triple whose first copy is in one of those is shown in the next graph that holds it.
+    pub fn union_copies_without(
+        &self,
+        hidden: &rustc_hash::FxHashSet<u64>,
+        scan: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Option<Arc<RowFilter>>> {
+        let all = self.union_copies(scan, cancelled)?;
+        if hidden.is_empty() {
+            return Some(all);
+        }
+        let Some(all) = all else {
+            return Some(None);
+        };
+        let mut filter = RowFilter::new();
+        self.hide_copies_in(&all, &|g| !hidden.contains(&g), &mut filter, cancelled)?;
+        Some((!filter.is_empty()).then(|| Arc::new(filter)))
+    }
+
+    /// Hides in `filter` the copies of each triple of `all` (the copies over all graphs) after
+    /// the first in the graphs `shown` takes.
+    fn hide_copies_in(
+        &self,
+        all: &RowFilter,
+        shown: &dyn Fn(u64) -> bool,
+        filter: &mut RowFilter,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<()> {
+        let mut triples: Vec<[u64; 3]> = all.quad_list().map(|q| [q[0], q[1], q[2]]).collect();
+        triples.sort_unstable();
+        triples.dedup();
+        for [s, p, o] in triples {
+            if cancelled() {
+                return None;
+            }
+            // In SPOG order: the lowest graph first.
+            let mut first = true;
+            for q in self.quads.scan(Pattern::of_ids(
+                Some(TermId(s)),
+                Some(TermId(p)),
+                Some(TermId(o)),
+                GraphSelector::All,
+            )) {
+                if !shown(q[3]) {
+                    continue;
                 }
-                // In SPOG order: the lowest graph first.
-                let mut first = true;
-                for q in self.quads.scan(Pattern::of_ids(
-                    Some(TermId(s)),
-                    Some(TermId(p)),
-                    Some(TermId(o)),
-                    GraphSelector::All,
-                )) {
-                    if !shown.contains(&q[3]) {
-                        continue;
-                    }
-                    if first {
-                        first = false;
-                    } else {
-                        filter.hide_quad(q);
-                    }
+                if first {
+                    first = false;
+                } else {
+                    filter.hide_quad(q);
                 }
             }
         }
-        Some(Arc::new(filter))
+        Some(())
     }
 
     /// Hides in `filter` every quad of `scan` (in SPOG order) whose triple the quad before it
@@ -5324,6 +5367,7 @@ impl Snapshot {
             rows: None,
             generation: self.generation,
             stored: self.stored,
+            stop: None,
             stored_default: Arc::default(),
         }
     }
@@ -5359,7 +5403,7 @@ impl Snapshot {
     /// The geometry literals that quads the view's row filter hides have as their object
     /// (#925): a geometry no other list keeps out is the object of a quad the view shows.
     /// `None` when they are not worked out ([`Snapshot::touched_predicates`]) or the filter
-    /// hides whole predicates.
+    /// hides whole predicates or graphs.
     pub fn hidden_geometries(&self) -> Option<Vec<TermId>> {
         let hidden = self.touched_predicates()?;
         Some(
@@ -5426,13 +5470,14 @@ impl Snapshot {
                 !rows.hides_subject(q[0]) && !rows.hides_object(q[2])
             });
         }
-        let exact = quads.is_empty();
+        let graphs = !rows.hidden_graphs().is_empty();
+        let exact = quads.is_empty() && !graphs;
         for p in quads {
             counts.entry(p).or_default();
         }
         geometries.sort_unstable();
         geometries.dedup();
-        let geometries = (!rows.hides_some_predicate()).then_some(geometries);
+        let geometries = (!rows.hides_some_predicate() && !graphs).then_some(geometries);
         Some(rows::Hidden {
             counts,
             exact,
@@ -6261,6 +6306,17 @@ impl Snapshot {
             .collect()
     }
 
+    /// This view for a query that `stop` cancels, for the parts of it that only have the view.
+    pub fn with_stop(mut self, stop: Option<CancellationToken>) -> Self {
+        self.stop = stop;
+        self
+    }
+
+    /// See [`Snapshot::with_stop`].
+    pub fn stop(&self) -> Option<&CancellationToken> {
+        self.stop.as_ref()
+    }
+
     /// The bytes of the long texts (from [`LONG_KEY`]) this view holds that no triple has: what
     /// queries of it computed.
     pub fn long_text_bytes(&self) -> usize {
@@ -6949,6 +7005,39 @@ mod tests {
         assert_eq!(
             view.quad_ids_for_pattern(None, Some(q), None, all).count(),
             plain.quad_ids_for_pattern(None, Some(q), None, all).count() - 3
+        );
+    }
+
+    /// A triple whose first copy is in a graph the filter hides is read, once, in the next graph
+    /// that holds it, and what a filter that hides a graph counts is what it shows.
+    #[test]
+    fn the_union_without_a_hidden_graph_keeps_the_other_copies() {
+        let store = Store::new();
+        let nq = "<http://e/s> <http://e/p> <http://e/o> <http://e/first> .\n\
+                  <http://e/s> <http://e/p> <http://e/o> <http://e/second> .\n\
+                  <http://e/s> <http://e/p> <http://e/o> <http://e/third> .\n\
+                  <http://e/s> <http://e/p> <http://e/hidden> <http://e/first> .\n\
+                  <http://e/s> <http://e/p> <http://e/own> <http://e/third> .\n";
+        store.bulk_load(RdfFormat::NQuads, nq.as_bytes()).unwrap();
+        let base = store.snapshot();
+        let first = base
+            .term_id(NamedNodeRef::new_unchecked("http://e/first").into())
+            .unwrap();
+        let mut rows = RowFilter::new();
+        rows.hide_graph(first);
+        let copies = base
+            .union_copies_without(rows.hidden_graphs(), true, &|| false)
+            .unwrap()
+            .unwrap();
+        let view = base.clone().with_rows(Some(Arc::new(copies.merged(&rows))));
+        assert_eq!(view.len(), 2, "the triple once, and the third graph's own");
+        assert_eq!(view.graph_ids().len(), 3, "the store's");
+        let one = base.with_rows(Some(Arc::new(rows)));
+        assert_eq!(one.len(), 3);
+        assert_eq!(
+            one.predicate_rows(),
+            None,
+            "not the store's less the hidden"
         );
     }
 
