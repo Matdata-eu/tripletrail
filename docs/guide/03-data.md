@@ -599,6 +599,10 @@ curl -s http://localhost:7878/rail/sparql \
 SERVICE <https://example.org/sparql> was blocked: this endpoint is not on the server's list of allowed endpoints (rule: not listed). An administrator can add it with --service-allow.
 ```
 
+Only some calls run at once, by default a quarter of the server's `--threads`, so that a slow endpoint
+doesn't hold up other queries. When too many run, a query gets a `503`, also with `SILENT`: try it again
+shortly, or raise `--service-max-calls`.
+
 `SERVICE SILENT` gives no rows when the call fails. When it was blocked, the answer's
 `TripleTrail-Warning` header has the same message, and the Query page shows it above the results. See
 [federated queries](../server.md#federated-queries) for the time and size limits.

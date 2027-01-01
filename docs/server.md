@@ -6634,6 +6634,13 @@ tripletrail serve --location /data --dataset kg \
 - `--service-timeout` (30 s) bounds a call, and `--service-max-bytes` (64 MiB) bounds its
   answer. A larger answer is an error, never a cut result. A call also ends with its query, at
   the query's own timeout (503, also with `SILENT`) or when its client leaves.
+- `--service-max-calls` (a quarter of `--threads`, at least 1) is how many calls run at once, over all
+  datasets and all queries, calls to the server itself included. A call holds a worker thread while
+  the endpoint answers, so the limit keeps the other workers for other queries. When it is reached, a
+  few more calls wait up to 5 seconds for a turn, as many as leave a worker free and never more than
+  run. Any other call ends its query or update with a 503, `Retry-After: 1` and a message that says so,
+  also with `SILENT`: an empty solution would look like an answer. A server whose queries mostly call
+  other endpoints takes more `--threads`, and a higher limit with it.
 - `--service-cache-seconds` (0, off by default) reuses an answer for the same endpoint and
   query for that long, for up to 256 answers.
 - `SERVICE SILENT` turns a failed call into one empty solution. `SERVICE ?endpoint` calls each endpoint

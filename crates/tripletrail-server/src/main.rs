@@ -2082,6 +2082,17 @@ struct ServeAccessArgs {
     #[cfg(feature = "remote-service")]
     #[arg(long, env = "TRIPLETRAIL_SERVICE_MAX_BYTES", default_value_t = 64 << 20)]
     service_max_bytes: usize,
+    /// Remote SERVICE calls that run at once, over all datasets. A few more wait up to 5 seconds
+    /// for a turn; the others get 503. Each holds a worker thread, so keep it below --threads.
+    /// Default: a quarter of --threads, at least 1.
+    #[cfg(feature = "remote-service")]
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_SERVICE_MAX_CALLS",
+        value_name = "N",
+        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..)
+    )]
+    service_max_calls: Option<usize>,
     /// Reuse a remote SERVICE answer for the same endpoint and query for this many seconds
     /// (0, the default: never).
     #[cfg(feature = "remote-service")]
@@ -3320,6 +3331,8 @@ fn serve(args: ServeArgs) -> Result<()> {
                 service_max_bytes,
                 #[cfg(feature = "remote-service")]
                 service_cache_seconds,
+                #[cfg(feature = "remote-service")]
+                service_max_calls,
                 #[cfg(feature = "postgres")]
                 fx_connections,
                 #[cfg(feature = "postgres")]
@@ -3888,7 +3901,10 @@ fn serve(args: ServeArgs) -> Result<()> {
                     .map_err(|_| "--service-cache-seconds takes a number of seconds")?,
                 // Known once it listens.
                 own: None,
+                calls: Default::default(),
             },
+            #[cfg(feature = "remote-service")]
+            service_max_calls,
             #[cfg(feature = "postgres")]
             database_sources,
             workspaces: tripletrail_server::WorkspaceOptions {
