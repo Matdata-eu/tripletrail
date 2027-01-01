@@ -1102,7 +1102,7 @@ impl Server {
     pub fn bind(
         address: &str,
         datasets: impl IntoIterator<Item = (String, Engine)>,
-        options: Options,
+        #[cfg_attr(not(feature = "remote-service"), expect(unused_mut))] mut options: Options,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         rdf_body::watch_parsers();
         // Row-level policies are enforced in the enterprise build whatever the licence says
@@ -1146,6 +1146,16 @@ impl Server {
             options.keep_alive_timeout,
         )?;
         let threads = options.threads.max(1);
+        #[cfg(feature = "remote-service")]
+        {
+            let addresses = public.into_iter().chain(http.server_addr().to_ip());
+            options.remote_services.own = Some(Arc::new(tripletrail::remote::OwnServer::new(
+                addresses.collect(),
+                &options.allowed_hosts,
+                &options.base_path,
+                threads,
+            )));
+        }
         let auth = options
             .auth_config
             .as_deref()
@@ -1620,6 +1630,7 @@ impl From<tripletrail::Error> for HttpError {
             {
                 Self(400, message)
             }
+            _ if message.contains("of the calls to itself") => Self(503, message),
             _ if message.contains("SERVICE <") => Self(502, message),
             // CREATE of a graph that exists, CLEAR or DROP of one that does not: a bad
             // request, as Fuseki answers.

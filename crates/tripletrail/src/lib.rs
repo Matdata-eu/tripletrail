@@ -50,6 +50,8 @@ pub mod propfn;
 mod range;
 pub use range::RangeWarmUp;
 #[cfg(feature = "remote-service")]
+mod own_address;
+#[cfg(feature = "remote-service")]
 pub mod remote;
 mod row_rules;
 mod rows;
