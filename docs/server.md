@@ -7075,6 +7075,8 @@ tripletrail serve --location data \
 - The [pipelines of workspaces](#workbench-workspaces) read the same connections, for the same callers and
   within the same limits: a query with `database=NAME`, and an RML or YARRRML mapping with the name
   as its database (`d2rq:jdbcDSN "NAME"`, `access: NAME`; see [rml.md](rml.md#on-a-server)).
+  `--fx-timeout`, `--fx-max-rows` and `--fx-max-bytes` also hold for an R2RML mapping there, which
+  reads the database of `TRIPLETRAIL_DATABASE`.
 - `--fx-timeout` (seconds, default 30) is the longest one call may take, reading the rows
   included: it is the PostgreSQL `statement_timeout`, and TripleTrail also cancels the query
   when it is up, so SQL that changes the setting does not run on.

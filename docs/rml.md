@@ -201,8 +201,9 @@ In YARRRML that is `access: rail` with `type: postgresql`. Any other value is an
 is connected to. As for a `SERVICE` in a query, the caller must be one who may query a dataset
 without limits, and the query is one read-only statement, within the timeout and the caps of
 `--fx-timeout`, `--fx-max-rows` and `--fx-max-bytes`. An R2RML mapping names no database: it reads
-the one of the server's environment variable `TRIPLETRAIL_DATABASE`, also read-only, and is an error
-without it.
+the one of the server's environment variable `TRIPLETRAIL_DATABASE`, also read-only and within the
+same timeout and caps, and is an error without it. The `timeout` of the pipeline's step stops the
+statement in the database too.
 
 ## Logical targets (RML-IO)
 
