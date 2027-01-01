@@ -75,11 +75,9 @@ impl DatabaseSources {
             .iter()
             .map(|(name, c)| (name.clone(), c.url.clone()))
             .collect();
-        let loader = tripletrail_rml::DatabaseLoader::new((), None)
+        let loader = self
+            .loader(None)
             .with_named(named)
-            .with_statement_timeout(self.timeout)
-            .with_max_bytes(self.max_bytes)
-            .with_sessions(self.sessions)
             .with_cache(self.cache_ttl);
         tripletrail::fx::FxConfig {
             fixed_limits: true,
@@ -92,6 +90,15 @@ impl DatabaseSources {
                 loader,
             })),
         }
+    }
+
+    /// A loader with these limits, all but the one on rows, which each call gives; `default` is
+    /// the database of a mapping that names none.
+    fn loader(&self, default: Option<String>) -> tripletrail_rml::DatabaseLoader<()> {
+        tripletrail_rml::DatabaseLoader::new((), default)
+            .with_statement_timeout(self.timeout)
+            .with_max_bytes(self.max_bytes)
+            .with_sessions(self.sessions)
     }
 }
 
@@ -129,24 +136,32 @@ impl Databases for Shared {
 }
 
 /// The databases of the lifts that a server runs for its callers: the administrator's
-/// connections, and the one of `TRIPLETRAIL_DATABASE` for what names none (R2RML). Whatever
-/// else a mapping gives as its database is refused before anything is looked up or opened.
+/// connections, and the one of `TRIPLETRAIL_DATABASE` for what names none (R2RML), all within
+/// [`DatabaseSources`]'s limits. Whatever else a mapping gives as its database is refused before anything is looked up or opened.
 #[derive(Debug)]
 pub(crate) struct ForLifts {
     connections: Option<Arc<dyn Databases>>,
     unnamed: Option<tripletrail_rml::DatabaseLoader<()>>,
+    /// Most rows one query of `unnamed` may give.
+    max_rows: usize,
     /// Whether the caller may use them.
     allowed: bool,
 }
 
 impl ForLifts {
-    pub(crate) fn new(connections: Option<Arc<dyn Databases>>, allowed: bool) -> Self {
+    /// `connections` are those of `sources`, as the server's queries read them.
+    pub(crate) fn new(
+        sources: &DatabaseSources,
+        connections: Option<Arc<dyn Databases>>,
+        allowed: bool,
+    ) -> Self {
         let unnamed = std::env::var("TRIPLETRAIL_DATABASE")
             .ok()
             .filter(|url| !url.is_empty());
         Self {
             connections,
-            unnamed: unnamed.map(|url| tripletrail_rml::DatabaseLoader::new((), Some(url))),
+            unnamed: unnamed.map(|url| sources.loader(Some(url))),
+            max_rows: sources.max_rows,
             allowed,
         }
     }
@@ -168,7 +183,9 @@ impl Databases for ForLifts {
             );
         }
         match (name, &self.connections, &self.unnamed) {
-            (None, _, Some(loader)) => loader.rows(None, query, select, max_rows),
+            (None, _, Some(loader)) => {
+                loader.rows(None, query, select, max_rows.min(self.max_rows))
+            }
             (None, _, None) => denied("name one of the server's database connections"),
             (Some(name), Some(connections), _) => connections
                 .rows(Some(name), query, select, max_rows)

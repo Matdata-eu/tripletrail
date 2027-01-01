@@ -13,7 +13,10 @@
 //! about the same on a large dataset as on a small one. It stops when the engine's
 //! cancellation token is cancelled. On the tripletrail store it is kept until the data changes.
 
+mod follow;
+
 use crate::{Engine, Error, ReadableGraphs, RowRules};
+use follow::{Follow, Nodes, Umbrella, Whole};
 use oxigraph::model::vocab::{rdf, rdfs};
 use oxigraph::model::{
     GraphName, GraphNameRef, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode,
@@ -21,7 +24,7 @@ use oxigraph::model::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use tripletrail_store::{Dataset, GraphSelector, Snapshot, TermId};
+use tripletrail_store::{Dataset, GraphSelector, Kind, Snapshot, TermId};
 
 const GEO: &str = "http://www.opengis.net/ont/geosparql#";
 /// Literal datatypes that hold a geometry.
@@ -205,6 +208,9 @@ pub(crate) struct Cache {
     all: Mutex<Option<Kept>>,
     /// By the graphs' fingerprint, at most [`VIEWS_KEPT`].
     views: Mutex<HashMap<u64, Kept>>,
+    /// What the profiles of `views` under row rules read whole classes for, to follow the
+    /// next write from, by the same fingerprint (enterprise#360).
+    wholes: Mutex<HashMap<u64, (u64, Arc<Whole>)>>,
     /// The profiles being made again on a thread after a write (#1539), by options and
     /// fingerprint: one at a time each.
     refreshing: Mutex<std::collections::HashSet<(ProfileOptions, Option<u64>)>>,
@@ -213,6 +219,8 @@ pub(crate) struct Cache {
     making: Mutex<HashMap<Making, Arc<Mutex<()>>>>,
     /// Profiles made (not answered from those kept), for tests.
     made: std::sync::atomic::AtomicU64,
+    /// Those of them that followed a write from the one before (enterprise#360), for tests.
+    followed: std::sync::atomic::AtomicU64,
     /// The shapes the data holds (#1482), kept by the same rules.
     pub(crate) data_shapes: crate::data_shapes::Cache,
 }
@@ -267,6 +275,12 @@ impl Engine {
     #[doc(hidden)]
     pub fn dataset_profiles_made(&self) -> u64 {
         self.profile.made.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many profiles were brought up to date from the one before a write. For tests.
+    #[doc(hidden)]
+    pub fn dataset_profiles_followed(&self) -> u64 {
+        (self.profile.followed).load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The profile [`Engine::dataset_profile_of`] gives, when one is kept for these options,
@@ -445,7 +459,14 @@ impl Engine {
             types: HashMap::new(),
             counts: classes_in.iter().cloned().collect(),
             entailed: self.kept_entailment().map(|(graph, _)| graph),
+            follow: view.as_ref().and_then(|view| {
+                let before = lock(&self.profile.wholes).get(&fingerprint?).cloned();
+                Some(Follow::new(self.store(), view, before))
+            }),
         };
+        if profiler.follow.as_ref().is_some_and(Follow::follows) {
+            (self.profile.followed).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let mut classes = Vec::new();
         for (class, instances) in classes_in.iter().take(options.max_classes) {
             classes.push(profiler.class(class, *instances, options)?);
@@ -457,6 +478,13 @@ impl Engine {
             classes_total: classes_in.len(),
         });
         if let Some(generation) = generation {
+            if let (Some(f), Some(follow)) = (fingerprint, profiler.follow.take()) {
+                let mut wholes = lock(&self.profile.wholes);
+                if wholes.len() >= VIEWS_KEPT && !wholes.contains_key(&f) {
+                    wholes.clear();
+                }
+                wholes.insert(f, (generation, Arc::new(follow.done())));
+            }
             let entry = (generation, options, Arc::clone(&profile));
             match fingerprint {
                 None => *lock(&self.profile.all) = Some(entry),
@@ -479,11 +507,17 @@ impl Engine {
         readable: Option<&ReadableGraphs>,
         view: Option<&Snapshot>,
     ) -> Result<Vec<(NamedNode, u64)>, Error> {
-        // Through row rules alone: the view's `rdf:type` quads counted by class on ids (#889),
+        // Through row rules the view's `rdf:type` quads are counted by class on ids (#889),
         // rather than each read as terms (2 to 4 s for a million instances).
-        if let (None, Some(view)) = (readable, view)
-            && let Some(counts) = view.class_counts(MAX_COUNTED_CLASSES, &|| self.is_cancelled())
-        {
+        if let Some(view) = view {
+            let counts = match readable {
+                None => view.class_counts(MAX_COUNTED_CLASSES, &|| self.is_cancelled()),
+                Some(_) => None,
+            };
+            let counts = match counts {
+                Some(counts) => counts,
+                None => self.subjects_per_class(readable, view)?,
+            };
             self.check_cancelled()?;
             let mut classes = Vec::with_capacity(counts.len());
             for (class, n) in counts {
@@ -512,17 +546,10 @@ impl Engine {
         };
         let mut instances: HashMap<NamedNode, HashSet<NamedOrBlankNode>> = HashMap::new();
         for graph in graphs {
-            let quads: Box<dyn Iterator<Item = Result<Quad, Error>>> = match view {
-                Some(view) => Box::new(
-                    view.quads_for_pattern(None, Some(rdf::TYPE), None, graph)
-                        .map(Ok),
-                ),
-                None => Box::new(
-                    self.store()
-                        .quads_for_pattern(None, Some(rdf::TYPE), None, graph)
-                        .map(|q| q.map_err(Error::from)),
-                ),
-            };
+            let quads = self
+                .store()
+                .quads_for_pattern(None, Some(rdf::TYPE), None, graph)
+                .map(|q| q.map_err(Error::from));
             for (i, q) in quads.enumerate() {
                 if i % 4096 == 0 && self.is_cancelled() {
                     return Err(cancelled());
@@ -540,6 +567,48 @@ impl Engine {
         classes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         Ok(classes)
     }
+
+    /// The distinct subjects of each class in the `readable` graphs (all without) of `view`:
+    /// its `rdf:type` quads read as ids, in the order of class and subject, so that one typed
+    /// in several graphs counts once.
+    fn subjects_per_class(
+        &self,
+        readable: Option<&ReadableGraphs>,
+        view: &Snapshot,
+    ) -> Result<Vec<(TermId, u64)>, Error> {
+        let Some(rdf_type) = view.term_id(rdf::TYPE.into()) else {
+            return Ok(Vec::new());
+        };
+        let graphs = readable.map(|r| graph_ids(view, r));
+        let mut counts: Vec<(TermId, u64)> = Vec::new();
+        let mut last = None;
+        for (i, [s, _, class, g]) in view
+            .quad_ids_sorted(None, Some(rdf_type), None, GraphSelector::All, 2)
+            .enumerate()
+        {
+            if i % 65_536 == 0 && self.is_cancelled() {
+                return Err(cancelled());
+            }
+            if last == Some((class, s)) || graphs.as_ref().is_some_and(|r| !r.contains(&g)) {
+                continue;
+            }
+            last = Some((class, s));
+            match counts.last_mut() {
+                Some((c, n)) if *c == class => *n += 1,
+                _ => counts.push((class, 1)),
+            }
+        }
+        Ok(counts)
+    }
+}
+
+/// The ids of the `readable` graphs in `view`.
+fn graph_ids(view: &Snapshot, readable: &ReadableGraphs) -> HashSet<TermId> {
+    let named = readable.named.iter();
+    named
+        .filter_map(|n| view.term_id(TermRef::from(n.as_ref())))
+        .chain(readable.default_graph.then_some(TermId::DEFAULT_GRAPH))
+        .collect()
 }
 
 /// The fingerprint of the readable graphs and row rules a profile is made for (none for the
@@ -581,6 +650,8 @@ struct Profiler<'a> {
     counts: HashMap<NamedNode, u64>,
     /// The graph that keeps the entailment, if any.
     entailed: Option<NamedNode>,
+    /// Under row rules, what the last profile found in whole classes, and this one.
+    follow: Option<Follow>,
 }
 
 /// The values of a property that may be a code list.
@@ -999,11 +1070,28 @@ impl Profiler<'_> {
             (None, _) => None,
         };
         if let Some(ids) = ids {
-            let (Some(kind), Some(class)) = (
+            let (Some(kind), Some(class_id)) = (
                 ids.term_id(rdf::TYPE.into()),
                 ids.term_id(class.as_ref().into()),
             ) else {
                 return Ok(HashSet::new());
+            };
+            let has_type = |s: TermId| {
+                ids.quad_ids_for_pattern(Some(s), Some(kind), Some(class_id), GraphSelector::All)
+                    .next()
+                    .is_some()
+            };
+            let has_two = |s: TermId, p: TermId| {
+                let mut objects =
+                    ids.quad_ids_for_pattern(Some(s), Some(p), None, GraphSelector::All);
+                objects
+                    .next()
+                    .is_some_and(|first| objects.any(|q| q[2] != first[2]))
+            };
+            let keep = |p: &NamedNode, two: Option<TermId>| {
+                if let Some(follow) = &self.follow {
+                    follow.keep_single(class, p, two);
+                }
             };
             let mut read = 0u64;
             let mut single = HashSet::new();
@@ -1015,13 +1103,23 @@ impl Profiler<'_> {
                 let Some(id) = ids.term_id(p.as_ref().into()) else {
                     continue;
                 };
+                let followed = self
+                    .follow
+                    .as_ref()
+                    .and_then(|f| f.single(class, &p, |s| has_two(s, id) && has_type(s)));
+                if let Some(one) = followed {
+                    if one {
+                        single.insert(p);
+                    }
+                    continue;
+                }
                 let quads = ids.estimate_ids(None, Some(id), None, GraphSelector::All) as u64;
                 if quads > instances.saturating_mul(SCAN_FACTOR) {
                     per_instance.push((p, id));
                     continue;
                 }
                 let mut last: Option<(TermId, TermId)> = None;
-                let mut one = true;
+                let mut two = None;
                 for [s, _, o, _] in ids.quad_ids_sorted(None, Some(id), None, GraphSelector::All, 0)
                 {
                     read += 1;
@@ -1031,46 +1129,41 @@ impl Profiler<'_> {
                     if let Some((ls, lo)) = last
                         && ls == s
                         && lo != o
-                        && ids
-                            .quad_ids_for_pattern(
-                                Some(s),
-                                Some(kind),
-                                Some(class),
-                                GraphSelector::All,
-                            )
-                            .next()
-                            .is_some()
+                        && has_type(s)
                     {
-                        one = false;
+                        two = Some(s);
                         break;
                     }
                     last = Some((s, o));
                 }
-                if one {
+                keep(&p, two);
+                if two.is_none() {
                     single.insert(p);
                 }
             }
             if !per_instance.is_empty() {
                 for [s, _, _, _] in
-                    ids.quad_ids_for_pattern(None, Some(kind), Some(class), GraphSelector::All)
+                    ids.quad_ids_for_pattern(None, Some(kind), Some(class_id), GraphSelector::All)
                 {
                     read += 1;
                     if read.is_multiple_of(4096) {
                         self.check()?;
                     }
-                    per_instance.retain(|(_, id)| {
-                        let mut objects =
-                            ids.quad_ids_for_pattern(Some(s), Some(*id), None, GraphSelector::All);
-                        let Some(first) = objects.next() else {
-                            return true;
-                        };
-                        objects.all(|q| q[2] == first[2])
+                    per_instance.retain(|(p, id)| {
+                        let two = has_two(s, *id);
+                        if two {
+                            keep(p, Some(s));
+                        }
+                        !two
                     });
                     if per_instance.is_empty() {
                         break;
                     }
                 }
-                single.extend(per_instance.into_iter().map(|(p, _)| p));
+                for (p, _) in per_instance {
+                    keep(&p, None);
+                    single.insert(p);
+                }
             }
             return Ok(single);
         }
@@ -1192,35 +1285,24 @@ impl Profiler<'_> {
         instances: u64,
         lists: &mut [(&mut PropertyProfile, CodeList)],
     ) -> Result<(), Error> {
-        let (Some(kind), Some(class)) = (
+        let (Some(kind), Some(class_id)) = (
             ids.term_id(rdf::TYPE.into()),
             ids.term_id(class.as_ref().into()),
         ) else {
             return Ok(());
         };
         // The graphs the caller may read: a value of another graph is never listed.
-        let mut graphs: HashMap<TermId, bool> = HashMap::new();
-        let mut readable = |graph: TermId| -> Result<bool, Error> {
-            let Some(readable) = self.readable else {
-                return Ok(true);
-            };
-            if let Some(known) = graphs.get(&graph) {
-                return Ok(*known);
+        let graphs = self.readable.map(|r| graph_ids(ids, r));
+        let readable = |graph: TermId| graphs.as_ref().is_none_or(|r| r.contains(&graph));
+        let member = |s: TermId| {
+            ids.quad_ids_for_pattern(Some(s), Some(kind), Some(class_id), GraphSelector::All)
+                .any(|t| readable(t[3]))
+        };
+        let term = |o: TermId| ids.term(o).map_err(tripletrail_store::DatasetError::from);
+        let keep = |p: &NamedNode, list: &CodeList, known: HashSet<TermId>| {
+            if let Some(follow) = &self.follow {
+                follow.keep_list(class, p, matches!(list, CodeList::Values(_)), known);
             }
-            let may = if graph == TermId::DEFAULT_GRAPH {
-                readable.default_graph
-            } else {
-                match ids
-                    .term(graph)
-                    .map_err(tripletrail_store::DatasetError::from)?
-                {
-                    Term::NamedNode(n) => readable.contains(GraphNameRef::NamedNode(n.as_ref())),
-                    Term::BlankNode(b) => readable.contains(GraphNameRef::BlankNode(b.as_ref())),
-                    _ => false,
-                }
-            };
-            graphs.insert(graph, may);
-            Ok(may)
         };
         let mut read = 0u64;
         let mut tick = |every: u64| {
@@ -1236,6 +1318,19 @@ impl Profiler<'_> {
             let Some(id) = ids.term_id(p.property.as_ref().into()) else {
                 continue;
             };
+            if let Some(follow) = &self.follow
+                && let Some(values) = follow.list(
+                    class,
+                    &p.property,
+                    Self::list_reader(ids, id, |s, g| readable(g) && member(s)),
+                )
+            {
+                for v in &values {
+                    list.add(term(*v)?);
+                }
+                keep(&p.property, list, values);
+                continue;
+            }
             let CodeList::Values(values) = &*list else {
                 continue;
             };
@@ -1245,56 +1340,55 @@ impl Profiler<'_> {
                 .collect();
             let quads = ids.estimate_ids(None, Some(id), None, GraphSelector::All) as u64;
             if quads > instances.saturating_mul(SCAN_FACTOR) {
-                per_instance.push((id, known, list));
+                per_instance.push((&p.property, id, known, list));
                 continue;
             }
             for [s, _, o, g] in ids.quad_ids_for_pattern(None, Some(id), None, GraphSelector::All) {
                 tick(65_536)?;
-                if known.contains(&o) || !readable(g)? {
+                if known.contains(&o) || !readable(g) || !member(s) {
                     continue;
                 }
-                let mut member = false;
-                for t in
-                    ids.quad_ids_for_pattern(Some(s), Some(kind), Some(class), GraphSelector::All)
-                {
-                    if readable(t[3])? {
-                        member = true;
-                        break;
-                    }
-                }
-                if member {
-                    known.insert(o);
-                    list.add(ids.term(o).map_err(tripletrail_store::DatasetError::from)?);
-                    if matches!(list, CodeList::None) {
-                        break;
-                    }
+                known.insert(o);
+                list.add(term(o)?);
+                if matches!(list, CodeList::None) {
+                    break;
                 }
             }
+            keep(&p.property, list, known);
         }
         if per_instance.is_empty() {
             return Ok(());
         }
         for [s, _, _, g] in
-            ids.quad_ids_for_pattern(None, Some(kind), Some(class), GraphSelector::All)
+            ids.quad_ids_for_pattern(None, Some(kind), Some(class_id), GraphSelector::All)
         {
             tick(4096)?;
-            if !readable(g)? {
+            if !readable(g) {
                 continue;
             }
-            per_instance.retain(|(_, _, list)| matches!(list, CodeList::Values(_)));
+            per_instance.retain_mut(|(p, _, known, list)| {
+                let listed = matches!(list, CodeList::Values(_));
+                if !listed {
+                    keep(p, list, std::mem::take(known));
+                }
+                listed
+            });
             if per_instance.is_empty() {
                 break;
             }
-            for (id, known, list) in &mut per_instance {
+            for (_, id, known, list) in &mut per_instance {
                 for [_, _, o, g] in
                     ids.quad_ids_for_pattern(Some(s), Some(*id), None, GraphSelector::All)
                 {
-                    if !known.contains(&o) && readable(g)? {
+                    if !known.contains(&o) && readable(g) {
                         known.insert(o);
-                        list.add(ids.term(o).map_err(tripletrail_store::DatasetError::from)?);
+                        list.add(term(o)?);
                     }
                 }
             }
+        }
+        for (p, _, known, list) in per_instance {
+            keep(p, list, known);
         }
         Ok(())
     }
@@ -1327,25 +1421,58 @@ impl Profiler<'_> {
         if !sampled_ok {
             return Ok(false);
         }
+        // Whether `subject`, when it is an instance, has no other type or one not narrower.
+        let fails = |subject: &NamedOrBlankNode, types: &mut HashSet<NamedNode>| {
+            let (mut instance, mut other, mut wider) = (false, false, false);
+            for t in self.quads(Some(subject.as_ref()), Some(rdf::TYPE), None) {
+                match t?.object {
+                    Term::NamedNode(n) if n == *class => instance = true,
+                    Term::NamedNode(n) if narrower(&n) => {
+                        other = true;
+                        types.insert(n);
+                    }
+                    _ => wider = true,
+                }
+            }
+            Ok::<_, Error>(instance && (wider || !other))
+        };
+        if let (Some(follow), Some(view)) = (&self.follow, self.view) {
+            let node = |id: TermId| {
+                Ok(match id.kind() {
+                    Kind::Iri | Kind::Blank => match view
+                        .term(id)
+                        .map_err(tripletrail_store::DatasetError::from)?
+                    {
+                        Term::NamedNode(n) => Some(NamedOrBlankNode::from(n)),
+                        Term::BlankNode(b) => Some(b.into()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+            };
+            if let Some(found) = follow.umbrella(class, node, narrower, fails)? {
+                return Ok(found);
+            }
+        }
+        let keep = |umbrella: Umbrella| {
+            if let Some(follow) = &self.follow {
+                follow.keep_umbrella(class, umbrella);
+            }
+        };
         let mut read = 0u64;
+        let mut types = HashSet::new();
         for q in self.quads(None, Some(rdf::TYPE), Some(TermRef::from(class.as_ref()))) {
             let subject = q?.subject;
             read += 1;
             if read.is_multiple_of(4096) {
                 self.check()?;
             }
-            let mut other = false;
-            for t in self.quads(Some(subject.as_ref()), Some(rdf::TYPE), None) {
-                match t?.object {
-                    Term::NamedNode(n) if n == *class => {}
-                    Term::NamedNode(n) if narrower(&n) => other = true,
-                    _ => return Ok(false),
-                }
-            }
-            if !other {
+            if fails(&subject, &mut types)? {
+                keep(Umbrella::No(subject));
                 return Ok(false);
             }
         }
+        keep(Umbrella::Yes(types));
         Ok(true)
     }
 
@@ -1367,12 +1494,34 @@ impl Profiler<'_> {
             (None, Dataset::Oxigraph(_)) => return self.geometry_nodes_by_term(class, &links),
         };
         let id = |node: &NamedNode| snapshot.term_id(TermRef::from(node.as_ref()));
-        let graphs: Option<HashSet<TermId>> = self.readable.map(|r| {
-            let named = r.named.iter().filter_map(id);
-            named.chain(r.default_graph.then_some(TermId(0))).collect()
-        });
+        let graphs = self.readable.map(|r| graph_ids(snapshot, r));
         let readable =
             |q: &[TermId; 4]| graphs.as_ref().is_none_or(|graphs| graphs.contains(&q[3]));
+        let (Some(rdf_type), Some(class_id)) = (snapshot.term_id(rdf::TYPE.into()), id(class))
+        else {
+            return Ok(false);
+        };
+        if let Some(follow) = &self.follow {
+            let link_ids: Vec<TermId> = links.iter().filter_map(id).collect();
+            let of = |s, p, o| {
+                snapshot
+                    .quad_ids_for_pattern(s, Some(p), Some(o), GraphSelector::All)
+                    .any(|q| readable(&q) && q[0] != q[2])
+            };
+            let found = follow.nodes(
+                class,
+                |node| of(Some(node), rdf_type, class_id),
+                |node| link_ids.iter().any(|link| of(None, *link, node)),
+            );
+            if let Some(found) = found {
+                return Ok(found);
+            }
+        }
+        let keep = |nodes: Nodes| {
+            if let Some(follow) = &self.follow {
+                follow.keep_nodes(class, nodes);
+            }
+        };
         // The instances and the values of each link, all in id order, are read side by side: a
         // million geometries take a scan rather than a lookup each.
         let mut held: Vec<_> = links
@@ -1386,14 +1535,11 @@ impl Profiler<'_> {
                     .peekable()
             })
             .collect();
-        let (Some(rdf_type), Some(class)) = (snapshot.term_id(rdf::TYPE.into()), id(class)) else {
-            return Ok(false);
-        };
         let instances = snapshot
-            .quad_ids_sorted(None, Some(rdf_type), Some(class), GraphSelector::All, 0)
+            .quad_ids_sorted(None, Some(rdf_type), Some(class_id), GraphSelector::All, 0)
             .filter(readable);
         let mut read = 0u64;
-        let mut some_held = false;
+        let mut some_held = None;
         for [node, ..] in instances {
             read += 1;
             if read.is_multiple_of(4096) {
@@ -1403,14 +1549,18 @@ impl Profiler<'_> {
                 while values.next_if(|v| *v < node).is_some() {}
                 values.peek() == Some(&node)
             });
-            some_held |= is_held;
+            if is_held {
+                some_held = some_held.or(Some(node));
+            }
             // A blank node is no record of any API, whoever holds it: under row rules that hide
             // some features, their geometries would be an empty class (#2065).
-            if !is_held && node.kind() != tripletrail_store::Kind::Blank {
+            if !is_held && node.kind() != Kind::Blank {
+                keep(Nodes::Loose(node));
                 return Ok(false);
             }
         }
-        Ok(some_held)
+        keep(Nodes::Held(some_held));
+        Ok(some_held.is_some())
     }
 
     /// As [`Profiler::geometry_nodes`], for a store without ids to read.

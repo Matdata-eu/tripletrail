@@ -2950,7 +2950,7 @@ fn no_write_lands_on_a_store_that_refuses_its_own_writes() {
     };
     let before = quads();
 
-    store.refuse_own_writes(true);
+    store.refuse_own_writes(true).unwrap();
     let update = ureq::post(&format!("{base}/kg/update"))
         .set("Content-Type", "application/sparql-update")
         .send_string("INSERT DATA { <http://example.com/s1> <http://example.com/p> 1 }");
@@ -2964,7 +2964,7 @@ fn no_write_lands_on_a_store_that_refuses_its_own_writes() {
     }
 
     // The same writes land once the store takes writes again (each blank node is found).
-    store.refuse_own_writes(false);
+    store.refuse_own_writes(false).unwrap();
     for (method, url, body) in &writes {
         let was = quads();
         let (status, answer) = send(method, url, body.as_ref());

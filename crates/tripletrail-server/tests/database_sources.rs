@@ -3,6 +3,9 @@
 
 #![cfg(feature = "postgres")]
 
+#[path = "support/listening.rs"]
+mod listening;
+
 use std::time::Duration;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
@@ -358,7 +361,17 @@ fn serve_with_keys(dir: &std::path::Path, rail: &str) -> String {
 }
 
 /// The outcome of a workspace's pipeline that lifts `file`: the step as JSON.
-fn lift(base: &str, key: &str, (name, text): &(&str, String)) -> serde_json::Value {
+fn lift(base: &str, key: &str, file: &(&str, String)) -> serde_json::Value {
+    lift_with(base, key, file, "")["steps"][0]["report"].clone()
+}
+
+/// The report of a pipeline with one step that lifts `file`, with `more` in the step.
+fn lift_with(
+    base: &str,
+    key: &str,
+    (name, text): &(&str, String),
+    more: &str,
+) -> serde_json::Value {
     let send = |method: &str, path: &str, body: &str| -> serde_json::Value {
         let answer = ureq::request(method, &format!("{base}/$/workspaces{path}"))
             .set("Authorization", &format!("Bearer {key}"))
@@ -379,11 +392,11 @@ fn lift(base: &str, key: &str, (name, text): &(&str, String)) -> serde_json::Val
     };
     let id = send("POST", "", "{}")["id"].as_str().unwrap().to_owned();
     send("PUT", &format!("/{id}/files/lift/{name}"), text);
-    let pipeline = format!("steps:\n  - lift: lift/{name}\n");
+    let pipeline = format!("steps:\n  - lift: lift/{name}\n{more}");
     send("PUT", &format!("/{id}/files/pipeline.yaml"), &pipeline);
-    let step = send("POST", &format!("/{id}/pipeline"), "{}")["steps"][0]["report"].clone();
+    let report = send("POST", &format!("/{id}/pipeline"), "{}");
     send("DELETE", &format!("/{id}"), "");
-    step
+    report
 }
 
 /// A mapping on a server reads the connections that the administrator named, for callers who may
@@ -512,4 +525,76 @@ fn lifts_read_named_connections() {
         .unwrap()
         .get(0);
     assert_eq!(count, 3);
+}
+
+/// An R2RML mapping names no database: it reads the one of `TRIPLETRAIL_DATABASE`, within the limits
+/// of the named connections and with their words.
+#[test]
+#[ignore = "needs TRIPLETRAIL_TEST_POSTGRES, a PostgreSQL database"]
+fn lifts_read_the_default_database_within_the_same_limits() {
+    let url = std::env::var("TRIPLETRAIL_TEST_POSTGRES").expect("set TRIPLETRAIL_TEST_POSTGRES");
+    let dir = tripletrail_testdir::tempdir("fx-lift-default");
+    let mut running = listening::spawn(
+        std::process::Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .args(["serve", "--bind", "127.0.0.1:0", "--location"])
+            .arg(dir.join("data"))
+            .args(["--fx-connection", &format!("rail={url}")])
+            .args(["--fx-timeout", "2", "--fx-max-rows", "1000"])
+            .args(["--fx-max-bytes", "20000"])
+            .env("TRIPLETRAIL_DATABASE", &url),
+    );
+    let mapping = |named: bool, sql: &str| {
+        let text = MAPPING
+            .replace("MORE", "")
+            .replace("SOURCE", &format!("rml:query \"{sql}\""));
+        if named {
+            return ("m.rml.ttl", text.replace("@AT@", "rail"));
+        }
+        let text = format!(
+            "@prefix rr: <http://www.w3.org/ns/r2rml#> .\n\
+             <#Station> rr:logicalTable [ rr:sqlQuery \"{sql}\" ] ;\n  \
+             rr:subjectMap [ rr:template \"http://ex/station/{{code}}\" ; \
+             rr:class <http://ex/Station> ] ."
+        );
+        ("m.r2rml.ttl", text)
+    };
+    let rows = |n: usize, width: usize| {
+        format!("SELECT lpad(g::text, {width}, '0') AS code FROM generate_series(1, {n}) g")
+    };
+    let slow = "SELECT 'marker_368' AS code, pg_sleep(20)";
+    for (sql, expected) in [
+        (
+            slow.to_owned(),
+            "canceled at the statement timeout (2000 ms)",
+        ),
+        (rows(1001, 4), "gives more than 1000 rows"),
+        (rows(900, 40), "gives more than 20000 bytes"),
+    ] {
+        let errors = [true, false].map(|named| {
+            let step = lift(&running.base(), "", &mapping(named, &sql));
+            assert_eq!(step["status"], "failed", "{named} {step}");
+            step["files"][0]["error"].as_str().unwrap().to_owned()
+        });
+        assert!(errors[0].contains(expected), "{errors:?}");
+        assert_eq!(errors[0].replace("database rail", "database"), errors[1]);
+    }
+    let step = lift(&running.base(), "", &mapping(false, &rows(1000, 4)));
+    assert_eq!(step["quadsAfter"], 1000, "{step}");
+
+    // The step's own timeout, when it is the shorter one, ends the statement as well.
+    let file = mapping(false, slow);
+    let report = lift_with(&running.base(), "", &file, "    timeout: 0.5\n");
+    assert!(report.to_string().contains("timeout of 0.5 s"), "{report}");
+    let mut client = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let left: i64 = client
+        .query_one(
+            "SELECT count(*) FROM pg_stat_activity WHERE state = 'active' \
+             AND query LIKE '%marker_368%' AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(left, 0);
+    running.child.kill().unwrap();
+    running.child.wait().unwrap();
 }

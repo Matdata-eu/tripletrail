@@ -5572,6 +5572,7 @@ pub(crate) fn lift_databases(state: &State, caller: Option<&auth::Caller>) -> li
             names.any(|name| may_read(state, caller, &[name]))
         };
         lift::LiftDatabases::Named(Arc::new(database_sources::ForLifts::new(
+            &state.options.database_sources,
             state.fx.as_ref().and_then(|fx| fx.databases.clone()),
             allowed,
         )))

@@ -142,7 +142,8 @@ for this version by name. No change to the store format is planned between this 
     in a triple term is found as it was written (#2576).
   - Callers under row rules that hide rows or properties read the data as it is written, without the
     inferred triples of a kept entailment (`--rdfs`, `--owl-rl`). After a write they wait until the
-    map's counts and lists are made again. See **Changed** below.
+    map's counts and lists are made again: shortly after a small write, longer after a write of more
+    than 1,000 resources, a compaction or a change of the rules. See **Changed** below.
   - Records and Search offer no editing during **View as** (#2629).
   - `REGEX` and `REPLACE` read `[a-z-[b]]`, `&&` within brackets, and with the flag `x` a `#` or a
     space within brackets, as XPath does, so a pattern with one of these can match other texts
@@ -174,6 +175,14 @@ for this version by name. No change to the store format is planned between this 
   raise these for larger tables. The caller must be one who may query a dataset without limits,
   also for the database of `TRIPLETRAIL_DATABASE`, which is now read in a read-only transaction.
   `tripletrail lift`, `tripletrail pipeline run` and the Python package work as before.
+- **R2RML mappings on a server read within `--fx-timeout`, `--fx-max-rows` and `--fx-max-bytes`.** This is
+  about `lift` steps in the pipelines of workspaces that read the database of `TRIPLETRAIL_DATABASE`.
+  Each query there may now take 30 seconds and give 100,000 rows and 100,000,000 bytes, as on the
+  connections of `--fx-connection`; a larger one is an error. Raise these options of `serve` for
+  larger tables. `tripletrail lift` and `tripletrail pipeline run` have no such limits. The rows that
+  all triples maps of a mapping read from databases count together against `--query-memory`, also with
+  `--fx-connection`. A mapping whose rows need more is refused: raise the limit, or split the mapping
+  over several steps.
 
 ### Known issues
 
@@ -184,8 +193,10 @@ for this version by name. No change to the store format is planned between this 
 - Relations between a geometry collection that holds a detailed area and many other geometries are
   slower than in 0.7: 34 seconds for the outline of Canada against 300 lines, where it took 1.6
   seconds with partly wrong answers (#2643).
-- After a write, callers under row rules wait for the map, the OGC collections and the Search classes
-  until these are made again: 16 to 19 seconds with 200,000 features. Other callers don't wait.
+- A class of which more than about 1,000 features have no geometry of their own can be missing from the
+  map and the OGC collections for callers with row rules or access to some graphs only, where features
+  can also take a geometry from one they are `geo:sfWithin`. The first map after a write then takes
+  10 seconds or more. Other callers see the class (#2661).
 
 ### Changed
 
@@ -465,6 +476,13 @@ for this version by name. No change to the store format is planned between this 
 - The union of detailed areas, such as the borders of all countries, or of thousands of areas around
   one corner, takes less than half the time. An intersection with a detailed area and the Voronoi
   diagram of thousands of points take 15 to 30% less (#2476).
+- The first map, list of collections or class list after a write no longer waits while the server
+  looks for other ways to a geometry, when every feature of a class has one already. With a way
+  over `geo:sfWithin` that search took longest: about 1.5 of 1.6 s with 20,000 features, and it
+  grew with the data.
+- After a small write, a caller under row rules waits less for the first map, list of collections or
+  class list: what the server knows of each class is brought up to date from what the write
+  changed, rather than read again from every instance.
 
 ### Fixed
 
@@ -1546,6 +1564,13 @@ for this version by name. No change to the store format is planned between this 
 - The union of a set that holds two slightly different versions of an area, such as one with all
   decimals and one in millimetres, keeps a hole that touches the outline. It could be filled, which
   made the area too large.
+- A leader that was replaced and comes back as a follower drops every write of its own that the new leader
+  doesn't have. One that was still being written to disk at that moment could stay, so that the member
+  held data that the others didn't. No client was told that such a write had succeeded.
+- All expressions of a query keep to its timeout and memory limit.
+- Spatial tests on areas take less memory for some shapes, and count it against `--query-memory`.
+- The rows that a `lift` step reads from databases count against the query memory
+  (`--query-memory`), those of all its triples maps together.
 
 ## 0.7.2 - 2026-12-26
 

@@ -1287,6 +1287,8 @@ impl<L> DatabaseLoader<L> {
         let mut rows = Vec::new();
         let mut line = Vec::new();
         let mut bytes = 0usize;
+        // A lift's budget, next to what its mapping keeps already.
+        let mut held = crate::Held::default();
         loop {
             if timed_out() {
                 return Err(failed(String::new()));
@@ -1318,18 +1320,23 @@ impl<L> DatabaseLoader<L> {
                     )));
                 }
                 let values = copy_fields(&line, types.len()).map_err(&failed)?;
-                rows.push(
-                    values
-                        .iter()
-                        .zip(&types)
-                        .map(|(v, t)| {
-                            v.as_deref().map(|v| {
-                                let c = natural(v, t);
-                                Literal::new_typed_literal(c.lexical, c.datatype)
-                            })
+                let row: Vec<Option<Literal>> = values
+                    .iter()
+                    .zip(&types)
+                    .map(|(v, t)| {
+                        v.as_deref().map(|v| {
+                            let c = natural(v, t);
+                            Literal::new_typed_literal(c.lexical, c.datatype)
                         })
-                        .collect(),
-                );
+                    })
+                    .collect();
+                if held.add(row_footprint(&row)).is_err() {
+                    cancel();
+                    return Err(failed(
+                        "stopped, or its rows take more memory than there is for them".into(),
+                    ));
+                }
+                rows.push(row);
                 line.clear();
             }
             reader.consume(n);
@@ -1355,30 +1362,26 @@ impl<L> DatabaseLoader<L> {
     }
 }
 
-/// About the memory `rows` takes: per cell the `Option<Literal>` and its value and datatype
-/// strings (with what the allocator adds to each), per row its vector.
+/// About the memory `rows` takes.
 fn footprint(rows: &Rows) -> usize {
+    rows.rows.iter().map(|r| row_footprint(r)).sum::<usize>()
+        + rows.columns.iter().map(|c| c.len() + 16).sum::<usize>()
+}
+
+/// About the memory a row takes: its vector, and per cell the `Option<Literal>` and its value
+/// and datatype strings (with what the allocator adds to each).
+fn row_footprint(row: &[Option<Literal>]) -> usize {
     const ALLOCATION: usize = 16;
-    let cell = std::mem::size_of::<Option<Literal>>();
-    let row = std::mem::size_of::<Vec<Option<Literal>>>() + ALLOCATION;
-    rows.rows
+    let cells: usize = row
         .iter()
-        .map(|r| {
-            row + r
-                .iter()
-                .map(|v| {
-                    cell + v.as_ref().map_or(0, |l| {
-                        l.value().len() + l.datatype().as_str().len() + 2 * ALLOCATION
-                    })
+        .map(|v| {
+            size_of::<Option<Literal>>()
+                + v.as_ref().map_or(0, |l| {
+                    l.value().len() + l.datatype().as_str().len() + 2 * ALLOCATION
                 })
-                .sum::<usize>()
         })
-        .sum::<usize>()
-        + rows
-            .columns
-            .iter()
-            .map(|c| c.len() + ALLOCATION)
-            .sum::<usize>()
+        .sum();
+    size_of::<Vec<Option<Literal>>>() + ALLOCATION + cells
 }
 
 /// A cached result's connection string, statement and row cap.

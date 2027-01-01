@@ -555,7 +555,7 @@ fn promote(state: &Arc<State>, name: &str, at: Option<Epoch>) -> Result<Reply, H
     state.replicas.lock_unpoisoned().remove(name);
     // A leader that rejoined as a follower (#781) refused writes of its own.
     if let Dataset::TripleTrail(store) = entry.engine.store() {
-        store.refuse_own_writes(false);
+        let _ = store.refuse_own_writes(false);
     }
     state.registry.write_unpoisoned().datasets.insert(
         name.to_owned(),
@@ -595,12 +595,15 @@ pub(crate) fn lease(state: &State, name: &str) -> Option<Arc<Lease>> {
 /// Refuses a write (503) to the dataset `name` when this server holds a lease on it whose
 /// deadline has passed (#778).
 pub(crate) fn check_lease(state: &State, name: &str) -> Result<(), HttpError> {
+    // Not in its failover cluster yet (#781). Looked at before the lease, which is there by the
+    // time the dataset is no longer pending: the other way round, a write in between sees neither
+    // (#1145).
+    if state.failover_pending.lock_unpoisoned().contains(name) {
+        return Err(lease_lost(name));
+    }
     match lease(state, name) {
         Some(l) if !l.valid() => Err(lease_lost(name)),
-        Some(_) => Ok(()),
-        // Not in its failover cluster yet (#781).
-        None if state.failover_pending.lock_unpoisoned().contains(name) => Err(lease_lost(name)),
-        None => Ok(()),
+        _ => Ok(()),
     }
 }
 
@@ -851,7 +854,8 @@ pub(crate) fn rejoin(
     }
     // No write is taken from here on, and none still running commits after the position is
     // read: the dataset is served read-only, then its store refuses writes but its leader's
-    // log, once a running write has committed. The lease (not held) stays until it follows.
+    // log, once a running write has committed and is on disk. The lease (not held) stays until it
+    // follows.
     let handle = Handle {
         state: Arc::clone(state),
     };
@@ -861,12 +865,13 @@ pub(crate) fn rejoin(
         Some(dir.clone()),
         Mode::ReadOnly,
     );
-    store.refuse_own_writes(true);
+    let refused = store.refuse_own_writes(true);
     let undo = |e: String| {
-        store.refuse_own_writes(false);
+        let _ = store.refuse_own_writes(false);
         handle.attach_as(name, entry.engine.clone(), Some(dir.clone()), entry.mode);
         e
     };
+    refused.map_err(|e| undo(format!("the last writes of {name} are not on disk: {e}")))?;
     let own = store
         .log_position()
         .ok_or_else(|| undo(format!("{name} has no write-ahead log")))?;
