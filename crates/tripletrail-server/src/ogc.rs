@@ -1774,15 +1774,12 @@ pub(crate) fn visible(
     {
         return Ok(Arc::clone(seen));
     }
-    let seen: Collections = Arc::new(readable(
-        entry,
-        view,
-        make_collections(state, entry, reader, view)?,
-    ));
+    let (seen, told) = readable(entry, view, make_collections(state, entry, reader, view)?);
+    let seen: Collections = Arc::new(seen);
     // A collection whose test failed as the request was stopped is not left out for good
     // (#878).
     view.check()?;
-    if let Some(version) = version {
+    if told && let Some(version) = version {
         let mut cache = lock(&entry.map.ogc.visible);
         if cache.len() >= VISIBLE_KEPT {
             cache.clear();
@@ -1792,23 +1789,32 @@ pub(crate) fn visible(
     Ok(seen)
 }
 
-/// The collections with features a limited caller (`view`) may read.
-fn readable(entry: &Entry, view: &View, collections: Vec<Collection>) -> Vec<Collection> {
-    let options = || view.options();
+/// The collections with features a limited caller (`view`) may read, and whether that could be
+/// told of each. One of which it could not (its query ran out of time or memory) is left out, as
+/// an error would tell the caller of a class it may have no instance of; such an answer is not to
+/// be kept, or the collection would stay away until the next write (#2661).
+fn readable(entry: &Entry, view: &View, collections: Vec<Collection>) -> (Vec<Collection>, bool) {
+    let mut told = true;
     let mut kept: Vec<Collection> = collections
         .into_iter()
         .filter(|c| {
-            let query = format!(
-                "ASK {{ {} {} }}",
-                c.members("?f"),
-                c.geometry.pattern("?f", "?w")
-            );
-            // When it cannot tell, the collection is left out.
-            matches!(
-                view.engine(&entry.engine)
-                    .query_with_options(&query, options()),
-                Ok(QueryResults::Boolean(true))
-            )
+            // Each way on its own, in order: a feature with a geometry on the first is mostly
+            // found at once, where all ways in one query may read a computed one for the whole
+            // class.
+            let mut unknown = false;
+            for way in c.geometry.each("?f", "?w") {
+                let query = format!("ASK {{ {} {way} }}", c.members("?f"));
+                match view
+                    .engine(&entry.engine)
+                    .query_with_options(&query, view.options())
+                {
+                    Ok(QueryResults::Boolean(true)) => return true,
+                    Ok(_) => {}
+                    Err(_) => unknown = true,
+                }
+            }
+            told &= !unknown;
+            false
         })
         .collect();
     // Only the collections shown leave out what is theirs (#448).
@@ -1816,7 +1822,7 @@ fn readable(entry: &Entry, view: &View, collections: Vec<Collection>) -> Vec<Col
     for c in &mut kept {
         c.excludes.retain(|d| shown.contains(d));
     }
-    kept
+    (kept, told)
 }
 
 /// What the collections of a dataset depend on: its store generation and a stamp of its own
@@ -2143,13 +2149,14 @@ pub(crate) fn profile_collections(
         return Ok(Arc::clone(kept));
     }
     let made = make_collections_in(state, entry, Reader::Map, view, profiles)?;
-    let made: Collections = Arc::new(if view.fingerprint().is_some() {
+    let (made, told) = if view.fingerprint().is_some() {
         readable(entry, view, made)
     } else {
-        made
-    });
+        (made, true)
+    };
+    let made: Collections = Arc::new(made);
     view.check()?;
-    if let Some(version) = version {
+    if told && let Some(version) = version {
         let mut cache = lock(&entry.map.ogc.profiled);
         if cache.len() >= VISIBLE_KEPT {
             cache.clear();
@@ -2351,7 +2358,7 @@ pub(crate) fn preview_collections(
     let timeout = crate::limits::Limits::of(state, &entry.name).timeout(None);
     file_most_specific(entry, view, &shapes, &mut collections, timeout)?;
     Ok(Arc::new(if view.fingerprint().is_some() {
-        readable(entry, view, collections)
+        readable(entry, view, collections).0
     } else {
         collections
     }))
