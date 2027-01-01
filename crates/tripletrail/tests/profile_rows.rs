@@ -301,3 +301,44 @@ fn an_umbrella_ends_when_a_class_below_it_outgrows_it() {
     assert!(!umbrella());
     assert_eq!(engine.dataset_profiles_followed(), 2);
 }
+
+/// A value that only a feature now hidden has leaves the code list of a profile that follows
+/// the write, and comes back when the feature is shown again or goes when it is deleted.
+#[test]
+fn a_value_of_a_hidden_feature_leaves_a_kept_code_list() {
+    tripletrail::install_row_compiler(Box::new(Instant));
+    let engine = Engine::new_tripletrail();
+    let mut data = String::new();
+    for i in 0..40 {
+        let _ = writeln!(data, "ex:f{i} a ex:C0 ; ex:kind \"k{}\" .", i % 2);
+    }
+    data.push_str("ex:f30 ex:kind \"rare\" .");
+    engine
+        .update(&format!("{PREFIXES} INSERT DATA {{ {data} }}"))
+        .unwrap();
+    let caller = rules();
+    let Dataset::TripleTrail(store) = engine.store() else {
+        panic!("the tripletrail store")
+    };
+    let listed = |rare: bool, what: &str| {
+        let generation = Some(store.generation());
+        let kept = format!("{:#?}", profile(&engine, &caller, None, generation));
+        let fresh = format!("{:#?}", profile(&engine, &rules(), None, generation));
+        assert_eq!(kept, fresh, "{what}");
+        assert!(
+            kept.contains("\\\"k1\\\"") || kept.contains("\"k1\""),
+            "{what}: {kept}"
+        );
+        assert_eq!(kept.contains("rare"), rare, "{what}: {kept}");
+    };
+    listed(true, "at first");
+    for (update, rare) in [
+        ("INSERT DATA { ex:f30 ex:secret true }", false),
+        ("DELETE DATA { ex:f30 ex:secret true }", true),
+        ("DELETE DATA { ex:f30 ex:kind \"rare\" }", false),
+    ] {
+        engine.update(&format!("{PREFIXES} {update}")).unwrap();
+        listed(rare, update);
+    }
+    assert_eq!(engine.dataset_profiles_followed(), 3);
+}
