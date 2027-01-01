@@ -18,7 +18,7 @@ use crate::ogc::{rdf_list, sparql_path, subject};
 use geo::{BoundingRect, Rect};
 use oxigraph::model::{Graph, Literal, NamedNode, NamedOrBlankNodeRef, Term, TermRef};
 use oxigraph::sparql::QueryResults;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tripletrail::geo::parse_wkt_literal_uncached;
@@ -29,6 +29,10 @@ const MAKE_LINE: &str = "http://w3id.org/tripletrail/st#ST_MakeLine";
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
 /// The most instances a later path way is narrowed to ([`Ways::narrowed`]).
 const MAX_LEFT: usize = 1000;
+/// The most instances without a geometry on the first way that are looked up by name on the
+/// later ones ([`Ways::narrowed`]), [`MAX_LEFT`] in a query; past it a later way is read for the
+/// whole class.
+const MAX_ASKED: usize = 100_000;
 /// The most instances a window keeps by their lines' boxes; past it the way is read whole.
 const MAX_NEAR: usize = 10_000;
 /// The longest the boxes of a way's lines may take to read.
@@ -55,7 +59,7 @@ impl Ways {
     /// The same ways with the instances a narrowed way names cut to those of `names` (SPARQL
     /// terms), for a query that reads those alone (#557): RINF's tunnels name 700 on every
     /// tile. Each way keeps its place, so the ranks are the same.
-    pub(crate) fn among(&self, names: &std::collections::HashSet<&str>) -> Self {
+    pub(crate) fn among(&self, names: &HashSet<&str>) -> Self {
         Ways(
             self.0
                 .iter()
@@ -225,7 +229,7 @@ impl Ways {
     }
 
     /// [`Ways::narrowed`] from the instances that the first way leaves without a geometry:
-    /// `None` when they are more than [`MAX_LEFT`], cannot be named or could not be read.
+    /// `None` when they are more than [`MAX_ASKED`], cannot be named or could not be read.
     fn narrowed_to_left(
         &self,
         entry: &Entry,
@@ -247,11 +251,30 @@ impl Ways {
             "SELECT DISTINCT ?f WHERE {{ ?f a <{class}> . FILTER NOT EXISTS {{ {} }} }} \
              ORDER BY ?f LIMIT {}",
             first.bind("?f", "?x", 0),
-            MAX_LEFT + 1
+            MAX_ASKED + 1
         ))?;
-        if left.len() > MAX_LEFT {
+        if left.len() > MAX_ASKED {
             return None;
         }
+        // Those of `left` that `p` gives a geometry, until they are more than a way may name.
+        // `None` when they could not be read.
+        let until = timeout.map(|t| Instant::now() + t);
+        let on = |p: &str, left: &[String]| -> Option<Vec<String>> {
+            let mut here = Vec::new();
+            for some in left.chunks(MAX_LEFT) {
+                if here.len() > MAX_LEFT {
+                    break;
+                }
+                if until.is_some_and(|u| Instant::now() > u) {
+                    return None;
+                }
+                here.extend(named(&format!(
+                    "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} ?f {p} ?g }} ORDER BY ?f",
+                    some.join(" ")
+                ))?);
+            }
+            Some(here)
+        };
         let mut ways = vec![first.clone()];
         for way in later {
             let Way::Path(p) = way else {
@@ -261,17 +284,15 @@ impl Ways {
             if left.is_empty() {
                 continue;
             }
-            let Some(here) = named(&format!(
-                "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} ?f {p} ?g }} ORDER BY ?f",
-                left.join(" ")
-            )) else {
-                // Could not be read: it stays as it is, and the ways after it look at the
-                // same instances.
+            let Some(here) = on(p, &left).filter(|here| here.len() <= MAX_LEFT) else {
+                // Could not be read, or gives a geometry to more than can be named: it stays
+                // as it is, and the ways after it look at the same instances.
                 ways.push(way.clone());
                 continue;
             };
             if !here.is_empty() {
-                left.retain(|f| !here.contains(f));
+                let found: HashSet<&String> = here.iter().collect();
+                left.retain(|f| !found.contains(f));
                 ways.push(Way::Few(p.clone(), here));
             }
         }
@@ -889,6 +910,14 @@ mod tests {
         assert_eq!(
             narrowed(&format!("{all} {some} {many}")).0,
             [path("a"), few("b", &["h"]), few("c", &["i"])]
+        );
+        // More than are named have a value on a later way: it is read for every instance.
+        let valued: String = (0..=MAX_LEFT)
+            .map(|i| format!("ex:m{i} a ex:C ; ex:b 1 .\n"))
+            .collect();
+        assert_eq!(
+            narrowed(&format!("{all} {some} {valued}")).0,
+            [path("a"), path("b"), few("c", &["h", "i"])]
         );
     }
 
