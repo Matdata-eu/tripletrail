@@ -1337,7 +1337,12 @@ impl Pass<'_> {
             base_iri: None,
         };
         let empty = oxigraph::model::Dataset::new();
-        let QueryResults::Solutions(solutions) = SparqlEvaluator::new()
+        // It stops with the query, and counts against its memory.
+        let evaluator = match self.snapshot.stop() {
+            Some(token) => SparqlEvaluator::new().with_cancellation_token(token.clone()),
+            None => SparqlEvaluator::new(),
+        };
+        let QueryResults::Solutions(solutions) = evaluator
             .for_query(query)
             .on_queryable_dataset(&empty)
             .execute()

@@ -94,3 +94,45 @@ fn functions_with_a_new_value_per_call_are_not_folded() {
     );
     assert_eq!(r.len(), 3, "{r:?}");
 }
+
+/// What is long, or a regular expression, is left to the evaluator, which has the query's limits.
+/// The answers are the same.
+#[test]
+fn long_constants_and_regular_expressions_are_left_to_the_evaluator() {
+    let e = engine();
+    let plan = |q: &str| {
+        e.explain(&format!("PREFIX ex: <http://example.org/>\n{q}"))
+            .unwrap()
+    };
+    let concat = |n: usize| {
+        let half = "a".repeat(n / 2);
+        format!("SELECT ?x {{ ?s ex:p 1 BIND(CONCAT(\"{half}\", \"{half}\") AS ?x) }}")
+    };
+    assert!(!plan(&concat(200)).contains("CONCAT"));
+    assert!(plan(&concat(2_000)).contains("CONCAT"));
+    for n in [200, 2_000] {
+        assert_eq!(rows(&e, &concat(n)), [format!("x=\"{}\"", "a".repeat(n))]);
+    }
+    // Short operands, and a value that is not.
+    let grows = format!("ENCODE_FOR_URI(\"{}\")", "é".repeat(400));
+    let q = format!("SELECT ?x {{ ?s ex:p 1 BIND({grows} AS ?x) }}");
+    assert!(plan(&q).contains("ENCODE_FOR_URI"));
+    assert_eq!(rows(&e, &q), [format!("x=\"{}\"", "%C3%A9".repeat(400))]);
+
+    let q = r#"SELECT ?x ?y { ?s ex:p 1 BIND(REPLACE("a-b", "-", "") AS ?x)
+        BIND(REGEX("a-b", "^a") AS ?y) }"#;
+    assert!(plan(q).contains("REPLACE") && plan(q).contains("REGEX"));
+    assert_eq!(
+        rows(&e, q),
+        ["x=\"ab\" y=\"true\"^^<http://www.w3.org/2001/XMLSchema#boolean>"]
+    );
+    // A pattern that such an expression makes, the same for every row.
+    assert_eq!(
+        rows(
+            &e,
+            r#"SELECT ?id { ?s ex:p ?o
+                BIND(REPLACE(STR(?s), REPLACE(STR(ex:), "/$", "/_"), "") AS ?id) }"#
+        ),
+        ["id=\"a\"", "id=\"b\"", "id=\"http://example.org/c\""]
+    );
+}
