@@ -336,7 +336,10 @@ mappings.
 `lift` reads each source into memory once, whole, for all the triples maps that use it.
 A CSV file is held as its rows' text, about 100 bytes a row plus the cells; JSON, XML and
 spreadsheet sources as parsed documents, which take several times their size. A mapping's
-triples are not held (see logical targets above for the exception). On a 4-core machine a
+triples are not held (see logical targets above for the exception). The rows of database tables
+and queries are held as well, until the mapping is done: on a server, those of all its triples
+maps together count against the [query memory](server.md#operations), and a mapping whose rows
+take more is refused. Raise `--query-memory`, or split the mapping over several steps. On a 4-core machine a
 CSV file of 21.5 million rows (1 GB) lifts as the [RML benchmark](https://github.com/Matdata-eu/tripletrail-bench/tree/main/bench/rml)
 shows.
 
