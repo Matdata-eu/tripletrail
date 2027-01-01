@@ -329,6 +329,10 @@ thread_local! {
     pub(crate) static LOG_ROOM: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// The next sync of a log on this thread fails.
     pub(crate) static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The next sync of a log on this thread says that it starts, and waits to be let go.
+    pub(crate) static HOLD_SYNC: std::cell::Cell<
+        Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    > = const { std::cell::Cell::new(None) };
 }
 
 /// A writer that keeps the length and CRC-32 of what goes through it.
@@ -902,6 +906,12 @@ impl Durable {
         (s.generation, s.synced_len)
     }
 
+    /// Returns once every transaction appended so far is on disk.
+    fn wait_all(&self) -> io::Result<()> {
+        let written = self.lock().written;
+        self.wait(written)
+    }
+
     /// Returns once the transaction of `ticket` is on disk.
     pub(crate) fn wait(&self, ticket: u64) -> io::Result<()> {
         let mut s = self.lock();
@@ -920,6 +930,11 @@ impl Durable {
             let (target, target_len) = (s.written, s.len);
             let file = Arc::clone(&s.file);
             drop(s);
+            #[cfg(test)]
+            if let Some((started, go_on)) = HOLD_SYNC.take() {
+                let _ = started.send(());
+                let _ = go_on.recv();
+            }
             let result = file.sync_data();
             #[cfg(test)]
             let result = if FAIL_SYNC.take() {
@@ -977,6 +992,11 @@ pub(crate) enum Shipped {
 }
 
 impl Shipping {
+    /// Returns once every transaction appended so far is on disk.
+    pub(crate) fn wait_synced(&self) -> io::Result<()> {
+        self.durable.wait_all()
+    }
+
     /// The generation of the log being written and its length on disk.
     pub(crate) fn position(&self) -> (u64, u64) {
         self.durable.synced_position()
