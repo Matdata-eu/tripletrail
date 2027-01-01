@@ -174,6 +174,11 @@ for this version by name. No change to the store format is planned between this 
   raise these for larger tables. The caller must be one who may query a dataset without limits,
   also for the database of `TRIPLETRAIL_DATABASE`, which is now read in a read-only transaction.
   `tripletrail lift`, `tripletrail pipeline run` and the Python package work as before.
+- **R2RML mappings on a server read within `--fx-timeout`, `--fx-max-rows` and `--fx-max-bytes`.** This is
+  about `lift` steps in the pipelines of workspaces that read the database of `TRIPLETRAIL_DATABASE`.
+  Each query there may now take 30 seconds and give 100,000 rows and 100,000,000 bytes, as on the
+  connections of `--fx-connection`; a larger one is an error. Raise these options of `serve` for
+  larger tables. `tripletrail lift` and `tripletrail pipeline run` have no such limits.
 
 ### Known issues
 
@@ -1546,6 +1551,14 @@ for this version by name. No change to the store format is planned between this 
 - The union of a set that holds two slightly different versions of an area, such as one with all
   decimals and one in millimetres, keeps a hole that touches the outline. It could be filled, which
   made the area too large.
+- A leader that was replaced and comes back as a follower drops every write of its own that the new leader
+  doesn't have. One that was still being written to disk at that moment could stay, so that the member
+  held data that the others didn't. No client was told that such a write had succeeded.
+- An expression without variables, such as `REPLACE("a-b", "-", "")` in a `BIND`, keeps to the query's timeout
+  and memory limit like any other. Short ones are still computed once, when the query is planned.
+- Spatial tests on areas take less memory for some shapes, and count it against `--query-memory`.
+- The rows that a `lift` step reads from databases count against the query memory
+  (`--query-memory`), those of all its triples maps together.
 
 ## 0.7.2 - 2026-12-26
 
